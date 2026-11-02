@@ -21,7 +21,7 @@ build() {
     -v "$root:/src:ro" -v "$out:/out" \
     -v "$cargo:/cache/cargo" -v "$target:/cache/target" \
     -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/cargo/rustup -e CARGO_TARGET_DIR=/cache/target \
-    -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     ubuntu:22.04 /src/dist/ci/build.sh
 }
 

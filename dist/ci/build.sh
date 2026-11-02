@@ -2,7 +2,7 @@
 # Builds the release assets inside an ubuntu:22.04 container (run by dist/ci/run.sh):
 #   /src  the checkout (read only is fine)
 #   /out  receives the assets and SHA256SUMS
-# Optional: CARGO_HOME and CARGO_TARGET_DIR on cached volumes, CARGO_BUILD_JOBS, HOST_UID/HOST_GID to own /out.
+# Optional: CARGO_HOME and CARGO_TARGET_DIR on cached volumes, HOST_UID/HOST_GID to own /out.
 set -euo pipefail
 
 src=/src out=/out
