@@ -13,6 +13,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::gpu::Meta as GpuMeta;
+use schema::hwmon::HwmonMeta;
 use schema::power::{Power, Supply};
 use schema::series::escape;
 
@@ -464,14 +465,22 @@ struct Snapshot {
 
 /// The hwmon sensors still reporting. Read from the live rings, since a sample omits chips read less often.
 fn readings(live: &Live, now: f64) -> Vec<Reading> {
+    let meta: Option<HwmonMeta> = live
+        .meta
+        .as_ref()
+        .and_then(|m| m.modules.get("hwmon")?.info.clone())
+        .and_then(|info| serde_json::from_value(info).ok());
     live.paths()
         .filter_map(|path| {
             let (chip, kind, label) = hwmon_parts(path)?;
             let &(t, value) = live.series(path)?.back()?;
             (now - t <= STALE_S).then(|| Reading {
+                label: meta
+                    .as_ref()
+                    .map_or(label.as_str(), |m| m.label(&chip, &kind, &label))
+                    .to_owned(),
                 chip,
                 kind,
-                label,
                 path: path.to_owned(),
                 value,
             })

@@ -107,6 +107,32 @@ cache is older than ~1.5 s; at 2 s polling that alone cost ~4.6% of a core.
 match wins); the default is `{ nct67 = 10 }`. Measured whole-daemon cost with
 defaults: ~2% of one core.
 
+### Sensor labels and scaling
+
+`[modules.hwmon] sensors` maps a chip key (`name/device`) and a sensor's file
+stem (`in1`, `fan7`) to `label`, `multiply` and `offset`. Stems, not labels,
+name the sensor, because the label is what config changes; libsensors configs
+use them too.
+
+- **Scaling** is `reading × multiply + offset`, rounded to the sysfs unit,
+  applied in the collector to values and limits (a negative multiplier swaps
+  `min`/`max` and `lcrit`/`crit`), so the crash log and history hold the same
+  number. The meta's `info.scaled` lists every scaled sensor; meta records are
+  kept forever, so a step in a series where scaling began is on record.
+- **Labels** are display names only. The sample key stays the chip's own label
+  or the stem, so series paths never depend on config and a label never splits
+  or orphans history. `info.labels` carries them (`HwmonMeta::label`); the app
+  shows them in Hardware, Energy and Explorer.
+- **Not libsensors syntax.** A `compute` line is an expression plus its inverse
+  (for writing limits) inside a `chip` block with wildcard and bus matching.
+  Voltage dividers and offsets, what board configs use it for, are linear, and
+  `multiply` and `offset` express them without an expression parser; a
+  nonlinear `compute` cannot be carried over.
+- A stem of an unknown kind, an empty label, or a zero or non-finite multiplier
+  fails the module's start, like a zero `chip_intervals` entry. A setting that
+  matches no discovered sensor is printed to stderr at startup and otherwise
+  ignored, since chips can be absent on a given boot.
+
 ### Footprint budget
 
 `sysmand` is always running, and most people run it on a modest laptop. Every

@@ -24,6 +24,7 @@ use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use schema::cpu::CpuMeta;
+use schema::hwmon::HwmonMeta;
 use schema::system::SystemMeta;
 
 use crate::charts::format::bytes;
@@ -82,6 +83,17 @@ struct Request {
     to: i64,
     charts: Vec<&'static str>,
     procs: Vec<(i64, String, Hue)>,
+}
+
+/// A line named after an hwmon sensor's own key takes the label the user gave that sensor.
+fn user_label(meta: Option<&HwmonMeta>, label: String, source: Option<&Source>) -> String {
+    let (Some(meta), Some([path])) = (meta, source.map(|s| s.paths.as_slice())) else {
+        return label;
+    };
+    match crate::screens::energy::hwmon_parts(path) {
+        Some((chip, kind, key)) if key == label => meta.label(&chip, &kind, &key).to_owned(),
+        _ => label,
+    }
 }
 
 struct RawLine {
@@ -392,6 +404,13 @@ impl Explorer {
                         this.oldest = read.oldest;
                         this.events = read.events.into();
                         this.apply_preset_once();
+                        let hwmon: Option<HwmonMeta> = this
+                            .live
+                            .read(cx)
+                            .meta
+                            .as_ref()
+                            .and_then(|m| m.modules.get("hwmon")?.info.clone())
+                            .and_then(|info| serde_json::from_value(info).ok());
                         this.lines = read
                             .charts
                             .into_iter()
@@ -401,7 +420,7 @@ impl Explorer {
                                     .map(|l| {
                                         let stored: Rc<[Bucket]> = l.buckets.into();
                                         Line {
-                                            label: l.label.into(),
+                                            label: user_label(hwmon.as_ref(), l.label, l.source.as_ref()).into(),
                                             hue: l.hue,
                                             source: l.source,
                                             data: stored.clone(),
@@ -2042,6 +2061,24 @@ impl Render for Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_named_by_a_sensor_key_takes_the_users_label_and_a_chart_named_line_keeps_its_name() {
+        let meta: HwmonMeta = serde_json::from_value(serde_json::json!({
+            "units": {}, "note": "", "limits": {},
+            "labels": {"nct6799/nct6775.656": {"fan": {"fan7": "Pump"}, "temp": {"SYSTIN": "Board"}}}
+        }))
+        .unwrap();
+        let one = |p: &str| Source::new(vec![p.to_owned()], crate::data::source::Combine::Sum);
+        let fan = one("/hwmon/nct6799~1nct6775.656/fan/fan7");
+        assert_eq!(user_label(Some(&meta), "fan7".into(), Some(&fan)), "Pump");
+        let board = one("/hwmon/nct6799~1nct6775.656/temp/SYSTIN");
+        assert_eq!(
+            user_label(Some(&meta), "Motherboard".into(), Some(&board)),
+            "Motherboard"
+        );
+        assert_eq!(user_label(None, "fan7".into(), Some(&fan)), "fan7");
+    }
 
     #[test]
     fn counts_read_with_thousands_separators() {

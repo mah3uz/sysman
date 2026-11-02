@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use schema::hwmon::HwmonMeta;
+use schema::hwmon::{HwmonMeta, Scale};
 use serde_json::{Value, json};
 
 use crate::collector::Collector;
@@ -10,6 +10,7 @@ use crate::daemon::unix_now;
 use crate::sys::Sys;
 
 pub use sysman_config::modules::hwmon::Options;
+use sysman_config::modules::hwmon::Sensor as Setting;
 
 const KINDS: &[(&str, f64, &str)] = &[
     ("temp", 1000.0, "C"),
@@ -25,15 +26,35 @@ struct Sensor {
     divisor: f64,
     label: String,
     stem_path: String,
+    user_label: Option<String>,
+    scale: Option<Scale>,
+}
+
+impl Sensor {
+    fn stem(&self) -> &str {
+        self.stem_path.rsplit('/').next().unwrap_or_default()
+    }
+
+    fn value(&self, raw: i64) -> f64 {
+        let v = raw as f64 / self.divisor;
+        match self.scale {
+            // rounded to the sysfs unit's resolution, so 1.016 × 12 is logged as 12.192, not 12.192000000000002
+            Some(s) => ((v * s.multiply + s.offset) * self.divisor).round() / self.divisor,
+            None => v,
+        }
+    }
 }
 
 type Chips = BTreeMap<String, Vec<Sensor>>;
+/// Chip key → sensor file stem → the user's label and scaling.
+type Settings = BTreeMap<String, BTreeMap<String, Setting>>;
 
 pub struct Hwmon {
     sys: Sys,
     signature: Vec<(String, Option<PathBuf>)>,
     chips: Chips,
     intervals: BTreeMap<String, u64>,
+    settings: Settings,
     /// Per chip key, the interval bucket it was last read in.
     last_read: HashMap<String, u64>,
 }
@@ -43,13 +64,18 @@ impl Hwmon {
         if let Some((name, _)) = opts.chip_intervals.iter().find(|(_, i)| **i == 0) {
             bail!("chip_intervals.{name} must be at least 1 second");
         }
+        check(&opts.sensors)?;
         let signature = sys.hwmon_signature();
-        let chips = discover(&sys);
+        let chips = discover(&sys, &opts.sensors);
+        for entry in unmatched(&chips, &opts.sensors) {
+            eprintln!("hwmon: sensors.{entry} matches no sensor on this machine; it has no effect");
+        }
         Ok(Self {
             sys,
             signature,
             chips,
             intervals: opts.chip_intervals,
+            settings: opts.sensors,
             last_read: HashMap::new(),
         })
     }
@@ -73,13 +99,46 @@ impl Hwmon {
     fn refresh(&mut self) {
         let signature = self.sys.hwmon_signature();
         if signature != self.signature {
-            self.chips = discover(&self.sys);
+            self.chips = discover(&self.sys, &self.settings);
             self.signature = signature;
         }
     }
 }
 
-fn discover(sys: &Sys) -> Chips {
+fn check(settings: &Settings) -> Result<()> {
+    for (chip, sensors) in settings {
+        for (stem, s) in sensors {
+            let at = format!("sensors.\"{chip}\".{stem}");
+            let kind = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+            if kind == stem || !KINDS.iter().any(|(k, ..)| *k == kind) {
+                bail!("{at}: not an hwmon sensor file stem such as temp1, fan2, in3, power1 or curr1");
+            }
+            if !s.multiply.is_finite() || s.multiply == 0.0 || !s.offset.is_finite() {
+                bail!("{at}: multiply must be a non-zero number and offset a number");
+            }
+            if s.label.as_ref().is_some_and(|l| l.trim().is_empty()) {
+                bail!("{at}: label is empty");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Configured sensors that no discovered chip has, as `"chip".stem`.
+fn unmatched(chips: &Chips, settings: &Settings) -> Vec<String> {
+    let mut out = Vec::new();
+    for (chip, sensors) in settings {
+        for stem in sensors.keys() {
+            let found = chips.get(chip).is_some_and(|ss| ss.iter().any(|s| s.stem() == stem));
+            if !found {
+                out.push(format!("\"{chip}\".{stem}"));
+            }
+        }
+    }
+    out
+}
+
+fn discover(sys: &Sys, settings: &Settings) -> Chips {
     let mut chips = BTreeMap::new();
     for h in sys
         .list("/sys/class/hwmon")
@@ -92,7 +151,7 @@ fn discover(sys: &Sys) -> Chips {
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "device".to_string());
-        let sensors = sensors(sys, &dir);
+        let mut sensors = sensors(sys, &dir);
         if sensors.is_empty() {
             continue;
         }
@@ -103,6 +162,17 @@ fn discover(sys: &Sys) -> Chips {
         while chips.contains_key(&key) {
             key = format!("{base}#{n}");
             n += 1;
+        }
+        if let Some(configured) = settings.get(&key) {
+            for s in &mut sensors {
+                if let Some(c) = configured.get(s.stem()) {
+                    s.user_label = c.label.clone();
+                    s.scale = (c.multiply != 1.0 || c.offset != 0.0).then_some(Scale {
+                        multiply: c.multiply,
+                        offset: c.offset,
+                    });
+                }
+            }
         }
         chips.insert(key, sensors);
     }
@@ -131,6 +201,8 @@ fn sensors(sys: &Sys, dir: &str) -> Vec<Sensor> {
             divisor,
             label,
             stem_path: format!("{dir}/{stem}"),
+            user_label: None,
+            scale: None,
         });
     }
     out
@@ -139,15 +211,40 @@ fn sensors(sys: &Sys, dir: &str) -> Vec<Sensor> {
 impl Collector for Hwmon {
     fn meta(&mut self) -> Option<Value> {
         let mut limits = schema::hwmon::Limits::new();
+        let mut labels = schema::hwmon::Labels::new();
+        let mut scaled = schema::hwmon::Scaled::new();
         for (chip, sensors) in &self.chips {
             for s in sensors {
+                if let Some(user) = &s.user_label {
+                    let kinds = labels.entry(chip.clone()).or_default();
+                    kinds
+                        .entry(s.kind.to_string())
+                        .or_default()
+                        .insert(s.label.clone(), user.clone());
+                }
+                if let Some(scale) = s.scale {
+                    let kinds = scaled.entry(chip.clone()).or_default();
+                    kinds
+                        .entry(s.kind.to_string())
+                        .or_default()
+                        .insert(s.label.clone(), scale);
+                }
+                // a negative multiplier turns the chip's upper limits into lower ones
+                let flip = s.scale.is_some_and(|sc| sc.multiply < 0.0);
                 let found: BTreeMap<String, f64> = LIMITS
                     .iter()
                     .filter_map(|l| {
-                        Some((
-                            l.to_string(),
-                            self.sys.int_opt(format!("{}_{l}", s.stem_path))? as f64 / s.divisor,
-                        ))
+                        let name = match (flip, *l) {
+                            (true, "min") => "max",
+                            (true, "max") => "min",
+                            (true, "crit") => "lcrit",
+                            (true, "lcrit") => "crit",
+                            (_, l) => l,
+                        };
+                        let raw = self.sys.int_opt(format!("{}_{l}", s.stem_path))?;
+                        // chips report an unset limit as 0, which an offset must not turn into a real one
+                        let value = if raw == 0 { 0.0 } else { s.value(raw) };
+                        Some((name.to_string(), value))
                     })
                     .collect();
                 if !found.is_empty() {
@@ -162,8 +259,12 @@ impl Collector for Hwmon {
         }
         let meta = HwmonMeta {
             units: KINDS.iter().map(|(k, _, u)| (k.to_string(), u.to_string())).collect(),
-            note: "Super I/O 'in' values are raw pin voltages without the board's divider scaling".to_string(),
+            note: "Super I/O 'in' values are raw pin voltages without the board's divider scaling, \
+                   unless scaled in [modules.hwmon] sensors"
+                .to_string(),
             limits,
+            labels,
+            scaled,
         };
         Some(json!(meta))
     }
@@ -184,7 +285,7 @@ impl Hwmon {
                 let value = self
                     .sys
                     .int_opt(format!("{}_input", s.stem_path))
-                    .map(|raw| raw as f64 / s.divisor);
+                    .map(|raw| s.value(raw));
                 out.entry(chip.clone())
                     .or_default()
                     .entry(s.kind.to_string())
@@ -204,6 +305,7 @@ mod tests {
     fn every_sample() -> Options {
         Options {
             chip_intervals: BTreeMap::new(),
+            sensors: BTreeMap::new(),
         }
     }
 
@@ -234,6 +336,7 @@ mod tests {
     fn longest_prefix_wins() {
         let opts = Options {
             chip_intervals: BTreeMap::from([("nct".to_string(), 60), ("nct67".to_string(), 10)]),
+            sensors: BTreeMap::new(),
         };
         let mut c = Hwmon::new(opts, Fixture::new().sys()).unwrap();
         assert!(c.due("nct6799/x", 1000));
@@ -245,6 +348,7 @@ mod tests {
     fn zero_chip_interval_is_rejected() {
         let opts = Options {
             chip_intervals: BTreeMap::from([("nvme".to_string(), 0)]),
+            sensors: BTreeMap::new(),
         };
         assert!(Hwmon::new(opts, Fixture::new().sys()).is_err());
     }
@@ -367,5 +471,132 @@ mod tests {
         let v = c.sample().unwrap().unwrap();
         assert_eq!(v["nvme/0000:00:01.1"]["temp"]["temp1"], 31.0);
         assert_eq!(v["k10temp/0000:00:18.3"]["temp"]["temp1"], 60.0);
+    }
+
+    fn superio() -> Fixture {
+        let f = Fixture::new()
+            .file("sys/class/hwmon/hwmon2/name", "nct6799\n")
+            .file("sys/class/hwmon/hwmon2/in1_input", "1016\n")
+            .file("sys/class/hwmon/hwmon2/in1_min", "900\n")
+            .file("sys/class/hwmon/hwmon2/in1_max", "1100\n")
+            .file("sys/class/hwmon/hwmon2/in4_input", "1000\n")
+            .file("sys/class/hwmon/hwmon2/in4_max", "0\n")
+            .file("sys/class/hwmon/hwmon2/fan7_input", "3154\n")
+            .file("sys/class/hwmon/hwmon2/temp1_input", "38000\n")
+            .file("sys/class/hwmon/hwmon2/temp1_label", "SYSTIN\n");
+        link_device(&f, "hwmon2", "nct6775.656");
+        f
+    }
+
+    fn configured(toml: &str) -> Options {
+        sysman_config::modules::options(toml::from_str(toml).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn scaling_reaches_values_and_limits_so_a_rail_sag_shows_in_volts() {
+        let opts = configured(
+            r#"
+            chip_intervals = {}
+            [sensors."nct6799/nct6775.656"]
+            in1 = { multiply = 12, offset = 0.1 }
+            "#,
+        );
+        let f = superio();
+        let mut c = Hwmon::new(opts, f.sys()).unwrap();
+        let v = c.sample().unwrap().unwrap();
+        assert_schema::<schema::hwmon::Hwmon>(&v);
+        let chip = &v["nct6799/nct6775.656"];
+        assert_eq!(chip["in"]["in1"], 12.292, "1.016 × 12 + 0.1, without float noise");
+        assert_eq!(chip["in"]["in4"], 1.0, "unconfigured sensors stay raw");
+        let m = c.meta().unwrap();
+        assert_schema::<HwmonMeta>(&m);
+        let limits = &m["limits"]["nct6799/nct6775.656"]["in"]["in1"];
+        assert_eq!(
+            (limits["min"].as_f64(), limits["max"].as_f64()),
+            (Some(10.9), Some(13.3))
+        );
+        // the log says which values are scaled and how, so raw history before the change stays explainable
+        assert_eq!(m["scaled"]["nct6799/nct6775.656"]["in"]["in1"]["multiply"], 12.0);
+        assert!(m["scaled"]["nct6799/nct6775.656"]["in"].get("in4").is_none());
+    }
+
+    #[test]
+    fn a_negative_multiplier_swaps_lower_and_upper_limits() {
+        let opts = configured(r#"sensors."nct6799/nct6775.656".in1 = { multiply = -1 }"#);
+        let f = superio();
+        let mut c = Hwmon::new(opts, f.sys()).unwrap();
+        let m = c.meta().unwrap();
+        let limits = &m["limits"]["nct6799/nct6775.656"]["in"]["in1"];
+        assert_eq!(
+            (limits["min"].as_f64(), limits["max"].as_f64()),
+            (Some(-1.1), Some(-0.9))
+        );
+    }
+
+    #[test]
+    fn an_unset_limit_stays_unset_under_an_offset() {
+        // nct chips report unset voltage limits as 0; 0 + offset would look like a real limit
+        let opts = configured(r#"sensors."nct6799/nct6775.656".in4 = { multiply = 5, offset = 0.2 }"#);
+        let f = superio();
+        let mut c = Hwmon::new(opts, f.sys()).unwrap();
+        let m = c.meta().unwrap();
+        assert_eq!(m["limits"]["nct6799/nct6775.656"]["in"]["in4"]["max"], 0.0);
+        assert_eq!(c.sample().unwrap().unwrap()["nct6799/nct6775.656"]["in"]["in4"], 5.2);
+    }
+
+    #[test]
+    fn a_user_label_names_the_sensor_without_moving_its_history() {
+        // the sample key is the series key in history.db; renaming it would start a new, empty series
+        let opts = configured(
+            r#"
+            [sensors."nct6799/nct6775.656"]
+            fan7 = { label = "Pump" }
+            temp1 = { label = "Board" }
+            "#,
+        );
+        let f = superio();
+        let mut c = Hwmon::new(opts, f.sys()).unwrap();
+        let v = c.sample().unwrap().unwrap();
+        let chip = &v["nct6799/nct6775.656"];
+        assert_eq!(chip["fan"]["fan7"], 3154.0);
+        assert_eq!(
+            chip["temp"]["SYSTIN"], 38.0,
+            "configured by file stem, keyed by the chip's own label"
+        );
+        let meta: HwmonMeta = serde_json::from_value(c.meta().unwrap()).unwrap();
+        assert_eq!(meta.label("nct6799/nct6775.656", "fan", "fan7"), "Pump");
+        assert_eq!(meta.label("nct6799/nct6775.656", "temp", "SYSTIN"), "Board");
+        assert_eq!(meta.label("nct6799/nct6775.656", "in", "in1"), "in1");
+        assert!(meta.scaled.is_empty(), "a label alone does not scale");
+    }
+
+    #[test]
+    fn settings_that_match_no_sensor_are_reported() {
+        // a typo in the chip key would otherwise leave a rail silently unscaled
+        let opts = configured(
+            r#"
+            sensors."nct6799/nct6775.656".fan9 = { label = "Pump" }
+            sensors."nct6798/nct6775.656".in1 = { multiply = 12 }
+            "#,
+        );
+        let f = superio();
+        let chips = discover(&f.sys(), &opts.sensors);
+        assert_eq!(
+            unmatched(&chips, &opts.sensors),
+            [r#""nct6798/nct6775.656".in1"#, r#""nct6799/nct6775.656".fan9"#]
+        );
+    }
+
+    #[test]
+    fn settings_that_cannot_be_right_stop_the_module() {
+        for bad in [
+            r#"sensors."c/d".Pump = { label = "x" }"#,
+            r#"sensors."c/d".pwm1 = { label = "x" }"#,
+            r#"sensors."c/d".in1 = { multiply = 0 }"#,
+            r#"sensors."c/d".in1 = { multiply = nan }"#,
+            r#"sensors."c/d".fan1 = { label = " " }"#,
+        ] {
+            assert!(Hwmon::new(configured(bad), Fixture::new().sys()).is_err(), "{bad}");
+        }
     }
 }
