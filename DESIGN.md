@@ -504,6 +504,11 @@ daemon at startup with a message naming them.
 2. ~~The app (`docs/APP-DESIGN.md`): every screen, Logs and event markers.~~
    Done, released as 0.2.0.
 3. Alerts in `sysmand`.
+4. Sensor labels and scaling in Settings. `[modules.hwmon] sensors` is only
+   editable in `config.toml` today; the form leaves it out because it renders
+   every table option as prefix → seconds. Settings should list each chip's
+   sensors with their live reading, and take a label, `multiply` and `offset`
+   per sensor, showing the scaled value before it is saved.
 
 ## Not in scope yet
 
