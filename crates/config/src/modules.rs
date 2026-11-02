@@ -160,6 +160,10 @@ pub mod hwmon {
     pub struct Options {
         /// Seconds between reads by chip-name prefix (longest match wins); unmatched chips are read every sample.
         pub chip_intervals: BTreeMap<String, u64>,
+        /// Chip key (`name/device`) → sensor file stem (`in1`, `fan7`) → the user's label and scaling.
+        // left out of the defaults so the settings form, which edits every default, does not offer it
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        pub sensors: BTreeMap<String, BTreeMap<String, Sensor>>,
     }
 
     impl Default for Options {
@@ -167,6 +171,27 @@ pub mod hwmon {
             // the nct67xx driver re-reads every register over port I/O when its cache is older than ~1.5 s
             Self {
                 chip_intervals: BTreeMap::from([("nct67".to_string(), 10)]),
+                sensors: BTreeMap::new(),
+            }
+        }
+    }
+
+    /// Reported value = reading × `multiply` + `offset`.
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields, default)]
+    pub struct Sensor {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub label: Option<String>,
+        pub multiply: f64,
+        pub offset: f64,
+    }
+
+    impl Default for Sensor {
+        fn default() -> Self {
+            Self {
+                label: None,
+                multiply: 1.0,
+                offset: 0.0,
             }
         }
     }
@@ -270,5 +295,20 @@ mod tests {
             "wrong type"
         );
         assert!(find("memory").unwrap().check(toml::from_str("x = 1").unwrap()).is_err());
+    }
+
+    #[test]
+    fn sensor_settings_are_strict_and_stay_out_of_the_settings_form() {
+        let hwmon = find("hwmon").unwrap();
+        // the form renders every table default as prefix → seconds, which would corrupt these
+        assert!(!hwmon.defaults().contains_key("sensors"));
+        let ok =
+            r#"sensors."nct6799/nct6775.656" = { fan7 = { label = "Pump" }, in1 = { multiply = 12, offset = -0.1 } }"#;
+        assert!(
+            hwmon.check(toml::from_str(ok).unwrap()).is_ok(),
+            "integer multiply is accepted"
+        );
+        let typo = r#"sensors."nct6799/nct6775.656" = { in1 = { multipy = 12.0 } }"#;
+        assert!(hwmon.check(toml::from_str(typo).unwrap()).is_err());
     }
 }

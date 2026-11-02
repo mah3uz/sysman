@@ -187,7 +187,7 @@ pub fn chip_readings(chip: &str, hwmon: Option<&Hwmon>, meta: Option<&HwmonMeta>
             };
             out.push(Reading {
                 kind: kind.clone(),
-                label: label.clone(),
+                label: meta.map_or(label.as_str(), |m| m.label(chip, kind, label)).to_owned(),
                 path: path(&["hwmon", chip, kind, label]),
                 value: *value,
                 max: limit("max"),
@@ -481,6 +481,18 @@ mod tests {
         assert_eq!(r[3].max, None, "a zero voltage limit is unset");
         assert_eq!(r[4].max, Some(1.744));
         assert_eq!(r[0].path, "/hwmon/nct~1x/temp/SYSTIN");
+    }
+
+    #[test]
+    fn a_users_label_names_the_reading_but_the_path_stays_on_the_sensors_history() {
+        let hwmon: Hwmon = serde_json::from_value(serde_json::json!({"nct/x": {"fan": {"fan7": 3154.0}}})).unwrap();
+        let meta: HwmonMeta = serde_json::from_value(serde_json::json!({
+            "units": {}, "note": "", "limits": {}, "labels": {"nct/x": {"fan": {"fan7": "Pump"}}}
+        }))
+        .unwrap();
+        let r = chip_readings("nct/x", Some(&hwmon), Some(&meta));
+        assert_eq!(r[0].label, "Pump");
+        assert_eq!(r[0].path, "/hwmon/nct~1x/fan/fan7");
     }
 
     #[test]

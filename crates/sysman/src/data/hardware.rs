@@ -1150,7 +1150,9 @@ pub fn sensors(sample: Option<&Sample>, hwmon_meta: Option<&HwmonMeta>) -> Vec<S
                 out.push(Sensor {
                     domain,
                     chip: chip.clone(),
-                    label: label.clone(),
+                    label: hwmon_meta
+                        .map_or(label.as_str(), |m| m.label(chip, kind, label))
+                        .to_owned(),
                     path: format!("/hwmon/{}/{kind}/{}", escape(chip), escape(label)),
                     value,
                     limit,

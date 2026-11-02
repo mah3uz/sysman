@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
+  and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
+  the crash log and history; labels show in Hardware, Energy and Explorer and leave the sensor's history where it was.
+
 ## 0.3.0 - 2026-10-23
 
 - **Why it's running:** select a process and the inspector says, in one sentence, why it exists, with the evidence

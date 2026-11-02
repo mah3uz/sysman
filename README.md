@@ -162,7 +162,7 @@ top_n = 20
 | `cpu` | 2 s | total and per-state use, per-core use and frequency, package and CCD/core temperatures, RAPL power where readable, topology | `per_core` (true), `frequency` (true) |
 | `memory` | 2 s | RAM and swap breakdown, paging, OOM kills, zram, ZFS ARC | |
 | `pressure` | 2 s | PSI stall time for CPU, memory, I/O, IRQ | |
-| `hwmon` | 2 s | every board sensor: temperatures, fans, voltages, power | `chip_intervals` (`{ nct67 = 10 }`) |
+| `hwmon` | 2 s | every board sensor: temperatures, fans, voltages, power | `chip_intervals` (`{ nct67 = 10 }`), `sensors` (none) |
 | `gpu` | 2 s | per-device utilisation, memory, temperature, power, clocks, fan, throttling; per-process use | `processes` (true) |
 | `disk` | 2 s | per-drive throughput, IOPS, latency, busy time, queue depth | `partitions` (false), `exclude` (`["loop"]`) |
 | `net` | 2 s | per-interface rates, errors, drops, Wi-Fi signal; TCP and sockets | `exclude` (`["lo", "veth"]`) |
@@ -176,6 +176,28 @@ top_n = 20
 `exclude` lists are name prefixes. `chip_intervals` maps hwmon chip-name
 prefixes to seconds: some Super I/O chips (nct67xx) cost several percent of a
 core when read every 2 s, so they are read every 10 s by default.
+
+`sensors` labels and scales single sensors, by chip key (as in the crash log)
+and the sensor's file stem in `/sys/class/hwmon`:
+
+```toml
+[modules.hwmon.sensors."nct6799/nct6775.656"]
+fan7 = { label = "Pump" }
+in1 = { label = "+12V", multiply = 12.0 }   # value = reading × multiply + offset
+```
+
+Super I/O chips report voltage rails as the voltage at the chip's pin, after
+the board's resistor divider, so a 12 V rail reads about 1 V. `multiply` (and
+`offset`, default 0) turn the reading back into the rail's voltage, in the crash
+log, in history and for limits. The divider is a property of the board, not the
+chip: take it from a libsensors config for your board, where `compute in1
+@*(1+120/10), @/(1+120/10)` is `multiply = 13`, or from a multimeter. History
+recorded before a sensor is scaled stays raw, and the meta record lists scaled
+sensors under `modules.hwmon.info.scaled`. A label only names the sensor: the
+crash log and history keep the sensor's own key (`fan7`), so a label can change
+without splitting its history. Labels are listed under
+`modules.hwmon.info.labels` and the app shows them. A setting that matches no
+sensor is reported at startup in `journalctl --user -u sysmand`.
 
 Measured cost with defaults: about 2% of one core.
 
