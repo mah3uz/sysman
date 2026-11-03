@@ -33,6 +33,18 @@ toml_edit = "0.25"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 uuid = { version = "1", features = ["v5"] }
 
+# Full debug info makes each app binary ~14x larger; `--profile dbg` brings it back for a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
 # gpui is too slow to use unoptimised.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+[profile.dbg]
+inherits = "dev"
+debug = "full"
+
+[profile.dbg.package."*"]
+debug = "full"
