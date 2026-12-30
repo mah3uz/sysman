@@ -10,6 +10,7 @@ use gpui_component::{Icon, Sizable, Size};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::rows::step;
 
 const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
@@ -96,6 +97,53 @@ impl<R: Rows> Table<R> {
 
     pub fn cols(&self) -> &[R::Col] {
         &self.cols
+    }
+}
+
+/// The rows of a table, which cannot be made before the first render has a window.
+pub struct Held<R: Rows> {
+    pub state: Option<Entity<State<R>>>,
+    pub pending: Option<R>,
+}
+
+impl<R: Rows> Held<R> {
+    pub fn new(rows: R) -> Self {
+        Self {
+            state: None,
+            pending: Some(rows),
+        }
+    }
+
+    pub fn read<'a>(&'a self, cx: &'a App) -> &'a R {
+        match &self.state {
+            Some(state) => &state.read(cx).delegate().rows,
+            None => self.pending.as_ref().expect("pending until the table exists"),
+        }
+    }
+
+    pub fn with<T>(&mut self, cx: &mut App, f: impl FnOnce(&mut R) -> T) -> T {
+        match &self.state {
+            Some(state) => state.update(cx, |state, cx| {
+                cx.notify();
+                f(&mut state.delegate_mut().rows)
+            }),
+            None => f(self.pending.as_mut().expect("pending until the table exists")),
+        }
+    }
+
+    pub fn step(&mut self, by: isize, cx: &mut App) {
+        let rows = self.read(cx);
+        let count = rows.count();
+        let from = rows
+            .selected()
+            .and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
+        let Some(to) = step(from, count, by, |_| true) else {
+            return;
+        };
+        self.with(cx, |rows| rows.select(rows.key(to)));
+        if let Some(state) = &self.state {
+            state.update(cx, |state, cx| state.scroll_to_row(to, cx));
+        }
     }
 }
 

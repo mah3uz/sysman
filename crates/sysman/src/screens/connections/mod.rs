@@ -11,13 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     div, prelude::FluentBuilder,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
@@ -40,13 +39,14 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, status};
-use crate::ui::widgets::rows::{ListKey, list_key, step};
-use crate::ui::widgets::save::save_as;
+use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, sidebar_list};
 use crate::ui::widgets::state::{State, banner, command, reading, state};
-use crate::ui::widgets::table::{self as grid, Rows, Table};
+use crate::ui::widgets::table::{self as grid, Held, Rows, Table};
+use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
@@ -69,53 +69,6 @@ enum Page {
     Reading,
     Ready,
     Missing(Problem),
-}
-
-/// The rows of a table, which cannot be made before the first render has a window.
-struct Held<R: Rows> {
-    state: Option<Entity<grid::State<R>>>,
-    pending: Option<R>,
-}
-
-impl<R: Rows> Held<R> {
-    fn new(rows: R) -> Self {
-        Self {
-            state: None,
-            pending: Some(rows),
-        }
-    }
-
-    fn read<'a>(&'a self, cx: &'a App) -> &'a R {
-        match &self.state {
-            Some(state) => &state.read(cx).delegate().rows,
-            None => self.pending.as_ref().expect("pending until the table exists"),
-        }
-    }
-
-    fn with<T>(&mut self, cx: &mut App, f: impl FnOnce(&mut R) -> T) -> T {
-        match &self.state {
-            Some(state) => state.update(cx, |state, cx| {
-                cx.notify();
-                f(&mut state.delegate_mut().rows)
-            }),
-            None => f(self.pending.as_mut().expect("pending until the table exists")),
-        }
-    }
-
-    fn step(&mut self, by: isize, cx: &mut App) {
-        let rows = self.read(cx);
-        let count = rows.count();
-        let from = rows
-            .selected()
-            .and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
-        let Some(to) = step(from, count, by, |_| true) else {
-            return;
-        };
-        self.with(cx, |rows| rows.select(rows.key(to)));
-        if let Some(state) = &self.state {
-            state.update(cx, |state, cx| state.scroll_to_row(to, cx));
-        }
-    }
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -527,34 +480,7 @@ impl Connections {
                         })),
                 )
             })
-            .child(
-                Button::new("connections-export")
-                    .small()
-                    .icon(Icon::new(IconName::Share))
-                    .tooltip("Copy or save what is listed")
-                    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                        let (copy, save) = (this.clone(), this.clone());
-                        menu.item(PopupMenuItem::new("Copy the list").on_click(move |_, _, cx| {
-                            copy.update(cx, |this, cx| {
-                                let text = this.export(cx).tabbed();
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            })
-                            .ok();
-                        }))
-                        .item(PopupMenuItem::new("Save as CSV…").on_click(move |_, window, cx| {
-                            save.update(cx, |this, cx| {
-                                let what = match this.show {
-                                    Show::Talking => "connections",
-                                    Show::Listening => "ports",
-                                };
-                                let now = this.talking.read(cx).model.now;
-                                let name = format!("sysman-{what}-{}.csv", clock(now, "%Y%m%d-%H%M%S"));
-                                save_as(name, this.export(cx).csv(), window, cx);
-                            })
-                            .ok();
-                        }))
-                    }),
-            )
+            .child(export_button("connections-export", this, Self::export))
             .child(
                 inspector_button(Button::new("connections-inspector").small(), row, selected, open)
                     .ml_auto()
@@ -563,11 +489,16 @@ impl Connections {
             )
     }
 
-    fn export(&self, cx: &App) -> table::Export {
-        match self.show {
-            Show::Talking => self.talking.read(cx).export(),
-            Show::Listening => self.listening.read(cx).export(),
-        }
+    fn export(&self, cx: &App) -> (String, Export) {
+        let (what, export) = match self.show {
+            Show::Talking => ("connections", self.talking.read(cx).export()),
+            Show::Listening => ("ports", self.listening.read(cx).export()),
+        };
+        let now = self.talking.read(cx).model.now;
+        (
+            format!("sysman-{what}-{}.csv", clock(now, "%Y%m%d-%H%M%S")),
+            export,
+        )
     }
 
     fn header(&self, cx: &App) -> Div {
@@ -576,21 +507,7 @@ impl Connections {
         let ports = &self.listening.read(cx).ports;
         let known = self.ports_read && self.ports_error.is_none();
         let port_count = |n: usize| if known { thousands(n as i64) } else { "–".into() };
-        let tally = |value: String, label: &'static str| {
-            div()
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .items_baseline()
-                .gap(rem_px(5.))
-                .child(
-                    div()
-                        .text_size(t.card_value)
-                        .font_weight(t.weight_semibold)
-                        .child(value),
-                )
-                .child(div().text_color(t.text_secondary).child(label))
-        };
+        let tally = |value: String, label: &'static str| tally(value, label, None, cx);
         let rate = |icon: IconName, colour, v: Option<f64>| {
             div()
                 .flex()
@@ -603,22 +520,7 @@ impl Connections {
         };
         let incoming = counts.directions.get(&Direction::In).copied().unwrap_or_default();
         let reachable = ports.listening().filter(|p| p.reach() != Reach::Machine).count();
-        hairline_bottom(
-            div()
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .flex_wrap()
-                .items_center()
-                .gap_x(rem_px(18.))
-                .gap_y(rem_px(4.))
-                .min_h(rem_px(38.))
-                .py(rem_px(6.))
-                .px(rem_px(14.))
-                .text_size(t.caption)
-                .font_features(t.numbers.clone()),
-            t,
-        )
+        tallies(cx)
         .child(tally(thousands(counts.all as i64), "connections"))
         .child(tally(thousands(incoming as i64), "incoming"))
         .child(tally(port_count(ports.listening().count()), "TCP ports listening"))

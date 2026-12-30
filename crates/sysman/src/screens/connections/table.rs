@@ -19,7 +19,7 @@ use crate::data::why::unescape;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::mark::count;
-use crate::ui::widgets::save::csv_cell;
+use crate::ui::widgets::save::{Export, tabbed};
 use crate::ui::widgets::table::{self, Age, State, absent, absent_because, disclosure, number, text};
 
 const ICON: f32 = 16.;
@@ -528,34 +528,6 @@ impl Talking {
                 .collect(),
         }
     }
-}
-
-pub struct Export {
-    head: &'static [&'static str],
-    pub rows: Vec<Vec<String>>,
-}
-
-impl Export {
-    pub fn tabbed(&self) -> String {
-        tabbed(self.head, &self.rows)
-    }
-
-    pub fn csv(&self) -> String {
-        let mut out = self.head.join(",") + "\n";
-        for row in &self.rows {
-            let cells: Vec<String> = row.iter().map(|c| csv_cell(c)).collect();
-            out.push_str(&cells.join(","));
-            out.push('\n');
-        }
-        out
-    }
-}
-
-fn tabbed(head: &[&str], rows: &[Vec<String>]) -> String {
-    std::iter::once(head.join("\t"))
-        .chain(rows.iter().map(|r| r.join("\t")))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 const TALKING: [&str; 20] = [

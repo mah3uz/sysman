@@ -92,6 +92,11 @@ pub fn user_name(uid: u32) -> Option<String> {
     user_by_id(uid).ok().flatten().map(|u| u.name)
 }
 
+/// Blocks while a directory server is asked, and an account it could not answer for counts as none.
+pub fn is_user(name: &str) -> bool {
+    matches!(user_named(name), Ok(Some(_)))
+}
+
 /// Names of user ids, each looked up once; an id without an account is left out.
 #[derive(Debug, Default)]
 pub struct People(Mutex<HashMap<u32, Option<String>>>);

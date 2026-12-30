@@ -16,7 +16,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use journal::reader::{self, Access, Backend, Journal};
 
-pub use accounts::{People, group_name, user_name};
+pub use accounts::{People, group_name, is_user, user_name};
 pub use fetch::{Around, Fetcher};
 pub use index::{
     BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,

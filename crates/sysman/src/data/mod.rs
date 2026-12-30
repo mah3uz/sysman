@@ -19,6 +19,7 @@ pub mod open_files;
 pub mod prefs;
 pub mod pressure;
 pub mod process;
+pub mod security;
 pub mod source;
 pub mod startup;
 pub mod systemd;
