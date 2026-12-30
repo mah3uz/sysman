@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use crate::charts::format::{bytes, duration};
 use crate::data::history::Bucket;
 use crate::data::pressure::{self, Band};
+use crate::ui::widgets::mark::Tone;
 
 const KIB: f64 = 1024.;
 const MIB: f64 = 1024. * KIB;
@@ -40,21 +41,22 @@ const GPU_STALE_S: f64 = 30.;
 const GPU_THERMAL: [&str; 3] = ["hw_thermal_slowdown", "sw_thermal_slowdown", "hw_slowdown"];
 const GPU_POWER: [&str; 2] = ["sw_power_cap", "hw_power_brake_slowdown"];
 
-pub const DISK_WINDOW_S: f64 = 3600.;
-const DISK_MIN_S: f64 = 600.;
-const DISK_STALE_S: f64 = 300.;
-const DISK_FULL_PCT: f64 = 90.;
-const DISK_CRITICAL_PCT: f64 = 97.;
-/// Rise in percentage points over the window; below this the reading is noise.
-const DISK_RISE_PCT: f64 = 0.05;
-const DISK_ETA_MAX_S: f64 = 7. * 86400.;
-
 /// Ordered most severe first, so sorting ranks callouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Critical,
     Warning,
     Advisory,
+}
+
+impl Severity {
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Critical => Tone::Bad,
+            Self::Warning => Tone::Warning,
+            Self::Advisory => Tone::Notice,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +67,6 @@ pub enum Kind {
     Pressure,
     Oom,
     GpuThrottle,
-    DiskFull,
 }
 
 /// Where clicking the callout leads.
@@ -73,7 +74,6 @@ pub enum Kind {
 pub enum Target {
     None,
     Process { comm: String, pid: u32, start_time: u64 },
-    Mount(String),
     Gpu,
 }
 
@@ -542,42 +542,6 @@ pub fn gpu_throttle(devices: &[(String, Readings)], now: f64) -> Option<Insight>
     })
 }
 
-/// Per mount, `(t, used %)` oldest first. Fires when one is above 90% and rose over the last hour.
-pub fn disk_full(mounts: &[(String, Vec<(f64, f64)>)], now: f64) -> Option<Insight> {
-    let (mount, last, rise, span) = mounts
-        .iter()
-        .filter_map(|(mount, points)| {
-            let window: Vec<&(f64, f64)> = points.iter().filter(|p| p.0 >= now - DISK_WINDOW_S).collect();
-            let (&&(t0, first), &&(t1, last)) = (window.first()?, window.last()?);
-            let (rise, span) = (last - first, t1 - t0);
-            let filling =
-                t1 >= now - DISK_STALE_S && span >= DISK_MIN_S && last > DISK_FULL_PCT && rise >= DISK_RISE_PCT;
-            filling.then_some((mount, last, rise, span))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let eta = (100. - last) / (rise / span);
-    let eta = if eta <= DISK_ETA_MAX_S {
-        format!(" At this rate it is full in about {}.", short_duration(eta))
-    } else {
-        String::new()
-    };
-    Some(Insight {
-        kind: Kind::DiskFull,
-        severity: if last >= DISK_CRITICAL_PCT {
-            Severity::Critical
-        } else {
-            Severity::Warning
-        },
-        title: format!("{mount} is filling up"),
-        value: format!("{last:.0}%"),
-        detail: format!(
-            "It is {last:.0}% full and rose {rise:.1} points over the last {}.{eta}",
-            minutes(span)
-        ),
-        target: Target::Mount(mount.clone()),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,69 +973,6 @@ mod tests {
         }
     }
 
-    mod disk {
-        use super::*;
-
-        fn mount(points: Vec<(f64, f64)>) -> Vec<(String, Vec<(f64, f64)>)> {
-            vec![("/home".into(), points)]
-        }
-
-        #[test]
-        fn a_full_and_rising_filesystem_fires_with_an_eta() {
-            let i = disk_full(&mount(series(3600., 60., |ago| 94. - ago / 3600.)), NOW).unwrap();
-            assert_eq!((i.severity, i.value.as_str()), (Severity::Warning, "94%"));
-            assert_eq!(i.target, Target::Mount("/home".into()));
-            assert!(
-                i.detail.contains("rose 1.0 points") && i.detail.contains("full in about 6h 0m"),
-                "{}",
-                i.detail
-            );
-        }
-
-        #[test]
-        fn ninety_percent_is_not_yet_full() {
-            assert!(disk_full(&mount(series(3600., 60., |ago| 90. - ago / 3600.)), NOW).is_none());
-            assert!(disk_full(&mount(series(3600., 60., |ago| 90.1 - ago / 3600.)), NOW).is_some());
-        }
-
-        #[test]
-        fn a_full_but_steady_or_shrinking_filesystem_does_not_fire() {
-            assert!(
-                disk_full(&mount(series(3600., 60., |_| 99.)), NOW).is_none(),
-                "full but not rising"
-            );
-            assert!(disk_full(&mount(series(3600., 60., |ago| 95. + ago / 3600.)), NOW).is_none());
-            assert!(
-                disk_full(&mount(series(3600., 60., |ago| 95. - ago / 3600. * 0.04)), NOW).is_none(),
-                "noise"
-            );
-        }
-
-        #[test]
-        fn nearly_full_is_critical_and_slow_fills_carry_no_eta() {
-            let i = disk_full(&mount(series(3600., 60., |ago| 98. - ago / 3600. * 0.1)), NOW).unwrap();
-            assert_eq!(i.severity, Severity::Critical);
-            assert!(i.detail.contains("full in about 20h 0m"), "{}", i.detail);
-            let slow = disk_full(&mount(series(3600., 60., |ago| 90.1 - ago / 3600. * 0.051)), NOW).unwrap();
-            assert_eq!(slow.severity, Severity::Warning);
-            assert!(
-                !slow.detail.contains("At this rate"),
-                "over a week away: {}",
-                slow.detail
-            );
-        }
-
-        #[test]
-        fn too_short_or_stale_history_does_not_fire() {
-            assert!(disk_full(&mount(series(300., 60., |ago| 95. - ago / 60.)), NOW).is_none());
-            let stale = series(3600., 60., |ago| 95. - ago / 3600.)
-                .into_iter()
-                .map(|(t, v)| (t - 900., v))
-                .collect();
-            assert!(disk_full(&mount(stale), NOW).is_none());
-        }
-    }
-
     #[test]
     fn headline_ranks_by_severity_and_keeps_rule_order_for_ties() {
         let mk = |kind, severity| Insight {
@@ -1087,7 +988,7 @@ mod tests {
                 mk(Kind::Cpu, Severity::Advisory),
                 mk(Kind::Swap, Severity::Warning),
                 mk(Kind::Oom, Severity::Critical),
-                mk(Kind::DiskFull, Severity::Warning),
+                mk(Kind::Growth, Severity::Warning),
             ],
             2,
         );

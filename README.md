@@ -311,6 +311,8 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
 | `SYSMAN_DEV_HELP=<scene>` | show the unfinished Help tab with made-up data, such as `noticed`, `sound` or `agent` |
+| `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
+| `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
 | `SYSMAN_DEV_APP_ID=<id>` | use another Wayland app id |
 
 Design: [DESIGN.md](DESIGN.md) (collector) and

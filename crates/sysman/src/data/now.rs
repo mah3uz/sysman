@@ -1,10 +1,15 @@
+#[cfg(all(debug_assertions, not(test)))]
+mod dev;
+mod watch;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use gpui_kit_assets::IconName;
 use journal::Entry;
 use journal::auth::auth_event;
-use journal::categories::ids;
+use journal::categories::{Category, ids};
 use journal::findings::{Detector, FindingKind};
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
@@ -15,6 +20,12 @@ use super::insights::Severity;
 use super::logs;
 use super::units::{self, Listed};
 use super::why::{bus_within, get_all};
+use crate::ui::context::{self, Link};
+use crate::ui::shell::Tab;
+
+#[cfg(test)]
+pub use watch::fake;
+pub use watch::{Watch, follow};
 
 const DAY_S: f64 = 86400.;
 const JOURNAL_WINDOW_S: u64 = 86400;
@@ -37,6 +48,7 @@ const RESIZE_TOLERANCE: f64 = 0.01;
 const CLOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const TEXT_CHARS: usize = 200;
 const NAMES: usize = 3;
+const TIME_SERVICES: &str = "unit:systemd-timesyncd unit:chronyd unit:chrony unit:ntpd unit:ntpsec unit:openntpd";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -47,6 +59,20 @@ pub enum Kind {
     DiskFilling,
     Restart,
     Clock,
+}
+
+impl Kind {
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::FailedUnit => IconName::CircleX,
+            Self::Alert => IconName::Bell,
+            Self::Crashes => IconName::Skull,
+            Self::FailedSignIns => IconName::Lock,
+            Self::DiskFilling => IconName::HardDrive,
+            Self::Restart => IconName::RotateCw,
+            Self::Clock => IconName::Clock,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +92,33 @@ pub struct Item {
     pub target: Target,
 }
 
+impl Item {
+    pub fn screen(&self) -> (Tab, Link) {
+        let logs = |query: String, at_us| {
+            let subject = Some(context::Subject::LogQuery(query));
+            let link = Link {
+                at_us,
+                subject,
+                ..Link::default()
+            };
+            (Tab::Logs, link)
+        };
+        let of = |category: Category| format!("cat:{}", category.key());
+        match &self.target {
+            Target::Unit { name, user } => {
+                let (name, user) = (name.clone(), *user);
+                (Tab::Services, context::Subject::Unit { name, user }.into())
+            }
+            Target::Alert(event) => event.screen(),
+            Target::Mount(mount) => (Tab::Disk, context::Subject::Mount(mount.clone()).into()),
+            Target::Times { to_us, .. } if self.kind == Kind::Crashes => logs(of(Category::Crashes), Some(*to_us)),
+            Target::Times { to_us, .. } => logs(of(Category::SignIns), Some(*to_us)),
+            Target::None if self.kind == Kind::Clock => logs(TIME_SERVICES.into(), None),
+            Target::None => logs(of(Category::Packages), None),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject {
     SystemUnits,
@@ -76,6 +129,29 @@ pub enum Subject {
     Disks,
     Restart,
     Clock,
+}
+
+impl Subject {
+    fn label(self) -> &'static str {
+        match self {
+            Self::SystemUnits => "system services",
+            Self::UserUnits => "your own services",
+            Self::Alerts => "alerts",
+            Self::Crashes => "crashes in the last 24 hours",
+            Self::SignIns => "failed sign-ins in the last 24 hours",
+            Self::Disks => "disks filling up",
+            Self::Restart => "restart needed",
+            Self::Clock => "clock",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Attention,
+    Fine,
+    Partly,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +251,29 @@ pub fn assess(inputs: Inputs) -> Now {
 }
 
 impl Now {
+    pub fn verdict(&self) -> Verdict {
+        match self.checked.iter().filter(|c| c.unread.is_some()).count() {
+            _ if !self.items.is_empty() => Verdict::Attention,
+            n if n == self.checked.len() => Verdict::Unknown,
+            0 => Verdict::Fine,
+            _ => Verdict::Partly,
+        }
+    }
+
+    pub fn read(&self) -> Option<String> {
+        let read = self.checked.iter().filter(|c| c.unread.is_none());
+        let labels: Vec<&str> = read.map(|c| c.subject.label()).collect();
+        (!labels.is_empty()).then(|| format!("Checked: {}.", labels.join(", ")))
+    }
+
+    pub fn unread(&self) -> Vec<String> {
+        let line = |c: &Check| {
+            let (first, rest) = c.subject.label().split_at(1);
+            Some(format!("{}{rest}: {}", first.to_uppercase(), c.unread.as_ref()?))
+        };
+        self.checked.iter().filter_map(line).collect()
+    }
+
     fn item(&mut self, kind: Kind, severity: Severity, text: String, target: Target) {
         self.items.push(Item {
             kind,

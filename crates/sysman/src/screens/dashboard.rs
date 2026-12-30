@@ -1,3 +1,5 @@
+mod now;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,6 +24,7 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::{Conn, Live};
+use crate::data::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
@@ -31,6 +34,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
 use crate::ui::widgets::text::caption;
@@ -280,6 +284,7 @@ pub struct Dashboard {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
+    watch: Entity<Watch>,
     range: Range,
     stored: Option<Stored>,
     /// The stored read's events, shared with every chart.
@@ -314,6 +319,7 @@ impl Dashboard {
             me: cx.weak_entity(),
             live,
             feed,
+            watch: follow(cx),
             #[cfg(not(debug_assertions))]
             range: remembered(Tab::Dashboard, cx),
             #[cfg(debug_assertions)]
@@ -393,6 +399,8 @@ impl Dashboard {
                 match result {
                     Ok(mut stored) => {
                         this.error = None;
+                        this.watch
+                            .update(cx, |watch, cx| watch.alerts_are(&stored.active_alerts, cx));
                         this.events = stored.events.take().map(Rc::from);
                         this.stored = Some(stored);
                     }
@@ -1251,7 +1259,6 @@ impl Dashboard {
             .flex_col()
             .gap(rem_px(2.))
             .mx(rem_px(-6.))
-            .text_size(t.caption)
             .children(worst.into_iter().enumerate().map(|(i, e)| {
                 let at = e.t as f64;
                 let pattern = if clock(at, "%F") == today {
@@ -1262,31 +1269,10 @@ impl Dashboard {
                     "%-d %b"
                 };
                 let (tab, link) = e.screen();
-                div()
-                    .id(("recent-event", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(8.))
-                    .px(rem_px(6.))
-                    .py(rem_px(3.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
-                    .child(
-                        Icon::new(e.kind.icon())
-                            .size_3p5()
-                            .flex_shrink_0()
-                            .text_color(if e.over() { t.text_secondary } else { e.kind.color(t) }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(e.over(), |d| d.text_color(t.text_secondary))
-                            .child(e.summary.clone()),
-                    )
+                let tint = if e.over() { t.text_secondary } else { e.kind.color(t) };
+                link_line(("recent-event", i), e.kind.icon(), tint, e.summary.clone(), cx)
+                    .truncate()
+                    .when(e.over(), |d| d.text_color(t.text_secondary))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1356,6 +1342,7 @@ impl Render for Dashboard {
                             .pl(t.page_padding)
                             .py(t.page_padding)
                             .child(header)
+                            .child(now::strip(self.watch.read(cx).now(), cx))
                             .child(self.cards(sample, cx))
                             .child(self.pressure_panel(cx))
                             .child(self.cpu_panel(sample, cx))
