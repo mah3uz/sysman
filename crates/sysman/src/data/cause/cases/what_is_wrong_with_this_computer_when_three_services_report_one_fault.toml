@@ -1,0 +1,16 @@
+thing = "computer"
+without = ["system:odd-job.service"]
+unit = [
+  { name = "seal-a.service", description = "Seal the first key", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "3h" },
+  { name = "seal-b.service", description = "Seal the second key", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "3h" },
+]
+log = [
+  { t_ago = "3h", unit = "seal-a.service", program = "seal", priority = 3, text = "Store 'first' is not ready, cannot write to it." },
+  { t_ago = "3h", unit = "seal-b.service", program = "seal", priority = 3, text = "Store 'second' is not ready, cannot write to it." },
+]
+[expect]
+thing = "system:seal-a.service"
+sure = "possible"
+says = ["seal-a.service", "failed"]
+results = ["seal-b.service"]
+at_most = 1

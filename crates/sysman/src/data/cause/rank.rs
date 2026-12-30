@@ -41,6 +41,15 @@ fn before(a: &Sign, b: &Sign) -> bool {
     }
 }
 
+// Two services that fail over one thing write the same line, with at most its name exchanged.
+fn same_message(a: &Sign, b: &Sign) -> bool {
+    let same = |x: &String, y: &String| {
+        let (x, y): (Vec<_>, Vec<_>) = (x.split_whitespace().collect(), y.split_whitespace().collect());
+        x.len() >= 4 && x.len() == y.len() && x.iter().zip(&y).filter(|(x, y)| x != y).count() <= 1
+    };
+    a.said.iter().any(|x| b.said.iter().any(|y| same(x, y)))
+}
+
 pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) -> (Vec<Cause>, bool) {
     let links = |s: &Sign| reached.get(&s.node).copied().unwrap_or(1);
     let mut judged: Vec<(Sure, Sign)> = signs
@@ -70,7 +79,12 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
         });
         over.min_by_key(|&a| above[a].len())
     };
-    let roots: Vec<Option<usize>> = (0..merged.len()).map(root).collect();
+    let mut roots: Vec<Option<usize>> = (0..merged.len()).map(root).collect();
+    for b in 0..merged.len() {
+        // one fault seen by several services is one cause, not three
+        let first = (0..b).find(|&a| roots[a].is_none() && same_message(&merged[a].1, &merged[b].1));
+        roots[b] = roots[b].or(first);
+    }
     let mut results: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (b, of) in roots.iter().enumerate() {
         if let Some(a) = of {

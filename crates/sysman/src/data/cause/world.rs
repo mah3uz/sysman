@@ -373,10 +373,12 @@ pub fn mentions(node: &Node, text: &str) -> bool {
     let Body::Device(d) = &node.body else {
         return false;
     };
+    // a firewall names the card a packet came by, as IN=eth0; that says nothing about the card
     let whole = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-            edge(text[..at].chars().next_back()) && edge(text[at + name.len()..].chars().next())
+            (edge(text[..at].chars().next_back()) && !text[..at].ends_with('='))
+                && edge(text[at + name.len()..].chars().next())
         })
     };
     d.names.iter().any(|n| n.len() >= 4 && whole(n)) || (d.label.len() >= 8 && whole(&d.label))

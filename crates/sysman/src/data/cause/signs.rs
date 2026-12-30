@@ -39,6 +39,7 @@ pub struct Sign {
     pub evidence: Vec<Evidence>,
     pub tries: Vec<Try>,
     pub outside: bool,
+    pub said: Vec<String>,
 }
 
 pub struct Scope<'a> {
@@ -85,6 +86,7 @@ impl Scope<'_> {
             evidence: Vec::new(),
             tries: Vec::new(),
             outside: false,
+            said: Vec::new(),
         }
     }
 
@@ -112,12 +114,47 @@ impl Scope<'_> {
         if self.asked.contains(&0) {
             self.computer(&mut out);
         }
+        self.around(&mut out);
         self.news(reached, &mut out);
         for sign in &mut out {
             self.changed_before(sign);
         }
         self.changed_alone(&mut out);
         out
+    }
+
+    // What is over by now, such as a service that failed and runs again, is only known from the changes.
+    fn around(&self, out: &mut Vec<Sign>) {
+        for c in self.changes().filter(|c| self.near_moment(c.when.to_us)) {
+            let (node, says) = match c.kind {
+                ChangeKind::BeganFailing => {
+                    let unit = self.world.nodes.iter().position(|n| Self::touches(c, n));
+                    (unit.unwrap_or(0), format!("{} failed.", clean(&c.name)))
+                }
+                ChangeKind::LinkLost => (0, format!("{} lost its connection.", clean(&c.name))),
+                ChangeKind::Event(EventKind::Alert | EventKind::CriticalAlert) => {
+                    (0, format!("sysman warned: {}.", clean(&c.name)))
+                }
+                _ => continue,
+            };
+            let mut sign = self.sign(node, Weight::Strong, Some(c.when.to_us), says);
+            sign.outside = c.kind == ChangeKind::LinkLost;
+            sign.evidence.push(Evidence {
+                source: Source::Changes,
+                at_us: Some(c.when.to_us),
+                text: self.change_text(c),
+            });
+            if let Body::Unit(u) = &self.world.nodes[node].body {
+                sign.evidence.extend(self.unit_lines(u));
+                sign.tries = self.unit_tries(u, false);
+            }
+            if sign.tries.is_empty() {
+                sign.tries.push(say(
+                    "Look at the log around that time, and tell sysman again if it happens again.",
+                ));
+            }
+            out.push(sign);
+        }
     }
 
     fn restart(&self, i: usize, reached: &BTreeMap<usize, u8>, out: &mut Vec<Sign>) {
@@ -281,6 +318,9 @@ impl Scope<'_> {
             text: state,
         });
         sign.evidence.extend(self.unit_lines(u));
+        let own = self.seen().into_iter().flat_map(|s| &s.recent);
+        let own = own.filter(|l| l.unit.as_deref() == Some(&u.name) && l.user == u.user && l.program != "systemd");
+        sign.said = own.take(EVIDENCE_LINES).map(|l| l.text.clone()).collect();
         sign.why.extend(
             u.since_us
                 .map(|t| format!("It has been so since {}.", ago(t, self.facts.now_us))),
@@ -651,7 +691,7 @@ impl Scope<'_> {
         let mut sign = self.sign(i, weight, None, says);
         sign.why.push(match usual {
             Some(u) => format!(
-                "Its usual use is {}, and at most {} most of the time. {}",
+                "Its usual use is {}, seldom above {}. {}",
                 show(u.typical),
                 show(u.high),
                 compared(u.days)
@@ -925,6 +965,10 @@ impl Scope<'_> {
             if !new && n.before.is_none() {
                 continue;
             }
+            // a routine warning comes and goes with use; only errors are compared by how often they come
+            if n.before.is_some() && n.line.priority > 3 {
+                continue;
+            }
             let bad = n.line.priority <= 3 && n.count >= 2;
             let weight = if bad && links <= 1 {
                 Weight::Middle
@@ -937,11 +981,12 @@ impl Scope<'_> {
             }
             let label = clean(&self.world.nodes[node].label);
             let days = compared_words(seen.compared_days);
+            let what = if n.line.priority <= 3 { "an error" } else { "a warning" };
             let says = match (known, n.before) {
                 (Some(m), _) => format!("{label}: {}", m.means),
-                (None, None) => format!("{label} writes an error to the log that was not there in the {days} before."),
+                (None, None) => format!("{label} writes {what} to the log that was not there in the {days} before."),
                 (None, Some(_)) => {
-                    format!("{label} writes an error to the log far more often than in the {days} before.")
+                    format!("{label} writes {what} to the log far more often than in the {days} before.")
                 }
             };
             let mut sign = self.sign(node, weight, Some(n.first_us), says);
@@ -989,7 +1034,11 @@ impl Scope<'_> {
     pub fn change_text(&self, c: &Change) -> String {
         let when = ago(c.when.to_us, self.facts.now_us);
         let name = clean(&c.name);
+        if matches!(c.kind, ChangeKind::Event(_)) {
+            return format!("{name}, {when}");
+        }
         let versions = match (&c.before, &c.after) {
+            (Some(b), Some(a)) if a == b => format!(" ({a})"),
             (Some(b), Some(a)) => format!(" from {b} to {a}"),
             (None, Some(a)) => format!(" ({a})"),
             _ => String::new(),
@@ -1011,7 +1060,7 @@ impl Scope<'_> {
             ChangeKind::DeviceLost => "was disconnected",
             ChangeKind::LinkSpeed => "changed its link speed",
             ChangeKind::LinkLost => "lost its link",
-            ChangeKind::Event(_) => "happened",
+            ChangeKind::Event(_) => "",
         };
         format!("{name} {what}{versions} {when}")
     }

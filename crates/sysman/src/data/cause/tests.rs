@@ -480,6 +480,10 @@ macro_rules! cases {
 }
 
 cases! {
+    what_is_wrong_with_this_computer_when_three_services_report_one_fault,
+    it_just_happened_and_a_service_failed_but_runs_again,
+    wifi_is_not_blamed_for_what_the_firewall_logs,
+    a_crash_of_a_program_with_a_hostile_name,
     slow_network_and_nothing_is_unusual,
     what_is_wrong_with_this_computer_when_a_service_failed_for_weeks,
     what_is_wrong_with_this_computer_when_a_service_began_to_fail_today,
@@ -535,5 +539,284 @@ fn the_same_questions_get_a_useful_answer_when_no_area_file_exists() {
     assert!(
         lost <= 1,
         "{lost} questions lean on an area file; the method itself must answer them"
+    );
+}
+
+fn fixture(name: &str) -> Case {
+    case(CASES.iter().find(|c| c.0 == name).unwrap().1)
+}
+
+#[test]
+fn a_name_from_the_log_or_a_unit_file_never_becomes_part_of_a_command() {
+    let areas = Areas::built_in();
+    for (name, text) in CASES {
+        for broad in [false, true] {
+            let mut asked = case(text);
+            if broad {
+                (asked.words, asked.thing, asked.program) = (None, Some("computer".into()), None);
+            }
+            for t in ask(asked, &areas).causes.iter().flat_map(|c| &c.tries) {
+                if let Try::Copy { command, .. } = t {
+                    let odd = command.contains(['$', ';', '`', '|', '&', '#', '(', '\n', '\'', '"', '\\']);
+                    assert!(!odd, "{name}: {command:?} would run more than it says");
+                }
+            }
+        }
+    }
+    let mut hostile = fixture("a_crash_of_a_program_with_a_hostile_name");
+    (hostile.words, hostile.thing) = (None, Some("system:x$(reboot).service".into()));
+    let answer = ask(hostile, &areas);
+    assert_eq!(answer.causes.len(), 1, "{answer:#?}");
+    assert!(
+        answer.causes[0].tries.is_empty(),
+        "no command can be offered for it: {answer:#?}"
+    );
+}
+
+#[test]
+fn sysman_only_offers_to_act_on_what_belongs_to_the_user() {
+    let areas = Areas::built_in();
+    for (name, text) in CASES {
+        let own: Vec<(u32, bool)> = case(text).process.iter().map(|p| (p.pid, p.mine)).collect();
+        for t in ask(case(text), &areas).causes.iter().flat_map(|c| &c.tries) {
+            let Try::Act { action, .. } = t else { continue };
+            match action {
+                Action::Restart(id) | Action::Start(id) => assert!(id.user, "{name}: {id:?} needs an administrator"),
+                Action::End { pid, .. } => assert!(own.contains(&(*pid, true)), "{name}: {pid} is another user's"),
+            }
+        }
+    }
+    let mut other = fixture("why_is_it_slow_now_when_one_program_takes_the_processor");
+    other.process.iter_mut().for_each(|p| p.mine = false);
+    let tries = ask(other, &areas).causes.remove(0).tries;
+    assert!(!tries.iter().any(|t| matches!(t, Try::Act { .. })), "{tries:?}");
+}
+
+struct Slow(Fixture, Duration);
+
+impl Machine for Slow {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+    fn cores(&self) -> u32 {
+        self.0.cores()
+    }
+    fn units(&self, user: bool) -> Read<Vec<UnitFact>> {
+        self.0.units(user)
+    }
+    fn unit(&self, name: &str, user: bool) -> Read<UnitFact> {
+        self.0.unit(name, user)
+    }
+    fn processes(&self) -> (Vec<ProcessFact>, Option<String>) {
+        self.0.processes()
+    }
+    fn devices(&self) -> Read<Vec<DeviceFact>> {
+        self.0.devices()
+    }
+    fn sound_output(&self) -> Read<Option<DeviceFact>> {
+        self.0.sound_output()
+    }
+    fn volumes(&self) -> Read<Vec<VolumeFact>> {
+        self.0.volumes()
+    }
+    fn measures(&self) -> (Vec<Measure>, Option<String>) {
+        self.0.measures()
+    }
+    fn usual_of_program(&self, name: &str, what: What) -> Read<Option<Usual>> {
+        self.0.usual_of_program(name, what)
+    }
+    fn restart_needed(&self) -> Option<Vec<String>> {
+        self.0.restart_needed()
+    }
+    fn log(&self, from_us: u64, to_us: u64, stop: Stop, each: &mut dyn FnMut(Line)) -> Read<LogEnd> {
+        std::thread::sleep(self.1);
+        self.0.log(from_us, to_us, stop, each)
+    }
+    fn changes(&self, from_us: u64, to_us: u64, stop: Stop) -> Changes {
+        self.0.changes(from_us, to_us, stop)
+    }
+    fn start_up(&self) -> Read<StartUp> {
+        self.0.start_up()
+    }
+    fn holders(&self, node: &str, stop: Stop) -> Read<Vec<Holder>> {
+        self.0.holders(node, stop)
+    }
+    fn about(&self, pid: u32, start_time: u64) -> Vec<String> {
+        self.0.about(pid, start_time)
+    }
+}
+
+#[test]
+fn a_slow_source_does_not_hold_back_the_first_answer_and_is_named_as_still_being_read() {
+    let case = fixture("no_sound_because_the_sound_service_stopped_with_an_error");
+    let start = case.start();
+    let began = Instant::now();
+    let mut early = None;
+    let machine = Arc::new(Slow(Fixture(case), Duration::from_millis(600)));
+    let last = find_with(machine, &Areas::built_in(), &start, &AtomicBool::new(false), &mut |a| {
+        early.get_or_insert((began.elapsed(), a.clone()));
+    });
+    let (at, first) = early.expect("an answer comes before the log was read");
+    assert!(at < Duration::from_millis(500), "{at:?}");
+    assert_eq!(first.outcome, Outcome::Found);
+    assert!(first.reading.contains(&Source::Log), "{first:#?}");
+    assert!(last.reading.is_empty() && last.read.contains(&Source::Log), "{last:#?}");
+}
+
+#[test]
+fn a_stopped_search_returns_at_once_and_says_what_it_did_not_read() {
+    let case = fixture("no_sound_and_nothing_is_wrong_on_the_computer");
+    let start = case.start();
+    let cancel = AtomicBool::new(false);
+    let machine = Arc::new(Slow(Fixture(case), Duration::from_secs(5)));
+    let began = Instant::now();
+    let answer = find_with(machine, &Areas::built_in(), &start, &cancel, &mut |_| {
+        cancel.store(true, Ordering::Relaxed)
+    });
+    assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    assert!(answer.unread.iter().any(|u| u.source == Source::Log), "{answer:#?}");
+}
+
+#[test]
+fn an_area_file_only_describes_and_one_that_asks_for_a_command_is_refused() {
+    let mut areas = Areas::default();
+    areas.add("a.toml", "name = 'Tablets'\nwords = ['tablet']\nrun = 'reboot'");
+    assert!(areas.all.is_empty());
+    assert_eq!(areas.refused.len(), 1);
+    areas.add(
+        "b.toml",
+        r#"
+        name = "Tablets"
+        words = ["Tablet"]
+        outside = ["Charge\u001b[31m the pen."]
+    "#,
+    );
+    assert_eq!(areas.all.len(), 1, "{:?}", areas.refused);
+    assert_eq!(areas.all[0].words, ["tablet"]);
+    assert_eq!(areas.all[0].outside, ["Charge [31m the pen."]);
+}
+
+#[test]
+fn a_users_area_file_replaces_the_built_in_one_of_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("sound.toml"),
+        "name = \"Sound\"\nwords = [\"sound\"]\noutside = [\"Press the red button.\"]",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "not an area").unwrap();
+    let mut areas = Areas::built_in();
+    let before = areas.all.len();
+    areas.add_dir(dir.path());
+    assert_eq!(areas.all.len(), before);
+    assert_eq!(areas.refused, Vec::<String>::new());
+    let answer = ask(fixture("no_sound_and_nothing_is_wrong_on_the_computer"), &areas);
+    assert_eq!(answer.outside, ["Press the red button."]);
+}
+
+#[test]
+fn nothing_is_called_unusual_when_only_minutes_of_history_exist() {
+    let hour = 3_600;
+    assert_eq!(live::usual(vec![5.; 500], 48, hour), None);
+    assert_eq!(live::usual(vec![5.; 10], 48, 5 * 86_400), None);
+    let u = live::usual((0..100).map(f64::from).collect(), 48, 5 * 86_400).unwrap();
+    assert_eq!((u.low, u.typical, u.high, u.days), (5., 50., 94., 5.));
+}
+
+fn entry(fields: &[(&str, &str)]) -> journal::Entry {
+    journal::Entry {
+        t_us: 1,
+        fields: fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+    }
+}
+
+#[test]
+fn a_program_cannot_blame_a_service_or_fake_a_crash_by_writing_so_in_the_log() {
+    let crash = |uid, unit| {
+        entry(&[
+            ("MESSAGE_ID", journal::categories::ids::COREDUMP),
+            ("MESSAGE", "Process 7 (x) dumped core"),
+            ("COREDUMP_COMM", "x"),
+            ("COREDUMP_PID", "7"),
+            ("_UID", uid),
+            ("_SYSTEMD_UNIT", unit),
+            ("PRIORITY", "2"),
+        ])
+    };
+    let kind = |e: journal::Entry| live::line_of(&e, 1000).unwrap().kind;
+    assert_eq!(kind(crash("1000", "session-1.scope")), LineKind::Message);
+    assert_eq!(kind(crash("0", "systemd-coredump@1.service")), LineKind::Crash);
+
+    let claims = |pid: &str, uid: &str| {
+        let e = entry(&[
+            ("MESSAGE", "ssh.service: Failed"),
+            ("UNIT", "ssh.service"),
+            ("_PID", pid),
+            ("_UID", uid),
+            ("_COMM", "x"),
+            ("PRIORITY", "3"),
+        ]);
+        live::line_of(&e, 1000).unwrap().unit
+    };
+    assert_eq!(claims("4242", "1000"), None);
+    assert_eq!(claims("1", "0").as_deref(), Some("ssh.service"));
+}
+
+#[test]
+fn the_sound_output_in_use_is_read_and_not_another_one() {
+    let list = "Sink #1\n\tName: hdmi\n\tDescription: Screen\n\tMute: yes\n\tVolume: front-left: 0 / 0% / -inf dB\n\
+                \nSink #2\n\tName: desk\n\tDescription: Desk speakers\n\tMute: no\n\tVolume: front-left: 26214 /  40% / -23.88 dB\n\
+                \tPorts:\n\t\tout: Line Out (type: Line, priority: 100, not available)\n\tActive Port: out\n";
+    let desk = live::parse_sinks("Default Sink: desk\n", list).unwrap();
+    assert_eq!((desk.label.as_str(), &desk.off), ("Desk speakers", &None));
+    assert_eq!(desk.down.as_deref(), Some("nothing is plugged into it"));
+    let hdmi = live::parse_sinks("Default Sink: hdmi\n", list).unwrap();
+    assert_eq!(hdmi.off.as_deref(), Some("it is muted"));
+    let none = live::parse_sinks("Default Sink: auto_null\n", list).unwrap();
+    assert!(none.off.is_some(), "a dummy output plays nothing");
+    assert_eq!(live::parse_sinks("Server Name: x\n", list), None);
+}
+
+#[test]
+fn only_devices_that_are_useless_without_a_driver_are_said_to_lack_one() {
+    use crate::data::hardware::{Bluetooth, Inventory, PciDevice};
+    let pci = |slot: &str, class: u32| PciDevice {
+        slot: slot.into(),
+        class,
+        vendor_id: 1,
+        device_id: 1,
+        vendor: Some("Acme".into()),
+        device: Some("Part".into()),
+        class_name: Some("RAM memory".into()),
+        subsystem: None,
+        driver: None,
+        revision: None,
+        link: None,
+        max_link: None,
+        power_state: None,
+        parent: None,
+    };
+    let inv = Inventory {
+        pci: vec![pci("a", 0x050000), pci("b", 0x040300)],
+        bluetooth: vec![Bluetooth {
+            name: "hci0".into(),
+            radio: Some("Off (hard blocked)".into()),
+            bus: None,
+            chip: None,
+            connections: 0,
+        }],
+        ..Inventory::default()
+    };
+    let devices = live::devices_of(&inv, &[]);
+    let needs: Vec<_> = devices
+        .iter()
+        .filter(|d| d.needs_driver)
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(needs, ["pci:b"]);
+    let radio = devices.iter().find(|d| d.id == "bt:hci0").unwrap();
+    assert!(
+        radio.off.is_some() && radio.turn_on.is_none(),
+        "no command lifts a hardware switch: {radio:?}"
     );
 }

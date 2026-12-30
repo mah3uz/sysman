@@ -250,7 +250,12 @@ impl<'a> Look<'a> {
             Start::Thing { thing, .. } => of_thing(&world, thing).into_iter().collect(),
             Start::Words(text) => {
                 words = words::understand(text, &world, areas);
-                let area = words.areas.iter().flat_map(|a| &areas.all[*a].kinds);
+                // the small word list is the narrower one: "wifi" is not about a cable
+                let area = words
+                    .areas
+                    .iter()
+                    .flat_map(|a| &areas.all[*a].kinds)
+                    .filter(|_| words.kinds.is_empty());
                 let kinds = words.kinds.iter().copied().chain(area.map(String::as_str));
                 let mut found: BTreeSet<usize> = kinds.flat_map(|k| world.of_kind(k)).collect();
                 // a word such as "bluetooth" is also the name of the service
@@ -423,7 +428,11 @@ impl<'a> Look<'a> {
             out.extend(volumes.map(|v| {
                 let used = 100. * v.used as f64 / v.total.max(1) as f64;
                 let grew = v.grew_day.filter(|g| *g >= 1e8);
-                let grew = grew.map_or(String::new(), |g| format!("; {} more than a day ago", gib(g as u64)));
+                let usual = v.usual_growth_day.filter(|u| *u >= 1e8);
+                let usual = usual.map_or(String::new(), |u| format!(" (usually {} a day)", gib(u as u64)));
+                let grew = grew.map_or(String::new(), |g| {
+                    format!("; {} more than a day ago{usual}", gib(g as u64))
+                });
                 format!(
                     "{}: {used:.0} % used, {} left{grew}.",
                     clean(&v.mount),
