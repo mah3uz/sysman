@@ -1,0 +1,122 @@
+use gpui::{AnyElement, App, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::spinner::Spinner;
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
+
+use crate::ui::shell::paused;
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::hairline_bottom;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Nothing,
+    NotPermitted,
+    Unavailable,
+    Failed,
+}
+
+fn panel() -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(rem_px(8.))
+}
+
+pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    let detail = detail.into();
+    let icon = match state {
+        State::Nothing => IconName::Inbox,
+        State::NotPermitted => IconName::Lock,
+        State::Unavailable => IconName::CircleSlash,
+        State::Failed => IconName::TriangleAlert,
+    };
+    panel()
+        .flex_col()
+        .px(rem_px(24.))
+        .child(Icon::new(icon).size_6().text_color(t.text_tertiary))
+        .child(
+            div()
+                .text_size(t.panel_title)
+                .font_weight(t.weight_semibold)
+                .child(title.into()),
+        )
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                div()
+                    .max_w(rem_px(520.))
+                    .text_center()
+                    .text_size(t.caption)
+                    .text_color(t.text_secondary)
+                    .child(detail),
+            )
+        })
+}
+
+pub fn reading(what: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    panel()
+        .flex_row()
+        .text_size(t.caption)
+        .text_color(t.text_secondary)
+        .child(spinner(cx))
+        .child(what.into())
+}
+
+pub fn spinner(cx: &App) -> AnyElement {
+    let t = theme(cx);
+    if paused(cx) {
+        Icon::new(gpui_component::IconName::Loader)
+            .small()
+            .text_color(t.text_tertiary)
+            .into_any_element()
+    } else {
+        Spinner::new().small().color(t.text_tertiary).into_any_element()
+    }
+}
+
+pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    hairline_bottom(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(rem_px(8.))
+            .px(rem_px(14.))
+            .py(rem_px(6.))
+            .bg(t.orange.opacity(0.08))
+            .text_size(t.caption),
+        t,
+    )
+    .child(Icon::new(icon).small().text_color(t.orange).flex_shrink_0())
+    .child(div().min_w_0().child(text.into()))
+}
+
+pub fn command(text: &'static str, cx: &App) -> impl IntoIterator<Item = AnyElement> + use<> {
+    let t = theme(cx);
+    [
+        div()
+            .flex_shrink_0()
+            .px(rem_px(6.))
+            .py(rem_px(1.))
+            .rounded(rem_px(4.))
+            .bg(t.card)
+            .font_family(t.mono.clone())
+            .text_size(t.small_caption)
+            .child(text)
+            .into_any_element(),
+        Button::new(text)
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Copy))
+            .tooltip("Copy the command")
+            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into())))
+            .into_any_element(),
+    ]
+}

@@ -34,6 +34,7 @@ use crate::screens::dashboard::Groups;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Range, remembered};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
@@ -667,7 +668,7 @@ impl Hardware {
                             .font_weight(t.weight_semibold)
                             .child(c.title()),
                     )
-                    .when(has_nodes, |d| d.child(badge(section.nodes.len(), t)))
+                    .when(has_nodes, |d| d.child(count(section.nodes.len().to_string(), cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(c), cx))),
             );
             if open {
@@ -711,17 +712,6 @@ impl Hardware {
         }
         list
     }
-}
-
-fn badge(n: usize, t: &Theme) -> impl IntoElement + use<> {
-    div()
-        .px(rem_px(6.))
-        .rounded_full()
-        .bg(t.card_hover)
-        .text_size(t.small_caption)
-        .text_color(t.text_secondary)
-        .font_features(t.numbers.clone())
-        .child(n.to_string())
 }
 
 // ---------- detail ----------

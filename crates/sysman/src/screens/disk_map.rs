@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, TextAlign, WeakEntity, Window, canvas, div, fill, linear_color_stop,
     linear_gradient, outline, point, prelude::FluentBuilder, px, relative, rgb, size,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
@@ -27,6 +27,7 @@ use crate::data::diskmap::{self, DIR, FOLD, HARD_LINK, Kind, OTHER_FS, ROOT, SYM
 use crate::data::live::Live;
 use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 
@@ -865,19 +866,19 @@ impl DiskMap {
              emptied; the space is freed only then."
         );
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
-            alert
-                .title(SharedString::from(format!("Move “{name}” to the Trash?")))
-                .description(SharedString::from(description.clone()))
-                .ok_text("Move to Trash")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, window, cx| {
-                    this.update(cx, |this, cx| this.trash(id, window, cx)).ok();
-                    true
-                })
-        });
+        Confirm {
+            title: format!("Move “{name}” to the Trash?").into(),
+            explain: description.into(),
+            action: "Move to Trash",
+            danger: true,
+        }
+        .ask(
+            move |window, cx| {
+                this.update(cx, |this, cx| this.trash(id, window, cx)).ok();
+            },
+            window,
+            cx,
+        );
     }
 
     fn trash(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {

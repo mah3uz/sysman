@@ -34,6 +34,7 @@ use crate::data::logs::{
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
 use crate::ui::theme::theme;
+use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use kept::{Back, Kept};
 use model::{Controls, FINDINGS_KEY, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved, SavedFilter, Span};
@@ -1109,19 +1110,19 @@ impl Logs {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows: Vec<(usize, u32)> = self.entry_rows().collect();
-        if rows.is_empty() {
-            return;
-        }
-        let at = self.selected.and_then(|s| rows.iter().position(|(_, r)| *r == s));
-        let next = match at {
-            Some(at) => (at as isize + by).clamp(0, rows.len() as isize - 1) as usize,
-            None if by < 0 => rows.len() - 1,
-            None => 0,
+        let entry = |i: usize| match self.view.items[i] {
+            Item::Entry(v) => Some(v.row),
+            Item::BootEnd(_) => None,
         };
-        let (i, row) = rows[next];
-        self.select(Some(row), cx);
-        self.list.scroll_to_item(i, ScrollStrategy::Nearest);
+        let at = self
+            .selected
+            .and_then(|s| self.entry_rows().find(|(_, r)| *r == s))
+            .map(|(i, _)| i);
+        let next = rows::step(at, self.view.items.len(), by, |i| entry(i).is_some());
+        if let Some(i) = next {
+            self.select(entry(i), cx);
+            self.list.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
     }
 
     fn set_findings_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -1437,10 +1438,9 @@ impl Render for Logs {
                 if this.typing(window, cx) {
                     return;
                 }
-                match e.keystroke.key.as_str() {
-                    "escape" if this.selected.is_some() => this.select(None, cx),
-                    "up" => this.step(-1, cx),
-                    "down" => this.step(1, cx),
+                match list_key(e) {
+                    Some(ListKey::Close) if this.selected.is_some() => this.select(None, cx),
+                    Some(ListKey::Step(by)) => this.step(by, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

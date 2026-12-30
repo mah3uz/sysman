@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
@@ -12,6 +12,8 @@ use super::Logs;
 use super::model::{self, SavedFilter, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 
 const RECENT_BOOTS: usize = 5;
 const RAIL: f32 = 16.;
@@ -30,55 +32,11 @@ pub(super) fn category_icon(c: Category) -> IconName {
     }
 }
 
-fn group(title: &'static str, t: &Theme) -> impl IntoElement + use<> {
-    div()
-        .px(rem_px(8.))
-        .pt(rem_px(14.))
-        .pb(rem_px(4.))
-        .text_size(t.small_caption)
-        .font_weight(t.weight_semibold)
-        .text_color(t.text_secondary)
-        .child(title.to_uppercase())
-}
-
-fn item(
-    id: impl Into<SharedString>,
-    icon: IconName,
-    label: SharedString,
-    selected: bool,
-    t: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(gpui::ElementId::Name(id.into()))
-        .flex_shrink_0()
-        .h(rem_px(24.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem_px(7.))
-        .px(rem_px(8.))
-        .rounded(rem_px(6.))
-        .text_size(t.caption)
-        .cursor_pointer()
-        .when(selected, |d| d.bg(t.selection))
-        .when(!selected, |d| d.hover(|d| d.bg(t.card)))
-        .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
-        .child(div().flex_1().min_w_0().truncate().child(label))
-}
-
 impl Logs {
     pub(super) fn sources(&self, cx: &Context<Self>) -> impl IntoElement {
         let boots = self.boots(cx);
         let saved = self.saved_filters(cx);
-        let t = theme(cx);
         let counts = self.view.counts;
-        let count = |n: u64| {
-            div()
-                .text_size(t.small_caption)
-                .text_color(t.text_tertiary)
-                .font_features(t.numbers.clone())
-                .child(thousands(n))
-        };
         let status = self.status;
         let note = |c: Option<Category>, n: u64| -> Option<String> {
             match (c?, status?) {
@@ -99,38 +57,24 @@ impl Logs {
             let row = item(
                 format!("logs-cat-{label}"),
                 icon,
-                label.into(),
+                label,
                 self.controls.category == c,
-                t,
+                cx,
             )
-            .child(count(n))
+            .child(item_count(thousands(n), cx))
             .on_click(cx.listener(move |this, _, _, cx| this.set_controls(|ctl| ctl.category = c, cx)));
-            div().flex().flex_col().child(row).children(note(c, n).map(|text| {
-                div()
-                    .pl(rem_px(29.))
-                    .pr(rem_px(8.))
-                    .pb(rem_px(3.))
-                    .text_size(t.small_caption)
-                    .text_color(t.text_tertiary)
-                    .child(text)
-            }))
+            div()
+                .flex()
+                .flex_col()
+                .child(row)
+                .children(note(c, n).map(|text| item_note(text, cx)))
         });
-        div()
-            .id("logs-sources")
-            .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .px(rem_px(8.))
-            .pb(rem_px(12.))
-            .bg(t.panel.opacity(0.5))
-            .border_r_1()
-            .border_color(t.hairline)
-            .child(group("Sources", t))
+        sidebar_list("logs-sources", cx)
+            .child(group("Sources", cx))
             .children(categories)
-            .child(group("Boots", t))
+            .child(group("Boots", cx))
             .child(boots)
-            .child(group("Saved filters", t))
+            .child(group("Saved filters", cx))
             .children(saved)
     }
 
@@ -216,10 +160,11 @@ impl Logs {
         };
         let abrupt = b.end == BootEnd::Abrupt;
         let colour = match b.end {
-            _ if b.current => t.green,
-            BootEnd::Abrupt => t.red,
-            _ => t.text_tertiary,
-        };
+            _ if b.current => Tone::Good,
+            BootEnd::Abrupt => Tone::Bad,
+            _ => Tone::Quiet,
+        }
+        .colour(t);
         let hms = |us| model::clock(us, "%H:%M:%S", &self.tz);
         let end = if b.current { "now".to_string() } else { hms(b.last_us) };
         let last = if b.current {
@@ -332,7 +277,7 @@ impl Logs {
                 let SavedFilter { name, query } = f.clone();
                 let active = self.text.trim() == query.trim();
                 let (menu, chosen) = (this.clone(), query.clone());
-                item(format!("logs-saved-{i}"), IconName::ListFilter, name.into(), active, t)
+                item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx)
                     .group("logs-saved")
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.use_filter(chosen.clone(), window, cx)))
@@ -378,29 +323,23 @@ impl Logs {
             None => {
                 let can = !self.text.trim().is_empty();
                 out.push(
-                    item(
-                        "logs-save-current",
-                        IconName::Plus,
-                        "Save current search".into(),
-                        false,
-                        t,
-                    )
-                    .text_color(if can { t.text_secondary } else { t.text_tertiary })
-                    .when(!can, |d| d.cursor_default().opacity(0.6))
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(if can {
-                            "Keep what the search field holds, under a name"
-                        } else {
-                            "Type a search first"
+                    item("logs-save-current", IconName::Plus, "Save current search", false, cx)
+                        .text_color(if can { t.text_secondary } else { t.text_tertiary })
+                        .when(!can, |d| d.cursor_default().opacity(0.6))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(if can {
+                                "Keep what the search field holds, under a name"
+                            } else {
+                                "Type a search first"
+                            })
+                            .build(window, cx)
                         })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if can {
-                            this.start_naming(window, cx);
-                        }
-                    }))
-                    .into_any_element(),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if can {
+                                this.start_naming(window, cx);
+                            }
+                        }))
+                        .into_any_element(),
                 );
             }
         }

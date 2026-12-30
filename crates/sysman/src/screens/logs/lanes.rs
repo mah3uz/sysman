@@ -11,14 +11,14 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
-use super::inspector::heading;
 use super::model::{self, thousands};
 use super::sources::category_icon;
-use super::toolbar::hair_b;
 use super::{LANE_BUCKETS, Lane, Logs};
 use crate::data::history::Bucket;
 use crate::data::logs::BootEnd;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::hairline_bottom;
+use crate::ui::widgets::panel::caption_label;
 
 const LANE: f32 = 17.;
 const LABELS: f32 = 128.;
@@ -509,7 +509,7 @@ impl Logs {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)));
-        hair_b(
+        hairline_bottom(
             div()
                 .flex_shrink_0()
                 .flex()
@@ -526,7 +526,7 @@ impl Logs {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(10.))
-                .child(div().w(rem_px(LABELS)).child(heading("Lanes", t)))
+                .child(div().w(rem_px(LABELS)).child(caption_label("Lanes", cx)))
                 .child(
                     div()
                         .flex_1()

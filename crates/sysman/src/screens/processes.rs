@@ -12,16 +12,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use gpui::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Global, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable, Icon, Sizable, Size, WindowExt};
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::cpu::CpuMeta;
@@ -50,13 +49,19 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
+use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
-use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
-use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::inspector::{
+    Outcome, action, actions, copyable, fact, facts_card, inspector, outcome, section, sections, title,
+};
+use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
+use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
+use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
 use crate::ui::widgets::text::caption;
+use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
@@ -70,12 +75,6 @@ const WHY_KEY: &str = "processes.why";
 const QUICK_AFTER: Duration = Duration::from_millis(150);
 /// A `port:` search asks the daemon once typing pauses, not per keystroke.
 const PORT_DEBOUNCE: Duration = Duration::from_millis(300);
-/// Room the table leaves for its vertical scrollbar.
-const SCROLLBAR: f32 = 16.;
-const CELL_PAD: f32 = 6.;
-/// The first column's inset from the table's left edge, in line with the toolbar above it.
-const EDGE_PAD: f32 = 12.;
-const TABLE_TEXT: f32 = 14.;
 const TOOLBAR_HEIGHT: f32 = 46.;
 const CHART_HEIGHT: f32 = 110.;
 const INDENT: f32 = 14.;
@@ -165,6 +164,12 @@ impl Col {
             .collect()
     }
 
+    fn from_key(key: &str) -> Option<Col> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
+impl table::Col for Col {
     fn key(self) -> &'static str {
         match self {
             Self::Process => "process",
@@ -189,10 +194,6 @@ impl Col {
             Self::Pid => "pid",
             Self::Ppid => "ppid",
         }
-    }
-
-    fn from_key(key: &str) -> Option<Col> {
-        Self::ALL.into_iter().find(|c| c.key() == key)
     }
 
     fn label(self) -> &'static str {
@@ -244,8 +245,16 @@ impl Col {
         }
     }
 
-    fn flexes(self) -> bool {
-        matches!(self, Self::Process | Self::Command)
+    fn share(self) -> f32 {
+        match self {
+            Self::Process => 0.4,
+            Self::Command => 0.6,
+            _ => 0.,
+        }
+    }
+
+    fn leads(self) -> bool {
+        self == Self::Process
     }
 
     fn numeric(self) -> bool {
@@ -253,36 +262,6 @@ impl Col {
             self,
             Self::Process | Self::Command | Self::Path | Self::User | Self::State
         )
-    }
-}
-
-/// Widths for `cols` in a table `total` wide, column widths scaled by `scale` for the text size: fixed columns keep theirs, Process and Command share the rest.
-pub fn widths(cols: &[Col], total: f32, scale: f32) -> Vec<f32> {
-    let fixed: f32 = cols.iter().filter(|c| !c.flexes()).map(|c| c.width() * scale).sum();
-    let spare = (total - fixed).max(0.);
-    let both = cols.contains(&Col::Process) && cols.contains(&Col::Command);
-    cols.iter()
-        .map(|&c| {
-            let share = match c {
-                Col::Process if both => 0.4,
-                Col::Command if both => 0.6,
-                _ => 1.,
-            };
-            if c.flexes() {
-                (spare * share).max(c.width() * scale).floor()
-            } else {
-                c.width() * scale
-            }
-        })
-        .collect()
-}
-
-/// The first click on a column sorts it, largest or A first; a second click reverses it.
-pub fn toggle_sort((sort, descending): (Col, bool), clicked: Col) -> (Col, bool) {
-    if clicked == sort {
-        (sort, !descending)
-    } else {
-        (clicked, clicked.numeric())
     }
 }
 
@@ -564,7 +543,7 @@ fn comes_back(if_you_end: &str) -> bool {
 }
 
 /// A unit action's result, `None` while it runs.
-type Outcome = Option<Result<(), String>>;
+type Ended = Option<Result<(), String>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnitVerb {
@@ -667,24 +646,20 @@ fn confirm_unit(
     window: &mut Window,
     cx: &mut App,
 ) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (this, unit) = (this.clone(), unit.clone());
-        alert
-            .title(SharedString::from(format!("{} {unit}?", verb.label())))
-            .description(SharedString::from(verb.explain(user)))
-            .ok_text(verb.label())
-            .ok_variant(if verb == UnitVerb::Restart {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Danger
-            })
-            .show_cancel(true)
-            .on_ok(move |_, _, cx| {
-                this.update(cx, |p, cx| p.run_unit(key, verb, unit.clone(), user, cx))
-                    .ok();
-                true
-            })
-    });
+    Confirm {
+        title: format!("{} {unit}?", verb.label()).into(),
+        explain: verb.explain(user).into(),
+        action: verb.label(),
+        danger: verb != UnitVerb::Restart,
+    }
+    .ask(
+        move |_, cx| {
+            this.update(cx, |p, cx| p.run_unit(key, verb, unit.clone(), user, cx))
+                .ok();
+        },
+        window,
+        cx,
+    );
 }
 
 fn state_meaning(state: &str) -> &'static str {
@@ -942,27 +917,27 @@ fn user_name(uid: u32) -> Option<String> {
 
 /// `returns` is the inspector's "If you end it" line when it says the process comes back.
 fn confirm(p: Process, signal: Signal, returns: Option<String>, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let p = p.clone();
-        let mut text = signal.explain(&p);
-        if let Some(returns) = &returns {
-            text = format!("{text}\n\n{returns}");
-        }
-        alert
-            .title(SharedString::from(format!("{} “{}”?", signal.label(), p.comm)))
-            .description(SharedString::from(text))
-            .ok_text(signal.label())
-            .ok_variant(ButtonVariant::Danger)
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                let note = match send(&p, signal) {
-                    Ok(()) => Notification::success(format!("Sent {} to {} ({})", signal_name(signal), p.comm, p.pid)),
-                    Err(e) => Notification::error(format!("Could not end {} ({}): {e}", p.comm, p.pid)),
-                };
-                window.push_notification(note, cx);
-                true
-            })
-    });
+    let mut explain = signal.explain(&p);
+    if let Some(returns) = returns {
+        explain = format!("{explain}\n\n{returns}");
+    }
+    Confirm {
+        title: format!("{} “{}”?", signal.label(), p.comm).into(),
+        explain: explain.into(),
+        action: signal.label(),
+        danger: true,
+    }
+    .ask(
+        move |window, cx| {
+            let note = match send(&p, signal) {
+                Ok(()) => Notification::success(format!("Sent {} to {} ({})", signal_name(signal), p.comm, p.pid)),
+                Err(e) => Notification::error(format!("Could not end {} ({}): {e}", p.comm, p.pid)),
+            };
+            window.push_notification(note, cx);
+        },
+        window,
+        cx,
+    );
 }
 
 fn signal_name(signal: Signal) -> &'static str {
@@ -972,11 +947,8 @@ fn signal_name(signal: Signal) -> &'static str {
     }
 }
 
-pub struct ProcessTable {
+pub struct ProcessRows {
     pub model: Model,
-    cols: Vec<Col>,
-    /// One per column, from `widths`.
-    widths: Vec<f32>,
     icons: Arc<IconIndex>,
     me: Option<String>,
     mem_total: Option<u64>,
@@ -984,144 +956,46 @@ pub struct ProcessTable {
     comes_back: Option<(Key, String)>,
 }
 
-impl TableDelegate for ProcessTable {
-    fn columns_count(&self, _: &App) -> usize {
-        self.cols.len()
-    }
+impl table::Rows for ProcessRows {
+    type Col = Col;
+    type Key = Key;
 
-    fn rows_count(&self, _: &App) -> usize {
+    fn count(&self) -> usize {
         self.model.lines.len()
     }
 
-    fn column(&self, col_ix: usize, _: &App) -> Column {
-        let col = self.cols[col_ix];
-        let width = self.widths.get(col_ix).copied().unwrap_or_else(|| col.width());
-        // cells pad themselves, so the whole header cell takes the click
-        Column::new(col.key(), col.label()).width(px(width)).p_0()
+    fn key(&self, row: usize) -> Option<Key> {
+        self.model.process(row).map(key)
     }
 
-    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let col = self.cols[col_ix];
-        let t = theme(cx);
-        let sorted = (col == self.model.sort).then_some(self.model.descending);
-        div()
-            .id(("th", col_ix))
-            .size_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(3.))
-            .px(rem_px(CELL_PAD))
-            .when(col == Col::Process, |d| d.pl(rem_px(EDGE_PAD)))
-            .when(col.numeric(), |d| d.justify_end())
-            .cursor_pointer()
-            .text_size(rem_px(TABLE_TEXT - 1.))
-            .font_weight(t.weight_semibold)
-            .text_color(t.text)
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(col.label()),
-            )
-            .children(sorted.map(|descending| {
-                Icon::new(if descending {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronUp
-                })
-                .size(rem_px(12.))
-                .flex_shrink_0()
-                .text_color(t.text_secondary)
-            }))
-            .on_click(cx.listener(move |table, _, _, cx| {
-                let model = &mut table.delegate_mut().model;
-                let sort = toggle_sort((model.sort, model.descending), col);
-                (model.sort, model.descending) = sort;
-                model.rebuild();
-                store(|p| save_sort(p, sort));
-                cx.notify();
-            }))
+    fn selected(&self) -> Option<Key> {
+        self.model.selected
     }
 
-    fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
-        let row_key = self.model.process(row_ix).map(key);
-        let selected = row_key.is_some() && row_key == self.model.selected;
-        let tint = theme(cx).row_selected;
-        div()
-            .id(("row", row_ix))
-            .when(selected, |d| d.bg(tint))
-            .on_click(cx.listener(move |table, _, _, cx| {
-                table.delegate_mut().model.selected = if selected { None } else { row_key };
-                cx.notify();
-            }))
+    fn select(&mut self, key: Option<Key>) {
+        self.model.selected = key;
     }
 
-    fn render_td(
-        &mut self,
-        row_ix: usize,
-        col_ix: usize,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
+    fn sort(&self) -> (Col, bool) {
+        (self.model.sort, self.model.descending)
+    }
+
+    fn set_sort(&mut self, sort: (Col, bool)) {
+        (self.model.sort, self.model.descending) = sort;
+        self.model.rebuild();
+        store(|p| save_sort(p, sort));
+    }
+
+    fn cell(&self, row_ix: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {
         let (Some(line), Some(p)) = (self.model.lines.get(row_ix).copied(), self.model.process(row_ix)) else {
             return div().into_any_element();
         };
         let t = theme(cx);
-        let col = self.cols[col_ix];
-        let cell = div()
-            .size_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .px(rem_px(CELL_PAD))
-            .when(col == Col::Process, |d| d.pl(rem_px(EDGE_PAD)))
-            .overflow_hidden();
-        let number = |text: String| {
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .font_features(t.numbers.clone())
-                .child(text)
-                .into_any_element()
-        };
-        let text = |text: String, color: Hsla| {
-            div()
-                .w_full()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(text)
-                .into_any_element()
-        };
-        let dash = || {
-            div()
-                .w_full()
-                .flex()
-                .when(col.numeric(), |d| d.justify_end())
-                .text_color(t.text_tertiary)
-                .child("–")
-                .into_any_element()
-        };
-        let unreadable = |id: &'static str| {
-            div()
-                .id((id, row_ix))
-                .w_full()
-                .flex()
-                .when(col.numeric(), |d| d.justify_end())
-                .text_color(t.text_tertiary)
-                .child("–")
-                .tooltip(|window, cx| Tooltip::new("not permitted").build(window, cx))
-                .into_any_element()
-        };
-        let rate = |v: Option<u64>, id: &'static str| {
-            v.map_or_else(|| unreadable(id), |n| number(Unit::BytesPerSec.format(n as f64)))
-        };
-        let content = match col {
+        let dash = || absent(col, cx).into_any_element();
+        let unreadable = || not_permitted(row_ix, col, cx);
+        let count = |n: String| number(n, cx);
+        let rate = |v: Option<u64>| v.map_or_else(unreadable, |n| count(Unit::BytesPerSec.format(n as f64)));
+        match col {
             Col::Process => {
                 let row_key = key(p);
                 let open = !self.model.collapsed.contains(&row_key);
@@ -1138,9 +1012,9 @@ impl TableDelegate for ProcessTable {
                             .size(rem_px(12.))
                             .text_color(t.text_secondary),
                         )
-                        .on_click(cx.listener(move |table, _, _, cx| {
+                        .on_click(cx.listener(move |state, _, _, cx| {
                             cx.stop_propagation();
-                            let model = &mut table.delegate_mut().model;
+                            let model = &mut state.delegate_mut().rows.model;
                             if !model.collapsed.remove(&row_key) {
                                 model.collapsed.insert(row_key);
                             }
@@ -1174,23 +1048,20 @@ impl TableDelegate for ProcessTable {
             Col::Command => text(p.cmdline.clone(), t.text_secondary),
             // kernel threads have no executable at all, which is not a matter of permission
             Col::Path if p.cmdline.is_empty() => dash(),
-            Col::Path => p
-                .exe
-                .clone()
-                .map_or_else(|| unreadable("exe"), |exe| text(exe, t.text_secondary)),
-            Col::Memory => number(bytes(p.rss_bytes as f64)),
+            Col::Path => p.exe.clone().map_or_else(unreadable, |exe| text(exe, t.text_secondary)),
+            Col::Memory => count(bytes(p.rss_bytes as f64)),
             Col::MemPct => self.mem_total.filter(|&total| total > 0).map_or_else(dash, |total| {
-                number(memory_share(100. * p.rss_bytes as f64 / total as f64))
+                count(memory_share(100. * p.rss_bytes as f64 / total as f64))
             }),
-            Col::Virtual => p.vsize_bytes.map_or_else(dash, |v| number(bytes(v as f64))),
-            Col::Cpu => number(format!("{:.1}%", p.cpu_pct)),
-            Col::CpuTime => p.cpu_time_s.map_or_else(dash, |s| number(cpu_time(s))),
-            Col::Threads => number(p.threads.to_string()),
-            Col::Fds => p.fds.map_or_else(|| unreadable("fds"), |n| number(n.to_string())),
-            Col::Read => rate(p.read_bps, "read"),
-            Col::Write => rate(p.write_bps, "write"),
-            Col::NetRx => rate(p.net_rx_bps, "net-rx"),
-            Col::NetTx => rate(p.net_tx_bps, "net-tx"),
+            Col::Virtual => p.vsize_bytes.map_or_else(dash, |v| count(bytes(v as f64))),
+            Col::Cpu => count(format!("{:.1}%", p.cpu_pct)),
+            Col::CpuTime => p.cpu_time_s.map_or_else(dash, |s| count(cpu_time(s))),
+            Col::Threads => count(p.threads.to_string()),
+            Col::Fds => p.fds.map_or_else(unreadable, |n| count(n.to_string())),
+            Col::Read => rate(p.read_bps),
+            Col::Write => rate(p.write_bps),
+            Col::NetRx => rate(p.net_rx_bps),
+            Col::NetTx => rate(p.net_tx_bps),
             Col::User => p.user.clone().map_or_else(dash, |u| text(u, t.text_secondary)),
             Col::State => {
                 let meaning = state_meaning(&p.state);
@@ -1200,24 +1071,17 @@ impl TableDelegate for ProcessTable {
                     .tooltip(move |window, cx| Tooltip::new(meaning).build(window, cx))
                     .into_any_element()
             }
-            Col::Nice => p.nice.map_or_else(dash, |n| number(n.to_string())),
-            Col::Priority => p.priority.map_or_else(dash, |n| number(n.to_string())),
+            Col::Nice => p.nice.map_or_else(dash, |n| count(n.to_string())),
+            Col::Priority => p.priority.map_or_else(dash, |n| count(n.to_string())),
             Col::Started if p.start_time == 0 => dash(),
-            Col::Started => number(started(p.start_time, wall_clock())),
-            Col::Pid => number(p.pid.to_string()),
-            Col::Ppid => number(p.ppid.to_string()),
-        };
-        cell.child(content).into_any_element()
+            Col::Started => count(started(p.start_time, wall_clock())),
+            Col::Pid => count(p.pid.to_string()),
+            Col::Ppid => count(p.ppid.to_string()),
+        }
     }
 
-    fn context_menu(
-        &mut self,
-        row_ix: usize,
-        menu: PopupMenu,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> PopupMenu {
-        let Some(p) = self.model.process(row_ix).cloned() else {
+    fn menu(&self, row: usize, menu: PopupMenu) -> PopupMenu {
+        let Some(p) = self.model.process(row).cloned() else {
             return menu;
         };
         let allowed = may_signal(&p, self.me.as_deref());
@@ -1245,16 +1109,8 @@ impl TableDelegate for ProcessTable {
             .item(end(Signal::Kill, p))
     }
 
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let t = theme(cx);
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .pt(rem_px(40.))
-            .text_size(t.caption)
-            .text_color(t.text_secondary)
-            .child("No matching processes")
+    fn empty(&self) -> &'static str {
+        "No matching processes"
     }
 }
 
@@ -1437,9 +1293,9 @@ pub struct Processes {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
-    table: Option<Entity<TableState<ProcessTable>>>,
-    /// The delegate until the first render, which has the window the table and search field need.
-    pending: Option<ProcessTable>,
+    table: Option<Entity<table::State<ProcessRows>>>,
+    /// The rows until the first render, which has the window the table and search field need.
+    pending: Option<ProcessRows>,
     search: Option<Entity<InputState>>,
     /// The cards' range.
     range: Range,
@@ -1476,7 +1332,7 @@ pub struct Processes {
     /// Counts edits of the search field, so only the last `port:` typed is asked.
     typed: u64,
     /// The last unit action from Why it's running.
-    unit_action: Option<(Key, UnitVerb, Outcome)>,
+    unit_action: Option<(Key, UnitVerb, Ended)>,
     /// A unit action succeeded: explain this process again once the next scan is in.
     rerun: Option<Key>,
     inspector: Entity<Sidebar>,
@@ -1498,7 +1354,7 @@ impl Keep for Processes {
     type State = Kept;
 
     fn keep(&self, cx: &App) -> Kept {
-        let model = &self.delegate(cx).model;
+        let model = &self.rows(cx).model;
         Kept {
             filter: places::text(&model.filter),
             port_search: self.port_search.clone(),
@@ -1528,7 +1384,7 @@ impl Processes {
                 cx.spawn(async move |this, cx| {
                     let icons = Arc::new(task.await);
                     cx.update(|cx| cx.set_global(Icons(icons.clone())));
-                    this.update(cx, |this, cx| this.with_table(cx, |table| table.icons = icons))
+                    this.update(cx, |this, cx| this.with_rows(cx, |table| table.icons = icons))
                         .ok();
                 })
                 .detach();
@@ -1565,12 +1421,10 @@ impl Processes {
             live,
             feed,
             table: None,
-            pending: Some(ProcessTable {
+            pending: Some(ProcessRows {
                 model,
                 icons,
                 me: current_user(),
-                cols: Vec::new(),
-                widths: Vec::new(),
                 mem_total: None,
                 comes_back: None,
             }),
@@ -1613,12 +1467,12 @@ impl Processes {
         if kept.port_search.as_ref().is_some_and(|s| s.line.is_none()) {
             this.set_query(kept.filter, cx);
         } else {
-            this.with_table(cx, |table| table.model.filter = kept.filter);
+            this.with_rows(cx, |table| table.model.filter = kept.filter);
             this.port_search = kept.port_search;
         }
         #[cfg(debug_assertions)]
         if std::env::var_os("SYSMAN_DEV_HIERARCHY").is_some() {
-            this.with_table(cx, |table| table.model.hierarchy = true);
+            this.with_rows(cx, |table| table.model.hierarchy = true);
         }
         #[cfg(debug_assertions)]
         if let Ok(keys) = std::env::var("SYSMAN_DEV_PROC_COLUMNS") {
@@ -1656,7 +1510,7 @@ impl Processes {
     /// The table, the cards' history and, once a process is selected, its history are all in.
     #[cfg(debug_assertions)]
     pub fn ready(&self, cx: &App) -> bool {
-        let selected = self.delegate(cx).model.selected;
+        let selected = self.rows(cx).model.selected;
         self.feed.read(cx).latest.is_some()
             && self.live.read(cx).latest.is_some()
             && self.dev_select.is_none()
@@ -1675,27 +1529,31 @@ impl Processes {
             && self.port_search.as_ref().is_none_or(|s| s.line.is_some())
     }
 
-    fn delegate<'a>(&'a self, cx: &'a App) -> &'a ProcessTable {
+    fn rows<'a>(&'a self, cx: &'a App) -> &'a ProcessRows {
         match &self.table {
-            Some(table) => table.read(cx).delegate(),
+            Some(table) => &table.read(cx).delegate().rows,
             None => self
                 .pending
                 .as_ref()
-                .expect("the delegate is pending until the table exists"),
+                .expect("the rows are pending until the table exists"),
         }
     }
 
-    fn with_table<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProcessTable) -> R) -> R {
+    fn shown<'a>(&self, cx: &'a App) -> &'a [Col] {
+        self.table.as_ref().map_or(&[], |t| t.read(cx).delegate().cols())
+    }
+
+    fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProcessRows) -> R) -> R {
         match &self.table {
             Some(table) => table.update(cx, |state, cx| {
-                let r = f(state.delegate_mut());
+                let r = f(&mut state.delegate_mut().rows);
                 cx.notify();
                 r
             }),
             None => f(self
                 .pending
                 .as_mut()
-                .expect("the delegate is pending until the table exists")),
+                .expect("the rows are pending until the table exists")),
         }
     }
 
@@ -1707,11 +1565,11 @@ impl Processes {
         let Some((t, table)) = self.feed.read(cx).latest.clone() else {
             return;
         };
-        self.with_table(cx, |delegate| delegate.model.set_table(table.rows));
+        self.with_rows(cx, |delegate| delegate.model.set_table(table.rows));
         self.select_wanted(cx);
         #[cfg(debug_assertions)]
         if let Some(name) = self.dev_select.take() {
-            let line = self.with_table(cx, |d| {
+            let line = self.with_rows(cx, |d| {
                 let line = d.model.lines.iter().position(|l| d.model.table[l.row].comm == name)?;
                 d.model.selected = d.model.process(line).map(key);
                 Some(line)
@@ -1727,11 +1585,11 @@ impl Processes {
         }
         self.sync_selection(cx);
         if let Some(k) = self.rerun.take()
-            && self.delegate(cx).model.selected_process().is_some_and(|p| key(p) == k)
+            && self.rows(cx).model.selected_process().is_some_and(|p| key(p) == k)
         {
             self.explain_fully(k, cx);
         }
-        if let Some(p) = self.delegate(cx).model.selected_process().cloned() {
+        if let Some(p) = self.rows(cx).model.selected_process().cloned() {
             self.trail.retain(|(at, _)| *at >= t - TRAIL_S);
             self.trail.push((t, p.clone()));
             self.inspected = Some(p);
@@ -1741,7 +1599,7 @@ impl Processes {
 
     fn select_wanted(&mut self, cx: &mut Context<Self>) {
         let Some(wanted) = self.wanted.take() else { return };
-        let line = self.with_table(cx, |d| {
+        let line = self.with_rows(cx, |d| {
             d.model.select(&wanted);
             d.model.selected_line()
         });
@@ -1752,11 +1610,11 @@ impl Processes {
 
     /// Follows a change of the selected row: a new process starts a new trail and history read.
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let selected = self.delegate(cx).model.selected;
+        let selected = self.rows(cx).model.selected;
         if selected == self.inspected.as_ref().map(key) {
             return;
         }
-        self.inspected = self.delegate(cx).model.selected_process().cloned();
+        self.inspected = self.rows(cx).model.selected_process().cloned();
         self.trail.clear();
         if let (Some(p), Some((t, _))) = (&self.inspected, &self.feed.read(cx).latest) {
             self.trail.push((*t, p.clone()));
@@ -1798,7 +1656,7 @@ impl Processes {
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.typed += 1;
         self.port_search = port_query(&query).map(|port| PortSearch { port, line: None });
-        self.with_table(cx, |table| {
+        self.with_rows(cx, |table| {
             table.model.filter = query;
             table.model.rebuild();
         });
@@ -1847,7 +1705,7 @@ impl Processes {
                         comm: Some(h.comm.clone()),
                     });
                     // before the first table the next feed applies it
-                    if !self.delegate(cx).model.table.is_empty() {
+                    if !self.rows(cx).model.table.is_empty() {
                         self.select_wanted(cx);
                         self.sync_selection(cx);
                     }
@@ -1872,7 +1730,7 @@ impl Processes {
             return;
         }
         self.rerun = None;
-        self.with_table(cx, |t| t.comes_back = None);
+        self.with_rows(cx, |t| t.comes_back = None);
         let Some(selected) = selected else {
             self.why = None;
             return;
@@ -1882,7 +1740,7 @@ impl Processes {
             why: None,
             complete: false,
         });
-        let table = self.delegate(cx).model.table.clone();
+        let table = self.rows(cx).model.table.clone();
         let quick = cx
             .background_executor()
             .spawn(async move { why::explain_with(&Quick(why::Live::default()), selected.0, selected.1, &table) });
@@ -1897,7 +1755,7 @@ impl Processes {
     }
 
     fn explain_fully(&mut self, selected: Key, cx: &mut Context<Self>) {
-        let table = self.delegate(cx).model.table.clone();
+        let table = self.rows(cx).model.table.clone();
         let task = cx
             .background_executor()
             .spawn(async move { why::explain(selected.0, selected.1, &table) });
@@ -1911,7 +1769,7 @@ impl Processes {
     fn explained(&mut self, selected: Key, why: Why, complete: bool, cx: &mut Context<Self>) {
         let returns = why.if_you_end.clone().filter(|l| comes_back(l));
         if accept(&mut self.why, selected, why, complete) {
-            self.with_table(cx, |t| t.comes_back = returns.map(|l| (selected, l)));
+            self.with_rows(cx, |t| t.comes_back = returns.map(|l| (selected, l)));
             cx.notify();
         }
     }
@@ -1959,7 +1817,7 @@ impl Processes {
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
-        self.with_table(cx, |table| table.model.selected = None);
+        self.with_rows(cx, |table| table.model.selected = None);
         self.sync_selection(cx);
     }
 
@@ -1972,7 +1830,7 @@ impl Processes {
     }
 
     fn set_column(&mut self, col: Col, cx: &mut Context<Self>) {
-        let cols = toggle_column(&self.delegate(cx).cols, col);
+        let cols = toggle_column(self.shown(cx), col);
         store(|p| save_columns(p, Some(&cols)));
         self.columns = Some(cols);
         cx.notify();
@@ -1996,7 +1854,7 @@ impl Processes {
     }
 
     fn toggle_hierarchy(&mut self, cx: &mut Context<Self>) {
-        let on = self.with_table(cx, |table| {
+        let on = self.with_rows(cx, |table| {
             table.model.hierarchy = !table.model.hierarchy;
             table.model.rebuild();
             table.model.hierarchy
@@ -2149,69 +2007,6 @@ impl Processes {
 }
 
 /// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
-fn copyable(id: &'static str, label: &str, value: Option<String>, absent: &str, cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    let text = div().text_size(t.caption).font_family(t.mono.clone());
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(caption(label.to_owned(), cx))
-                .child(div().flex_1())
-                .when_some(value.clone(), |d, value| {
-                    d.child(
-                        Button::new(id)
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Copy))
-                            .tooltip(format!("Copy {}", label.to_lowercase()))
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))),
-                    )
-                }),
-        )
-        .child(match value {
-            Some(value) => text.text_color(t.text).child(value),
-            None => text.text_color(t.text_tertiary).child(absent.to_owned()),
-        })
-}
-
-fn details_card(cx: &App) -> Div {
-    let t = theme(cx);
-    hairline(
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(6.))
-            .py(rem_px(10.))
-            .px(rem_px(12.))
-            .rounded(t.card_radius)
-            .bg(t.card)
-            .border_color(t.hairline),
-        t.hairline_width,
-    )
-}
-
-fn kv(label: &str, value: String, label_width: f32, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_row()
-        .gap(rem_px(8.))
-        .text_size(t.caption)
-        .child(
-            div()
-                .w(rem_px(label_width))
-                .text_color(t.text_secondary)
-                .child(label.to_owned()),
-        )
-        .child(div().flex_1().min_w_0().font_features(t.numbers.clone()).child(value))
-}
-
 /// why.rs words its notes as clauses; they stand alone here.
 fn sentence_case(s: &str) -> String {
     let mut chars = s.chars();
@@ -2423,7 +2218,7 @@ impl Processes {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let hierarchy = self.delegate(cx).model.hierarchy;
+        let hierarchy = self.rows(cx).model.hierarchy;
         let (selected, open) = (self.inspected.is_some(), self.inspector_open());
         let this = cx.entity().downgrade();
         let search = self.search.as_ref().map(|search| {
@@ -2446,18 +2241,12 @@ impl Processes {
                 )
         });
         let button = |id: &'static str| pill(Button::new(id).ghost().small(), t).font_weight(t.weight_medium);
-        div()
-            .flex_shrink_0()
+        toolbar(cx)
             .h(rem_px(TOOLBAR_HEIGHT))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(8.))
             .px(rem_px(12.))
             .bg(t.panel)
             .border_t_1()
             .border_b_1()
-            .border_color(t.hairline)
             .children(search)
             .child(div().flex_1())
             .child(
@@ -2478,7 +2267,7 @@ impl Processes {
                         let Some(screen) = this.upgrade() else {
                             return menu;
                         };
-                        let shown = screen.read(cx).delegate(cx).cols.clone();
+                        let shown = screen.read(cx).shown(cx).to_vec();
                         for col in Col::ALL {
                             let screen = screen.downgrade();
                             menu = menu.item(
@@ -2498,20 +2287,9 @@ impl Processes {
                     }),
             )
             .child(
-                button("inspector-toggle")
+                inspector_button(button("inspector-toggle"), "process", selected, open)
                     .w(CONTROL_HEIGHT)
-                    .icon(Icon::new(if open {
-                        IconName::PanelRightClose
-                    } else {
-                        IconName::PanelRightOpen
-                    }))
                     .when(open, |b| b.bg(t.strip_active).border_color(t.strip_border))
-                    .disabled(!selected)
-                    .tooltip(match (open, selected) {
-                        (true, _) => "Hide details",
-                        (false, true) => "Show details of the selected process",
-                        (false, false) => "Select a process to see its details",
-                    })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
     }
@@ -2569,12 +2347,7 @@ impl Processes {
     fn why_section(&self, running: bool, this: WeakEntity<Self>, cx: &App) -> Option<Div> {
         let e = self.why.as_ref()?;
         let t = theme(cx);
-        let section =
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem_px(8.))
-                .child(heading(IconName::Waypoints, "Why it's running", cx));
+        let section = section(IconName::Waypoints, "Why it's running", cx);
         let Some(why) = &e.why else {
             return Some(section);
         };
@@ -2608,15 +2381,11 @@ impl Processes {
             vec!["Looking up details…".into()]
         };
         let a = &why.actions;
-        let action = self.unit_action.as_ref().filter(|(k, ..)| *k == selected);
-        let busy = action.is_some_and(|(_, _, r)| r.is_none());
+        let last = self.unit_action.as_ref().filter(|(k, ..)| *k == selected);
+        let busy = last.is_some_and(|(_, _, r)| r.is_none());
         let unit_button = |verb: UnitVerb, icon: IconName, unit: &str| {
             let (this, unit, user) = (this.clone(), unit.to_owned(), a.user);
-            Button::new(verb.verb())
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(icon))
-                .label(verb.label())
+            action(verb.verb(), icon, verb.label())
                 .disabled(busy)
                 .on_click(move |_, window, cx| {
                     confirm_unit(this.clone(), selected, verb, unit.clone(), user, window, cx)
@@ -2624,13 +2393,7 @@ impl Processes {
         };
         let buttons = a.unit.as_deref().map(|unit| {
             let query = unit_logs_query(unit);
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(rem_px(2.))
-                .ml(rem_px(-6.))
+            actions()
                 .when(a.stop, |d| {
                     d.child(unit_button(UnitVerb::Stop, IconName::CircleStop, unit))
                 })
@@ -2641,47 +2404,21 @@ impl Processes {
                     d.child(unit_button(UnitVerb::Disable, IconName::Ban, unit))
                 })
                 .child(
-                    Button::new("why-logs")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::FileText))
-                        .label("Logs for this unit")
-                        .on_click(move |_, _, cx| {
-                            navigate(Tab::Logs, View::Main, Subject::LogQuery(query.clone()).into(), cx)
-                        }),
+                    action("why-logs", IconName::FileText, "Logs for this unit").on_click(move |_, _, cx| {
+                        navigate(Tab::Logs, View::Main, Subject::LogQuery(query.clone()).into(), cx)
+                    }),
                 )
         });
-        let outcome = action.zip(a.unit.as_deref()).map(|((_, verb, result), unit)| {
-            let line = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(6.))
-                .px(rem_px(10.))
-                .py(rem_px(7.))
-                .rounded(t.card_radius)
-                .bg(t.card)
-                .text_size(t.caption);
-            match result {
-                None => line
-                    .text_color(t.text_secondary)
-                    .child(format!("{} {unit}…", verb.doing())),
-                Some(Ok(())) => line
-                    .text_color(t.green)
-                    .child(Icon::new(IconName::Check).xsmall())
-                    .child(format!("{} {unit}", verb.done())),
-                Some(Err(err)) => line
-                    .flex_col()
-                    .items_start()
-                    .gap(rem_px(2.))
-                    .child(
-                        div()
-                            .text_color(t.red)
-                            .font_weight(t.weight_semibold)
-                            .child(format!("Could not {} {unit}", verb.verb())),
-                    )
-                    .child(caption(err.clone(), cx)),
-            }
+        let answer = last.zip(a.unit.as_deref()).map(|((_, verb, result), unit)| {
+            let answer = match result {
+                None => Outcome::Running(format!("{} {unit}…", verb.doing())),
+                Some(Ok(())) => Outcome::Done(format!("{} {unit}", verb.done())),
+                Some(Err(error)) => Outcome::Failed {
+                    title: format!("Could not {} {unit}", verb.verb()),
+                    error: error.clone(),
+                },
+            };
+            outcome(answer, cx)
         });
         let container = a
             .container_command
@@ -2719,7 +2456,7 @@ impl Processes {
                         }),
                 )
                 .when(open, |d| {
-                    d.child(details_card(cx).children(why.evidence.iter().map(|(k, v)| kv(k, v.clone(), 84., cx))))
+                    d.child(facts_card(cx).children(why.evidence.iter().map(|(k, v)| fact(k, v.clone(), 84., cx))))
                 })
         });
         Some(
@@ -2730,7 +2467,7 @@ impl Processes {
                 .children(ending)
                 .children(notes.into_iter().map(|n| caption(n, cx)))
                 .children(buttons)
-                .children(outcome)
+                .children(answer)
                 .children(container)
                 .children(fold),
         )
@@ -2744,14 +2481,10 @@ impl Processes {
             return None;
         };
         let t = theme(cx);
-        let section = div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(8.))
-            .child(heading(IconName::Radio, "Listening on", cx));
+        let section = section(IconName::Radio, "Listening on", cx);
         let held = held_by(answer, l.key);
         if held.is_empty() {
-            let theirs = p.user.is_none() || p.user != self.delegate(cx).me;
+            let theirs = p.user.is_none() || p.user != self.rows(cx).me;
             let reason = answer.holders_error.as_ref().filter(|_| theirs)?;
             return Some(section.child(helper_hint(
                 "listening-enable",
@@ -2792,7 +2525,7 @@ impl Processes {
                 )
                 .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx))
         });
-        Some(section.child(details_card(cx).children(rows)))
+        Some(section.child(facts_card(cx).children(rows)))
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2800,13 +2533,13 @@ impl Processes {
         let close = this.clone();
         let cx: &App = cx;
         let t = theme(cx);
-        let body = div().flex().flex_col().gap(rem_px(16.)).p(rem_px(16.));
+        let body = sections();
         // only while sliding out after a deselect
         let Some(p) = &self.inspected else {
             return body.into_any_element();
         };
-        let icons = self.delegate(cx).icons.clone();
-        let running = self.delegate(cx).model.selected_process().is_some();
+        let icons = self.rows(cx).icons.clone();
+        let running = self.rows(cx).model.selected_process().is_some();
         let stored = self
             .stored
             .as_ref()
@@ -2818,9 +2551,9 @@ impl Processes {
         } else {
             None
         };
-        let kv = |label: &str, value: String| kv(label, value, 64., cx);
+        let kv = |label: &'static str, value: String| fact(label, value, 64., cx);
         let why = self.why_section(running, this.clone(), cx);
-        let details = details_card(cx)
+        let details = facts_card(cx)
             .child(kv("User", p.user.clone().unwrap_or_else(|| "–".into())))
             .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")))
             .child(kv("State", format!("{} · {}", p.state, state_meaning(&p.state))))
@@ -2862,7 +2595,7 @@ impl Processes {
                 .gap(px(4.))
                 .text_size(t.small_caption)
                 .text_color(t.text_secondary)
-                .child(div().size(rem_px(6.)).rounded_full().bg(color))
+                .child(dot(color, 6.))
                 .child(label)
         };
         let field = |f: ProcField| Self::data(&self.fields, f);
@@ -2886,41 +2619,15 @@ impl Processes {
         } else {
             "Not permitted: the collector cannot read another user's I/O."
         };
-        body.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(10.))
-                .child(app_icon(&p.comm, &p.cmdline, &icons, 32., cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(t.card_value)
-                                .font_weight(t.weight_semibold)
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(p.comm.clone()),
-                        )
-                        .child(caption(format!("PID {}", p.pid), cx).font_features(t.numbers.clone())),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("inspector-close")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::X))
-                        .tooltip("Close (Esc)")
-                        .on_click(move |_, _, cx| {
-                            close.update(cx, |this, cx| this.deselect(cx)).ok();
-                        }),
-                ),
-        )
+        body.child(title(
+            app_icon(&p.comm, &p.cmdline, &icons, 32., cx),
+            p.comm.clone(),
+            format!("PID {}", p.pid),
+            move |_, cx| {
+                close.update(cx, |this, cx| this.deselect(cx)).ok();
+            },
+            cx,
+        ))
         .children(why)
         .child(details)
         .children(self.listening_section(p, cx))
@@ -3009,7 +2716,7 @@ impl Processes {
     /// Builds what needs a window: the table and the search field.
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_none() {
-            let query = self.delegate(cx).model.filter.clone();
+            let query = self.rows(cx).model.filter.clone();
             let search = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Filter by name or port:N")
@@ -3024,18 +2731,9 @@ impl Processes {
             .detach();
             self.search = Some(search);
         }
-        if let Some(delegate) = self.pending.take() {
-            let line = delegate.model.selected_line();
-            let table = cx.new(|cx| {
-                let mut state = TableState::new(delegate, window, cx)
-                    .row_selectable(false)
-                    .col_selectable(false)
-                    .col_movable(false);
-                if let Some(line) = line {
-                    state.scroll_to_row(line, cx);
-                }
-                state
-            });
+        if let Some(rows) = self.pending.take() {
+            let line = rows.model.selected_line();
+            let table = table::state(Table::new(rows), line, window, cx);
             cx.observe(&table, |this, _, cx| this.sync_selection(cx)).detach();
             self.table = Some(table);
         }
@@ -3050,55 +2748,32 @@ impl Render for Processes {
         let cols = self
             .columns
             .clone()
-            .unwrap_or_else(|| Col::defaults(helper::net_columns(&self.delegate(cx).model.table, helper_running)));
+            .unwrap_or_else(|| Col::defaults(helper::net_columns(&self.rows(cx).model.table, helper_running)));
         let inspector_width = self.inspector.read(cx).width();
-        let widths = widths(
-            &cols,
-            f32::from(window.viewport_size().width - inspector_width) - SCROLLBAR,
-            window.rem_size() / px(16.),
-        );
+        let room = window.viewport_size().width - inspector_width;
         let mem_total = sample.as_ref().and_then(|s| s.memory.as_ref()).map(|m| m.total_bytes);
         if let Some(table) = &self.table {
-            let delegate = table.read(cx).delegate();
-            if delegate.widths != widths || delegate.cols != cols || delegate.mem_total != mem_total {
-                let layout = delegate.widths != widths || delegate.cols != cols;
-                table.update(cx, |state, cx| {
-                    let delegate = state.delegate_mut();
-                    delegate.widths = widths;
-                    delegate.cols = cols;
-                    delegate.mem_total = mem_total;
-                    if layout {
-                        state.refresh(cx);
-                    }
-                });
+            if table.read(cx).delegate().rows.mem_total != mem_total {
+                table.update(cx, |state, _| state.delegate_mut().rows.mem_total = mem_total);
             }
+            table::fit(table, cols, room, window, cx);
         }
         let toolbar = self.toolbar(cx).into_any_element();
         let inspector = sidebar::showing(&self.inspector, cx).then(|| {
-            let t = theme(cx);
-            div()
-                .id("process-inspector")
-                .size_full()
-                .overflow_y_scroll()
-                .border_l_1()
-                .border_t_1()
-                .rounded_tl(t.panel_radius)
-                .border_color(t.hairline)
-                .bg(t.panel)
+            inspector("process-inspector", cx)
                 .child(self.inspector(cx))
                 .into_any_element()
         });
         let inspector = sidebar::sidebar(&self.inspector, inspector, window, cx);
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
-        let keys = self.keys.clone();
         div()
             .size_full()
             .flex()
             .flex_row()
             .track_focus(&self.keys)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && this.inspected.is_some() {
+                if list_key(e) == Some(ListKey::Close) && this.inspected.is_some() {
                     this.deselect(cx);
                     cx.stop_propagation();
                 }
@@ -3138,21 +2813,7 @@ impl Render for Processes {
                                 )),
                         )
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .text_size(rem_px(TABLE_TEXT))
-                            .font_features(t.numbers.clone())
-                            // so Escape reaches this screen after a row is clicked
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
-                            .child(
-                                DataTable::new(&table)
-                                    .stripe(true)
-                                    .bordered(false)
-                                    .with_size(Size::Small),
-                            ),
-                    ),
+                    .child(table::table(&table, &self.keys, cx)),
             )
             .child(inspector)
     }
@@ -3164,6 +2825,7 @@ mod tests {
 
     use super::*;
     use crate::ui::shell::{Shell, settle, test_window};
+    use crate::ui::widgets::table::{toggle_sort, widths};
 
     #[test]
     fn a_small_process_on_a_large_machine_still_shows_its_memory_share() {
@@ -3838,7 +3500,7 @@ mod tests {
         cx.read(|cx| {
             let screen = shell.read(cx).screen::<Processes>().expect("Processes is open");
             let screen = screen.read(cx);
-            let pids = shown(&screen.delegate(cx).model).into_iter().map(|(pid, _)| pid);
+            let pids = shown(&screen.rows(cx).model).into_iter().map(|(pid, _)| pid);
             (screen.keep(cx), pids.collect())
         })
     }
@@ -3852,7 +3514,7 @@ mod tests {
         shell.update(cx, |shell, cx| {
             shell.screen::<Processes>().unwrap().update(cx, |this, cx| {
                 this.set_query("fire".into(), cx);
-                this.with_table(cx, |t| {
+                this.with_rows(cx, |t| {
                     (t.model.sort, t.model.descending) = (Col::Pid, false);
                     t.model.rebuild();
                     t.model.selected = Some((2, 1002));

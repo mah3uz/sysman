@@ -7,12 +7,13 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::FindingKind;
 
-use super::inspector::heading;
-use super::list::{STALE, spinner};
-use super::toolbar::{hair_b, severity_colour};
+use super::list::STALE;
+use super::toolbar::severity_colour;
 use super::{Card, Logs, model, now_us, recorded};
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::widgets::hairline;
+use crate::ui::widgets::panel::caption_label;
+use crate::ui::widgets::state::spinner;
+use crate::ui::widgets::{hairline, hairline_bottom};
 
 const CARD_MIN_WIDTH: f32 = 250.;
 const ROWS: usize = 2;
@@ -228,7 +229,7 @@ impl Logs {
                 }))
         });
         Some(
-            hair_b(
+            hairline_bottom(
                 div()
                     .flex_shrink_0()
                     .flex()
@@ -292,11 +293,11 @@ impl Logs {
                 .flex()
                 .flex_col()
                 .gap(rem_px(6.))
-                .child(heading("What sysman recorded", t))
+                .child(caption_label("What sysman recorded", cx))
                 .child(recorded::charts("logs-finding-chart", r, true, 28., t))
         });
         Some(
-            hair_b(
+            hairline_bottom(
                 div()
                     .flex_shrink_0()
                     .flex()

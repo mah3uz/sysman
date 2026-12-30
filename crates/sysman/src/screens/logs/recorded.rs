@@ -9,7 +9,6 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::inspector::heading;
 use super::{Logs, model};
 use crate::charts::format::{bytes, temperature};
 use crate::charts::sparkline::Sparkline;
@@ -19,6 +18,7 @@ use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::panel::caption_label;
 
 /// How far either side of an entry the inspector's charts reach.
 pub(super) const AROUND_S: i64 = 600;
@@ -456,7 +456,7 @@ impl Logs {
                         .flex_wrap()
                         .items_center()
                         .gap_y(rem_px(4.))
-                        .child(heading("What sysman recorded", t))
+                        .child(caption_label("What sysman recorded", cx))
                         .child(div().flex_1().min_w(rem_px(8.)))
                         .child(open_in_explorer("logs-entry-explorer", at, self)),
                 )

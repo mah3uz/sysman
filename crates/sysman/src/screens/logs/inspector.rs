@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_component::Sizable;
@@ -10,10 +10,14 @@ use journal::categories::source;
 use gpui_component::Icon;
 
 use super::findings::kind_icon;
-use super::list::{mono, priority_colour, priority_label, priority_mark};
+use super::list::{priority_label, priority_tone};
 use super::toolbar::severity_colour;
 use super::{Inspected, Logs, actions, model};
-use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::inspector::{inspector, sections, state_line};
+use crate::ui::widgets::mark::row_mark;
+use crate::ui::widgets::panel::caption_label;
+use crate::ui::widgets::text::mono;
 
 const KEY_WIDTH: f32 = 140.;
 
@@ -46,27 +50,10 @@ pub(super) fn shown_message(i: &Inspected) -> String {
     }
 }
 
-pub(super) fn heading(text: &'static str, t: &Theme) -> Div {
-    div()
-        .text_size(t.small_caption)
-        .font_weight(t.weight_semibold)
-        .text_color(t.text_secondary)
-        .child(text.to_uppercase())
-}
-
 impl Logs {
     pub(super) fn inspector(&self, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let frame = div()
-            .id("logs-inspector")
-            .size_full()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_t_1()
-            .rounded_tl(t.panel_radius)
-            .border_color(t.hairline)
-            .bg(t.panel);
-        let body = div().flex().flex_col().gap(rem_px(16.)).p(rem_px(14.));
+        let frame = inspector("logs-inspector", cx);
         let Some(row) = self.selected else {
             return frame.into_any_element();
         };
@@ -78,35 +65,13 @@ impl Logs {
                 .unwrap_or_default()
         };
         let inspected = self.inspected.as_ref().filter(|i| i.row == row);
-        let colour = priority_colour(priority, t).unwrap_or(t.text_tertiary);
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(6.))
-            .text_size(t.caption)
-            .font_features(t.numbers.clone())
-            .child(div().size(rem_px(7.)).rounded_full().bg(colour))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(colour)
-                    .font_weight(t.weight_semibold)
-                    .child(priority_label(priority)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(t.text_secondary)
-                    .child(format!("· {from}")),
-            )
-            .child(div().flex_1())
-            .child(div().flex_shrink_0().text_color(t.text_secondary).child(model::clock(
-                t_us,
-                "%b %-d %H:%M:%S%.3f",
-                &self.tz,
-            )));
+        let header = state_line(
+            priority_tone(priority).colour(t),
+            priority_label(priority),
+            from,
+            model::clock(t_us, "%b %-d %H:%M:%S%.3f", &self.tz),
+            cx,
+        );
         let message = match (inspected, &self.message) {
             (Some(_), Some(state)) => div()
                 .font_family(t.mono.clone())
@@ -133,14 +98,16 @@ impl Logs {
         let recorded = self.recorded_section(cx);
         let around = inspected
             .filter(|i| i.entry.is_some())
-            .map(|i| self.around(i, t))
+            .map(|i| self.around(i, cx))
             .map(IntoElement::into_any_element);
         let fields = inspected
             .and_then(|i| i.entry.as_deref())
-            .map(|e| fields(e, t).into_any_element());
+            .map(|e| fields(e, cx).into_any_element());
         frame
             .child(
-                body.children(finding)
+                sections()
+                    .p(rem_px(14.))
+                    .children(finding)
                     .child(
                         div()
                             .flex()
@@ -231,7 +198,8 @@ impl Logs {
     }
 
     /// The entries just before and after, unfiltered, with this one in its place.
-    fn around(&self, i: &Inspected, t: &Theme) -> impl IntoElement + use<> {
+    fn around(&self, i: &Inspected, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = theme(cx);
         let line = |id: ElementId, e: &Entry, me: bool| {
             let message: String = model::plain(e.message())
                 .lines()
@@ -251,7 +219,7 @@ impl Logs {
                 .rounded(rem_px(4.))
                 .text_size(t.small_caption)
                 .when(me, |d| d.bg(t.row_selected))
-                .child(priority_mark(e.priority(), t).h(rem_px(10.)))
+                .child(row_mark(priority_tone(e.priority()), t).h(rem_px(10.)))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -283,7 +251,7 @@ impl Logs {
             .flex()
             .flex_col()
             .gap(px(1.))
-            .child(div().pb(rem_px(4.)).child(heading("Around this entry", t)))
+            .child(div().pb(rem_px(4.)).child(caption_label("Around this entry", cx)))
             .children(
                 i.around
                     .before
@@ -302,12 +270,13 @@ impl Logs {
     }
 }
 
-fn fields(e: &Entry, t: &Theme) -> impl IntoElement + use<> {
+fn fields(e: &Entry, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
     div()
         .flex()
         .flex_col()
         .gap(rem_px(4.))
-        .child(div().pb(rem_px(2.)).child(heading("Fields", t)))
+        .child(div().pb(rem_px(2.)).child(caption_label("Fields", cx)))
         .children(e.fields.iter().filter(|(k, _)| k.as_str() != "MESSAGE").map(|(k, v)| {
             div()
                 .flex()
@@ -315,7 +284,7 @@ fn fields(e: &Entry, t: &Theme) -> impl IntoElement + use<> {
                 .gap(rem_px(10.))
                 .text_size(t.small_caption)
                 .child(
-                    mono(k.clone(), t)
+                    mono(k.clone(), cx)
                         .text_size(t.small_caption)
                         .w(rem_px(KEY_WIDTH))
                         .flex_shrink_0()
@@ -323,7 +292,7 @@ fn fields(e: &Entry, t: &Theme) -> impl IntoElement + use<> {
                         .text_color(t.text_secondary),
                 )
                 .child(
-                    mono(v.clone(), t)
+                    mono(v.clone(), cx)
                         .text_size(t.small_caption)
                         .flex_1()
                         .min_w_0()

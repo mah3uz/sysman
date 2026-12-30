@@ -34,6 +34,7 @@ use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
 use crate::ui::widgets::text::{caption, key_value};
@@ -325,18 +326,6 @@ fn rate(bps: Option<u64>) -> String {
 
 fn per_sec(v: Option<f64>) -> String {
     v.map_or("–".into(), |v| format!("{v:.0}/s"))
-}
-
-fn badge(text: &'static str, color: Hsla, cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    div()
-        .px(rem_px(6.))
-        .rounded_full()
-        .bg(color.opacity(0.16))
-        .text_color(color)
-        .text_size(t.small_caption)
-        .font_weight(t.weight_medium)
-        .child(text)
 }
 
 /// Arrow, value and uppercase caption, as in the header.
@@ -736,10 +725,10 @@ impl Network {
 
         let mut badges: Vec<AnyElement> = Vec::new();
         if a.primary {
-            badges.push(badge("Primary", t.blue, cx).into_any_element());
+            badges.push(badge("Primary", Tone::Notice.colour(t), cx).into_any_element());
         }
         badges.push(if a.connected {
-            badge("Connected", t.green, cx).into_any_element()
+            badge("Connected", Tone::Good.colour(t), cx).into_any_element()
         } else {
             badge("Down", t.text_secondary, cx).into_any_element()
         });

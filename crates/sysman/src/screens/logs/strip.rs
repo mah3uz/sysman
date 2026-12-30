@@ -7,12 +7,13 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::model::{self, Span, thousands};
-use super::toolbar::hair_b;
-use super::{Item, Logs, list};
+use super::{Item, Logs};
 use crate::data::logs::now_us;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::range::Range;
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::state::spinner;
 
 const BARS_HEIGHT: f32 = 40.;
 /// A drag narrower than this share of the strip is a click.
@@ -78,7 +79,7 @@ impl Logs {
                 },
                 cx,
             ))
-            .children(progress.map(|_| list::spinner(cx)))
+            .children(progress.map(|_| spinner(cx)))
             .child(
                 div()
                     .flex_1()
@@ -310,7 +311,7 @@ impl Logs {
                 gpui_component::tooltip::Tooltip::new("Drag across to narrow the time · double-click to clear")
                     .build(window, cx)
             });
-        hair_b(
+        hairline_bottom(
             div()
                 .flex_shrink_0()
                 .flex()
