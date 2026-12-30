@@ -84,7 +84,13 @@ pub fn step(from: Option<usize>, count: usize, by: isize, selectable: impl Fn(us
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, IntoElement, Render, ScrollStrategy, TestAppContext};
+
     use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
 
     #[test]
     fn a_step_skips_dividers_and_stops_at_the_ends() {
@@ -105,5 +111,49 @@ mod tests {
         assert_eq!(step(None, 5, 1, |_| true), Some(0));
         assert_eq!(step(None, 0, 1, |_| true), None);
         assert_eq!(step(None, 3, -1, |_| false), None);
+    }
+
+    struct Long(UniformListScrollHandle, Rc<Cell<(usize, usize)>>);
+
+    impl Render for Long {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let built = self.1.clone();
+            let build = move |range: Range<usize>, _: &mut Window, cx: &mut App| {
+                let (most, last) = built.get();
+                built.set((most.max(range.len()), last.max(range.end)));
+                range
+                    .map(|i| row(i, false, cx).child(cell("a", 40., cx)).into_any_element())
+                    .collect()
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(rows("long", COUNT, &self.0, build, cx))
+        }
+    }
+
+    const COUNT: usize = 2_000_000;
+
+    #[gpui::test]
+    fn a_list_of_millions_builds_only_the_rows_on_screen(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let scroll = UniformListScrollHandle::new();
+        let built = Rc::new(Cell::new((0, 0)));
+        let (_, cx) = cx.add_window_view(|_, _| Long(scroll.clone(), built.clone()));
+        cx.run_until_parked();
+        scroll.scroll_to_item(COUNT - 1, ScrollStrategy::Bottom);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (most, last) = built.get();
+        assert_eq!(last, COUNT, "the end was reached");
+        let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+        assert!(
+            most as f32 <= height / ROW + 3.,
+            "{most} rows built for a {height} px window"
+        );
     }
 }
