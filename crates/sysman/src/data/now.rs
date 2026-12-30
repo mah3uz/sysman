@@ -1,4 +1,4 @@
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(test)))]
 mod dev;
 mod watch;
 
@@ -93,7 +93,6 @@ pub struct Item {
 }
 
 impl Item {
-    /// The nearest screen that explains it.
     pub fn screen(&self) -> (Tab, Link) {
         let logs = |query: String, at_us| {
             let subject = Some(context::Subject::LogQuery(query));
@@ -148,7 +147,6 @@ impl Subject {
 pub enum Verdict {
     Attention,
     Fine,
-    /// Nothing was found, but not everything could be read.
     Partly,
     Unknown,
 }

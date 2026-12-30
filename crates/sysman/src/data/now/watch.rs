@@ -15,7 +15,6 @@ const REST: u32 = 100;
 
 type Read = fn() -> Now;
 
-/// One reading of the system for every screen that judges it, kept while the app runs.
 pub struct Watch {
     now: Option<Now>,
     loading: bool,
@@ -31,7 +30,6 @@ fn due(age: Duration, took: Duration, every: Duration) -> bool {
     age >= every.max(took * REST)
 }
 
-/// The shared watch, redrawing the screen when it changes and read again while the screen is open.
 pub fn follow<S: 'static>(cx: &mut Context<S>) -> Entity<Watch> {
     let watch = shared(cx);
     cx.observe(&watch, |_, _, cx| cx.notify()).detach();
@@ -81,7 +79,6 @@ fn source() -> Option<Read> {
 }
 
 impl Watch {
-    /// `None` until the first reading is in.
     pub fn now(&self) -> Option<&Now> {
         self.now.as_ref()
     }
@@ -134,21 +131,23 @@ pub mod fake {
     use super::*;
 
     thread_local! {
-        static SOURCE: Cell<Option<Read>> = const { Cell::new(Some(Now::default)) };
         static READS: Cell<u32> = const { Cell::new(0) };
-    }
-
-    pub fn install(read: Option<fn() -> Now>) {
-        SOURCE.set(read);
     }
 
     pub fn reads() -> u32 {
         READS.get()
     }
 
+    pub fn show(now: Option<Now>, cx: &mut App) {
+        shared(cx).update(cx, |watch, cx| {
+            watch.now = now;
+            cx.notify();
+        });
+    }
+
     pub(super) fn source() -> Option<Read> {
         READS.set(READS.get() + 1);
-        SOURCE.get()
+        Some(Now::default)
     }
 }
 

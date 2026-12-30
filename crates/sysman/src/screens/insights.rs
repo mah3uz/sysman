@@ -1279,7 +1279,7 @@ mod tests {
     fn callouts_lead_to_the_process_they_name() {
         let mk = |target| Insight {
             kind: Kind::Cpu,
-            severity: Severity::Advisory,
+            severity: insights::Severity::Advisory,
             title: String::new(),
             value: String::new(),
             detail: String::new(),

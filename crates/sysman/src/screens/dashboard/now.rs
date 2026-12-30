@@ -34,7 +34,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
             .gap(rem_px(8.))
             .px(rem_px(8.))
             .rounded(t.card_radius)
-            .bg(t.card)
+            .bg(t.panel)
             .border_color(t.hairline),
         t.hairline_width,
     );
@@ -131,4 +131,59 @@ fn all(now: &Now, cx: &App) -> impl IntoElement + use<> {
                 )
                 .child(checks(&now, cx))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
+
+    use super::*;
+    use crate::data::insights::Severity;
+    use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
+    use crate::screens::disk::Disk;
+    use crate::ui::shell::{settle, test_window};
+
+    fn items(n: usize) -> Now {
+        let item = |i| Item {
+            kind: Kind::DiskFilling,
+            severity: Severity::Warning,
+            text: format!("/mnt/a-disk-with-a-rather-long-name-{i}: full in about 9 days at this rate"),
+            target: Target::Mount("/".into()),
+        };
+        Now {
+            items: (0..n).map(item).collect(),
+            checked: vec![Check {
+                subject: Subject::Disks,
+                unread: None,
+            }],
+        }
+    }
+
+    fn strip(now: Option<Now>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.update(|_, cx| fake::show(now, cx));
+        settle(cx);
+        cx.debug_bounds("now").expect("the strip is drawn")
+    }
+
+    #[gpui::test]
+    fn what_is_under_it_never_moves(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(520.)));
+        let loading = strip(None, cx);
+        for n in [0, 1, 12] {
+            assert_eq!(strip(Some(items(n)), cx), loading, "{n} items");
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_an_item_opens_what_explains_it(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        let strip = strip(Some(items(3)), cx);
+        cx.simulate_click(
+            strip.origin + point(px(40.), strip.size.height / 2.),
+            Modifiers::default(),
+        );
+        settle(cx);
+        assert!(shell.read_with(cx, |shell, _| shell.screen::<Disk>().is_some()));
+    }
 }

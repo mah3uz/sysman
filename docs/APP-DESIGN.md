@@ -143,6 +143,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
 | Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
+| One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
+| What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted |
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
@@ -188,6 +190,16 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 - Header: CPU model; "16 cores · 32 threads · 2 CCDs · 128 GB"; uptime and boot
   time. Range picker 5 min / 30 min / 1 hr / 6 hr / 24 hr / 7 day, remembered
   per tab.
+- Under the header, one line that answers "is everything all right?" from
+  `data/now.rs`: failed units, active alerts, crashes and failed sign-ins of
+  the last 24 hours, disks that will be full within 14 days, a restart that is
+  needed, a clock that is not synchronised. Each leads to the screen that
+  explains it; with more than one, "All 6" lists them. With none, "Nothing
+  needs attention", with a green mark only when everything could be read.
+  Hovering says what was checked and what could not be. The line has the same
+  height in every state. One reading, shared with Insights, is taken when
+  either screen opens if the last is over a minute old, and every 5 minutes
+  while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
   (`anon_bytes`), CACHED (`cache_bytes`), COMPRESSED (zram `compressed_bytes`
   when zram exists, else KERNEL = slab + stacks + page tables), SWAP.
@@ -378,7 +390,8 @@ Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
 ### 6.9 Insights
-"What's happening" callouts from rules over recent history: swap climbing,
+"What's happening" lists the same items as the Dashboard's line, and says
+under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
 sustained high CPU process, memory growth (from `proc_rollup_1m` slope), OOM
 kills (`oom_kills_total` rising), thermal throttling (GPU throttle reasons).
 Pressure events chart (last 2 h). Top consumers by average or peak over

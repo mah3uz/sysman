@@ -69,6 +69,69 @@ fn a_quiet_machine_has_no_items_and_every_subject_read() {
 }
 
 #[test]
+fn nothing_is_called_fine_unless_everything_was_read() {
+    assert_eq!(assess(quiet()).verdict(), Verdict::Fine);
+    let mut partly = quiet();
+    partly.clock = Err("no answer".into());
+    let partly = assess(partly);
+    assert_eq!(partly.verdict(), Verdict::Partly);
+    assert_eq!(partly.unread(), ["Clock: no answer"]);
+    assert!(!partly.read().unwrap().contains("clock"), "it was not checked");
+    assert_eq!(Now::default().verdict(), Verdict::Unknown);
+    let mut found = quiet();
+    found.clock = Err("no answer".into());
+    found.restart = Ok(Some(Vec::new()));
+    assert_eq!(assess(found).verdict(), Verdict::Attention);
+}
+
+#[test]
+fn every_item_leads_to_a_place_with_a_filter_that_place_understands() {
+    let item = |kind, target| Item {
+        kind,
+        severity: Severity::Warning,
+        text: String::new(),
+        target,
+    };
+    let times = Target::Times { from_us: 1, to_us: 9 };
+    let unit = Target::Unit {
+        name: "sshd.service".into(),
+        user: false,
+    };
+    for (item, query, at_us) in [
+        (item(Kind::FailedUnit, unit), "unit:sshd.service", None),
+        (item(Kind::Crashes, times.clone()), "cat:crashes", Some(9)),
+        (item(Kind::FailedSignIns, times), "cat:signins", Some(9)),
+        (item(Kind::Restart, Target::None), "cat:packages", None),
+        (item(Kind::Clock, Target::None), TIME_SERVICES, None),
+    ] {
+        let (tab, link) = item.screen();
+        assert_eq!((tab, link.at_us), (Tab::Logs, at_us));
+        assert_eq!(link.subject, Some(context::Subject::LogQuery(query.into())));
+        let read = logs::Query::parse(query, 0, &jiff::tz::TimeZone::UTC);
+        assert_eq!(read.problems, [], "{query}");
+    }
+    let (tab, link) = item(Kind::DiskFilling, Target::Mount("/home".into())).screen();
+    assert_eq!((tab, link), (Tab::Disk, context::Subject::Mount("/home".into()).into()));
+}
+
+#[test]
+fn every_kind_has_an_icon_the_app_carries() {
+    use gpui::AssetSource;
+    for kind in [
+        Kind::FailedUnit,
+        Kind::Alert,
+        Kind::Crashes,
+        Kind::FailedSignIns,
+        Kind::DiskFilling,
+        Kind::Restart,
+        Kind::Clock,
+    ] {
+        let icon = crate::ui::Assets.load(&kind.icon().path());
+        assert!(matches!(icon, Ok(Some(_))), "{kind:?} would show an empty space");
+    }
+}
+
+#[test]
 fn a_source_that_cannot_be_read_is_never_reported_as_fine() {
     let now = assess(Inputs {
         system_units: Err("no bus".into()),
