@@ -178,9 +178,6 @@ impl<'a> Files<'a> {
         if !self.serves(&stat, of_admin, uid) {
             return Err(Refused::Foreign);
         }
-        if stat.st_size as u64 > MAX_FILE {
-            return Err(Refused::TooLarge);
-        }
         let mut bytes = Vec::new();
         let file = File::from(rustix::fs::open(itself(&fd), OPEN, Mode::empty())?);
         let read = file.take(MAX_FILE + 1).read_to_end(&mut bytes);
@@ -207,13 +204,12 @@ impl<'a> Files<'a> {
             return Err(Refused::Foreign);
         }
         let failed = |e: std::io::Error| Errno::from_io_error(&e).map_or(Refused::Os(Errno::IO), Refused::from);
-        let entries = std::fs::read_dir(itself(&fd)).map_err(failed)?;
+        let mut entries = std::fs::read_dir(itself(&fd)).map_err(failed)?;
         let mut names = Vec::new();
-        for entry in entries.take(MAX_NAMES + 1) {
+        for entry in entries.by_ref().take(MAX_NAMES) {
             names.push(entry.map_err(failed)?.file_name());
         }
-        let cut = names.len() > MAX_NAMES;
-        names.truncate(MAX_NAMES);
+        let cut = entries.next().is_some();
         names.sort();
         Ok((names, cut))
     }
