@@ -697,10 +697,8 @@ impl Logs {
 
     pub(super) fn file_section(&self, e: &Entry, cx: &Context<Self>) -> Option<AnyElement> {
         let path = PathBuf::from(e.get(FILE)?);
-        let sources = self.view.files.iter().filter_map(|r| r.source.as_ref());
-        let source = sources
-            .filter(|s| s.path == path || s.parts.iter().any(|p| p.path == path))
-            .next();
+        let mut sources = self.view.files.iter().filter_map(|r| r.source.as_ref());
+        let source = sources.find(|s| s.path == path || s.parts.iter().any(|p| p.path == path));
         let line = |label: &'static str, value: String| fact(label, value, LABEL_WIDTH, cx);
         let facts = source.map(|s| {
             let part = s.parts.iter().find(|p| p.path == path);
