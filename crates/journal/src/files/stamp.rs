@@ -7,18 +7,9 @@ const HOUR_US: u64 = 3_600_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stamp {
-    /// `zoned` when the zone was written with it, not taken to be this computer's.
-    At {
-        us: u64,
-        zoned: bool,
-    },
-    NoYear {
-        month: i8,
-        day: i8,
-        time: Time,
-    },
+    At { us: u64, zoned: bool },
+    NoYear { month: i8, day: i8, time: Time },
     NoDate(Time),
-    /// Since the computer or the program started.
     Uptime(u64),
 }
 
@@ -239,7 +230,6 @@ fn us(t: Timestamp) -> u64 {
     u64::try_from(t.as_microsecond()).unwrap_or(0)
 }
 
-/// A number in seconds, milliseconds, microseconds or nanoseconds since 1970, told apart by its size.
 pub fn epoch(n: f64) -> Option<Stamp> {
     let us = match n {
         n if n < 1e8 => return None,
@@ -254,8 +244,7 @@ pub fn epoch(n: f64) -> Option<Stamp> {
     })
 }
 
-/// The time of a stamp that leaves something out: the last such time not after `reference`, that of the next
-/// newer entry or the file's last write. The slack is for a clock that was set back a little.
+/// The last such time not after `reference`, that of the next newer entry; the slack is for a clock set back a little.
 pub fn complete(stamp: Stamp, reference: u64, tz: &TimeZone) -> Option<u64> {
     let at = Timestamp::from_microsecond(i64::try_from(reference).ok()?).ok()?;
     let today = tz.to_datetime(at).date();

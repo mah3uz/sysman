@@ -14,17 +14,11 @@ const HELD_BYTES: usize = 1 << 20;
 /// How an entry's time is known. All but the first two are estimates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Clock {
-    /// Written with its zone.
     Stated,
-    /// Written without a zone, taken as this computer's.
     Local,
-    /// The year or the day was left out and worked out from the entries after it.
     Completed,
-    /// Counted from a start, and placed by the time of the last write.
     Uptime,
-    /// That of the entry before it, or after it when none is before.
     Nearest,
-    /// The file has no times: when it was last written to.
     LastWrite,
 }
 
@@ -45,10 +39,8 @@ impl Clock {
     }
 }
 
-/// One entry of a log file. Secrets are already taken out of its texts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
-    /// Where its first line starts in the file.
     pub at: u64,
     pub t_us: u64,
     pub clock: Clock,
@@ -57,7 +49,6 @@ pub struct Record {
     pub pid: Option<u32>,
     pub message: String,
     pub fields: Vec<(String, String)>,
-    /// Some of its text was too long and is left out.
     pub cut: bool,
 }
 
@@ -68,7 +59,6 @@ struct Group {
     cut: bool,
 }
 
-/// Turns lines into records, with what must be remembered from one batch to the next.
 pub struct Records {
     format: Option<Format>,
     hint: Option<Format>,
@@ -76,9 +66,7 @@ pub struct Records {
     /// The file has times, so a line without one is held until the line before it is known.
     timed: bool,
     modified_us: u64,
-    /// The oldest time given so far.
     older_us: u64,
-    /// The newest time given so far.
     newer_us: Option<u64>,
     anchor: Option<(u64, u64)>,
     newest_anchor: Option<(u64, u64)>,
@@ -117,8 +105,7 @@ impl Records {
         self.format = Some(format);
     }
 
-    /// Records of lines that come before those of the last call, oldest first. The first of them is held back
-    /// until the lines before it show where it starts; `start` says there are none.
+    /// The first record is held back until the lines before it show where it starts.
     pub fn back(&mut self, mut lines: Vec<Line>, start: bool) -> Vec<Record> {
         lines.append(&mut self.held);
         if self.format.is_none() {
@@ -145,8 +132,7 @@ impl Records {
         self.place_back(groups).split_off(held)
     }
 
-    /// Records of lines that come after all earlier ones. The last is kept back until a call without new lines
-    /// or the start of the next record shows that it is whole.
+    /// The last record is kept back until the next one, or a call without lines, shows that it is whole.
     pub fn forward(&mut self, lines: Vec<Line>, now_us: u64) -> Vec<Record> {
         let quiet = lines.is_empty();
         let mut all = std::mem::take(&mut self.open);
@@ -374,6 +360,12 @@ fn finish_if_block(g: &mut Group) {
 }
 
 fn show_field(name: &str, value: &str) -> String {
+    const NO_SECRETS: &[&str] = &[
+        "CLIENT", "METHOD", "STATUS", "BYTES", "THREAD", "HOST", "STREAM", "MODULE", "TYPE",
+    ];
+    if NO_SECRETS.contains(&name) {
+        return value.to_string();
+    }
     // a field such as `{"password": "x"}` has its name apart from its value
     let named = format!("{name}={value}");
     let shown = redact::line(&named);

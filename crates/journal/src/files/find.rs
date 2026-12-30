@@ -25,10 +25,8 @@ const CONFIG_CAP: u64 = 256 * 1024;
 pub enum Found {
     Added,
     Known,
-    /// This process has it open for writing.
     Open(u32),
     Rotation,
-    /// The systemd unit that writes there.
     Unit(String),
 }
 
@@ -36,12 +34,10 @@ pub enum Found {
 pub enum Why {
     Denied,
     Missing,
-    /// A socket, a FIFO, a device or a folder.
     NotAFile,
     /// On a network or FUSE mount, which can hang whoever reads it.
     Remote,
     Binary,
-    /// A part of a LevelDB database, not a log.
     Database,
 }
 
@@ -61,7 +57,6 @@ impl Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub path: PathBuf,
-    /// On disk, so packed.
     pub size: u64,
     pub modified_us: u64,
     pub packing: Packing,
@@ -77,7 +72,6 @@ pub struct Source {
     /// Why it can't be read; `None` when it can.
     pub closed: Option<Why>,
     pub format: Option<Format>,
-    /// Newest first; the first is `path`.
     pub parts: Vec<Part>,
 }
 
@@ -90,7 +84,6 @@ impl Source {
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
     pub sources: Vec<Source>,
-    /// Folders that may hold logs but can't be listed by this user.
     pub closed: Vec<PathBuf>,
     /// The time or the number of files allowed ran out, so there may be more.
     pub cut_short: bool,
@@ -141,7 +134,6 @@ impl Places {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub places: Places,
-    /// Files and folders the user named.
     pub added: Vec<PathBuf>,
     pub limit: Duration,
 }
@@ -401,7 +393,6 @@ struct Hit<'a> {
     found: Found,
     program: Option<String>,
     format: Option<Format>,
-    /// Every file with this key is a part of one log.
     one: Option<&'a str>,
 }
 
@@ -508,7 +499,6 @@ impl Search<'_> {
         Ok(real)
     }
 
-    /// Whether this path can be a log at all, by its name, place and kind.
     fn fit(&mut self, real: &Path) -> Result<(), Why> {
         const NEVER: &[&str] = &["wtmp", "btmp", "lastlog", "faillog", "tallylog"];
         const NEVER_ENDS: &[&str] = &[".journal", ".journal~", ".db", ".sqlite", ".qslog", ".jfr", ".hprof"];
@@ -1082,7 +1072,6 @@ fn read_config(path: &Path) -> Option<String> {
 #[derive(Default)]
 struct Rules {
     include: Vec<String>,
-    /// Each pattern with its `olddir`.
     logs: Vec<(String, Option<String>)>,
 }
 

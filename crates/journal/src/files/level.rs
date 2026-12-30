@@ -58,7 +58,6 @@ pub fn of_word(word: &str) -> Option<u8> {
     find(WORDS, word).or_else(|| find(MARKED_WORDS, word))
 }
 
-/// The level a token states, and whether that is all it says.
 pub fn of_token(token: &str) -> Option<(u8, bool)> {
     if token.starts_with('(') {
         return find(X11, token).map(|l| (l, true));

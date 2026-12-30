@@ -2,9 +2,7 @@ use super::Packing;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Split {
-    /// The name without what rotation added.
     pub base: String,
-    /// Digits of the date in the name.
     pub date: String,
     pub number: u32,
     pub packing: Packing,

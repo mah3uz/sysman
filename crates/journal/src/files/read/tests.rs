@@ -244,7 +244,7 @@ fn a_renamed_log_is_read_to_its_end_before_the_new_one() {
         ["three", "four"],
         "the program had not reopened its log yet"
     );
-    assert_eq!(news.restarted, Some(Restart::Replaced));
+    assert_eq!((news.restarted, news.from_old), (Some(Restart::Replaced), 1));
     log.add("five\n");
     assert_eq!(texts(&f.poll().unwrap().lines), ["five"]);
 }

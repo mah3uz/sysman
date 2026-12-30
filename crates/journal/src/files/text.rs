@@ -1,4 +1,3 @@
-/// Plain text of a line: no colour codes, no control characters, and of a line drawn over itself what was drawn last.
 pub fn clean(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     clean_str(&text)

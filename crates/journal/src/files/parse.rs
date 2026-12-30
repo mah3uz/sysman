@@ -13,13 +13,9 @@ const PID_MAX: u32 = 1 << 22;
 pub enum Joins {
     #[default]
     No,
-    /// The next line goes on where this one stops.
     Next,
-    /// Belongs to the entry before, as PostgreSQL's `DETAIL:`.
     Before,
-    /// Belongs to the entry before if that has only its first line.
     BeforeIfNew,
-    /// With every other line of this audit event.
     Serial(u64),
 }
 
@@ -78,7 +74,6 @@ pub fn read(format: Format, text: &str, tz: &TimeZone) -> Option<Parsed> {
     }
 }
 
-/// With the file's own reader, else with any that knows the line.
 pub fn read_any(chosen: Format, text: &str, tz: &TimeZone) -> Option<Parsed> {
     if text.starts_with([' ', '\t']) || text.is_empty() {
         return None;
@@ -89,7 +84,6 @@ pub fn read_any(chosen: Format, text: &str, tz: &TimeZone) -> Option<Parsed> {
     })
 }
 
-/// The reader most of the first lines fit. `hint` is what the known program writes.
 pub fn detect<'a>(lines: impl Iterator<Item = &'a str>, hint: Option<Format>, tz: &TimeZone) -> Format {
     if hint == Some(Format::Plain) {
         return Format::Plain;
@@ -132,7 +126,6 @@ fn number_in_brackets(text: &str) -> Option<(u32, &str)> {
     Some((n, rest.strip_prefix(':').unwrap_or(rest)))
 }
 
-/// Takes level, process and thread off the start of a message, wherever they are the first thing said.
 fn take_leading(p: &mut Parsed, text: &str) {
     let mut rest = text.trim_start();
     for _ in 0..4 {
@@ -244,7 +237,6 @@ fn samba(p: &mut Parsed, debug: &str, rest: &str) {
     p.message = rest.trim_start().to_string();
 }
 
-/// `host program[pid]: message`, as syslog writes after the time.
 fn host_and_tag(p: &mut Parsed, text: &str) -> bool {
     let Some((host, rest)) = text.split_once(' ') else {
         return false;
@@ -300,7 +292,6 @@ fn dated(text: &str, tz: &TimeZone) -> Option<Parsed> {
     if first == b'(' {
         return glib(p, text, tz);
     }
-    // CUPS: `E [30/Dec/2026:10:11:12 +0000] message`
     if text.get(1..3) == Some(" [") {
         let mut c = Cursor::new(&text[3..]);
         let stamp @ Stamp::At { .. } = c.stamp(tz)? else {
@@ -330,7 +321,6 @@ fn dated(text: &str, tz: &TimeZone) -> Option<Parsed> {
         p.message = rest.to_string();
         return Some(p);
     }
-    // Redis: `812:M 30 Dec 2026 10:11:12.345 # message`
     if let Some((id, rest)) = text.split_once(' ')
         && let Some((pid, role)) = id.split_once(':')
         && let (Ok(pid), true) = (pid.parse(), matches!(role, "M" | "S" | "C" | "X"))
@@ -399,7 +389,6 @@ fn in_brackets(mut p: Parsed, text: &str, tz: &TimeZone) -> Option<Parsed> {
         }
         return Some(p);
     }
-    // Lutris: `[LEVEL:2026-12-30 10:11:12,345:module]: message`
     if let Some((word, after)) = inside.split_once(':')
         && let Some(level) = level::of_word(word)
     {
@@ -413,7 +402,6 @@ fn in_brackets(mut p: Parsed, text: &str, tz: &TimeZone) -> Option<Parsed> {
     chromium(p, inside, rest)
 }
 
-/// `[pid:thread:1230/101112.345678:ERROR:file.cc(12)] message`
 fn chromium(mut p: Parsed, inside: &str, rest: &str) -> Option<Parsed> {
     let parts: Vec<&str> = inside.splitn(5, ':').collect();
     let at = parts.iter().position(|s| s.len() >= 11 && s.as_bytes()[4] == b'/')?;
@@ -455,7 +443,6 @@ fn apache(p: &mut Parsed, text: &str) {
     p.message = rest.to_string();
 }
 
-/// `(program:812): Gtk-WARNING **: 10:11:12.345: message`
 fn glib(mut p: Parsed, text: &str, tz: &TimeZone) -> Option<Parsed> {
     let (who, rest) = text[1..].split_once("): ")?;
     let (program, pid) = who.rsplit_once(':')?;
@@ -650,7 +637,6 @@ fn block(text: &str, tz: &TimeZone) -> Option<Parsed> {
     Some(p)
 }
 
-/// Fields of a whole record of several lines, and the message without what they already say.
 pub fn finish_block(p: &mut Parsed) {
     let mut kept = Vec::new();
     let mut fields = Vec::new();
@@ -752,7 +738,6 @@ fn audit(text: &str) -> Option<Parsed> {
     Some(p)
 }
 
-/// `name=value` words; what a program put between quotes after `msg=` is read as words of its own.
 fn pairs(text: &str) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     let mut rest = text.trim_start();

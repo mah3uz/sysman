@@ -25,22 +25,17 @@ const XZ_DICTIONARY_CAP: u8 = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    /// Where it starts in the file, after unpacking.
     pub at: u64,
     pub text: String,
-    /// Longer than [`LINE_CAP`]; the rest is left out.
     pub cut: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Chunk {
-    /// Oldest first.
     pub lines: Vec<Line>,
-    /// The first line of the file is in this chunk or an earlier one.
     pub start: bool,
 }
 
-/// Reads one file from its end to its start.
 pub struct Reader {
     path: PathBuf,
     bytes: Bytes,
@@ -78,7 +73,6 @@ impl Back {
 }
 
 impl Reader {
-    /// `live` for a file that may still be written to: a last line without its end is then left to [`Follow`].
     pub fn open(part: &Part, live: bool) -> io::Result<Reader> {
         let (mut bytes, len) = match part.packing {
             Packing::None => {
@@ -118,8 +112,7 @@ impl Reader {
         Ok(r)
     }
 
-    /// Up to `max` lines before the ones already given. Fewer, even none, means a call reached its limit of
-    /// bytes, not the start of the file.
+    /// Fewer than `max`, even none, means a call reached its limit of bytes, not the start of the file.
     pub fn back(&mut self, max: usize) -> io::Result<Chunk> {
         let mut lines = Vec::new();
         let (mut text, mut scanned) = (0, 0);
@@ -148,7 +141,6 @@ impl Reader {
         })
     }
 
-    /// The first lines of the file, without moving.
     pub fn first(&mut self, max: usize) -> io::Result<Vec<Line>> {
         let bytes = self.bytes.first()?;
         let mut forward = Forward::new(0);
@@ -159,12 +151,10 @@ impl Reader {
         Ok(lines)
     }
 
-    /// What the packed file gave before it turned out damaged or larger than is read.
     pub fn is_incomplete(&self) -> bool {
         matches!(&self.bytes, Bytes::Packed(p) if p.incomplete)
     }
 
-    /// Continues where this reader began, so no line is missed or given twice.
     pub fn follow(&self) -> io::Result<Follow> {
         let Bytes::Plain(file) = &self.bytes else {
             return Err(io::Error::new(ErrorKind::Unsupported, "a packed file does not grow"));
@@ -395,18 +385,16 @@ impl Forward {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restart {
-    /// The path now leads to another file.
     Replaced,
-    /// The same file was emptied and written again.
     Truncated,
 }
 
 #[derive(Debug, Default)]
 pub struct News {
     pub lines: Vec<Line>,
-    /// `lines` begins with what was left of the old file, then the new one from its start.
     pub restarted: Option<Restart>,
-    /// Another call has more to give already.
+    /// After a restart, how many of `lines` are still what was left of the old file.
+    pub from_old: usize,
     pub more: bool,
 }
 
@@ -446,6 +434,7 @@ impl Follow {
             if meta.len() < self.forward.at || head(file, self.head.len() as u64)? != self.head {
                 news.lines.extend(self.forward.flush());
                 news.restarted = Some(Restart::Truncated);
+                news.from_old = news.lines.len();
                 self.forward = Forward::new(0);
                 self.head.clear();
             }
@@ -476,6 +465,7 @@ impl Follow {
         self.seen = (0, 0, 0);
         self.left = false;
         news.restarted = Some(Restart::Replaced);
+        news.from_old = news.lines.len();
         let len = file.metadata()?.len();
         self.read(&file, len, news)?;
         self.file = Some(file);
