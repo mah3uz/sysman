@@ -10,14 +10,23 @@ pub struct Link {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Subject {
-    Process { comm: String, instance: Option<(u32, u64)> },
-    Unit { name: String, user: bool },
+    Process {
+        comm: String,
+        instance: Option<(u32, u64)>,
+    },
+    Unit {
+        name: String,
+        user: bool,
+    },
     User(u32),
     Mount(String),
     Device(String),
     Series(String),
     LogQuery(String),
     Remote(IpAddr),
+    /// For Help: the whole of it, or a question in the user's words.
+    Computer,
+    Question(String),
 }
 
 impl Link {

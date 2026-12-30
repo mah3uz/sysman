@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use gpui::SharedString;
 use gpui_kit_assets::IconName;
 use jiff::{ToSpan, Zoned};
 
@@ -118,7 +119,13 @@ pub struct Answer {
 }
 
 const fn part(icon: IconName, name: &'static str, tone: Tone, word: &'static str) -> Part {
-    Part { icon, name, tone, word }
+    Part {
+        icon,
+        name: SharedString::new_static(name),
+        tone,
+        word: SharedString::new_static(word),
+        to: None,
+    }
 }
 
 const fn line(at: &'static str, from: &'static str, text: &'static str, tone: Tone) -> LogLine {

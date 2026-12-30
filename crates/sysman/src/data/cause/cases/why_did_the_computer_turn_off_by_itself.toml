@@ -1,0 +1,8 @@
+words = "the computer turned off by itself"
+change = [{ at_ago = "20m", kind = "unclean_end", name = "Ended without shutdown · journal confirms an unclean end" }]
+[expect]
+thing = "computer"
+sure = "likely"
+says = ["without shutting down", "20 minutes ago", "lost power"]
+why = ["breaks off"]
+tries = ["power supply"]

@@ -58,11 +58,11 @@ crates/sysman/src/
   widths and collapsed state are remembered.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
-  Explorer `activity`, Insights `lightbulb`, GPU `monitor`, Energy `zap`,
+  Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map in Disk. The switch stands first in the header, in place
+  Overview · Disk Map in Disk, Ask · Findings in Help. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -172,9 +172,10 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
-| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted |
+| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
+| The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
-| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
+| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
@@ -228,11 +229,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   minutes that was Critical or stayed at Warning for a minute, programs killed for lack of
   memory (one kill counted once, whoever reported it), crashes and failed
   sign-ins of the last 24 hours, disks that will be full within 14 days, a restart that is
-  needed, a clock that is not synchronised. Each leads to the screen that
-  explains it; with more than one, "All 6" lists them. With none, "Nothing
+  needed, a clock that is not synchronised. Each asks Help for its cause, or,
+  where there is none to look for, leads to the screen that shows it; with more than one, "All 6" lists them. With none, "Nothing
   needs attention", with a green mark only when everything could be read.
   Hovering says what was checked and what could not be. The line has the same
-  height in every state. One reading, shared with Insights, is taken when
+  height in every state. One reading, shared with Help, is taken when
   either screen opens if the last is over a minute old, and every 5 minutes
   while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
@@ -526,8 +527,36 @@ now"; otherwise the sentence names only the unit, app, container or session.
 Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
-### 6.9 Insights
-"What's happening" lists the same items as the Dashboard's line, and says
+### 6.9 Help
+Two views: Ask, and Findings, which looks after memory, processor and graphics
+over time.
+
+**Ask** answers "what is wrong?" from what this computer shows; nothing leaves
+it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
+
+- *Before a question*: the field; what sysman noticed (the Dashboard's items
+  and the two gravest findings, four of them and a fold for the rest), else
+  "All is well" in green only when everything could be read; questions often
+  asked; "It just happened" and "What changed since yesterday?".
+- *An answer* reads from plain to exact: what is wrong in one sentence with how
+  sure that is in words, why, what to try, then a fold with how the things are
+  connected, the log lines, what was read and commands that only look. Each of
+  them opens its screen. The first cause is open, a second and third are one
+  sentence until asked for. An earlier answer shrinks to one line.
+- *While reading*: the answer so far, marked "so far", with what is still read.
+- *Nothing found* is an answer too: what was looked at, what could not be read,
+  and what to try outside the computer. It is green only when all that matters
+  was read. A name nothing has is said to be unknown, with questions to pick.
+- *What to try*: a click does only what needs no administrator and harms
+  nothing, starting or restarting a service of the user's own, after the usual
+  question. All else is a command to copy, or words.
+- *Check again* asks the same anew and says of each former cause: the sign is
+  gone, still there, only the old trace is left, or it could not be checked.
+- *A link* from another screen fills in the question: a service, process,
+  program, disk, network card, mount, the whole computer (`Subject::Computer`),
+  the user's words (`Subject::Question`), or only a moment.
+
+**Findings**: "What's happening" lists the same items as the Dashboard's line, and says
 under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
 sustained high CPU process, memory growth (from `proc_rollup_1m` slope),
 thermal throttling (GPU throttle reasons). Memory pressure and out-of-memory
@@ -830,7 +859,7 @@ slowdowns.
 2. Processes (table, inspector, actions). Done.
 3. GPU, Network, Disk. Done.
 4. Energy, Hardware. Done.
-5. Explorer, Insights, Groups. Done.
+5. Explorer, Findings, Groups. Done.
 6. Disk Map. Done.
 7. Logs and event markers on charts. Done.
 

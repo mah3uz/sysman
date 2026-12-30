@@ -1,7 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+
+use anyhow::Result;
+use store::proc_minute::{CPU_AVG, RSS_AVG};
 
 use crate::charts::format::{bytes, duration};
-use crate::data::history::Bucket;
+use crate::data::history::{Bucket, History, db_path};
 use crate::data::pressure::{self, Band};
 use crate::data::source::{Combine, Source};
 use crate::ui::widgets::mark::Tone;
@@ -34,6 +37,8 @@ const GROWTH_RELATIVE: f64 = 0.05;
 const GROWTH_FIT_R2: f64 = 0.8;
 
 pub const PRESSURE_WINDOW_S: f64 = 7200.;
+pub const PRESSURE_BUCKETS: u32 = 360;
+const SWAP_SPAN_S: i64 = 1200;
 
 pub const GPU_WINDOW_S: f64 = 300.;
 const GPU_SUSTAIN_S: f64 = 30.;
@@ -83,6 +88,75 @@ pub struct Insight {
     pub value: String,
     pub detail: String,
     pub target: Target,
+}
+
+/// Stored minutes of every process seen in the window, oldest first.
+fn proc_histories(history: &History, from: i64) -> Result<Vec<ProcHistory>> {
+    let mut procs: BTreeMap<i64, ProcHistory> = BTreeMap::new();
+    for p in history.procs_between(from, i64::MAX)? {
+        let known = ProcHistory {
+            pid: p.pid as _,
+            start_time: p.start_time as u64,
+            comm: p.comm,
+            cmdline: p.cmdline,
+            minutes: Vec::new(),
+        };
+        procs.insert(p.id, known);
+    }
+    history.proc_minutes(from, i64::MAX, |rows| {
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            if let Some(p) = procs.get_mut(id) {
+                p.minutes.push(Minute {
+                    t: *t as f64,
+                    rss: rows.real(i, RSS_AVG),
+                    cpu: rows.real(i, CPU_AVG),
+                });
+            }
+        }
+    })?;
+    Ok(procs.into_values().filter(|p| !p.minutes.is_empty()).collect())
+}
+
+/// Recent stored history the rules read.
+pub struct Recent {
+    pub swap: Vec<(f64, f64)>,
+    pub pressure: Vec<Bucket>,
+    pub procs: Vec<ProcHistory>,
+}
+
+impl Recent {
+    /// `running` are the processes there are now, where that is known.
+    pub fn findings(
+        &self,
+        board: &[Growth],
+        ram: f64,
+        now: f64,
+        running: Option<&HashSet<(u32, u64)>>,
+    ) -> Vec<Insight> {
+        let found = [
+            swap(&self.swap, ram, now),
+            growth_insight(board, ram),
+            busy_cpu(&self.procs, now, running),
+        ];
+        found.into_iter().flatten().collect()
+    }
+}
+
+pub fn load_recent(now: f64) -> Result<Recent> {
+    let history = History::joined(&db_path())?;
+    let to = now as i64 + 1;
+    let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
+        Ok(history
+            .series(path, to - span, to, buckets)?
+            .iter()
+            .map(|b| (b.t as f64, f(b)))
+            .collect())
+    };
+    Ok(Recent {
+        swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
+        pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
+        procs: proc_histories(&history, to - GROWTH_WINDOW_S as i64)?,
+    })
 }
 
 /// The most severe first, rule order breaking ties, at most `n`.
@@ -871,5 +945,33 @@ mod tests {
             top.iter().map(|i| i.kind).collect::<Vec<_>>(),
             [Kind::GpuThrottle, Kind::Swap]
         );
+    }
+
+    #[test]
+    fn process_histories_group_minutes_by_instance_in_time_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
+        conn.execute_batch(schema::db::SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO procs VALUES (1, 10, 5, 'a', NULL, NULL, 0, 600);
+             INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 0);
+             INSERT INTO proc_rollup_1m (proc_id, t, cpu_avg, rss_avg, count)
+             VALUES (1, 180, 1, 100, 30), (1, 120, 2, NULL, 30), (2, 120, 3, 300, 30), (2, 0, 9, 9, 30);",
+        )
+        .unwrap();
+        // the second still runs, and its row is from when it started
+        let tx = conn.transaction().unwrap();
+        store::set_aside(&tx).unwrap();
+        store::set_alive(&tx, &[(2, 600)]).unwrap();
+        tx.commit().unwrap();
+        let h = proc_histories(&History::open(&path).unwrap(), 100).unwrap();
+        assert_eq!(h.len(), 2, "a reused pid is a separate instance");
+        assert_eq!((h[0].pid, h[0].start_time), (10, 5));
+        assert_eq!(h[0].minutes.iter().map(|m| m.t).collect::<Vec<_>>(), [120., 180.]);
+        assert_eq!(h[0].minutes[0].rss, None);
+        assert_eq!(h[1].minutes.len(), 1, "minutes before the window are not read");
+        assert_eq!(h[1].cmdline.as_deref(), Some("a --x"));
     }
 }
