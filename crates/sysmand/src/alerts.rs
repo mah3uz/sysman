@@ -100,6 +100,9 @@ pub struct Alerts {
     psi: Option<(f64, f64)>,
     ram: Option<(f64, Ram)>,
     hwmon_read: Option<f64>,
+    /// Custom rules whose series has not been seen, and when the wait began.
+    unseen: BTreeSet<String>,
+    unseen_since: Option<f64>,
 }
 
 impl Alerts {
@@ -133,11 +136,16 @@ impl Alerts {
                     firing: Some(alert),
                     ..State::default()
                 };
-                states.insert(key, state);
+                // an earlier end that never reached the database leaves two open rows; nothing would close the older one
+                orphans.extend(states.insert(key, state).and_then(|s| s.firing));
             } else {
                 orphans.push(alert);
             }
         }
+        let unseen = match rules.enabled {
+            true => rules.custom.keys().cloned().collect(),
+            false => BTreeSet::new(),
+        };
         Self {
             rules,
             chip_intervals,
@@ -151,6 +159,8 @@ impl Alerts {
             psi: None,
             ram: None,
             hwmon_read: None,
+            unseen,
+            unseen_since: None,
         }
     }
 
@@ -230,6 +240,29 @@ impl Alerts {
         out
     }
 
+    /// The custom rules, as (name, series), found to name a series that did not appear within three of its intervals
+    /// from the start. Each is returned once.
+    pub fn never_seen(&mut self, record: &Value) -> Vec<(String, String)> {
+        let Some(t) = record["t"].as_f64().filter(|_| !self.unseen.is_empty()) else {
+            return Vec::new();
+        };
+        let waited = t - *self.unseen_since.get_or_insert(t);
+        let mut out = Vec::new();
+        for name in std::mem::take(&mut self.unseen) {
+            let series = &self.rules.custom[&name].series;
+            if record.pointer(series).is_some_and(|v| !v.is_null()) {
+                continue;
+            }
+            let (module, chip) = source(series);
+            if waited > self.gap(module, chip.as_deref()) {
+                out.push((name, series.clone()));
+            } else {
+                self.unseen.insert(name);
+            }
+        }
+        out
+    }
+
     fn interval(&self, module: &str) -> f64 {
         self.intervals.get(module).map_or(60.0, |s| *s as f64)
     }
@@ -247,6 +280,10 @@ impl Alerts {
 
     fn chip_gap(&self, chip: &str) -> f64 {
         3.0 * self.slow_chip(chip).unwrap_or_else(|| self.interval("hwmon"))
+    }
+
+    fn gap(&self, module: &str, chip: Option<&str>) -> f64 {
+        chip.map_or_else(|| 3.0 * self.interval(module), |c| self.chip_gap(c))
     }
 
     /// Whether an alert on a chip this record leaves out is only waiting for the chip's next read.
@@ -666,15 +703,10 @@ impl Alerts {
     }
 
     fn custom_rule(&mut self, name: &str, rule: &Rule, t: f64, woke: bool, record: &Value, out: &mut Vec<Change>) {
-        let mut parts = rule.series.split('/').skip(1);
-        let module = parts.next().unwrap_or_default();
+        let (module, chip) = source(&rule.series);
         if record.get(module).is_none() {
             return;
         }
-        let chip = (module == "hwmon")
-            .then(|| parts.next())
-            .flatten()
-            .map(|c| c.replace("~1", "/").replace("~0", "~"));
         let key = (format!("custom.{name}"), rule.series.clone());
         let Some(value) = record.pointer(&rule.series) else {
             // a missing leaf is a missing value; a missing parent is a filesystem or device that left
@@ -705,10 +737,7 @@ impl Alerts {
             threshold: limit,
             fire_s: rule.hold as f64,
             clear_s: rule.hold as f64,
-            gap_s: match &chip {
-                Some(chip) => self.chip_gap(chip),
-                None => 3.0 * self.interval(module),
-            },
+            gap_s: self.gap(module, chip.as_deref()),
         };
         let text = || {
             (
@@ -718,6 +747,14 @@ impl Alerts {
         };
         self.step(key, t, reading, text, out);
     }
+}
+
+/// The module of a series, and its chip when that is hwmon, whose chips can have their own intervals.
+fn source(series: &str) -> (&str, Option<String>) {
+    let mut parts = series.split('/').skip(1);
+    let module = parts.next().unwrap_or_default();
+    let chip = parts.next().filter(|_| module == "hwmon");
+    (module, chip.map(|c| c.replace("~1", "/").replace("~0", "~")))
 }
 
 fn size(bytes: u64) -> String {
@@ -1154,5 +1191,52 @@ mod tests {
         );
         assert_eq!(run(&mut a, 0, 90, 2, &cpu(99.0)), []);
         assert_eq!(a.observe(&sample(90.0, fs("/", 99.0, 1.0))), []);
+    }
+
+    #[test]
+    fn of_two_open_rows_for_one_alert_the_older_is_closed() {
+        // the end of the first was lost with the power; left alone it would show as active for ever
+        let open_at = |start: f64| Alert {
+            rule: "disk_space".into(),
+            entity: "/".into(),
+            severity: Severity::Normal,
+            value: 91.0,
+            threshold: 90.0,
+            start,
+            ended: None,
+        };
+        let mut a = alerts("", vec![open_at(100.0), open_at(500.0)], HashMap::new());
+        let changes = a.observe(&sample(900.0, fs("/", 91.0, 10.0)));
+        let [Change::Ended(closed)] = &changes[..] else {
+            panic!("{changes:?}");
+        };
+        assert_eq!((closed.start, closed.ended), (100.0, Some(900.0)));
+    }
+
+    #[test]
+    fn a_custom_series_that_never_appears_is_named_once() {
+        let rule =
+            |name: &str, series: &str| format!("[alerts.custom.{name}]\nseries = \"{series}\"\nabove = 1\nfor = 5\n");
+        let toml = rule("typo", "/cpu/tmp_c") + &rule("late", "/fs/~1/used_pct") + &rule("fine", "/cpu/temp_c");
+        let mut a = alerts(&toml, Vec::new(), HashMap::new());
+        let mut named = Vec::new();
+        for t in (0..=200u32).step_by(2) {
+            let mut body = json!({"cpu": {"temp_c": 40.0}});
+            if t == 60 {
+                body["fs"] = fs("/", 50.0, 100.0)["fs"].clone();
+            }
+            for (name, _) in a.never_seen(&sample(f64::from(t), body)) {
+                named.push((t, name));
+            }
+        }
+        // three 2 s intervals for cpu; fs has 90 s, and came in time
+        assert_eq!(named, [(8, "typo".to_string())]);
+        let mut off = alerts(
+            &format!("[alerts]\nenabled = false\n{toml}"),
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(off.never_seen(&sample(0.0, json!({}))), []);
+        assert_eq!(off.never_seen(&sample(999.0, json!({}))), []);
     }
 }
