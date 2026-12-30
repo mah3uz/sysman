@@ -43,6 +43,7 @@ gpui_kit_assets::icon_assets!(
         ChevronDown,
         MemoryStick,
         FileText,
+        Folder,
         AppWindow,
         SquareTerminal,
         Wifi,

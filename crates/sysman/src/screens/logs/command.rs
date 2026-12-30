@@ -30,7 +30,10 @@ impl Logs {
         journalctl(&self.query, &self.text, range, &self.scan.index(), &self.tz)
     }
 
-    pub(super) fn command_button(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn command_button(&self, cx: &Context<Self>) -> AnyElement {
+        if !self.has_journal() {
+            return div().into_any_element();
+        }
         let me = cx.entity().downgrade();
         let button = Button::new("logs-command-open")
             .ghost()
@@ -44,6 +47,7 @@ impl Logs {
                 Some(logs) => command_panel(logs.read(cx).journalctl(), cx),
                 None => div().into_any_element(),
             })
+            .into_any_element()
     }
 }
 

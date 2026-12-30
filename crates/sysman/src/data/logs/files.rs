@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 use journal::Entry;
 use journal::files::{self, FileLog, Listing, Options, Source, Why};
 
+use super::journalctl::quoted;
+use super::query::JOURNAL;
+
 const ENTRIES: usize = 50_000;
 const BYTES: usize = 16 << 20;
 const TIME: Duration = Duration::from_secs(4);
@@ -19,6 +22,25 @@ pub struct Files {
     pub paths: Vec<PathBuf>,
     pub journal: bool,
     pub reach: usize,
+}
+
+impl Files {
+    /// What the `file:` conditions of a query ask for.
+    pub fn asked(values: &[String], reach: usize) -> Files {
+        let mut paths = vec![];
+        for value in values.iter().filter(|v| *v != JOURNAL) {
+            let home = value.strip_prefix("~/").zip(std::env::var_os("HOME"));
+            let path = home.map_or_else(|| value.into(), |(rest, home)| Path::new(&home).join(rest));
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        Files {
+            journal: paths.is_empty() || values.iter().any(|v| v == JOURNAL),
+            paths,
+            reach,
+        }
+    }
 }
 
 impl Default for Files {
@@ -34,7 +56,7 @@ impl Default for Files {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRead {
     pub path: PathBuf,
-    pub program: String,
+    pub source: Option<Source>,
     pub closed: Option<Why>,
     pub error: Option<String>,
     pub newest_us: Option<u64>,
@@ -131,6 +153,11 @@ pub fn listed() -> Option<Arc<Listing>> {
     LISTING.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// A command that shows a file only an administrator may read.
+pub fn as_administrator(path: &Path) -> String {
+    format!("sudo tail -n 200 {}", quoted(&path.to_string_lossy()))
+}
+
 fn source(path: &Path) -> Option<Source> {
     let known = listed().and_then(|l| l.sources.iter().find(|s| s.path == path).cloned());
     // only a look at it could hang
@@ -143,7 +170,11 @@ fn source(path: &Path) -> Option<Source> {
         let meta = std::fs::metadata(path).ok();
         newest.zip(meta).is_some_and(|(p, m)| m.len() >= p.size)
     });
-    current.or_else(|| files::one(path, &options(vec![])))
+    let mut found = current.or_else(|| files::one(path, &options(vec![])))?;
+    if found.closed.is_none() && path.is_dir() {
+        found.closed = Some(Why::NotAFile);
+    }
+    Some(found)
 }
 
 pub(super) struct Reader {
@@ -177,7 +208,7 @@ pub(super) fn read(
         };
         let mut read = FileRead {
             path: path.clone(),
-            program: String::new(),
+            source: None,
             closed: None,
             error: None,
             newest_us: None,
@@ -188,8 +219,8 @@ pub(super) fn read(
             reads.push(read);
             continue;
         };
-        read.program = source.program.clone();
         read.closed = source.closed;
+        read.source = Some(source.clone());
         if source.closed.is_none() {
             match FileLog::open(&source) {
                 Ok(mut log) => {
@@ -399,6 +430,19 @@ mod tests {
             (vec!["here"], 1),
             "and the others are read"
         );
+    }
+
+    #[test]
+    fn files_are_read_in_place_of_the_journal_unless_it_is_asked_for_too() {
+        let asked = |values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            let files = Files::asked(&values, 1);
+            (files.paths.len(), files.journal)
+        };
+        assert_eq!(asked(&[]), (0, true));
+        assert_eq!(asked(&["/a.log", "/b.log", "/a.log"]), (2, false));
+        assert_eq!(asked(&["/a.log", "journal"]), (1, true));
+        assert_eq!(asked(&["journal"]), (0, true));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use super::list::priority_tone;
 use super::runs::unit_shown;
 use super::{Inspected, Logs, model, with_fetcher};
 use crate::data::logs::time::Stamp;
-use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Stop, entry_hash};
+use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Row, Side, Stop, entry_hash};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::section;
 use crate::ui::widgets::mark::row_mark;
@@ -80,11 +80,29 @@ fn line(e: &Entry, of: Stamp, unit: Option<&str>) -> Line {
     }
 }
 
-/// Package changes are in a log of their own, so they are put between the journal's entries by the clock.
-fn packages(index: &Index, from: u64, to: u64, of: Stamp) -> Vec<Line> {
-    let near = |r: &&crate::data::logs::Row| r.package && (from..=to).contains(&r.t_us) && r.t_us != of.t_us;
-    let rows = index.rows().iter().filter(near).take(NEAR_MAX);
-    rows.filter_map(|r| {
+/// Package changes and log files are not in the journal, so what is nearest in the index is put between its entries.
+fn beside<'a>(
+    index: &Index,
+    rows: impl Iterator<Item = &'a Row>,
+    of: Stamp,
+    side: &Side,
+    reach: Reach,
+    unit: Option<&str>,
+) -> Vec<Line> {
+    let furthest = side.entries.last().map(|e| e.t_us.abs_diff(of.t_us));
+    let within = match reach {
+        Reach::Within(us) if side.end != End::Cut => us,
+        Reach::Entries(n) if side.entries.len() < n => u64::MAX,
+        _ => furthest.unwrap_or(0),
+    };
+    let near = rows
+        .filter(|r| !r.in_journal())
+        .take_while(|r| r.t_us.abs_diff(of.t_us) <= within)
+        .take(NEAR_MAX);
+    near.filter_map(|r| {
+        if let Some(held) = index.held(r) {
+            return Some(line(&held.entry(), of, unit));
+        }
         let stamp = Stamp {
             t_us: r.t_us,
             boot: None,
@@ -102,29 +120,33 @@ fn packages(index: &Index, from: u64, to: u64, of: Stamp) -> Vec<Line> {
     .collect()
 }
 
-fn lines(around: Around, unit: Option<&str>, index: &Index) -> Lines {
+fn lines(around: Around, row: usize, reach: Reach, unit: Option<&str>, index: &Index) -> Lines {
     let Around { of, before, after } = around;
-    let read = |entries: Vec<Entry>| entries.iter().map(|e| line(e, of, unit)).collect::<Vec<_>>();
-    let mut out = Lines {
-        of,
-        before: read(before.entries),
-        after: read(after.entries),
-        start: before.end,
-        end: after.end,
+    let most = match reach {
+        Reach::Entries(n) => n,
+        Reach::Within(_) => NEAR_MAX,
     };
-    let from = out.before.last().map_or(of.t_us, |l| l.stamp.t_us);
-    let to = out.after.last().map_or(of.t_us, |l| l.stamp.t_us);
-    for l in packages(index, from, to, of) {
-        if l.stamp.t_us < of.t_us {
-            let at = out.before.partition_point(|b| b.stamp.t_us > l.stamp.t_us);
-            out.before.insert(at, l);
-        } else {
-            let at = out.after.partition_point(|a| a.stamp.t_us < l.stamp.t_us);
-            out.after.insert(at, l);
+    let side = |side: &Side, others: Vec<Line>| {
+        let mut lines: Vec<Line> = side.entries.iter().map(|e| line(e, of, unit)).collect();
+        if !others.is_empty() {
+            lines.extend(others);
+            lines.sort_by_key(|l| l.stamp.t_us.abs_diff(of.t_us));
         }
+        let cut = lines.len() > most && reach != Reach::Entries(most);
+        lines.truncate(most);
+        (lines, if cut { End::Cut } else { side.end })
+    };
+    let (earlier, later) = index.rows().split_at(row.min(index.len()));
+    let (mut before, start) = side(&before, beside(index, earlier.iter().rev(), of, &before, reach, unit));
+    let (after, end) = side(&after, beside(index, later.iter().skip(1), of, &after, reach, unit));
+    before.reverse();
+    Lines {
+        of,
+        before,
+        after,
+        start,
+        end,
     }
-    out.before.reverse();
-    out
 }
 
 impl Lines {
@@ -154,7 +176,9 @@ impl Lines {
             ));
         }
         if self.by_clock() {
-            out.push("“clock”: from another boot or the package log, measured by the computer's clock.".into());
+            out.push(
+                "“clock”: from another boot, the package log or a log file, measured by the computer's clock.".into(),
+            );
         }
         out
     }
@@ -191,7 +215,7 @@ impl Logs {
                     .as_deref()
                     .and_then(|e| unit_and_run(e).0)
                     .filter(|u| unit_shown(u));
-                Ok(read.map(|a| lines(a, unit, &scan.index())))
+                Ok(read.map(|a| lines(a, row as usize, reach, unit, &scan.index())))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -359,7 +383,6 @@ impl Logs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::logs::Side;
 
     fn at(t_us: u64) -> Stamp {
         Stamp {
@@ -375,7 +398,7 @@ mod tests {
             before: side(start),
             after: side(end),
         };
-        lines(around, None, &Index::default())
+        lines(around, 0, NEAREST, None, &Index::default())
     }
 
     #[test]
