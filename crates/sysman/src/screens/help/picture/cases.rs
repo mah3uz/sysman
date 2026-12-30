@@ -249,7 +249,7 @@ impl Render for Cases {
             }))
             .child(
                 toolbar(cx)
-                    .children(views::switch(Tab::Insights, cx))
+                    .children(views::switch(Tab::Help, cx))
                     .child(div().flex_1())
                     .child(
                         inspector_button(

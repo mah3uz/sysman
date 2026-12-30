@@ -11,6 +11,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
     hairline(
         Button::new(id)
             .small()
+            .text_size(t.panel_title)
             .flex_shrink_0()
             .label(label)
             .custom(

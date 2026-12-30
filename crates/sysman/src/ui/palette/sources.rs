@@ -142,7 +142,11 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
         .map(|(tab, view)| {
             let go = Go::Screen(tab, view);
             if view != View::Main {
-                return Entry::new(Kind::Screen, tab.icon(), view.label(tab), tab.label(), go);
+                let entry = Entry::new(Kind::Screen, tab.icon(), view.label(tab), tab.label(), go);
+                return match view {
+                    View::Findings => entry.found_by("Help Insights"),
+                    _ => entry,
+                };
             }
             let keys = commands
                 .iter()

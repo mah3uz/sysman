@@ -20,7 +20,7 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::insights::{
-    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, PRESSURE_WINDOW_S, ProcHistory, Target, band_label,
+    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, PRESSURE_BUCKETS, PRESSURE_WINDOW_S, Target, band_label,
     short_duration,
 };
 use crate::data::live::Live;
@@ -47,8 +47,6 @@ const WINDOWS: [Range; 4] = [Range::H1, Range::H6, Range::H24, Range::D7];
 /// Rules re-read stored history this often; the pressure chart is topped up from the live rings in between.
 const RELOAD_S: f64 = 30.;
 const CONSUMERS_RELOAD_S: f64 = 60.;
-const PRESSURE_BUCKETS: u32 = 360;
-const SWAP_SPAN_S: i64 = 1200;
 const CALLOUTS: usize = 2;
 const TOP_ROWS: usize = 10;
 const EVENT_ROWS: usize = 5;
@@ -236,63 +234,6 @@ fn caption_line(c: &Consumer, metric: Metric) -> String {
     parts.join(" · ")
 }
 
-/// Stored minutes of every process seen in the window, oldest first.
-fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, r.t, r.rss_avg, r.cpu_avg
-         FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1
-         WHERE p.last_t >= ?1 ORDER BY p.id, r.t",
-    )?;
-    let mut rows = stmt.query([from])?;
-    let mut out: Vec<(i64, ProcHistory)> = Vec::new();
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        if out.last().is_none_or(|(last, _)| *last != id) {
-            out.push((
-                id,
-                ProcHistory {
-                    pid: r.get(1)?,
-                    start_time: r.get::<_, i64>(2)? as u64,
-                    comm: r.get(3)?,
-                    cmdline: r.get(4)?,
-                    minutes: Vec::new(),
-                },
-            ));
-        }
-        let minute = Minute {
-            t: r.get::<_, i64>(5)? as f64,
-            rss: r.get(6)?,
-            cpu: r.get(7)?,
-        };
-        out.last_mut().expect("pushed above").1.minutes.push(minute);
-    }
-    Ok(out.into_iter().map(|(_, p)| p).collect())
-}
-
-/// Recent stored history the rules read; re-read every `RELOAD_S`.
-struct Recent {
-    swap: Vec<(f64, f64)>,
-    pressure: Vec<Bucket>,
-    procs: Vec<ProcHistory>,
-}
-
-fn load_recent(now: f64) -> Result<Recent> {
-    let history = History::joined(&db_path())?;
-    let to = now as i64 + 1;
-    let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
-        Ok(history
-            .series(path, to - span, to, buckets)?
-            .iter()
-            .map(|b| (b.t as f64, f(b)))
-            .collect())
-    };
-    Ok(Recent {
-        swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
-        pressure: insights::pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
-        procs: proc_histories(history.conn(), to - insights::GROWTH_WINDOW_S as i64)?,
-    })
-}
-
 fn load_consumers(window: Range, now: f64) -> Result<Vec<Consumer>> {
     let history = History::open(&db_path())?;
     let to = now as i64 + 1;
@@ -312,7 +253,7 @@ pub struct Insights {
     icons: Arc<IconIndex>,
     window: Range,
     metric: Metric,
-    recent: Option<Recent>,
+    recent: Option<insights::Recent>,
     loading: bool,
     attempt: Option<f64>,
     error: Option<SharedString>,
@@ -353,7 +294,7 @@ impl Insights {
                 Arc::default()
             }
         };
-        let window = Some(remembered(Tab::Insights, cx))
+        let window = Some(remembered(Tab::Help, cx))
             .filter(|r| WINDOWS.contains(r))
             .unwrap_or(Range::H1);
         #[cfg(debug_assertions)]
@@ -409,7 +350,7 @@ impl Insights {
     fn set_window(&mut self, window: Range, cx: &mut Context<Self>) {
         if window != self.window {
             self.window = window;
-            remember(Tab::Insights, window, cx);
+            remember(Tab::Help, window, cx);
             self.refresh(cx);
         }
     }
@@ -471,7 +412,9 @@ impl Insights {
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
         self.attempt = Some(now);
-        let task = cx.background_executor().spawn(async move { load_recent(now) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { insights::load_recent(now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -548,18 +491,16 @@ impl Insights {
         let mut all = Vec::new();
         if let Some(r) = &self.recent {
             self.board = insights::growth(&r.procs, now);
-            all.extend(insights::swap(&r.swap, ram, now));
-            all.extend(insights::growth_insight(&self.board, ram));
             let running: Option<HashSet<(u32, u64)>> =
                 (self.feed.read(cx).table()).map(|t| t.rows.iter().map(|p| (p.pid, p.start_time)).collect());
-            all.extend(insights::busy_cpu(&r.procs, now, running.as_ref()));
+            all.extend(r.findings(&self.board, ram, now, running.as_ref()));
         }
         all.extend(insights::gpu_throttle(&gpus, now));
         self.callouts = insights::headline(all, CALLOUTS);
     }
 }
 
-fn kind_icon(kind: Kind) -> IconName {
+pub(super) fn kind_icon(kind: Kind) -> IconName {
     match kind {
         Kind::Swap => IconName::HardDrive,
         Kind::Cpu => IconName::Gauge,
@@ -577,7 +518,7 @@ fn band_colour(band: Band, t: &Theme) -> Hsla {
 }
 
 /// Where a callout leads: the process it names, else the tab that charts its evidence.
-fn destination(i: &Insight) -> (Tab, Link) {
+pub(super) fn destination(i: &Insight) -> (Tab, Link) {
     match &i.target {
         Target::Process { comm, pid, start_time } => (
             Tab::Processes,
@@ -654,7 +595,7 @@ impl Insights {
             .child(heading(IconName::Sparkles, "What's happening", cx))
             .when(now.is_none(), |d| d.child(now::reading(cx)))
             .when_some(now.filter(|now| !now.items.is_empty()), |d, now| {
-                d.child(frame(cx).child(now::lines("insights-now", now, cx)))
+                d.child(frame(cx).child(now::lines("insights-now", now, now::seen, cx)))
             })
             .when(!cards.is_empty(), |d| {
                 d.child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
@@ -1069,7 +1010,7 @@ impl Render for Insights {
         let pressure = self.pressure_section(cx).into_any_element();
         let growth = (!self.board.is_empty()).then(|| self.growth_section(cx).into_any_element());
         let consumers = self.consumers_section(cx).into_any_element();
-        let switch = views::switch(Tab::Insights, cx).map(|switch| toolbar(cx).child(switch));
+        let switch = views::switch(Tab::Help, cx).map(|switch| toolbar(cx).child(switch));
         let page = div().id("insights").flex_1().min_h_0().overflow_y_scroll().child(
             div()
                 .flex()

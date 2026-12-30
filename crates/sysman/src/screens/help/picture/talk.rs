@@ -6,13 +6,14 @@ use gpui_component::input::Textarea;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::answer::{headline, lines, open_in_logs, part, short, step};
+use super::answer::{lines, open_in_logs, short};
 use super::invented::{ASSISTANTS, Card, SOUND_LINES, answer};
 use super::{Assistant, Body, Entry, Help, Next, Reply, Who, column};
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
@@ -319,7 +320,7 @@ impl Help {
             )
             .child(
                 button("help-cases", "Show cases", cx)
-                    .on_click(|_, _, cx| navigate(Tab::Insights, View::Cases, Link::default(), cx)),
+                    .on_click(|_, _, cx| navigate(Tab::Help, View::Cases, Link::default(), cx)),
             )
         } else {
             step(

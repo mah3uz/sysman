@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
+use anyhow::Result;
+use rusqlite::Connection;
+
 use crate::charts::format::{bytes, duration};
-use crate::data::history::Bucket;
+use crate::data::history::{Bucket, History, db_path};
 use crate::data::pressure::{self, Band};
 use crate::data::source::{Combine, Source};
 use crate::ui::widgets::mark::Tone;
@@ -34,6 +37,8 @@ const GROWTH_RELATIVE: f64 = 0.05;
 const GROWTH_FIT_R2: f64 = 0.8;
 
 pub const PRESSURE_WINDOW_S: f64 = 7200.;
+pub const PRESSURE_BUCKETS: u32 = 360;
+const SWAP_SPAN_S: i64 = 1200;
 
 pub const GPU_WINDOW_S: f64 = 300.;
 const GPU_SUSTAIN_S: f64 = 30.;
@@ -83,6 +88,81 @@ pub struct Insight {
     pub value: String,
     pub detail: String,
     pub target: Target,
+}
+
+/// Stored minutes of every process seen in the window, oldest first.
+fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, r.t, r.rss_avg, r.cpu_avg
+         FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1
+         WHERE p.last_t >= ?1 ORDER BY p.id, r.t",
+    )?;
+    let mut rows = stmt.query([from])?;
+    let mut out: Vec<(i64, ProcHistory)> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        if out.last().is_none_or(|(last, _)| *last != id) {
+            out.push((
+                id,
+                ProcHistory {
+                    pid: r.get(1)?,
+                    start_time: r.get::<_, i64>(2)? as u64,
+                    comm: r.get(3)?,
+                    cmdline: r.get(4)?,
+                    minutes: Vec::new(),
+                },
+            ));
+        }
+        let minute = Minute {
+            t: r.get::<_, i64>(5)? as f64,
+            rss: r.get(6)?,
+            cpu: r.get(7)?,
+        };
+        out.last_mut().expect("pushed above").1.minutes.push(minute);
+    }
+    Ok(out.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Recent stored history the rules read.
+pub struct Recent {
+    pub swap: Vec<(f64, f64)>,
+    pub pressure: Vec<Bucket>,
+    pub procs: Vec<ProcHistory>,
+}
+
+impl Recent {
+    /// `running` are the processes there are now, where that is known.
+    pub fn findings(
+        &self,
+        board: &[Growth],
+        ram: f64,
+        now: f64,
+        running: Option<&HashSet<(u32, u64)>>,
+    ) -> Vec<Insight> {
+        let found = [
+            swap(&self.swap, ram, now),
+            growth_insight(board, ram),
+            busy_cpu(&self.procs, now, running),
+        ];
+        found.into_iter().flatten().collect()
+    }
+}
+
+pub fn load_recent(now: f64) -> Result<Recent> {
+    let history = History::joined(&db_path())?;
+    let to = now as i64 + 1;
+    let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
+        Ok(history
+            .series(path, to - span, to, buckets)?
+            .iter()
+            .map(|b| (b.t as f64, f(b)))
+            .collect())
+    };
+    Ok(Recent {
+        swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
+        pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
+        procs: proc_histories(history.conn(), to - GROWTH_WINDOW_S as i64)?,
+    })
 }
 
 /// The most severe first, rule order breaking ties, at most `n`.
