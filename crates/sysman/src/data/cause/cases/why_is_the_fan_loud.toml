@@ -1,0 +1,13 @@
+words = "fan is loud"
+process = [{ pid = 3000, name = "photosort", command = "/usr/bin/photosort", state = "R", cpu_pct = 340, memory = 400000000, mine = true, start_time = 1759999000 }]
+measure = [
+  { of = "computer", what = "cpu", label = "Processor", now = 52, usual = { low = 2, typical = 8, high = 45, days = 14 } },
+  { of = "computer", what = "temperature", label = "Processor temperature", now = 86, usual = { low = 38, typical = 47, high = 71, days = 14 } },
+  { of = "program:photosort", what = "cpu", label = "photosort", now = 340, usual = { low = 0, typical = 1, high = 30, days = 14 } },
+]
+[expect]
+thing = "program:photosort"
+sure = "likely"
+says = ["photosort"]
+why = ["86"]
+at_most = 1

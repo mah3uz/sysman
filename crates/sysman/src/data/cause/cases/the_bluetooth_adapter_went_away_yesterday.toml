@@ -1,0 +1,8 @@
+words = "bluetooth"
+without = ["device:bt:hci0"]
+change = [{ at_ago = "20h", kind = "device_lost", name = "Acme Bluetooth radio", device = "usb 1234:5678" }]
+[expect]
+thing = "device:usb 1234:5678"
+sure = "possible"
+says = ["Acme Bluetooth radio", "no longer"]
+at_most = 1

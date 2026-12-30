@@ -1,0 +1,4 @@
+moment_ago = "2m"
+device = [{ id = "pci:0000:00:1f.3", label = "Acme Audio Controller", kind = "sound card", names = ["0000:00:1f.3"], needs_driver = true }]
+[expect]
+outcome = "nothing"

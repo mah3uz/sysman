@@ -14,6 +14,7 @@ use super::events::{self, Kind as EventKind};
 use super::history::{History, db_path};
 use super::logs;
 use super::startup::clean;
+use super::systemd::{Ran, Runner};
 
 const SOURCE_BUDGET: Duration = Duration::from_secs(8);
 const MAX_PER_SOURCE: usize = 5_000;
@@ -266,6 +267,11 @@ impl JournalState {
             None
         }
     }
+}
+
+pub(super) fn run_within(limit: Duration, cancel: &AtomicBool, program: &str, args: &[&str]) -> std::io::Result<Ran> {
+    let deadline = Instant::now() + limit;
+    run::Limited(Stop { cancel, deadline }).run(program, args)
 }
 
 type Step = fn(&mut Changes, Range, &Stop);

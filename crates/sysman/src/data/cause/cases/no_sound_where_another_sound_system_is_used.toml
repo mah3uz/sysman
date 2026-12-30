@@ -1,0 +1,10 @@
+words = "sound does not work"
+without = ["user:pipewire.service", "user:wireplumber.service"]
+unit = [{ name = "pulseaudio.service", user = true, description = "Sound Service", load = "loaded", active = "activating", sub = "auto-restart", restarts = 14, since_ago = "3s" }]
+[unread]
+sound = "The sound server did not answer."
+[expect]
+thing = "user:pulseaudio.service"
+sure = "likely"
+says = ["pulseaudio.service", "keeps"]
+at_most = 1

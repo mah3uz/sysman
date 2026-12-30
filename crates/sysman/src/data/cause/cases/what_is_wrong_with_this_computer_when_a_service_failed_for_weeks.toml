@@ -1,0 +1,7 @@
+thing = "computer"
+[expect]
+thing = "system:odd-job.service"
+sure = "possible"
+says = ["odd-job.service", "failed"]
+evidence = ["notes folder is missing"]
+at_most = 1

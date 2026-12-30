@@ -1,0 +1,26 @@
+name = "Sound"
+words = ["sound", "audio", "speakers", "headphones", "microphone"]
+kinds = ["sound"]
+units = [
+  "pipewire.service",
+  "pipewire.socket",
+  "pipewire-pulse.service",
+  "wireplumber.service",
+  "pipewire-media-session.service",
+  "pulseaudio.service",
+  "pulseaudio.socket",
+]
+outside = [
+  "Speakers with their own power can be in standby or turned down: press their button and turn their volume up.",
+  "Check that the plug is fully in, and in the output and not the microphone socket.",
+  "Look in the sound settings whether another output, such as a monitor, was chosen.",
+]
+
+[[message]]
+contains = "no codecs found"
+means = "The sound card answers, but the part that drives the speakers does not."
+try = "Shut the computer down fully, wait half a minute, and start it again."
+
+[[message]]
+contains = "spurious response"
+means = "The sound card gave an answer nobody asked for. By itself this is harmless."

@@ -1,0 +1,5 @@
+words = "what is using the internet"
+process = [{ pid = 3400, name = "cloudsync", command = "/usr/bin/cloudsync", state = "S", cpu_pct = 5, memory = 100000000, mine = true, net_bps = 11000000 }]
+[expect]
+outcome = "nothing"
+about = ["cloudsync"]

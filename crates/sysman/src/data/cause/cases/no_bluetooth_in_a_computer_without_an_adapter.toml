@@ -1,0 +1,6 @@
+words = "why no bluetooth"
+without = ["device:bt:hci0"]
+unit = [{ name = "bluetooth.service", description = "Bluetooth service", load = "loaded", active = "inactive", sub = "dead", file_state = "enabled", skipped = true }]
+[expect]
+outcome = "not_present"
+present = ["bluetooth"]

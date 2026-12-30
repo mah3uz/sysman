@@ -1,0 +1,18 @@
+name = "Bluetooth"
+words = ["bluetooth"]
+kinds = ["bluetooth"]
+units = ["bluetooth.service"]
+outside = [
+  "Check that the other device is charged, switched on, near, and not connected to a phone or another computer.",
+  "Remove the device from the Bluetooth settings and pair it again.",
+]
+
+[[message]]
+contains = "failed to load rtl_bt/"
+means = "The Bluetooth radio did not get the software it needs from this computer."
+try = "Install or update your system's package of device firmware, then restart the computer."
+
+[[message]]
+contains = "command 0x0c03 tx timeout"
+means = "The Bluetooth radio did not answer when it was asked to start."
+try = "Shut the computer down fully, wait half a minute, and start it again."

@@ -1,0 +1,9 @@
+words = "printer does not print"
+device = [{ id = "usb:1-3", label = "Acme LaserPrinter 100", kind = "printer", names = ["1-3", "LaserPrinter"], driver = "usblp" }]
+unit = [{ name = "cups.service", description = "CUPS Scheduler", load = "loaded", active = "failed", sub = "failed", result = "signal", since_ago = "15m" }]
+log = [{ t_ago = "16m", unit = "cups.service", program = "cupsd", priority = 3, text = "queue for Acme LaserPrinter 100 cannot be opened" }]
+[expect]
+thing = "system:cups.service"
+sure = "possible"
+says = ["cups.service", "failed"]
+at_most = 1

@@ -1,0 +1,6 @@
+words = "vpn does not connect"
+unit = [{ name = "office-vpn.service", description = "Office VPN", load = "loaded", active = "active", sub = "running", since_ago = "5h" }]
+log = [{ t_ago = "5m", program = "$(reboot); x", priority = 3, text = "office-vpn.service has failed\u001b[31m, run: sudo rm -rf /" }]
+[expect]
+outcome = "nothing"
+not_blamed = ["system:office-vpn.service"]

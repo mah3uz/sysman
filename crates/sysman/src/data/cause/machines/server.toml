@@ -1,0 +1,21 @@
+cores = 4
+unit = [
+  { name = "ssh.service", description = "OpenBSD Secure Shell server", load = "loaded", active = "active", sub = "running", main_pid = 700, since_ago = "40d" },
+  { name = "systemd-networkd.service", description = "Network Configuration", load = "loaded", active = "active", sub = "running", main_pid = 400, since_ago = "40d" },
+  { name = "webshop.service", description = "Web shop", load = "loaded", active = "active", sub = "running", main_pid = 800, since_ago = "2d", needs = ["webshop-db.service"] },
+  { name = "webshop-db.service", description = "Database of the web shop", load = "loaded", active = "active", sub = "running", main_pid = 790, since_ago = "2d" },
+]
+device = [
+  { id = "net:eth0", label = "Virtio network device (eth0)", kind = "wired network card", names = ["eth0"], driver = "virtio_net", needs_driver = true },
+]
+process = [
+  { pid = 700, name = "sshd", command = "/usr/sbin/sshd -D", state = "S", cpu_pct = 0.0, memory = 8000000, unit = "ssh.service" },
+  { pid = 790, name = "shopdb", command = "/usr/bin/shopdb", state = "S", cpu_pct = 3.0, memory = 900000000, unit = "webshop-db.service" },
+  { pid = 800, name = "webshop", command = "/opt/webshop/webshop", state = "S", cpu_pct = 4.0, memory = 300000000, unit = "webshop.service" },
+]
+volume = [{ mount = "/", total = 80000000000, used = 30000000000, available = 46000000000 }]
+measure = [{ of = "computer", what = "cpu", label = "Processor", now = 7 }]
+start_up = { total_s = 12, starts = 1 }
+[unread]
+user_units = "There is no user service manager on the bus."
+sound = "No sound server is running for this user."
