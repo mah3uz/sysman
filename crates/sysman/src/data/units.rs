@@ -239,7 +239,7 @@ pub(super) fn list(manager: &dyn Manager, user: bool) -> Result<Vec<Unit>, Strin
         .collect())
 }
 
-pub(super) fn read(manager: &dyn Manager, id: &Id) -> Result<(Unit, Props), ReadError> {
+pub fn read(manager: &dyn Manager, id: &Id) -> Result<(Unit, Props), ReadError> {
     let props = manager.properties(&id.name)?;
     let mut unit = Unit::new(&id.name, id.user);
     apply(&mut unit, &props);

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libloading::Library;
 
 use super::{Boot, Change, DEFAULT_THRESHOLD, Fields, Filter, Seek, value, wants};
-use crate::Entry;
+use crate::{Entry, MONOTONIC};
 
 /// Leaves out files from other machines, as `journalctl` does without `--merge`.
 const LOCAL_ONLY: c_int = 1;
@@ -38,6 +38,7 @@ pub(super) struct Api {
     get_realtime_usec: unsafe extern "C" fn(Handle, *mut u64) -> c_int,
     get_monotonic_usec: unsafe extern "C" fn(Handle, *mut u64, *mut Id128) -> c_int,
     get_cursor: unsafe extern "C" fn(Handle, *mut *mut c_char) -> c_int,
+    get_catalog: unsafe extern "C" fn(Handle, *mut *mut c_char) -> c_int,
     set_data_threshold: unsafe extern "C" fn(Handle, usize) -> c_int,
     restart_data: unsafe extern "C" fn(Handle),
     enumerate_available_data: unsafe extern "C" fn(Handle, *mut *const c_void, *mut usize) -> c_int,
@@ -79,6 +80,7 @@ fn load() -> Result<Api, libloading::Error> {
             get_realtime_usec: sym(&lib, b"sd_journal_get_realtime_usec\0")?,
             get_monotonic_usec: sym(&lib, b"sd_journal_get_monotonic_usec\0")?,
             get_cursor: sym(&lib, b"sd_journal_get_cursor\0")?,
+            get_catalog: sym(&lib, b"sd_journal_get_catalog\0")?,
             set_data_threshold: sym(&lib, b"sd_journal_set_data_threshold\0")?,
             restart_data: sym(&lib, b"sd_journal_restart_data\0")?,
             enumerate_available_data: sym(&lib, b"sd_journal_enumerate_available_data\0")?,
@@ -287,12 +289,40 @@ impl Sd {
         Ok(t)
     }
 
-    fn boot_id(&mut self) -> Result<Id128> {
-        let mut id = Id128([0; 16]);
-        // SAFETY: as in `call`; `id` is a valid, aligned out-pointer and the monotonic one may be null.
-        let r = unsafe { (self.api.get_monotonic_usec)(self.j, std::ptr::null_mut(), &mut id) };
+    fn monotonic(&mut self) -> Result<(u64, Id128)> {
+        let (mut t, mut id) = (0, Id128([0; 16]));
+        // SAFETY: as in `call`; `t` and `id` are valid, aligned out-pointers.
+        let r = unsafe { (self.api.get_monotonic_usec)(self.j, &mut t, &mut id) };
         ok(r, "sd_journal_get_monotonic_usec")?;
-        Ok(id)
+        Ok((t, id))
+    }
+
+    fn boot_id(&mut self) -> Result<Id128> {
+        Ok(self.monotonic()?.1)
+    }
+
+    fn string(&mut self, f: unsafe extern "C" fn(Handle, *mut *mut c_char) -> c_int) -> Result<String, c_int> {
+        let mut c = std::ptr::null_mut();
+        // SAFETY: as in `call`; `c` is a valid out-pointer.
+        let r = unsafe { f(self.j, &mut c) };
+        if r < 0 {
+            return Err(r);
+        }
+        // SAFETY: on success `c` is a NUL-terminated string libsystemd allocated for the caller to free.
+        Ok(unsafe {
+            let s = CStr::from_ptr(c).to_string_lossy().into_owned();
+            libc::free(c.cast());
+            s
+        })
+    }
+
+    pub(super) fn catalog(&mut self) -> Result<Option<String>> {
+        match self.string(self.api.get_catalog) {
+            Ok(text) => Ok(Some(text)),
+            // no message id, no text for it, or no catalog on this system
+            Err(r) if r == -libc::ENOENT => Ok(None),
+            Err(r) => ok(r, "sd_journal_get_catalog").map(|_| None),
+        }
     }
 
     /// The data is valid only until the next call on the handle.
@@ -338,19 +368,12 @@ impl Sd {
                 .or_insert_with(|| value(eq, &d[eq + 1..], threshold));
         }
         if wants(fields, "__CURSOR") {
-            let mut c = std::ptr::null_mut();
-            // SAFETY: as in `call`; `c` is a valid out-pointer.
-            ok(
-                unsafe { (self.api.get_cursor)(self.j, &mut c) },
-                "sd_journal_get_cursor",
-            )?;
-            // SAFETY: on success `c` is a NUL-terminated string libsystemd allocated for the caller to free.
-            let cursor = unsafe {
-                let s = CStr::from_ptr(c).to_string_lossy().into_owned();
-                libc::free(c.cast());
-                s
-            };
+            let cursor = self.string(self.api.get_cursor);
+            let cursor = cursor.or_else(|r| ok(r, "sd_journal_get_cursor").map(|_| String::new()))?;
             e.fields.insert("__CURSOR".into(), cursor);
+        }
+        if wants(fields, MONOTONIC) {
+            e.fields.insert(MONOTONIC.into(), self.monotonic()?.0.to_string());
         }
         Ok(e)
     }

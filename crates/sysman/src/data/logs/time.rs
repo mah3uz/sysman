@@ -3,9 +3,12 @@ use std::fmt::Write;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Timestamp, ToSpan, Zoned};
+use journal::Entry;
 
 use super::query::Moment;
 
+const MINUTE_US: u64 = 60_000_000;
+const HOUR_US: u64 = 60 * MINUTE_US;
 const UNITS: [(char, u64); 5] = [('w', 7 * 86400), ('d', 86400), ('h', 3600), ('m', 60), ('s', 1)];
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -156,6 +159,68 @@ pub fn relative(value: &str) -> Option<u64> {
     n.checked_mul(secs * 1_000_000)
 }
 
+/// When an entry was written, by both clocks. Only the monotonic one can be trusted to measure, and only within a boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub t_us: u64,
+    /// The boot's id and the time since it began.
+    pub boot: Option<(u128, u64)>,
+}
+
+impl Stamp {
+    pub fn of(e: &Entry) -> Stamp {
+        let id = e.get("_BOOT_ID").and_then(|b| u128::from_str_radix(b, 16).ok());
+        Stamp {
+            t_us: e.t_us,
+            boot: id.zip(e.monotonic_us()),
+        }
+    }
+
+    pub fn to(self, other: Stamp) -> Offset {
+        match (self.boot, other.boot) {
+            (Some((a, from)), Some((b, to))) if a == b => Offset {
+                us: to as i64 - from as i64,
+                by_clock: false,
+            },
+            _ => Offset {
+                us: other.t_us as i64 - self.t_us as i64,
+                by_clock: true,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offset {
+    pub us: i64,
+    /// Measured by the computer's clock, which can be set while time passes.
+    pub by_clock: bool,
+}
+
+impl Offset {
+    pub fn text(self) -> String {
+        let sign = if self.us < 0 { "−" } else { "" };
+        let clock = if self.by_clock { " clock" } else { "" };
+        format!("{sign}{}{clock}", elapsed(self.us.unsigned_abs()))
+    }
+
+    pub fn signed(self) -> String {
+        let plus = if self.us > 0 { "+" } else { "" };
+        format!("{plus}{}", self.text())
+    }
+}
+
+/// To the millisecond while that can matter, then as long as it was.
+pub fn elapsed(us: u64) -> String {
+    match us {
+        0 => "0 s".into(),
+        1..1000 => format!("{us} µs"),
+        1000..MINUTE_US => format!("{:.3} s", us as f64 / 1e6),
+        MINUTE_US..HOUR_US => format!("{}m {}s", us / MINUTE_US, us % MINUTE_US / 1_000_000),
+        _ => crate::charts::format::duration(us / 1_000_000),
+    }
+}
+
 fn stamp(t: Timestamp) -> Option<Moment> {
     u64::try_from(t.as_microsecond()).ok().map(Moment::at)
 }
@@ -265,6 +330,45 @@ fn in_zone(dt: DateTime, zone: &str, tz: &TimeZone) -> Option<Read> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(t_us: u64, boot: u128, mono: u64) -> Stamp {
+        Stamp {
+            t_us,
+            boot: Some((boot, mono)),
+        }
+    }
+
+    #[test]
+    fn setting_the_clock_does_not_falsify_what_was_measured_within_a_boot() {
+        let before = at(1_000_000_000, 1, 5_000_000);
+        let after = at(1_000_000_000 - 3_600_000_000, 1, 6_204_000);
+        let offset = before.to(after);
+        assert_eq!(offset.signed(), "+1.204 s", "the clock went back an hour in between");
+        assert_eq!(after.to(before).signed(), "−1.204 s");
+    }
+
+    #[test]
+    fn across_a_restart_only_the_clock_can_tell_and_the_offset_says_so() {
+        let old = at(1_000_000_000, 1, 900_000_000);
+        let new = at(1_125_000_000, 2, 1_000_000);
+        assert_eq!(
+            old.to(new).signed(),
+            "+2m 5s clock",
+            "each boot starts its own clock at zero"
+        );
+        let unknown = Stamp {
+            t_us: 1_000_500_000,
+            boot: None,
+        };
+        assert!(old.to(unknown).by_clock, "the package log has no other time");
+    }
+
+    #[test]
+    fn short_and_long_times_both_stay_readable() {
+        assert_eq!(elapsed(85), "85 µs");
+        assert_eq!(elapsed(59_999_000), "59.999 s");
+        assert_eq!(elapsed(3 * HOUR_US + 2 * MINUTE_US), "3h 2m");
+    }
 
     const SECOND: u64 = 1_000_000;
 

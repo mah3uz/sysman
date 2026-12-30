@@ -98,6 +98,7 @@ impl Logs {
                     .font_features(t.numbers.clone())
                     .child(self.summary()),
             )
+            .child(self.gaps_buttons(cx))
             .child(self.command_button(cx))
             .children(progress.map(|f| {
                 div()

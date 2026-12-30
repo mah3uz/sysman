@@ -8,9 +8,9 @@ use super::Id;
 use crate::data::logs::{access, open_journal};
 
 const STARTING: &str = "7d4958e842da4a758f6c1cdc7b36dcc5";
-const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
+pub const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
 const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
-const PROCESS_EXIT: &str = "98e322203f7a4ed290d09fe03c09fe15";
+pub const PROCESS_EXIT: &str = "98e322203f7a4ed290d09fe03c09fe15";
 const SUCCESS: &str = "7ad2d189f7e94e70a38c781354912448";
 
 const LIFE_ENTRIES: usize = 200;
@@ -63,30 +63,77 @@ pub fn read(id: &Id, failed_run: Option<&str>) -> Result<Log, LogError> {
         return Err(LogError::NotPermitted);
     }
     let uid = unsafe { libc::getuid() };
-    let life = last(&life_filter(id, uid), LIFE_ENTRIES)?;
+    let life = last(&life_filter(id, uid), Seek::Tail, LIFE_ENTRIES)?;
     let whole = life.len() < LIFE_ENTRIES;
-    let lines = last(&lines_filter(id, uid, failed_run), LINES)?;
+    let lines = last(&lines_filter(id, uid, failed_run), Seek::Tail, LINES)?;
     Ok(Log {
         runs: runs(&life, whole),
         lines: lines.iter().map(line).collect(),
     })
 }
 
-/// The last `n` entries, oldest first.
-fn last(filter: &Filter, n: usize) -> Result<Vec<Entry>, LogError> {
+/// The runs before and after a moment. `uid` is whose manager runs it, for a user's unit.
+pub fn runs_around(id: &Id, uid: u32, at_us: u64) -> Result<Vec<Run>, LogError> {
+    if cfg!(test) {
+        return Err(LogError::Failed("not read in tests".into()));
+    }
+    let filter = life_filter(id, uid);
+    let mut life = last(&filter, Seek::Realtime(at_us), LIFE_ENTRIES / 2)?;
+    let whole = life.len() < LIFE_ENTRIES / 2;
+    life.extend(step(&filter, Seek::Realtime(at_us + 1), LIFE_ENTRIES / 2, true)?);
+    Ok(runs(&life, whole))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Failure {
+    /// The last error the unit itself wrote in that run.
+    pub line: Option<String>,
+    pub why: Option<String>,
+}
+
+pub fn failure(id: &Id, uid: u32, run: &str) -> Result<Failure, LogError> {
+    if cfg!(test) {
+        return Err(LogError::Failed("not read in tests".into()));
+    }
+    let of = if id.user { "USER_INVOCATION_ID" } else { "INVOCATION_ID" };
+    let life = last(&life_filter(id, uid).any([(of, run)]), Seek::Tail, LIFE_ENTRIES)?;
+    let errors = Filter::default()
+        .any([("_SYSTEMD_INVOCATION_ID", run)])
+        .any(["0", "1", "2", "3"].map(|p| ("PRIORITY", p)));
+    Ok(Failure {
+        line: last(&errors, Seek::Tail, 1)?.first().map(|e| plain(e.message())),
+        why: runs(&life, true).into_iter().find_map(|r| match r.ending {
+            Ending::Failed(why) => Some(why),
+            _ => None,
+        }),
+    })
+}
+
+/// The last `n` entries up to `to`, oldest first.
+fn last(filter: &Filter, to: Seek, n: usize) -> Result<Vec<Entry>, LogError> {
+    let mut entries = step(filter, to, n, false)?;
+    entries.reverse();
+    Ok(entries)
+}
+
+fn step(filter: &Filter, from: Seek, n: usize, forward: bool) -> Result<Vec<Entry>, LogError> {
     let failed = |e: anyhow::Error| LogError::Failed(format!("{e:#}"));
     let mut journal = open_journal().map_err(failed)?;
     journal.set_filter(filter).map_err(failed)?;
-    journal.seek(Seek::Tail).map_err(failed)?;
+    journal.seek(from).map_err(failed)?;
     let started = Instant::now();
     let mut entries = Vec::new();
     while entries.len() < n && started.elapsed() < TIME_LIMIT {
-        match journal.previous(Fields::All).map_err(failed)? {
+        let next = if forward {
+            journal.next(Fields::All)
+        } else {
+            journal.previous(Fields::All)
+        };
+        match next.map_err(failed)? {
             Some(e) => entries.push(e),
             None => break,
         }
     }
-    entries.reverse();
     Ok(entries)
 }
 

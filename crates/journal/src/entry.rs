@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+pub const MONOTONIC: &str = "__MONOTONIC_TIMESTAMP";
+
 /// One journal entry with the fields that were read. Values are lossy UTF-8; the cursor, when read,
-/// is under `__CURSOR` and the boot under `_BOOT_ID`.
+/// is under `__CURSOR`, the monotonic clock under [`MONOTONIC`] and the boot under `_BOOT_ID`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Entry {
     /// `__REALTIME_TIMESTAMP`, microseconds since the Unix epoch.
@@ -20,6 +22,10 @@ impl Entry {
             .and_then(|p| p.parse().ok())
             .filter(|p| *p <= 7)
             .unwrap_or(6)
+    }
+
+    pub fn monotonic_us(&self) -> Option<u64> {
+        self.get(MONOTONIC)?.parse().ok()
     }
 
     pub fn message(&self) -> &str {

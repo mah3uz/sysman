@@ -1,8 +1,11 @@
 pub(crate) mod actions;
+mod around;
 mod chips;
 mod command;
+mod explain;
 mod facets;
 mod findings;
+mod gaps;
 mod inspector;
 mod kept;
 mod lanes;
@@ -11,6 +14,7 @@ mod menu;
 mod model;
 mod picker;
 mod recorded;
+mod runs;
 mod sources;
 mod strip;
 mod suggest;
@@ -33,9 +37,10 @@ use journal::Entry;
 use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
+use crate::data::logs::time::Stamp;
 use crate::data::logs::{
-    self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, People, Problem, Query, Scan,
-    ScanState, Search, Status, now_us, without_times,
+    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, People, Problem, Query, Reach, Scan,
+    ScanState, Search, Status, Stop, now_us, without_times,
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
@@ -43,10 +48,12 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
+use explain::Explanation;
 use facets::Facets;
+use gaps::Text;
 use kept::{Back, Kept};
 use model::{
-    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved,
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved,
     SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
@@ -58,7 +65,6 @@ const BUCKETS: usize = 120;
 const LANE_BUCKETS: usize = 240;
 const POLL: Duration = Duration::from_millis(200);
 const DEBOUNCE: Duration = Duration::from_millis(250);
-const AROUND: usize = 6;
 const HOUR_US: u64 = 3600 * 1_000_000;
 const LINE_CACHE: usize = 4096;
 const LINE_CHARS: usize = 400;
@@ -77,6 +83,14 @@ struct Card {
     last_us: u64,
     /// The process it is about, for a crash or OOM kill on its own.
     pid: Option<u32>,
+    unit: Option<String>,
+}
+
+impl Card {
+    /// The unit that failed and when it last did, which stay the same from one scan to the next.
+    fn failing(&self) -> Option<(String, u64)> {
+        runs::is_failure(self.kind).then(|| Some((self.unit.clone()?, self.last_us)))?
+    }
 }
 
 /// What a computed [`View`] was computed from; a different key means it is out of date.
@@ -128,12 +142,18 @@ struct Inspected {
     row: u32,
     entry: Option<Arc<Entry>>,
     transaction: Option<Transaction>,
-    around: Around,
+    explanation: Option<Explanation>,
     error: Option<String>,
     /// The finding this entry is part of, by its place in [`data::Index::findings`].
     finding: Option<usize>,
     /// The process the entry is about: a crash's pid, or an OOM kill's victim.
     pid: Option<u32>,
+}
+
+impl Inspected {
+    fn is_there(&self) -> bool {
+        self.entry.is_some() || self.transaction.is_some()
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -205,11 +225,20 @@ pub struct Logs {
     status: Option<Status>,
     fetcher: Arc<Mutex<Option<Fetcher>>>,
     /// First lines by their entry's time and hash, which outlive the row ids of any one scan, with when they came.
-    lines: HashMap<(u64, u64), (SharedString, Instant)>,
+    lines: HashMap<(u64, u64), Text>,
     wanted: Vec<u32>,
     in_flight: HashSet<u32>,
     selected: Option<u32>,
     inspected: Option<Inspected>,
+    /// Stops what is read for the selected row once another is selected.
+    stop: Stop,
+    reach: Reach,
+    near: Option<around::Near>,
+    about: runs::About,
+    /// What was read of each failed unit, with the scan it was read for.
+    failing: HashMap<(String, u64), (u64, runs::Failing)>,
+    gaps: bool,
+    measured: Option<gaps::Measured>,
     /// The inspector folded away by its toggle while something is selected.
     folded: bool,
     follow: bool,
@@ -269,13 +298,14 @@ impl Logs {
             }
         })
         .detach();
-        let (saved, findings, lanes, facets) = {
+        let (saved, findings, lanes, facets, gaps) = {
             let p = prefs().lock().unwrap_or_else(PoisonError::into_inner);
             (
                 p.get::<Saved>(SAVED_KEY).unwrap_or_default().filters,
                 p.get::<FindingsPref>(FINDINGS_KEY).unwrap_or_default(),
                 p.get::<LanesPref>(LANES_KEY).unwrap_or_default(),
                 p.get::<FacetsPref>(FACETS_KEY).unwrap_or_default(),
+                p.get::<GapsPref>(GAPS_KEY).unwrap_or_default(),
             )
         };
         let status = cx.background_executor().spawn(async { data::status() });
@@ -342,6 +372,13 @@ impl Logs {
             in_flight: HashSet::new(),
             selected: None,
             inspected: None,
+            stop: Stop::default(),
+            reach: around::REACHES[0].0,
+            near: None,
+            about: Default::default(),
+            failing: HashMap::new(),
+            gaps: gaps.shown,
+            measured: None,
             folded: kept.folded,
             follow: kept.follow,
             left,
@@ -401,7 +438,7 @@ impl Logs {
     /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
     /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
-    /// `_TYPED` goes into the field and keeps the focus; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
+    /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
         use crate::ui::widgets::range::Range;
@@ -438,6 +475,10 @@ impl Logs {
         self.dev.picker = var("PICKER");
         self.dev.typed = var("TYPED");
         self.dev.events = var("EVENTS");
+        self.gaps |= var("GAPS").is_some();
+        if let Some(n) = var("REACH").and_then(|n| n.parse::<usize>().ok()) {
+            self.reach = around::REACHES[n].0;
+        }
         if let Some(ago) = var("AT").and_then(|s| s.parse::<u64>().ok()) {
             self.open_at(now_us().saturating_sub(ago * 1_000_000), cx);
         }
@@ -715,7 +756,7 @@ impl Logs {
     /// rarely tells why.
     fn evidence(&self, card: &Card) -> String {
         if card.kind != FindingKind::BootWithoutShutdown {
-            return card.evidence.clone();
+            return self.failing_evidence(card).unwrap_or_else(|| card.evidence.clone());
         }
         match self.readings.get(&card.last_us) {
             Some(Some(Some(last))) => last.line(&self.tz),
@@ -1087,6 +1128,7 @@ impl Logs {
                 self.set_finding(None, cx);
             }
             self.read_readings(cx);
+            self.read_failing(cx);
         }
         match self.selected {
             // without the entry in it, a new query's list starts at its newest row
@@ -1152,6 +1194,10 @@ impl Logs {
         }
         self.selected = row;
         self.inspected = None;
+        self.stop.set();
+        self.stop = Stop::default();
+        self.near = None;
+        self.about = Default::default();
         self.restart = None;
         self.entry_rec = None;
         if row.is_some() {
@@ -1181,9 +1227,10 @@ impl Logs {
 
     fn inspect(&mut self, row: u32, cx: &mut Context<Self>) {
         let (scan, fetcher) = (self.scan.clone(), self.fetcher.clone());
+        let stop = self.stop.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { read_entry(scan, &fetcher, row) });
+            .spawn(async move { read_entry(scan, &fetcher, row, &stop) });
         let scan = self.scan.clone();
         cx.spawn(async move |this, cx| {
             let inspected = task.await;
@@ -1194,6 +1241,8 @@ impl Logs {
                         this.record(Ask::around(t, inspected.pid), |l| &mut l.entry_rec, cx);
                     }
                     this.inspected = Some(inspected);
+                    this.read_near(cx);
+                    this.read_about(cx);
                     cx.notify();
                 }
             })
@@ -1231,8 +1280,11 @@ impl Logs {
                     this.lines.clear();
                 }
                 let now = Instant::now();
-                this.lines
-                    .extend(lines.into_iter().map(|(key, line)| (key, (line, now))));
+                let texts = lines.into_iter().map(|(key, line, boot)| {
+                    let text = Text { line, boot, at: now };
+                    (key, text)
+                });
+                this.lines.extend(texts);
                 if Arc::ptr_eq(&this.scan, &scan) {
                     this.in_flight.clear();
                     this.fetch_lines(cx);
@@ -1473,6 +1525,7 @@ fn card(findings: &[journal::findings::Finding], members: Vec<usize>) -> Card {
             .unwrap_or(f.first_us),
         last_us: f.last_us,
         pid: if folded { None } else { victim(f) },
+        unit: f.data.get("unit").cloned(),
         members,
     }
 }
@@ -1521,7 +1574,9 @@ pub(super) fn line_key(row: &data::Row) -> (u64, u64) {
     (row.t_us, row.hash)
 }
 
-fn read_lines(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, rows: &[u32]) -> Vec<((u64, u64), SharedString)> {
+type Read = ((u64, u64), SharedString, Option<(u128, u64)>);
+
+fn read_lines(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, rows: &[u32]) -> Vec<Read> {
     let keys: HashMap<u32, (u64, u64)> = {
         let index = scan.index();
         rows.iter()
@@ -1544,17 +1599,17 @@ fn read_lines(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, rows: &[u32]) -
         .copied()
         .filter(|r| !packages.iter().any(|(p, _)| p == r))
         .collect();
-    let mut out: Vec<(u32, SharedString)> = packages.into_iter().map(|(r, s)| (r, s.into())).collect();
+    let mut out: Vec<(u32, SharedString, _)> = packages.into_iter().map(|(r, s)| (r, s.into(), None)).collect();
     let read = with_fetcher(scan, fetcher, |f| {
         journal
             .iter()
             .map(|&r| {
-                let line = match f.entry(r) {
-                    Ok(Some(e)) => first_line(e.message()),
-                    Ok(None) => "(no longer in the journal)".into(),
-                    Err(e) => format!("(could not read: {e})"),
+                let (line, boot) = match f.entry(r) {
+                    Ok(Some(e)) => (first_line(e.message()), Stamp::of(&e).boot),
+                    Ok(None) => ("(no longer in the journal)".into(), None),
+                    Err(e) => (format!("(could not read: {e})"), None),
                 };
-                (r, SharedString::from(line))
+                (r, SharedString::from(line), boot)
             })
             .collect::<Vec<_>>()
     });
@@ -1563,11 +1618,11 @@ fn read_lines(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, rows: &[u32]) -
         Err(e) => out.extend(
             journal
                 .iter()
-                .map(|&r| (r, format!("(could not open the journal: {e})").into())),
+                .map(|&r| (r, format!("(could not open the journal: {e})").into(), None)),
         ),
     }
     out.into_iter()
-        .filter_map(|(r, line)| Some((*keys.get(&r)?, line)))
+        .filter_map(|(r, line, boot)| Some((*keys.get(&r)?, line, boot)))
         .collect()
 }
 
@@ -1581,7 +1636,7 @@ fn first_line(message: &str) -> String {
     out
 }
 
-fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32) -> Inspected {
+fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32, stop: &Stop) -> Inspected {
     let (transaction, finding, victim) = {
         let index = scan.index();
         let findings = index.findings();
@@ -1596,7 +1651,7 @@ fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32) -> In
         row,
         entry: None,
         transaction,
-        around: Around::default(),
+        explanation: None,
         error: None,
         finding,
         pid: victim,
@@ -1605,14 +1660,16 @@ fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32) -> In
         return out;
     }
     let read = with_fetcher(scan, fetcher, |f| -> anyhow::Result<_> {
-        Ok((f.entry(row)?, f.around(row, AROUND)?))
+        // a held arrow key leaves a queue of rows no one looks at any more
+        anyhow::ensure!(!stop.is_set(), "another entry was selected");
+        Ok((f.entry(row)?, f.catalog(row).ok().flatten()))
     });
     match read.and_then(|r| r) {
-        Ok((entry, around)) => {
+        Ok((entry, catalog)) => {
             let pid = entry.as_ref().and_then(|e| e.get("COREDUMP_PID")?.parse().ok());
             out.pid = pid.or(out.pid);
             out.entry = entry;
-            out.around = around;
+            out.explanation = catalog.as_deref().and_then(explain::parse);
         }
         Err(e) => out.error = Some(format!("{e:#}")),
     }

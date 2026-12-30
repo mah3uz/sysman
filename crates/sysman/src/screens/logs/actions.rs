@@ -339,6 +339,7 @@ impl Logs {
                     this.restart = Some((row, result));
                     cx.notify();
                 }
+                this.read_states_again(cx);
             })
             .ok();
         })

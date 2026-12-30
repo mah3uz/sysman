@@ -12,6 +12,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::mark::{Tone, row_mark};
 
 const BARS_HEIGHT: f32 = 40.;
 pub const LANE: f32 = 17.;
@@ -203,6 +204,50 @@ pub fn spans(id: &str, spans: impl IntoIterator<Item = Span>, cx: &App) -> State
                 .hover(|d| d.bg(t.text))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         }))
+}
+
+/// The times at the two ends of what is drawn above it.
+pub fn ends(from: impl Into<SharedString>, to: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .text_size(t.axis)
+        .text_color(t.text_tertiary)
+        .font_features(t.numbers.clone())
+        .child(from.into())
+        .child(to.into())
+}
+
+/// One of [`spans`] in words: when it began and how it went.
+pub fn span_line(
+    id: impl Into<ElementId>,
+    tone: Tone,
+    began: impl Into<SharedString>,
+    how: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .gap(rem_px(8.))
+        .px(rem_px(4.))
+        .py(px(2.))
+        .rounded(rem_px(4.))
+        .text_size(t.small_caption)
+        .font_features(t.numbers.clone())
+        .cursor_pointer()
+        .map(|d| match selected {
+            true => d.bg(t.row_selected),
+            false => d.hover(|d| d.bg(t.card_hover)),
+        })
+        .child(row_mark(tone, t).mt(px(1.)))
+        .child(div().flex_shrink_0().child(began.into()))
+        .child(div().flex_1().min_w_0().text_color(t.text_secondary).child(how.into()))
 }
 
 pub fn slice((from, to): (f32, f32)) -> Div {

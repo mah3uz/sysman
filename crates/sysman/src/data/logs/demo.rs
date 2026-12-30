@@ -14,6 +14,7 @@ use journal::categories::ids;
 use super::accounts::User;
 use super::now_us;
 use super::scan::row_hash;
+use crate::data::units::log::{PROCESS_EXIT, STARTED};
 
 const SECOND: u64 = 1_000_000;
 const MINUTE: u64 = 60 * SECOND;
@@ -233,6 +234,9 @@ impl Week {
             ("MESSAGE", msg),
         ];
         f.extend_from_slice(extra);
+        if msg.starts_with("Started ") {
+            f.push(("MESSAGE_ID", STARTED));
+        }
         self.entry(t, prio, &f);
     }
 
@@ -413,8 +417,18 @@ impl Week {
             ("SYSLOG_IDENTIFIER", "systemd-logind"),
             ("_SYSTEMD_UNIT", "systemd-logind.service"),
             ("MESSAGE_ID", ids::SESSION_NEW),
+            ("SESSION_ID", "2"),
+            ("USER_ID", "alex"),
+            ("LEADER", "1480"),
             ("MESSAGE", "New session 2 of user alex."),
         ];
+        self.auth(
+            ms(13_900),
+            6,
+            "gdm-session-wor",
+            1480,
+            "pam_unix(gdm-password:session): session opened for user alex(uid=1000) by alex(uid=0)",
+        );
         self.entry(ms(14_000), 6, &f);
         self.manager(
             ms(14_200),
@@ -685,7 +699,7 @@ impl Week {
                 5,
                 unit,
                 &format!("{unit}: Main process exited, code=exited, status=1/FAILURE"),
-                &[],
+                &[("MESSAGE_ID", PROCESS_EXIT), ("EXIT_CODE", "exited"), ("EXIT_STATUS", "1")],
             );
             let failed = [("MESSAGE_ID", ids::UNIT_FAILURE), ("UNIT_RESULT", "exit-code")];
             self.manager(

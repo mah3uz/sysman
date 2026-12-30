@@ -9,5 +9,5 @@ pub mod packages;
 pub mod patterns;
 pub mod reader;
 
-pub use entry::Entry;
+pub use entry::{Entry, MONOTONIC};
 pub use redact;
