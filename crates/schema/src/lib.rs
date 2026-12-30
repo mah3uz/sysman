@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod activity;
 pub mod cgroups;
+pub mod connections;
 pub mod cpu;
 pub mod db;
 pub mod disk;

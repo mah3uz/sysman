@@ -17,6 +17,10 @@ struct File {
     #[serde(default)]
     alerts: Alerts,
     #[serde(default)]
+    activity: Activity,
+    #[serde(default)]
+    connections: Connections,
+    #[serde(default)]
     modules: BTreeMap<String, toml::Table>,
 }
 
@@ -90,6 +94,49 @@ impl Default for Alerts {
     }
 }
 
+/// Recording of programs that start and end between two samples.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Activity {
+    pub enabled: bool,
+    /// Off keeps the program's name only.
+    pub command_lines: bool,
+    pub raw_hours: u32,
+    pub days: u32,
+    pub max_mb: u32,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command_lines: true,
+            raw_hours: 24,
+            days: 7,
+            max_mb: 200,
+        }
+    }
+}
+
+/// Connection history; the live list has no switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Connections {
+    pub enabled: bool,
+    pub days: u32,
+    pub max_mb: u32,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: 7,
+            max_mb: 100,
+        }
+    }
+}
+
 /// One threshold on one series; exactly one of `above` and `below` is set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +203,8 @@ pub struct Config {
     pub general: General,
     pub retention: Retention,
     pub alerts: Alerts,
+    pub activity: Activity,
+    pub connections: Connections,
     pub modules: BTreeMap<String, ModuleConfig>,
 }
 
@@ -189,6 +238,13 @@ impl Config {
                 "[retention] raw_hours, rollup_1m_days, rollup_15m_days, proc_rollup_days and events_days must be at least 1"
             );
         }
+        let a = &file.activity;
+        if a.raw_hours == 0 || a.days == 0 || a.max_mb == 0 {
+            bail!("[activity] raw_hours, days and max_mb must be at least 1");
+        }
+        if file.connections.days == 0 || file.connections.max_mb == 0 {
+            bail!("[connections] days and max_mb must be at least 1");
+        }
         let mut modules = BTreeMap::new();
         for (name, mut table) in file.modules {
             let enabled = match table.remove("enabled") {
@@ -214,6 +270,8 @@ impl Config {
             general: file.general,
             retention: file.retention,
             alerts: file.alerts,
+            activity: file.activity,
+            connections: file.connections,
             modules,
         })
     }
@@ -289,6 +347,41 @@ mod tests {
         // 0 would delete every event the hour it was written
         assert!(Config::parse("[retention]\nevents_days = 0").is_err());
         assert!(Config::parse("[retention]\nevent_days = 30").is_err());
+    }
+
+    #[test]
+    fn recording_is_on_with_bounded_keeping_unless_set() {
+        // an existing config has neither section, and must load and record with the documented limits
+        let old = Config::parse("[general]\ninterval = 5").unwrap();
+        assert_eq!(
+            (old.activity, old.connections),
+            (Activity::default(), Connections::default())
+        );
+        let written = "[activity]\nenabled = true\ncommand_lines = true\nraw_hours = 24\ndays = 7\nmax_mb = 200\n\n\
+                       [connections]\nenabled = true\ndays = 7\nmax_mb = 100\n";
+        let c = Config::parse(written).unwrap();
+        assert_eq!(
+            (c.activity, c.connections),
+            (Activity::default(), Connections::default())
+        );
+        let c = Config::parse("[activity]\ncommand_lines = false\n[connections]\nenabled = false").unwrap();
+        assert!(c.activity.enabled && !c.activity.command_lines && !c.connections.enabled);
+    }
+
+    #[test]
+    fn recording_limits_of_zero_and_typos_are_rejected() {
+        // a zero limit would delete everything recorded; a typo would leave recording on against the user's wish
+        for bad in [
+            "[activity]\nraw_hours = 0",
+            "[activity]\ndays = 0",
+            "[activity]\nmax_mb = 0",
+            "[connections]\ndays = 0",
+            "[connections]\nmax_mb = 0",
+            "[activity]\ncommandlines = false",
+            "[connections]\nenable = false",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -24,6 +24,9 @@ pub enum Request {
     Status,
     Read,
     Sockets,
+    Connections,
+    Flows,
+    Startup,
 }
 
 /// The helper's answer to `status`.

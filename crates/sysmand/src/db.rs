@@ -1214,6 +1214,34 @@ mod tests {
     }
 
     #[test]
+    fn an_older_database_gains_the_new_tables_and_keeps_its_rows() {
+        // an upgrade that lost or refused the old history would cost the user weeks of it
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE series (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
+             INSERT INTO series (path) VALUES ('/cpu/total_pct');",
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&dir);
+        assert_eq!(count(&db, "series"), 1);
+        for table in [
+            "programs",
+            "units",
+            "execs",
+            "exec_hourly",
+            "remotes",
+            "conn_1m",
+            "conn_hourly",
+            "conn_owners",
+        ] {
+            assert_eq!(count(&db, table), 0, "{table}");
+        }
+    }
+
+    #[test]
     fn snapshot_row_does_not_carry_the_process_table() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);

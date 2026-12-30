@@ -114,13 +114,14 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
             }
             Some("processes") => processes(&mut scanner, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("listeners") => listeners(&sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
+            Some("connections" | "activity") => error("not collected yet"),
             Some("test_alert") => match alerts.test() {
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
             },
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, test_alert"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -359,12 +360,17 @@ mod tests {
     fn bad_requests_get_an_error_line_not_a_hangup() {
         let hub = Arc::new(Hub::default());
         let (_dir, path) = start(&hub);
+        let unknown = ask(&path, "frobnicate")["error"].as_str().unwrap().to_owned();
+        assert!(unknown.contains("unknown command"));
+        // a client learns from this list what a newer daemon can be asked
         assert!(
-            ask(&path, "frobnicate")["error"]
-                .as_str()
-                .unwrap()
-                .contains("unknown command")
+            unknown.contains("connections") && unknown.contains("activity"),
+            "{unknown}"
         );
+        // known but not recorded yet is a different answer from a daemon too old to know them
+        for cmd in ["connections", "activity"] {
+            assert_eq!(ask(&path, cmd)["error"], "not collected yet");
+        }
         assert!(ask(&path, "meta")["error"].is_string());
     }
 
