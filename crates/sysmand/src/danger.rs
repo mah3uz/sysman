@@ -5,7 +5,6 @@ use serde_json::{Map, Value};
 const CALM_S: f64 = 30.0;
 const HOLD_S: f64 = 120.0;
 
-/// Decides which samples are forced to disk at once; time is the record's `t`.
 #[derive(Default)]
 pub struct Danger {
     limits: Value,
@@ -110,7 +109,6 @@ impl Danger {
         bad
     }
 
-    /// A module or GPU that answered before and does not now.
     fn failed(&mut self, s: &Value) -> bool {
         let keys = |v: &Value, of: &str| -> Vec<String> {
             let names = v.as_object().into_iter().flatten();
@@ -153,7 +151,6 @@ impl Danger {
             .flatten()
             .filter(|(_, d)| d["state"] == "dead")
             .count() as u64;
-        // counts up when a drive drops off
         let gone = self.counts.get("drives").is_some_and(|before| present < *before);
         self.counts.insert("drives", present);
         self.rose("drive errors", Some(errors + dead)) || gone
@@ -266,7 +263,6 @@ mod tests {
         s
     }
 
-    /// A collector long enough in a calm state that only the 30 s limit forces a sample; the last was at 1000.
     fn settled() -> Danger {
         let mut d = Danger::default();
         d.set_meta(&json!({"modules": {"hwmon": {"info": {"limits": {

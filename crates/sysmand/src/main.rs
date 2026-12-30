@@ -4,6 +4,7 @@ mod collectors;
 mod config;
 mod conn_history;
 mod connections;
+mod crashlog;
 mod daemon;
 mod danger;
 mod db;
@@ -13,7 +14,6 @@ mod events;
 #[allow(dead_code)]
 mod execs;
 mod helper;
-mod jsonl;
 mod listeners;
 mod notify;
 mod pool;
@@ -35,15 +35,16 @@ use anyhow::{Result, bail};
 
 use crate::collector::{MODULES, loggable};
 use crate::config::Config;
+use crate::crashlog::CrashLog;
 use crate::daemon::{Daemon, local_date, unix_now};
 use crate::danger::Danger;
-use crate::jsonl::Jsonl;
 use crate::sys::Sys;
 
-const USAGE: &str = "usage: sysmand [--config PATH] [--once]
+const USAGE: &str = "usage: sysmand [--config PATH] [--once | --log]
 
   --config PATH  config file (default: $XDG_CONFIG_HOME/sysman/config.toml)
-  --once         print one meta and one sample record, write nothing";
+  --once         print one meta and one sample record, write nothing
+  --log          print the crash log as JSON lines, oldest first";
 
 fn main() {
     if let Err(e) = run() {
@@ -91,6 +92,14 @@ fn flush_on_stop() -> Result<()> {
     Ok(())
 }
 
+fn printed(result: std::io::Result<()>) -> Result<()> {
+    match result {
+        // `sysmand --log | head` closes the pipe early; that is not an error
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        r => Ok(r?),
+    }
+}
+
 fn run() -> Result<()> {
     let mut config_path = config::config_path();
     let mut once = false;
@@ -102,6 +111,11 @@ fn run() -> Result<()> {
                 None => bail!("--config needs a path\n\n{USAGE}"),
             },
             "--once" => once = true,
+            "--log" => {
+                let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+                let log = config::data_dir().join("log");
+                return printed(crashlog::print(&log, &mut out).and_then(|()| out.flush()));
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -127,15 +141,11 @@ fn run() -> Result<()> {
             serde_json::to_string_pretty(&daemon.meta_record())?,
             serde_json::to_string_pretty(&sample)?
         );
-        // `sysmand --once | head` closes the pipe early; that is not an error
-        return match std::io::stdout().write_all(text.as_bytes()) {
-            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-            r => Ok(r?),
-        };
+        return printed(std::io::stdout().write_all(text.as_bytes()));
     }
 
     let data = config::data_dir();
-    let mut log = Jsonl::new(data.join("log"), retention.log_days)?;
+    let log_days = retention.log_days;
     let snapshots = MODULES
         .iter()
         .filter(|s| s.snapshot)
@@ -191,13 +201,14 @@ fn run() -> Result<()> {
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
     let mut danger = Danger::default();
+    let mut log = CrashLog::open(data.join("log"), log_days)?;
     loop {
         let now = unix_now();
         thread::sleep(Duration::from_secs_f64(base as f64 - now % base as f64));
         let now = unix_now();
         let today = local_date(now);
         if log.day() != Some(today) {
-            log.open(today)?;
+            log.start_day(today);
             let meta = daemon.meta_record();
             log.write(&meta, general.fsync)?;
             danger.set_meta(&meta);

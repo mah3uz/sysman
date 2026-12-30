@@ -7161,6 +7161,7 @@ name = "sysmand"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "jiff",
  "libc",
  "nvml-wrapper",
@@ -7174,6 +7175,7 @@ dependencies = [
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "zbus",
+ "zstd",
 ]
 
 [[package]]

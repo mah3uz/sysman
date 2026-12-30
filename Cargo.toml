@@ -13,6 +13,7 @@ schema = { path = "crates/schema", package = "sysman-schema" }
 sysman-config = { path = "crates/config" }
 journal = { path = "crates/journal", package = "sysman-journal" }
 anyhow = "1"
+crc32fast = "1"
 jiff = "0.2"
 flate2 = "1"
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "optimization"] }
