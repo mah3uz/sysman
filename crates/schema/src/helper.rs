@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+
+use crate::connections::{Direction, Proto};
 
 /// Whether the privileged helper is reachable, as seen by sysmand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -10,7 +13,8 @@ pub struct Helper {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// `rapl`, `proc_io`, `smart`, `net` → whether that source works on this machine. `proc_io` also covers
-    /// `sockets` and `connections`, which read the same `/proc/<pid>/fd` under the same permission.
+    /// `sockets` and `connections`, which read the same `/proc/<pid>/fd` under the same permission. `flows` is
+    /// absent until the first `flows` request, which starts it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +77,52 @@ pub struct ProcSockets {
     /// The `N` of each `socket:[N]` link in `/proc/<pid>/fd` whose socket is, in PID 1's network namespace, listening
     /// TCP or bound, unconnected UDP (`sockets`) or TCP or UDP with a remote peer (`connections`); sorted, each once.
     pub inodes: Vec<u64>,
+}
+
+/// The helper's answer to `flows`: who talked to whom, loopback excluded, in every network namespace. Counting starts
+/// with the helper's first `flows` request; a TCP connection older than that is never in it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Flows {
+    /// At most 16,384; one of the least recently used makes room for a new one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<Flow>,
+    /// Flows dropped to make room since counting started. What one counted after it was last read is lost.
+    pub evicted: u64,
+}
+
+/// Counters of one process, user, protocol, direction, remote and service port since `since_ns`. They outlive the
+/// process, and any number of clients may read them.
+///
+/// A dropped flow that is used again starts from zero with a new `since_ns`. A reader therefore adds the difference to
+/// what it last saw only while `since_ns` is the same, and the whole value when it is not; that also covers a restart
+/// of the helper.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    /// The process that connected or accepted (TCP), or that sent or received (UDP).
+    pub pid: u32,
+    /// As in [`ProcCounters::start_ticks`].
+    pub start_ticks: u64,
+    /// The process's name when the flow was first seen; it may have exited since.
+    pub comm: String,
+    pub uid: u32,
+    pub proto: Proto,
+    /// Never `unknown`. UDP is `in` only on a port the program chose itself, with a peer that was seen to speak first.
+    pub direction: Direction,
+    /// Unspecified (`0.0.0.0` or `::`) for UDP received by a program that did not ask who sent it.
+    pub remote: IpAddr,
+    /// The remote port of an outgoing flow and the local port of an incoming one.
+    pub port: u16,
+    /// TCP connections made or accepted, `failed` included; 0 for UDP, which has none.
+    pub connections: u64,
+    /// Those that have ended. Bytes of a TCP connection are added when it ends, so with fewer `closed` than
+    /// `connections` some are still to come, or in rare cases were missed.
+    pub closed: u64,
+    /// Those that ended before the remote answered: refused, timed out, or given up by the program.
+    pub failed: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    /// When this flow's counters started from zero, in nanoseconds on the kernel's monotonic clock.
+    pub since_ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -328,7 +328,8 @@ these and nothing else.
   a request line is at most 256 bytes.
 - **Protocol.** Line-delimited JSON, one request per line:
   `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`
-  → works) and `errors` (feature → why it is off or partial);
+  and, once `flows` has been asked for, `flows` → works) and `errors` (feature
+  → why it is off or partial);
   `{"cmd":"read"}` → RAPL energy counters (µJ, per powercap zone, with
   `max_energy_range_uj`), per-process cumulative counters for every pid
   (`read_bytes`, `write_bytes`, `fds`, eBPF `net_rx_bytes`, `net_tx_bytes`,
@@ -355,8 +356,24 @@ these and nothing else.
   they cannot be read the answer is an error, never the unfiltered list. Both
   need the same access to other users' `/proc/<pid>/fd` as `fds`, so `proc_io`
   covers them and they have no feature key of their own. A field whose source
-  is off is absent. The types are
-  `schema::helper::{Request, Status, Reading, Sockets}`. Rates are computed in
+  is off is absent;
+  `{"cmd":"flows"}` → `flows`, cumulative counters by process (pid,
+  `start_ticks`, and the name, because the process may have exited), uid,
+  protocol, direction, remote address and service port: `connections`,
+  `closed`, `failed`, `rx_bytes`, `tx_bytes`, `since_ns`, e.g.
+  `{"flows":[{"pid":812,"start_ticks":2250,"comm":"curl","uid":1000,"proto":"tcp","direction":"out","remote":"192.0.2.7","port":443,"connections":3,"closed":3,"failed":0,"rx_bytes":210000,"tx_bytes":3702,"since_ns":7933801813}],"evicted":0}`.
+  Like `connections` it ties every user's peers to processes, short and past
+  connections included, for the same readers. The service port is the remote
+  port of an outgoing flow and the local port of an incoming one; the client's
+  own port is not in the answer. Reading resets nothing, so any number of
+  clients may read. At most 16,384 flows are kept, about 3.5 MB of JSON; beyond
+  that one of the least recently used is dropped and `evicted` counts it. A
+  dropped flow that is used again starts from zero with a new `since_ns`, so a
+  reader takes the difference from its last reading only while `since_ns` is
+  unchanged and the whole value otherwise, which also covers a restart of the
+  helper. When no program works the answer is an error. The types are
+  `schema::helper::{Request, Status, Reading, Sockets, Flows}`. Rates are
+  computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
@@ -387,6 +404,37 @@ these and nothing else.
     and those, like any that fails to attach, are left out. `net` stays on
     while both TCP programs work, with `errors.net` naming what is not counted
     (`UDP receive not counted: …`).
+  - Flows from a second object (`src/bpf/flows.bpf.c`), loaded and attached by
+    the first `flows` request and kept until the helper stops, so its programs
+    cost nothing where nobody asks and no failure there reaches the byte
+    counters above. What it cannot count is in `errors.flows`.
+    - TCP from the `inet_sock_set_state` tracepoint, attached as `tp_btf`: the
+      classic form needs `perf_event_open`, which the unit's syscall filter
+      refuses, and the object needs BTF anyway, so nothing older is lost. An
+      outgoing connection is counted, with its process, at `SYN_SENT`, an
+      incoming one in `fexit` on `inet_csk_accept` (one program per signature;
+      Linux 6.10 changed it). The process that closes it does not matter. At
+      `CLOSE` the kernel's own totals are added: bytes received less the FIN's
+      sequence number, and bytes sent less those retransmitted. Bytes
+      therefore arrive when a connection ends; `connections` above `closed`
+      says some are still open. The kernel skips a program that would interrupt
+      itself on the same CPU: about 2 in 10,000 opens or closes at 80,000
+      connections a second, so a reader must not wait for the two to be equal.
+      `failed` ended straight from `SYN_SENT`:
+      refused, timed out, or given up by the program.
+    - Not counted: a connection older than the first request, one the program
+      never accepted, one refused before a SYN was sent (no route), and the
+      bytes of the longest open beyond 16,384 at once.
+    - UDP from `fexit` on the same four functions as above. The peer is the
+      datagram's address, else the connected one. A socket whose port the
+      program did not choose is a client; on a chosen port whoever is seen to
+      speak first is, so a server's exchange already under way when counting
+      starts can look outgoing. UDP has no connections, so those counts stay 0.
+      An IPv4 peer of an IPv6 socket is counted once, as IPv4.
+    - Attached, it holds about 7 MB of kernel memory. In a virtual machine,
+      good for comparison only, 1,000 connections a second with both ends
+      counted took 0.3% of one core, and each UDP datagram about 370 ns beside
+      the 180 ns of the byte counters.
 - **In sysmand.** A `HelperClient`, shared through `Sys`, asks once per tick
   when the socket exists: one connection per request, a 500 ms limit, and one
   reading shared by every module of the tick. It feeds `cpu.power_w` (only

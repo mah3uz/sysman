@@ -1,3 +1,4 @@
+mod flows;
 mod net;
 mod procs;
 mod rapl;
@@ -62,6 +63,7 @@ fn run() -> Result<()> {
     let root = PathBuf::from("/");
     let sources = Sources {
         net: net::Net::load().map_err(|e| format!("{e:#}")),
+        flows: Default::default(),
         smart: Arc::default(),
         root: root.clone(),
     };

@@ -244,12 +244,15 @@ and `crates/schema`.
 
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'
-processes, per-process network traffic, and which of another user's processes
-holds a listening port or a connection. The app shows them as "not permitted" rather than as
+processes, per-process network traffic, which of another user's processes
+holds a listening port or a connection, and which process made a connection too
+short to be seen open. The app shows them as "not permitted" rather than as
 zero.
 
 The optional privileged helper, `sysman-helper`, reads exactly these and
-nothing else. It is installed as a system service but not enabled; turn it on
+nothing else. For connections that is the process, its user, the remote address,
+the port and byte counts, never what was sent; it starts counting them when first
+asked. It is installed as a system service but not enabled; turn it on
 in the app's Settings, or:
 
 ```bash
@@ -260,8 +263,8 @@ It runs as root, limited by systemd to the capabilities it needs, with a
 read-only system and no network. It answers only on
 `/run/sysman-helper/helper.sock`, which members of the helper group (`wheel` or `sudo`, see Install) can open, and
 `sysmand` picks it up on its next tick. SATA drive health needs
-`smartmontools`; NVMe health, CPU power, other users' I/O and per-process
-network traffic need nothing more. Each source works on its own, and
+`smartmontools`; NVMe health, CPU power, other users' I/O, per-process
+network traffic and connections need nothing more. Each source works on its own, and
 `{"cmd":"status"}` says which ones do on this machine:
 
 ```bash

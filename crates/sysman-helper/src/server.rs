@@ -3,13 +3,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use schema::helper::{Reading, Request, Sockets, Status};
+use schema::helper::{self, Reading, Request, Sockets, Status};
 use serde_json::json;
 
+use crate::flows::Flows;
 use crate::net::Net;
 use crate::{procs, rapl, smart};
 
@@ -22,6 +23,8 @@ const IDLE: Duration = Duration::from_secs(60);
 pub struct Sources {
     pub root: PathBuf,
     pub net: Result<Net, String>,
+    /// Empty until a client asks for `flows`, so its programs cost nothing where nobody does.
+    pub flows: OnceLock<Result<Flows, String>>,
     pub smart: Arc<Mutex<smart::Latest>>,
 }
 
@@ -58,12 +61,18 @@ impl Sources {
             },
         );
         set("net", self.net.as_ref().map(drop).map_err(Clone::clone));
+        if let Some(flows) = self.flows.get() {
+            set("flows", flows.as_ref().map(drop).map_err(Clone::clone));
+        }
         // some drives read and others not: the feature works, and the reason for the rest is kept
         if let (true, Some(e)) = (smart_ok, smart_error) {
             errors.insert("smart".into(), e);
         }
         if let Ok(Net { missing: Some(e), .. }) = &self.net {
             errors.insert("net".into(), e.clone());
+        }
+        if let Some(Ok(Flows { missing: Some(e), .. })) = self.flows.get() {
+            errors.insert("flows".into(), e.clone());
         }
         Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -90,6 +99,14 @@ impl Sources {
 
     pub fn connections(&self) -> Result<Sockets, String> {
         procs::connections(&self.root)
+    }
+
+    pub fn flows(&self) -> Result<helper::Flows, String> {
+        self.flows
+            .get_or_init(|| Flows::load().map_err(|e| format!("{e:#}")))
+            .as_ref()?
+            .read()
+            .map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -158,9 +175,13 @@ fn answer(line: &str, sources: &Sources) -> String {
         Ok(Request::Read) => serde_json::to_value(sources.read()),
         Ok(Request::Sockets) => inodes(sources.sockets()),
         Ok(Request::Connections) => inodes(sources.connections()),
-        Ok(Request::Flows | Request::Startup) => Ok(json!({"error": "not collected yet"})),
+        Ok(Request::Flows) => match sources.flows() {
+            Ok(f) => serde_json::to_value(f),
+            Err(e) => Ok(json!({ "error": e })),
+        },
+        Ok(Request::Startup) => Ok(json!({"error": "not collected yet"})),
         Err(_) => Ok(json!({
-            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"} or {"cmd":"connections"}"#
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"} or {"cmd":"flows"}"#
         })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
@@ -176,6 +197,7 @@ mod tests {
         Sources {
             root: root.to_path_buf(),
             net: Err("loading: Operation not permitted".into()),
+            flows: Err("loading: Operation not permitted".to_string()).into(),
             smart: Arc::default(),
         }
     }
@@ -204,6 +226,22 @@ mod tests {
             assert!(!status.errors[off].is_empty(), "{off} needs a reason");
         }
         assert!(s.read().rapl.is_empty());
+    }
+
+    #[test]
+    fn flows_start_on_request_and_say_why_they_are_off() {
+        // status is asked every few seconds by everyone, so it must neither start the programs nor call them broken
+        let root = tempfile::tempdir().unwrap();
+        let mut s = sources(root.path());
+        let status = s.status();
+        assert!(!status.features["flows"]);
+        assert_eq!(status.errors["flows"], "loading: Operation not permitted");
+        assert_eq!(s.flows(), Err("loading: Operation not permitted".to_string()));
+
+        s.flows = OnceLock::new();
+        let status = s.status();
+        assert!(!status.features.contains_key("flows") && !status.errors.contains_key("flows"));
+        assert!(s.flows.get().is_none());
     }
 
     #[test]
