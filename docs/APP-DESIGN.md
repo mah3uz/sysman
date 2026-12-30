@@ -135,12 +135,14 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   Intel hybrid), Memory composition (Kernel / App / Compressed / Cached / Free,
   plus "Other" so the bar sums to total), Swap, Thermals (CPU `temp_c` orange,
   GPU `temp_c` red), Top CPU, Top disk (live), Recent events.
-- Recent events: up to 5 rows from the `events` table for the Dashboard's
-  range, most severe first (crash, boot ended without shutdown, OOM kill,
-  restart loop, failed unit, packages), each a glyph, a one-line summary and
-  its time; a row opens Logs at that entry. With none, one quiet line
-  ("Nothing notable in the last 24 hr"). It reads only `events`, never the
-  journal.
+- Recent events: up to 5 rows from the `events` table. Active alerts lead,
+  whatever the range; then the range's events, most severe first (critical
+  alert, crash, boot ended without shutdown, OOM kill, alert, restart loop,
+  failed unit, packages), ended alerts dimmed. Each is a glyph, a one-line
+  summary and its time. A row opens Logs at that entry; an alert opens its
+  rule's screen (disk and drive rules Disk, memory Processes, custom
+  Explorer). With none, one quiet line ("Nothing notable in the last 24 hr").
+  It reads only `events`, never the journal.
 - Clicking a card, or a chart panel's arrow, opens its detail sheet.
 
 ### 6.2 Processes
