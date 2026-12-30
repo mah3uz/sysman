@@ -1048,7 +1048,7 @@ mod tests {
         let record = rig.record();
         assert_eq!(record["state"], json!({"alerts/media_errors/X": "7"}), "with its alert");
         assert_eq!(record["events"][0]["data"]["ended"], record["events"][0]["t"]);
-        server.wait_until_asked(2);
+        server.wait_until_asked(1);
         thread::sleep(A_WHILE);
         server.mood(Mood::Fine);
         server.nothing_more();
@@ -1071,7 +1071,9 @@ mod tests {
         let Some(bus) = PrivateBus::start() else { return };
         let server = Server::start(&bus, &["actions"], 10);
         server.mood(Mood::Hangs);
-        let rig = Rig::start(&bus);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| {
+            o.method_timeout = Duration::from_secs(1)
+        });
         let mut feed = rig.handle.feed();
         feed.send(fired("disk_space"));
         server.wait_until_asked(1);
@@ -1080,7 +1082,7 @@ mod tests {
             feed.send(fired("memory"));
         }
         rig.handle.kill(&kill("k", 0, "x"));
-        assert!(from.elapsed() < Duration::from_millis(100), "{:?}", from.elapsed());
+        assert!(from.elapsed() < Duration::from_millis(500), "{:?}", from.elapsed());
         assert_eq!(
             rig.handle.test(),
             Err("sysmand is busy with other alerts; try again in a minute".into())

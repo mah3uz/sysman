@@ -224,6 +224,7 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"subscribe"}` | meta, then every record as produced; a client 32 lines behind is disconnected |
 | `{"cmd":"processes"}` | full process table now, CPU relative to this client's previous request (first answer takes ~0.5 s) |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now: protocol, local address and port, owning uid, and the holding processes (pid, start time, comm) where known |
+| `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 
 `listeners` is answered on request only, never per tick. Sockets come from
 `/proc/net/{tcp,tcp6,udp,udp6}` (any user may read them): TCP in LISTEN, UDP
@@ -402,7 +403,8 @@ events_state (name PRIMARY KEY, value)
 ```
 
 - `kind`: `crash`, `oom`, `unit_failed`, `restart_loop`, `boot`,
-  `boot_end`, `suspend`, `resume`, `packages`. `boot_end` data: `clean`
+  `boot_end`, `suspend`, `resume`, `packages`, and `alert` (written by the
+  `alerts` thread, see Alerts, Recording). `boot_end` data: `clean`
   (true only for a clean end), `certainty` (`clean`, `confirmed`,
   `ended_while_suspended`, `unconfirmed`), `reset_reason` (the next boot's
   AMD reset reason, named, or null) and `suspended`. A boot whose start was
@@ -447,7 +449,8 @@ events_state (name PRIMARY KEY, value)
   SQLite writer's queue (waiting for room rather than dropping), and each
   record's events and resume point commit in one transaction. A failure is
   listed in `errors` as `events` and retried with backoff up to 5 minutes.
-- Retention: `retention.events_days`, default 90.
+- Retention: `retention.events_days`, default 90. An alert still open is
+  kept until it ends.
 - `history.db` (with `-wal` and `-shm`) is mode 0600 and the log directory
   0700, narrowed on start if an older daemon left them readable: they name
   other users' programs, units and package commands.
@@ -538,8 +541,11 @@ is printed to stderr and shown in Settings, since devices can be absent.
 ### Recording
 
 Each alert is an `events` row of kind `alert`: `t` is when it fired, `key` is
-rule, entity and start, and `data` holds the rule, entity, severity, value,
-threshold and `ended` (null while active; equal to `t` for a risen counter).
+`rule:entity:t`, `summary` is the title, `boot_id` is null, and `data` holds
+`rule`, `entity`, `severity` (`normal` or `critical`), `value`, `threshold`,
+`ended` (null while active; equal to `t` for a risen counter) and `body`. An
+escalation or an end updates the row. What one sample record changes, counters
+included, is one transaction, so a counter is never saved without its alert.
 Chart markers and Recent events take it as they take other kinds. An OOM kill
 already has its own row, so it is notified without a second one.
 
@@ -553,14 +559,19 @@ or not, since a failing drive can add errors at every reading.
 
 - An `alerts` thread owns the D-Bus connection and writes the rows. The
   scheduler hands it work with `try_send` and retries on the next tick when the
-  queue is full, so a slow notification server never delays the crash log.
+  queue is full, so a slow notification server never delays the crash log. The
+  events thread offers it new OOM kills the same way, without waiting. A method
+  call is given 10 s.
 - `org.freedesktop.Notifications.Notify` through `zbus`, already in the
   workspace. The connection opens on the first alert, so a machine without one
   pays nothing. `desktop-entry` is `sysman`; escalation replaces the earlier
   notification. Text is escaped when the server supports `body-markup`.
 - The user service can start before the desktop does. Nothing is sent in the
   first 60 s; a failed send is retried every minute while the alert is active,
-  then dropped. The last failure is listed in `errors` as `alerts`.
+  then dropped. An OOM kill or a risen counter, with nothing left active, is
+  retried for 10 min. The last failure is listed in `errors` as `alerts`, once
+  until it changes or a send works. An alert recorded but not yet sent when the
+  daemon stops is not sent by the next run.
 - One button, **Show**, also the action for clicking the notification. It opens
   the app on the screen for the rule: Disk for disk and drive rules, Processes
   for `memory`, Logs for `oom`, Explorer for a custom rule. There is no Mute
@@ -574,13 +585,19 @@ or not, since a failing drive can add errors at every reading.
   passed on as `XDG_ACTIVATION_TOKEN` so the window can take focus. The binary
   is the one beside `sysmand`, else `sysman` from `PATH`. An app that is
   already open gets a second window.
+- A click counts only from the server that gave the notification its id, while
+  that server still owns the name: any program on the bus can address an
+  `ActionInvoked` to the daemon. For the same reason an id is never passed as
+  `replaces_id` to another server.
 
 ### In the app
 
 - Settings → Alerts: the main switch, one per rule with its condition in
   words, the mute list, custom rules, and **Send a test**. The test is a new
   socket request, `{"cmd":"test_alert"}`, so it proves the daemon can notify,
-  and it shows the error when it can't.
+  and it shows the error when it can't. It works with alerts off and in the
+  first 60 s, has no button, and replaces the test before it; one is in flight
+  at a time.
 - Dashboard: active alerts lead Recent events. Explorer: "Alert me…" on a
   series starts a custom rule.
 
