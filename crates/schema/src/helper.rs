@@ -83,7 +83,7 @@ pub struct ProcSockets {
 /// with the helper's first `flows` request; a TCP connection older than that is never in it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flows {
-    /// At most 16,384, the least recently used making room for a new one.
+    /// At most 16,384; one of the least recently used makes room for a new one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flows: Vec<Flow>,
     /// Flows dropped to make room since counting started. What one counted after it was last read is lost.
@@ -108,14 +108,14 @@ pub struct Flow {
     pub proto: Proto,
     /// Never `unknown`. UDP is `in` only on a port the program chose itself, with a peer that was seen to speak first.
     pub direction: Direction,
-    /// Unspecified (`::`) for UDP received by a program that did not ask who sent it.
+    /// Unspecified (`0.0.0.0` or `::`) for UDP received by a program that did not ask who sent it.
     pub remote: IpAddr,
     /// The remote port of an outgoing flow and the local port of an incoming one.
     pub port: u16,
     /// TCP connections made or accepted, `failed` included; 0 for UDP, which has none.
     pub connections: u64,
     /// Those that have ended. Bytes of a TCP connection are added when it ends, so with fewer `closed` than
-    /// `connections` some are still to come.
+    /// `connections` some are still to come, or in rare cases were missed.
     pub closed: u64,
     /// Those that ended before the remote answered: refused, timed out, or given up by the program.
     pub failed: u64,
