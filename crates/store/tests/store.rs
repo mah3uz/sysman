@@ -479,6 +479,40 @@ fn a_full_disk_stops_packing_and_converting_without_harm_and_they_go_on_later() 
 }
 
 #[test]
+fn a_late_reading_is_kept_when_retention_empties_another_kind_while_its_hour_is_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = new_database(&dir.path().join("h.db"));
+    let write = |conn: &mut Connection, kind: Kind, ids: std::ops::Range<i64>, t: i64| {
+        let mut rows = Readings::new(kind);
+        for id in ids {
+            let row = [
+                1.5.into(),
+                1i64.into(),
+                1i64.into(),
+                1i64.into(),
+                1.5.into(),
+                1.5.into(),
+            ];
+            rows.push(id, t, if kind == Kind::Points { &row[..1] } else { &row });
+        }
+        let tx = conn.transaction().unwrap();
+        append(&tx, rows).unwrap();
+        tx.commit().unwrap();
+    };
+    write(&mut conn, Kind::Points, 1..200, START);
+    write(&mut conn, Kind::ProcPoints, 1..2, START);
+    pack_step(&mut conn, START + 86400, 20).unwrap();
+    let tx = conn.transaction().unwrap();
+    prune(&tx, Kind::ProcPoints, START + 86400).unwrap();
+    tx.commit().unwrap();
+    // the clock went back
+    write(&mut conn, Kind::Points, 1..2, START + 5);
+    while pack_step(&mut conn, START + 86400, 20).unwrap() {}
+    let rows = stored(&conn, Kind::Points, Ids::One(1), START, START + 60);
+    assert_eq!(rows.keys(), [(1, START), (1, START + 5)]);
+}
+
+#[test]
 fn a_reader_sees_one_moment_while_rows_move_under_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new.db");

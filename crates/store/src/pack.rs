@@ -110,7 +110,9 @@ pub fn pack_step(conn: &mut Connection, now: i64, rows_a_step: usize) -> Result<
     let batch = match started {
         Some(batch) => batch,
         None => Packing {
-            upto_n: tx.query_row("SELECT max(n) FROM recent", [], |r| r.get(0))?,
+            upto_n: tx.query_row("SELECT max(n) FROM recent WHERE kind = ?1", [kind.number()], |r| {
+                r.get(0)
+            })?,
             before_t: before,
             next_group: i64::MIN,
         },
