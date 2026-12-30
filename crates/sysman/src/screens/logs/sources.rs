@@ -9,7 +9,7 @@ use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
 use super::Logs;
-use super::model::{self, SavedFilter, Span, thousands};
+use super::model::{self, SavedFilter, SavedRange, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::Tone;
@@ -272,13 +272,18 @@ impl Logs {
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let SavedFilter { name, query } = f.clone();
-                let active = self.text.trim() == query.trim();
-                let (menu, chosen) = (this.clone(), query.clone());
+                let SavedFilter { name, query, range } = f.clone();
+                let span = range.as_ref().and_then(SavedRange::span);
+                let active = self.text.trim() == query.trim() && span.as_ref().is_none_or(|s| *s == self.span);
+                let (menu, chosen) = (this.clone(), f.clone());
+                let query = match &span {
+                    Some(span) => format!("{query} · {}", self.span_name(span)),
+                    None => query,
+                };
                 item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx)
                     .group("logs-saved")
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.edit(chosen.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.use_filter(&chosen, cx)))
                     .child(
                         div()
                             .id(("logs-saved-delete", i))
@@ -326,7 +331,7 @@ impl Logs {
                         .when(!can, |d| d.cursor_default().opacity(0.6))
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(if can {
-                                "Keep what the search field holds, under a name"
+                                "Keep the search and its range, under a name"
                             } else {
                                 "Type a search first"
                             })
@@ -344,6 +349,13 @@ impl Logs {
         out
     }
 
+    pub(super) fn use_filter(&mut self, filter: &SavedFilter, cx: &mut Context<Self>) {
+        if let Some(span) = filter.range.as_ref().and_then(SavedRange::span) {
+            self.set_span(span, cx);
+        }
+        self.edit(filter.query.clone(), cx);
+    }
+
     fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text.trim().to_string();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name").default_value(text));
@@ -354,6 +366,7 @@ impl Logs {
                     this.saved.push(SavedFilter {
                         name,
                         query: this.text.trim().to_string(),
+                        range: SavedRange::of(&this.span),
                     });
                     this.save_filters();
                 }

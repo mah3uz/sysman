@@ -55,6 +55,10 @@ impl Pattern {
         })
     }
 
+    pub(super) fn source(&self) -> (&str, bool) {
+        (&self.source, self.ignore_case)
+    }
+
     pub fn matches(&self, message: &str) -> bool {
         self.regex.is_match(message)
     }

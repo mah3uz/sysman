@@ -148,7 +148,9 @@ fn listed(
     let first = rows.len();
     let other = |v: &&Value| !rows[..first].iter().any(|r| same(&r.value, &v.value));
     let found = values.iter().filter(other);
-    let found: Vec<&Value> = found.filter(|v| v.value.to_lowercase().contains(&find)).collect();
+    let found: Vec<&Value> = found
+        .filter(|v| find.is_empty() || v.value.to_lowercase().contains(&find))
+        .collect();
     let shown = most.saturating_sub(first).min(found.len());
     let left = found.len() - shown;
     let row = |v: &&Value| Row {

@@ -501,6 +501,36 @@ pub fn thousands(n: u64) -> String {
 pub struct SavedFilter {
     pub name: String,
     pub query: String,
+    /// Not there when the query's own times are the range, and in filters saved before ranges were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<SavedRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedRange {
+    LastSecs(u64),
+    ThisBoot,
+    Boot(String),
+}
+
+impl SavedRange {
+    pub fn of(span: &Span) -> Option<SavedRange> {
+        match span {
+            Span::Last(r) => Some(SavedRange::LastSecs(r.span_s() as u64)),
+            Span::ThisBoot => Some(SavedRange::ThisBoot),
+            Span::Boot(id) => Some(SavedRange::Boot(id.clone())),
+            Span::Exact { .. } => None,
+        }
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            SavedRange::LastSecs(s) => Range::ALL.into_iter().find(|r| r.span_s() as u64 == *s).map(Span::Last),
+            SavedRange::ThisBoot => Some(Span::ThisBoot),
+            SavedRange::Boot(id) => Some(Span::Boot(id.clone())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -922,12 +952,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui.toml");
         let saved = Saved {
-            filters: vec![SavedFilter {
-                name: "Errors this boot".into(),
-                query: "prio:err boot:0".into(),
-            }],
+            filters: [
+                Some(Span::Last(Range::H6)),
+                Some(Span::ThisBoot),
+                Some(Span::Boot("a1".into())),
+                None,
+            ]
+            .map(|span| SavedFilter {
+                name: "Errors".into(),
+                query: "prio:err -\"two words\"".into(),
+                range: span.as_ref().and_then(SavedRange::of),
+            })
+            .to_vec(),
         };
         Prefs::load(path.clone()).set(SAVED_KEY, &saved);
-        assert_eq!(Prefs::load(path).get::<Saved>(SAVED_KEY), Some(saved));
+        assert_eq!(Prefs::load(path.clone()).get::<Saved>(SAVED_KEY), Some(saved));
+
+        let old = "[[filters]]\nname = \"Errors\"\nquery = \"prio:err\"\n";
+        let old: Saved = toml::from_str(old).unwrap();
+        assert_eq!(
+            old.filters[0].range, None,
+            "a filter saved before ranges were kept still loads"
+        );
     }
 }

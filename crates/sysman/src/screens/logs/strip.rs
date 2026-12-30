@@ -16,7 +16,11 @@ use crate::ui::widgets::timeline::{self, Brushed, brushable};
 impl Logs {
     /// How the scope reads mid-sentence: "this boot", "the last 24 hr", "boot −1".
     pub(super) fn scope_name(&self) -> String {
-        match &self.span {
+        self.span_name(&self.span)
+    }
+
+    pub(super) fn span_name(&self, span: &Span) -> String {
+        match span {
             Span::Last(r) => format!("the last {}", r.label()),
             Span::ThisBoot => "this boot".into(),
             Span::Boot(id) => self.boot_name(id).to_lowercase(),
@@ -94,6 +98,7 @@ impl Logs {
                     .font_features(t.numbers.clone())
                     .child(self.summary()),
             )
+            .child(self.command_button(cx))
             .children(progress.map(|f| {
                 div()
                     .absolute()

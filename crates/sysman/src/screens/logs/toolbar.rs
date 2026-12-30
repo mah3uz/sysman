@@ -251,7 +251,7 @@ impl Logs {
             ),
             _ => return cap.map(IntoElement::into_any_element),
         };
-        let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP, cx)));
+        let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP.into(), cx)));
         Some(div().flex().flex_col().child(access).children(cap).into_any_element())
     }
 

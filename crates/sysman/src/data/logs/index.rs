@@ -31,7 +31,7 @@ pub struct Row {
 
 const _: () = assert!(std::mem::size_of::<Row>() <= 40);
 
-const COMM_BYTES: usize = 15;
+pub(super) const COMM_BYTES: usize = 15;
 // `_AUDIT_SESSION` and `_AUDIT_LOGINUID` hold this for "none", so it must never match.
 const NO_ID: u32 = u32::MAX;
 
@@ -581,6 +581,13 @@ impl Index {
             .collect()
     }
 
+    /// The programs an entry came from whose path is wanted.
+    pub(super) fn exes(&self, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+        let ids: std::collections::BTreeSet<u32> = self.origins.iter().map(|o| o.exe).filter(|e| *e != 0).collect();
+        let paths = ids.into_iter().map(|id| self.names[id as usize].to_string());
+        paths.filter(|p| wanted(p)).collect()
+    }
+
     fn names_where(&self, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
         (0..)
             .zip(&self.names)
@@ -949,7 +956,7 @@ fn bare(unit: &str) -> &str {
     unit.strip_suffix(".service").unwrap_or(unit)
 }
 
-fn is_exe(path: &str, wanted: &str) -> bool {
+pub(super) fn is_exe(path: &str, wanted: &str) -> bool {
     path == wanted || (!wanted.contains('/') && path.rsplit_once('/').is_some_and(|(_, last)| last == wanted))
 }
 

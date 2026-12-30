@@ -5,6 +5,7 @@ mod accounts;
 mod demo;
 mod fetch;
 mod index;
+mod journalctl;
 mod query;
 mod scan;
 pub mod time;
@@ -21,6 +22,7 @@ pub use index::{
     BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,
     end_note, same_value,
 };
+pub use journalctl::{Command, journalctl};
 pub use query::{
     BootRef, Conditions, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
     without_times, written,

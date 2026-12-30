@@ -1,5 +1,6 @@
 pub(crate) mod actions;
 mod chips;
+mod command;
 mod facets;
 mod findings;
 mod inspector;
@@ -103,7 +104,12 @@ struct View {
     lanes: Arc<Vec<Lane>>,
     range: (u64, u64),
     boots: Vec<BootSummary>,
+    /// The findings with an entry the query shows.
     cards: Vec<Card>,
+    /// How many more cards there are without the query.
+    outside: usize,
+    /// The card the query is narrowed to, whatever the rest of it says.
+    chosen: Option<Card>,
     /// Every finding as a card of its own, by its place in [`data::Index::findings`].
     singles: Vec<Card>,
     tallies: Vec<(FindingKind, usize, usize)>,
@@ -697,6 +703,7 @@ impl Logs {
         self.view
             .cards
             .iter()
+            .chain(&self.view.chosen)
             .find(|c| &c.members == shown)
             .or(match shown[..] {
                 [one] => self.view.singles.get(one),
@@ -1395,10 +1402,19 @@ fn compute(
         |b| !boots[b].current && boots[b].end != BootEnd::Running,
     );
     let findings = index.findings();
-    let cards = model::grouped(findings)
-        .into_iter()
-        .map(|members| card(findings, members))
-        .collect();
+    let mut any = q.clone();
+    any.findings = None;
+    let inside = index.findings_shown(&any, hits);
+    let mut groups = model::grouped(findings);
+    let all = groups.len();
+    for members in &mut groups {
+        members.retain(|&i| inside[i]);
+    }
+    groups.retain(|members| !members.is_empty());
+    let outside = all - groups.len();
+    let cards = groups.into_iter().map(|members| card(findings, members)).collect();
+    let known = |m: &&Vec<usize>| !m.is_empty() && m.iter().all(|&i| i < findings.len());
+    let chosen = q.findings.as_ref().filter(known).map(|m| card(findings, m.clone()));
     let singles = (0..findings.len()).map(|i| card(findings, vec![i])).collect();
     let packages = index.transactions().first().map(|t| match t.manager {
         Manager::Pacman => "pacman.log",
@@ -1416,6 +1432,8 @@ fn compute(
         tallies: model::tallies(findings),
         boots,
         cards,
+        outside,
+        chosen,
         singles,
         packages,
         unknown: q.unknown_names(),

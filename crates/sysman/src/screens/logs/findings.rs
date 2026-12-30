@@ -17,6 +17,7 @@ use crate::ui::widgets::{hairline, hairline_bottom};
 
 const CARD_MIN_WIDTH: f32 = 250.;
 const ROWS: usize = 2;
+const ROWS_FILTERED: usize = 1;
 
 pub(super) fn kind_icon(kind: FindingKind) -> IconName {
     match kind {
@@ -54,7 +55,9 @@ impl Logs {
         let cols = ((f32::from(width) - 28.) / (CARD_MIN_WIDTH * rem))
             .floor()
             .clamp(1., 4.) as usize;
-        let fits = cols * ROWS;
+        let filtered = !self.parsed.is_empty() || self.controls.window.is_some();
+        let outside = if stale { 0 } else { self.view.outside };
+        let fits = cols * if filtered { ROWS_FILTERED } else { ROWS };
         let shown = if self.findings_all {
             cards.len()
         } else {
@@ -63,6 +66,7 @@ impl Logs {
         let collapsed = self.findings_collapsed;
         let caption = match cards.len() {
             _ if stale => format!("Looking for problems in {}…", self.scope_name()),
+            0 if outside > 0 => "None inside this filter".to_string(),
             0 if self.own_only() => format!("No problems found among your own entries in {}", self.scope_name()),
             0 => format!("Nothing stands out in {}", self.scope_name()),
             1 => format!("1 finding in {}", self.scope_name()),
@@ -122,6 +126,24 @@ impl Logs {
                     .child(caption),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.set_findings_collapsed(!collapsed, cx)));
+        let rest = (outside > 0 && !collapsed).then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(rem_px(8.))
+                .text_size(t.caption)
+                .text_color(t.text_secondary)
+                .child(format!("{} more outside this filter", model::thousands(outside as u64)))
+                .child(
+                    div()
+                        .id("logs-findings-outside")
+                        .text_color(t.blue)
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child("Clear filters")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
+                )
+        });
         let blank = || {
             hairline(card_box(t), t.hairline_width)
                 .bg(t.panel)
@@ -146,7 +168,8 @@ impl Logs {
                 .when(first, |d| d.children((0..cols).map(|_| blank())))
                 .children(cards[..shown].iter().map(|card| {
                     let colour = severity_colour(card.severity, t);
-                    let selected = self.controls.finding.as_ref() == Some(&card.members);
+                    let chosen = self.controls.finding.as_ref();
+                    let selected = chosen.is_some_and(|c| card.members.iter().any(|m| c.contains(m)));
                     let members = card.members.clone();
                     let evidence = if card.members.len() > 1 {
                         let pattern = if model::same_day(card.last_us, now_us(), &self.tz) {
@@ -175,12 +198,7 @@ impl Logs {
                             d.cursor_pointer()
                                 .when(!selected, |d| d.hover(|d| d.bg(t.card_hover)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let next = if this.controls.finding.as_ref() == Some(&members) {
-                                        None
-                                    } else {
-                                        Some(members.clone())
-                                    };
-                                    this.set_finding(next, cx);
+                                    this.set_finding((!selected).then(|| members.clone()), cx);
                                 }))
                         })
                         .child(
@@ -250,6 +268,7 @@ impl Logs {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .gap(rem_px(8.))
                     .child(heading)
                     .child(div().flex_1())
                     .children(
@@ -266,6 +285,7 @@ impl Logs {
                     .children(more),
             )
             .children(grid)
+            .children(rest)
             .into_any_element(),
         )
     }
@@ -387,4 +407,74 @@ fn card_box(t: &Theme) -> gpui::Div {
         .px(rem_px(10.))
         .py(rem_px(8.))
         .rounded(t.card_radius)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use journal::categories::ids;
+
+    use super::super::model::{SavedFilter, SavedRange, Span};
+    use super::super::testing::{entries, open, shown};
+    use crate::data::logs::fake;
+    use crate::ui::widgets::range::Range;
+
+    #[gpui::test]
+    fn findings_follow_the_query_and_the_slice(cx: &mut TestAppContext) {
+        let mut all = entries();
+        let crash = |i: usize, comm| {
+            let extra = [("MESSAGE_ID", ids::COREDUMP), ("COREDUMP_COMM", comm), ("_COMM", comm)];
+            fake::entry(all[i].t_us + 1, 2, "systemd-coredump", "dumped core", &extra)
+        };
+        let (old, new) = (crash(2, "old"), crash(8, "new"));
+        let between = all[5].t_us;
+        all.extend([old, new]);
+        all.sort_by_key(|e| e.t_us);
+        let (logs, cx) = open(all, cx);
+        let seen = |cx: &mut gpui::VisualTestContext| {
+            shown(&logs, cx);
+            logs.read_with(cx, |l, _| (l.view.cards.len(), l.view.outside))
+        };
+        assert_eq!(seen(cx), (2, 0));
+        logs.update(cx, |l, cx| l.edit("app:new".into(), cx));
+        assert_eq!(seen(cx), (1, 1), "a finding the filter hides is still counted");
+        logs.update(cx, |l, cx| {
+            l.edit(String::new(), cx);
+            l.set_controls(|c| c.window = Some((0, between)), cx);
+        });
+        assert_eq!(seen(cx), (1, 1), "a slice of time is a filter too");
+        logs.update(cx, |l, cx| {
+            let members = l.view.cards[0].members.clone();
+            l.set_finding(Some(members), cx);
+        });
+        assert_eq!(shown(&logs, cx), 1);
+        logs.update(cx, |l, cx| l.edit("app:new".into(), cx));
+        assert_eq!(shown(&logs, cx), 0);
+        logs.read_with(cx, |l, _| {
+            assert!(l.shown_card().is_some(), "the choice stands until it is taken back");
+        });
+    }
+
+    #[gpui::test]
+    fn a_saved_filter_brings_back_its_range(cx: &mut TestAppContext) {
+        let (logs, cx) = open(entries(), cx);
+        let filter = |query: &str, range| SavedFilter {
+            name: "n".into(),
+            query: query.into(),
+            range,
+        };
+        let six = SavedRange::of(&Span::Last(Range::H6));
+        logs.update(cx, |l, cx| l.edit("app:db since:1h".into(), cx));
+        shown(&logs, cx);
+        logs.update(cx, |l, cx| l.use_filter(&filter("app:web", six), cx));
+        assert_eq!(shown(&logs, cx), 7);
+        logs.read_with(cx, |l, _| {
+            assert_eq!((l.text.as_str(), &l.span), ("app:web", &Span::Last(Range::H6)));
+        });
+        logs.update(cx, |l, cx| l.use_filter(&filter("app:db", None), cx));
+        assert_eq!(shown(&logs, cx), 4);
+        logs.read_with(cx, |l, _| {
+            assert_eq!(l.span, Span::Last(Range::H6), "an older filter leaves the range alone");
+        });
+    }
 }
