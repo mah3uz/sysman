@@ -30,7 +30,7 @@ pub const ROW_CAP: usize = 2_000_000;
 const FIELD_LIMIT: usize = 2048;
 const SEARCH_LIMIT: usize = 64 * 1024;
 const HASH_BYTES: usize = 1024;
-const LOCATE_WINDOW: usize = 64;
+pub(super) const LOCATE_WINDOW: usize = 64;
 const UNIT_FIELDS: &[&str] = &[
     "_SYSTEMD_UNIT",
     "_SYSTEMD_USER_UNIT",
@@ -39,7 +39,7 @@ const UNIT_FIELDS: &[&str] = &[
     "COREDUMP_UNIT",
     "COREDUMP_USER_UNIT",
 ];
-const IDENTITY_FIELDS: &[&str] = &[
+pub(super) const IDENTITY_FIELDS: &[&str] = &[
     "_TRANSPORT",
     "_SYSTEMD_USER_UNIT",
     "_SYSTEMD_UNIT",
@@ -150,7 +150,7 @@ impl Scope {
         self
     }
 
-    fn filter(&self) -> Filter {
+    pub(super) fn filter(&self) -> Filter {
         let f = match &self.span {
             Span::Boot(id) => Filter::default().any([("_BOOT_ID", id.as_str())]),
             Span::Range { .. } => Filter::default(),
@@ -230,9 +230,9 @@ fn booted_us() -> u64 {
     secs.unwrap_or(0) * 1_000_000
 }
 
-type Identity = (u64, u64, u32);
+pub(super) type Identity = (u64, u64, u32);
 
-fn identity(e: &Entry) -> Identity {
+pub(super) fn identity(e: &Entry) -> Identity {
     (e.t_us, entry_hash(e), pid(e))
 }
 
@@ -830,14 +830,14 @@ impl Scan {
     }
 }
 
-enum Locate {
+pub(super) enum Locate {
     Found(usize),
     Missing,
     NeedMore,
 }
 
 // Rows older than the entry are free to pass: the journal may have deleted any number of theirs since the scan.
-fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
+pub(super) fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     let mut seen = 0;
     for (i, r) in rows.iter().enumerate().skip(from) {
         if !r.in_journal() {
@@ -1244,6 +1244,12 @@ pub mod fake {
             finish(scan);
         }
         true
+    }
+
+    pub fn add(scan: &Scan, entries: &[Entry]) {
+        let mut b = Builder::resume(&scan.index());
+        entries.iter().for_each(|e| b.add_entry(e));
+        scan.publish(&mut b);
     }
 
     pub fn finish(scan: &Scan) {

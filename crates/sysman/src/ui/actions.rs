@@ -20,6 +20,11 @@ actions!(
         ToggleDetails,
         ToggleHierarchy,
         CopyRow,
+        SelectRow,
+        BookmarkRow,
+        SelectAll,
+        SelectAbove,
+        SelectBelow,
         EndProcess,
         KillProcess
     ]
@@ -80,6 +85,21 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("alt-left", GoBack, "Back"),
         Binding::new("alt-right", GoForward, "Forward"),
         Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
+        Binding::new("x", SelectRow, "Select this row too, or not")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("b", BookmarkRow, "Bookmark this row, or not")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("ctrl-a", SelectAll, "Select every row")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("shift-up", SelectAbove, "Select the row above too")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("shift-down", SelectBelow, "Select the row below too")
+            .unless_typing()
+            .on_screen(),
         Binding::new("", ToggleDetails, "Show or hide the details").on_screen(),
         Binding::new("", CopyRow, "Copy the selected row").on_screen(),
         Binding::new("", ToggleHierarchy, "Show processes as a tree").on_screen(),

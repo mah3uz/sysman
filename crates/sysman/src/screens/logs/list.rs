@@ -2,14 +2,15 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, ClickEvent, Context, IntoElement, Modifiers, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::bookmarks::mark_key;
 use super::menu::choice_menu;
 use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
@@ -60,6 +61,7 @@ struct Line {
     t_us: u64,
     priority: u8,
     source: SharedString,
+    marked: bool,
 }
 
 impl Logs {
@@ -137,8 +139,16 @@ impl Logs {
                         Item::Entry(v) => index.row(v.row).copied(),
                         Item::BootEnd(_) => None,
                     };
+                    let last = match item {
+                        Item::Entry(v) if v.count > 1 => index.row(v.last),
+                        _ => row.as_ref(),
+                    };
+                    let marked = row
+                        .zip(last)
+                        .and_then(|(r, last)| self.marks.of(mark_key(&r), last.t_us));
                     Line {
                         item,
+                        marked: marked.is_some(),
                         key: row.as_ref().map_or((0, 0), line_key),
                         t_us: row.map_or(0, |r| r.t_us),
                         priority: row.map_or(6, |r| r.priority),
@@ -186,7 +196,8 @@ impl Logs {
         let Item::Entry(v) = line.item else {
             unreachable!("called for entries")
         };
-        let selected = self.selected == Some(v.row);
+        let cursor = self.selected == Some(v.row);
+        let selected = self.several.contains(v.row) || (cursor && !self.several.many());
         let gap = self.gaps.then(|| self.gap(items, ix, v.row).unwrap_or_default());
         let message = self.lines.get(&line.key).map(|text| {
             let shown = if paused(cx) {
@@ -199,7 +210,8 @@ impl Logs {
         let entry = v.row;
         let time = model::clock(line.t_us, if dated { "%b %-d %H:%M:%S" } else { "%H:%M:%S" }, &self.tz);
         row(("logs-row", ix), selected, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(entry), cx)))
+            .when(cursor && !selected, |d| d.bg(t.card_hover))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click_row(entry, e.modifiers(), cx)))
             .child(row_mark(priority_tone(line.priority), t))
             .child(cell(time, if dated { DATED_TIME_WIDTH } else { TIME_WIDTH }, cx))
             .children(gap.map(|gap| cell(gap, GAP_WIDTH, cx).text_right().whitespace_nowrap()))
@@ -219,6 +231,9 @@ impl Logs {
                 }
                 None => div().flex_1().min_w_0(),
             })
+            .when(line.marked, |d| {
+                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.blue))
+            })
             .when(v.count > 1, |d| {
                 d.child(
                     count(format!("×{}", v.count), cx)
@@ -229,11 +244,28 @@ impl Logs {
             .context_menu({
                 let logs = cx.entity().downgrade();
                 move |menu, window, cx| {
+                    let picked = |l: &Logs| l.several.many() && l.several.contains(entry);
+                    if logs.upgrade().is_some_and(|l| picked(l.read(cx))) {
+                        return Self::several_menu(menu, &logs, cx);
+                    }
                     let menu = choice_menu(menu, &logs, |l| l.row_choices(entry), window, cx);
-                    Self::measure_item(menu.separator(), logs.clone(), entry)
+                    let menu = Self::entry_items(menu.separator(), &logs, entry);
+                    let menu = match logs.upgrade() {
+                        Some(l) => menu.item(l.read(cx).mark_item(entry, logs.clone())),
+                        None => menu,
+                    };
+                    Self::measure_item(menu, logs.clone(), entry)
                 }
             })
             .into_any_element()
+    }
+
+    pub(super) fn click_row(&mut self, row: u32, keys: Modifiers, cx: &mut Context<Self>) {
+        match (keys.shift, keys.secondary()) {
+            (true, _) => self.extend_to(row, cx),
+            (_, true) => self.toggle_row(row, cx),
+            _ => self.select(Some(row), cx),
+        }
     }
 
     /// The end of a finished boot: how it ended, in red when it never shut down.
