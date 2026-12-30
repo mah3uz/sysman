@@ -399,9 +399,9 @@ impl Logs {
     /// `_FINDING` (the nth card, once the scan ends), `_SELECT` (`error`, or rows back from the newest),
     /// `_ACCESS=own` (read as if only the user's own journal were readable), `_COREDUMP=missing`, `_JOURNAL=none`,
     /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
-    /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]), `_TYPED` (typed into the
-    /// field, which keeps the focus), `_EVENTS` (see [`Dev::events`], sent once the scan ends) and `_SWITCH`
+    /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
+    /// `_TYPED` goes into the field and keeps the focus; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
         use crate::ui::widgets::range::Range;

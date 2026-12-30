@@ -160,7 +160,6 @@ impl Logs {
             };
             let mask = ContentMask {
                 bounds: input.input_bounds(),
-                ..Default::default()
             };
             window.with_content_mask(Some(mask), |window| {
                 for b in ranges.iter().filter_map(|r| input.range_to_bounds(r)) {
