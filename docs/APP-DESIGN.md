@@ -74,7 +74,7 @@ crates/sysman/src/
   time (sort, columns and tree are preferences); Explorer its window, pin,
   charts and compared processes; Connections its filters, grouping, selection
   and which of its two lists showed; Security its range, search, selection and
-  the filters and order of each part. The rest open fresh. Kept state lives for the
+  the filters and order of each part, with the check that was open. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -646,8 +646,8 @@ entries are shown and gives `sudo usermod -aG systemd-journal $USER`. Without
 libsystemd the page falls back to `journalctl`; without either, it says so.
 
 **Security** (`screens/security/`, facts in `data/security/`) answers who has
-been on this computer and who used administrator rights. Three parts share one
-list, sidebar, search and inspector:
+been on this computer, who used administrator rights, and whether something is
+worth changing. Its parts share one sidebar, search and inspector:
 
 - *Sign-ins*: who is signed in now (logind, asked every 15 s while the view is
   open), then every user, address and way in with its count. Failures from the
@@ -656,6 +656,14 @@ list, sidebar, search and inspector:
 - *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
   before a command are told on its line.
 - *Accounts*: accounts, groups, shells and passwords that were changed.
+- *Checks* (`data/checks.rs`): what a careful person would look at, in three
+  states, worst first: Look at this, Can't tell, Fine. Read when the section is
+  opened and on reload, without administrator rights and without changing
+  anything. What could not be read is Can't tell, never Fine, and what is
+  normal on this distribution is Fine. The details give the evidence, what was
+  not looked at, why it matters and how to change it, with a command only where
+  the distribution is known. Ignore moves a line to the end; it comes back when
+  something else is found (`app.security.ignored` in `ui.toml`).
 
 The journal is read once per range, newest first, at most 500,000 lines or
 100,000 events; past that a banner says from when. Commands pass through

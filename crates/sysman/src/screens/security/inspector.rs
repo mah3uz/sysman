@@ -51,6 +51,9 @@ fn caveat(line: &Line, part: Part) -> Option<&'static str> {
 
 impl Security {
     pub(super) fn inspector(&self, cx: &Context<Self>) -> AnyElement {
+        if self.on_checks {
+            return self.check(cx);
+        }
         let list = self.list.read(cx);
         if let Some(Key::Session(id)) = &list.selected {
             return match self.found_session(id) {
@@ -66,7 +69,7 @@ impl Security {
         }
     }
 
-    fn head(&self, icon: IconName, name: String, detail: String, cx: &Context<Self>) -> Div {
+    pub(super) fn head(&self, icon: IconName, name: String, detail: String, cx: &Context<Self>) -> Div {
         let this = cx.entity().downgrade();
         let icon = Icon::new(icon)
             .size_5()

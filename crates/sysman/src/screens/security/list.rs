@@ -8,6 +8,7 @@ use super::privileges;
 use super::signins::{self, plural};
 use crate::charts::format::thousands;
 use crate::charts::trend::clock;
+use crate::data::checks::Kind;
 use crate::data::connections::Network;
 use crate::data::logs::now_us;
 use crate::data::security::{Field, Group, Outcome, Part, Text, between};
@@ -233,6 +234,7 @@ pub enum Key {
     Internet,
     Group(Part, Vec<(Field, Text)>),
     Session(String),
+    Check(Kind),
 }
 
 #[derive(Debug, Clone)]

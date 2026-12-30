@@ -316,6 +316,17 @@ pub fn load(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     out
 }
 
+/// The packages alone. Blocks for up to the budget of one source.
+pub fn load_packages(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
+    let mut out = Changes::default();
+    let range = Range {
+        from: from_us,
+        to: to_us,
+    };
+    packages::load(&mut out, range, &Stop::new(cancel));
+    out
+}
+
 fn load_events(out: &mut Changes, range: Range, _: &Stop) {
     let path = db_path();
     if !path.exists() {
