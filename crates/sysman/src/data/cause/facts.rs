@@ -99,7 +99,6 @@ pub enum What {
     Temperature,
     LinkSpeed,
     Signal,
-    Resent,
     StartUp,
 }
 
@@ -136,6 +135,7 @@ pub struct Line {
     pub t_us: u64,
     pub kind: LineKind,
     pub kernel: bool,
+    pub starting: bool,
     pub unit: Option<String>,
     pub user: bool,
     pub program: String,

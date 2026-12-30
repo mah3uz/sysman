@@ -121,6 +121,19 @@ pub fn listeners(path: &Path) -> Result<Listeners> {
     }
 }
 
+/// One full process table, asked for once on a connection of its own.
+pub fn table(path: &Path) -> Result<Table> {
+    let mut stream = UnixStream::connect(path).with_context(|| format!("connecting to {}", path.display()))?;
+    stream.set_read_timeout(Some(LISTENERS_TIMEOUT))?;
+    stream.write_all(b"{\"cmd\":\"processes\"}\n")?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    match parse(&line) {
+        Event::Table { table, .. } => Ok(table),
+        _ => bail!("the daemon's answer does not fit the schema"),
+    }
+}
+
 /// The newest full process table from the socket.
 pub struct ProcessFeed {
     pub conn: Conn,

@@ -1,0 +1,106 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::signs::{Scope, Sign, Weight};
+use super::world::Body;
+use super::{Cause, Sure};
+use crate::data::startup::clean;
+
+const MOST: usize = 3;
+const MOST_WEAK: usize = 1;
+const SLACK_US: u64 = 60_000_000;
+const CLOSE_US: u64 = 3 * 60_000_000;
+
+fn sure(scope: &Scope, sign: &Sign, links: u8) -> Option<Sure> {
+    let near = links <= 1;
+    let standing = match sign.weight {
+        Weight::Strong if near => Sure::Likely,
+        Weight::Strong => Sure::Possible,
+        Weight::Middle if near => Sure::Possible,
+        Weight::Middle | Weight::Weak => Sure::Weak,
+    };
+    let Some(moment) = scope.moment else {
+        return Some(standing);
+    };
+    match sign.at_us {
+        Some(at) if !scope.near_moment(at) => None,
+        Some(at) if at.abs_diff(moment) > CLOSE_US => Some(standing.max(Sure::Possible)),
+        Some(_) => Some(standing),
+        // what is so now need not have been so then
+        None => match scope.world.nodes[sign.node].body {
+            Body::Program(_) | Body::Computer | Body::Volume(_) => Some(standing.max(Sure::Possible)),
+            _ => None,
+        },
+    }
+}
+
+fn before(a: &Sign, b: &Sign) -> bool {
+    match (a.at_us, b.at_us) {
+        (Some(a), Some(b)) => a <= b + SLACK_US,
+        _ => true,
+    }
+}
+
+pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) -> (Vec<Cause>, bool) {
+    let links = |s: &Sign| reached.get(&s.node).copied().unwrap_or(1);
+    let mut judged: Vec<(Sure, Sign)> = signs
+        .into_iter()
+        .filter_map(|s| Some((sure(scope, &s, links(&s))?, s)))
+        .collect();
+    judged.sort_by_key(|(sure, s)| (*sure, Reverse(s.weight), links(s), Reverse(s.at_us)));
+
+    let mut merged: Vec<(Sure, Sign)> = Vec::new();
+    for (sure, s) in judged {
+        match merged.iter_mut().find(|(_, m)| m.node == s.node) {
+            Some((_, m)) if s.weight > Weight::Weak => {
+                m.why.push(s.says);
+                m.evidence.extend(s.evidence);
+            }
+            Some(_) => {}
+            None => merged.push((sure, s)),
+        }
+    }
+
+    let above: Vec<BTreeSet<usize>> = merged.iter().map(|(_, s)| scope.world.above(s.node)).collect();
+    let root = |b: usize| {
+        let over = (0..merged.len()).filter(|&a| {
+            let (x, y) = (&merged[a].1, &merged[b].1);
+            // two that need each other are both roots, or neither would be shown
+            above[b].contains(&x.node) && !above[a].contains(&y.node) && x.weight == Weight::Strong && before(x, y)
+        });
+        over.min_by_key(|&a| above[a].len())
+    };
+    let roots: Vec<Option<usize>> = (0..merged.len()).map(root).collect();
+    let mut results: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (b, of) in roots.iter().enumerate() {
+        if let Some(a) = of {
+            results.entry(*a).or_default().push(merged[b].1.says.clone());
+        }
+    }
+
+    let firm = merged
+        .iter()
+        .zip(&roots)
+        .any(|((sure, _), r)| r.is_none() && *sure < Sure::Weak);
+    let mut outside = !merged.iter().any(|(sure, _)| *sure == Sure::Likely);
+    let mut out = Vec::new();
+    for (i, (sure, s)) in merged.into_iter().enumerate() {
+        let most = if firm { MOST } else { MOST_WEAK };
+        if roots[i].is_some() || (firm && sure == Sure::Weak) || out.len() == most {
+            continue;
+        }
+        outside |= s.outside;
+        let node = &scope.world.nodes[s.node];
+        out.push(Cause {
+            thing: node.thing.clone(),
+            label: clean(&node.label),
+            sentence: s.says,
+            sure,
+            why: s.why,
+            evidence: s.evidence,
+            results: results.remove(&i).unwrap_or_default(),
+            tries: s.tries,
+        });
+    }
+    (out, outside)
+}

@@ -119,7 +119,12 @@ fn seconds(ago: &str) -> u64 {
         match c {
             '0'..='9' => number = number * 10 + u64::from(c as u8 - b'0'),
             _ => {
-                total += number * [('s', 1), ('m', 60), ('h', 3600), ('d', 86400)].iter().find(|u| u.0 == c).unwrap().1;
+                total += number
+                    * [('s', 1), ('m', 60), ('h', 3600), ('d', 86400)]
+                        .iter()
+                        .find(|u| u.0 == c)
+                        .unwrap()
+                        .1;
                 number = 0;
             }
         }
@@ -167,12 +172,20 @@ fn case(text: &str) -> Case {
         _ => include_str!("machines/desktop.toml"),
     })
     .unwrap();
-    let without = own.remove("without").map_or_else(Vec::new, |w| w.as_array().unwrap().clone());
+    let without = own
+        .remove("without")
+        .map_or_else(Vec::new, |w| w.as_array().unwrap().clone());
     for (list, items) in &mut machine {
         let Some(items) = items.as_array_mut() else {
             continue;
         };
-        let replaced: Vec<_> = own.get(list).and_then(Value::as_array).into_iter().flatten().map(|i| key(list, i)).collect();
+        let replaced: Vec<_> = own
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|i| key(list, i))
+            .collect();
         items.retain(|i| {
             let k = key(list, i);
             k.is_none() || (!replaced.contains(&k) && !without.iter().any(|w| w.as_str() == k.as_deref()))
@@ -220,11 +233,15 @@ impl Machine for Fixture {
 
     fn units(&self, user: bool) -> Read<Vec<UnitFact>> {
         let source = if user { "user_units" } else { "system_units" };
-        self.0.read(source, self.0.unit.iter().filter(|u| u.user == user).cloned().collect())
+        self.0
+            .read(source, self.0.unit.iter().filter(|u| u.user == user).cloned().collect())
     }
 
     fn unit(&self, name: &str, user: bool) -> Read<UnitFact> {
-        self.units(user)?.into_iter().find(|u| u.name == name).ok_or_else(|| "gone".into())
+        self.units(user)?
+            .into_iter()
+            .find(|u| u.name == name)
+            .ok_or_else(|| "gone".into())
     }
 
     fn processes(&self) -> (Vec<ProcessFact>, Option<String>) {
@@ -233,7 +250,10 @@ impl Machine for Fixture {
         for p in rows.iter_mut().filter(|_| hidden) {
             p.net_bps = None;
         }
-        (rows, hidden.then(|| "What each program sends and receives needs the helper".into()))
+        (
+            rows,
+            hidden.then(|| "What each program sends and receives needs the helper".into()),
+        )
     }
 
     fn devices(&self) -> Read<Vec<DeviceFact>> {
@@ -272,7 +292,12 @@ impl Machine for Fixture {
     }
 
     fn log(&self, from_us: u64, to_us: u64, _: Stop, each: &mut dyn FnMut(Line)) -> Read<LogEnd> {
-        let mut lines: Vec<&Line> = self.0.log.iter().filter(|l| (from_us..=to_us).contains(&l.t_us)).collect();
+        let mut lines: Vec<&Line> = self
+            .0
+            .log
+            .iter()
+            .filter(|l| (from_us..=to_us).contains(&l.t_us))
+            .collect();
         lines.sort_by_key(|l| std::cmp::Reverse(l.t_us));
         self.0.read("log", ())?;
         lines.into_iter().cloned().for_each(each);
@@ -347,7 +372,13 @@ fn tries(cause: &Cause) -> String {
 
 fn ask(case: Case, areas: &Areas) -> Answer {
     let start = case.start();
-    find_with(Arc::new(Fixture(case)), areas, &start, &AtomicBool::new(false), &mut |_| {})
+    find_with(
+        Arc::new(Fixture(case)),
+        areas,
+        &start,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
 }
 
 fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), String> {
@@ -388,7 +419,11 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
         return fail(format!("{n} is told without having been asked for"));
     }
     let unread: Vec<_> = answer.unread.iter().map(|u| format!("{:?}", u.source)).collect();
-    let names: Vec<_> = expect.unread.iter().map(|u| u.replace("_units", "services").replace('_', "")).collect();
+    let names: Vec<_> = expect
+        .unread
+        .iter()
+        .map(|u| u.replace("_units", "services").replace('_', ""))
+        .collect();
     has("what could not be read", &unread.join("\n"), &names)?;
     for l in &expect.looked_at {
         if !answer.looked_at.iter().any(|x| x.thing == thing(l)) {
@@ -408,7 +443,11 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
     let evidence: Vec<_> = first.evidence.iter().map(|e| e.text.as_str()).collect();
     has("the evidence", &evidence.join("\n"), &expect.evidence)?;
     if whole {
-        has("sureness", &format!("{:?}", first.sure), &expect.sure.into_iter().collect::<Vec<_>>())?;
+        has(
+            "sureness",
+            &format!("{:?}", first.sure),
+            &expect.sure.into_iter().collect::<Vec<_>>(),
+        )?;
         has("what to try", &tries(first), &expect.tries)?;
         has("outside", &answer.outside.join("\n"), &expect.outside)?;
     }
@@ -479,5 +518,27 @@ fn the_same_questions_get_a_useful_answer_when_no_area_file_exists() {
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
     let lost = CASES.iter().filter(|(_, text)| case(text).no_area.is_some()).count();
-    assert!(lost <= 1, "{lost} questions lean on an area file; the method itself must answer them");
+    assert!(
+        lost <= 1,
+        "{lost} questions lean on an area file; the method itself must answer them"
+    );
+}
+
+#[test]
+#[ignore = "reads this machine's services, hardware, history and journal"]
+fn real_answer() {
+    let text = std::env::var("ASK").unwrap_or_else(|_| "no sound".into());
+    let start = match text.split_once('=') {
+        Some(("thing", t)) => Start::Thing {
+            thing: thing(t),
+            at_us: None,
+        },
+        Some(("ago", s)) => Start::Moment(crate::data::logs::now_us() - seconds(s) * 1_000_000),
+        _ => Start::Words(text.clone()),
+    };
+    let began = Instant::now();
+    let answer = find(&start, &AtomicBool::new(false), &mut |a| {
+        println!("{:?}: {:?}, {} causes, reading {:?}", began.elapsed(), a.outcome, a.causes.len(), a.reading);
+    });
+    println!("{:?} in all\n{answer:#?}", began.elapsed());
 }

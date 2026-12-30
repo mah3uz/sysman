@@ -459,7 +459,7 @@ pub fn restart_needed(root: &Path) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String> {
+pub(super) fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String> {
     let mut devices: BTreeMap<&str, Vec<(String, bool, bool)>> = BTreeMap::new();
     for line in mountinfo.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -492,7 +492,7 @@ fn unescape(s: &str) -> String {
         .replace("\\134", "\\")
 }
 
-fn removable(source: &str) -> bool {
+pub(super) fn removable(source: &str) -> bool {
     let Ok(device) = std::fs::canonicalize(source) else {
         return false;
     };
@@ -553,7 +553,7 @@ fn load_alerts(h: &History, now: i64) -> anyhow::Result<Alerts> {
     })
 }
 
-fn load_disks(h: &History, now: i64) -> Result<Disks, String> {
+pub(super) fn load_disks(h: &History, now: i64) -> Result<Disks, String> {
     let mountinfo =
         std::fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("Mounts could not be read ({e})"))?;
     let (from, to) = (now - FORECAST_WINDOW_S, now + 1);

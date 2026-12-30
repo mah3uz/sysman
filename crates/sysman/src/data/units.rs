@@ -225,6 +225,22 @@ pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
     bus::connect(user)()
 }
 
+pub(super) fn list(manager: &dyn Manager, user: bool) -> Result<Vec<Unit>, String> {
+    let listed = manager.list_units()?;
+    let files = manager.list_unit_files().map(unit_files).unwrap_or_default();
+    Ok(merge_listed(&BTreeMap::new(), listed, &files, user)
+        .into_values()
+        .collect())
+}
+
+pub(super) fn read(manager: &dyn Manager, id: &Id) -> Result<(Unit, Props), ReadError> {
+    let props = manager.properties(&id.name)?;
+    let mut unit = Unit::new(&id.name, id.user);
+    apply(&mut unit, &props);
+    unit.details = Details::Read;
+    Ok((unit, props))
+}
+
 pub fn subscribe() -> (Handle, Receiver<Event>) {
     subscribe_with(bus::connect(false), bus::connect(true))
 }

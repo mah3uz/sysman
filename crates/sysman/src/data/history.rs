@@ -370,6 +370,19 @@ impl History {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The instances with exactly one of these command names that were still seen at or after `from`.
+    pub fn procs_named(&self, names: &[String], from: i64) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM procs WHERE comm = ?1 AND last_t >= ?2")?;
+        let mut ids = Vec::new();
+        for name in names {
+            let rows = stmt.query_map(params![name, from], |r| r.get(0))?;
+            ids.extend(rows.collect::<rusqlite::Result<Vec<i64>>>()?);
+        }
+        Ok(ids)
+    }
+
     /// Every process instance recorded at some point in `[from, to)`.
     pub fn procs_between(&self, from: i64, to: i64) -> Result<Vec<Proc>> {
         let mut stmt = self.conn.prepare(
