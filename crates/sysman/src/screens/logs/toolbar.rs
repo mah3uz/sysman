@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
@@ -10,7 +10,9 @@ use journal::findings::{FindingKind, Severity};
 use journal::reader::{Access, Backend};
 
 use super::{Logs, model};
+use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views;
 use crate::ui::widgets::segmented::segmented;
 
 const TOOLBAR_HEIGHT: f32 = 44.;
@@ -39,6 +41,21 @@ pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
     }
 }
 
+/// The strip under the title bar, shared by the views of the Logs tab.
+pub(crate) fn bar(cx: &App) -> Div {
+    hair_b(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(rem_px(TOOLBAR_HEIGHT))
+            .px(rem_px(14.))
+            .gap(rem_px(8.)),
+        theme(cx),
+    )
+}
+
 impl Logs {
     pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -46,89 +63,83 @@ impl Logs {
         let (selected, open) = (self.selected.is_some(), self.inspector_open());
         let follows = self.span.reaches_now();
         let tool = |id: &'static str, icon: IconName| Button::new(id).small().icon(Icon::new(icon));
-        let title = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(7.))
-            .mr(rem_px(6.))
-            .text_size(t.panel_title)
-            .font_weight(t.weight_semibold)
-            .child(Icon::new(IconName::FileText).size_4().text_color(t.text_secondary))
-            .child("Logs");
-        hair_b(
+        let title = || {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .flex_shrink_0()
-                .h(rem_px(TOOLBAR_HEIGHT))
-                .px(rem_px(14.))
-                .gap(rem_px(8.)),
-            t,
-        )
-        .child(
-            tool("logs-sources", IconName::PanelLeft)
-                .selected(sources)
-                .tooltip(if sources { "Hide sidebar" } else { "Show sidebar" })
-                .on_click(cx.listener(|this, _, _, cx| this.left.update(cx, |s, cx| s.toggle(cx)))),
-        )
-        .child(title)
-        .child(self.search_field(cx).flex_1().min_w(rem_px(180.)).max_w(rem_px(520.)))
-        .child(segmented(
-            "logs-level",
-            model::Level::ALL,
-            &self.controls.level,
-            {
-                let this = cx.entity().downgrade();
-                move |level, _, cx| {
-                    this.update(cx, |this, cx| this.set_controls(|c| c.level = level, cx))
-                        .ok();
-                }
-            },
-            cx,
-        ))
-        .child(
-            Button::new("logs-follow")
-                .ghost()
-                .small()
-                .icon(Icon::new(if self.following() {
-                    IconName::Pause
-                } else {
-                    IconName::Play
-                }))
-                .label(if self.following() { "Following" } else { "Follow" })
-                .selected(self.following())
-                .disabled(!follows || self.follow_capped())
-                .tooltip(match (follows, self.following()) {
-                    (false, _) => "This boot has ended; following needs a range that reaches now",
-                    _ if self.follow_capped() => {
-                        "Stopped: the list holds as many entries as it keeps; narrow the range"
-                    }
-                    (true, true) => "Stop adding new entries as they arrive",
-                    (true, false) => "Add new entries as they arrive",
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
-        )
-        .child(div().flex_1())
-        .child(
-            tool(
-                "logs-inspector",
-                if open {
-                    IconName::PanelRightClose
-                } else {
-                    IconName::PanelRightOpen
-                },
+                .gap(rem_px(7.))
+                .mr(rem_px(6.))
+                .text_size(t.panel_title)
+                .font_weight(t.weight_semibold)
+                .child(Icon::new(IconName::FileText).size_4().text_color(t.text_secondary))
+                .child("Logs")
+                .into_any_element()
+        };
+        let views = views::switch(Tab::Logs, cx).map(IntoElement::into_any_element);
+        bar(cx)
+            .child(views.unwrap_or_else(title))
+            .child(
+                tool("logs-sources", IconName::PanelLeft)
+                    .selected(sources)
+                    .tooltip(if sources { "Hide sidebar" } else { "Show sidebar" })
+                    .on_click(cx.listener(|this, _, _, cx| this.left.update(cx, |s, cx| s.toggle(cx)))),
             )
-            .selected(open)
-            .disabled(!selected)
-            .tooltip(match (open, selected) {
-                (true, _) => "Hide details",
-                (false, true) => "Show details of the selected entry",
-                (false, false) => "Select an entry to see its details",
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
-        )
+            .child(self.search_field(cx).flex_1().min_w(rem_px(180.)).max_w(rem_px(520.)))
+            .child(segmented(
+                "logs-level",
+                model::Level::ALL,
+                &self.controls.level,
+                {
+                    let this = cx.entity().downgrade();
+                    move |level, _, cx| {
+                        this.update(cx, |this, cx| this.set_controls(|c| c.level = level, cx))
+                            .ok();
+                    }
+                },
+                cx,
+            ))
+            .child(
+                Button::new("logs-follow")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(if self.following() {
+                        IconName::Pause
+                    } else {
+                        IconName::Play
+                    }))
+                    .label(if self.following() { "Following" } else { "Follow" })
+                    .selected(self.following())
+                    .disabled(!follows || self.follow_capped())
+                    .tooltip(match (follows, self.following()) {
+                        (false, _) => "This boot has ended; following needs a range that reaches now",
+                        _ if self.follow_capped() => {
+                            "Stopped: the list holds as many entries as it keeps; narrow the range"
+                        }
+                        (true, true) => "Stop adding new entries as they arrive",
+                        (true, false) => "Add new entries as they arrive",
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
+            )
+            .child(
+                tool(
+                    "logs-inspector",
+                    if open {
+                        IconName::PanelRightClose
+                    } else {
+                        IconName::PanelRightOpen
+                    },
+                )
+                .ml_auto()
+                .selected(open)
+                .disabled(!selected)
+                .tooltip(match (open, selected) {
+                    (true, _) => "Hide details",
+                    (false, true) => "Show details of the selected entry",
+                    (false, false) => "Select an entry to see its details",
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            )
     }
 
     /// The field, with the finding the list is narrowed to as a chip before the text.

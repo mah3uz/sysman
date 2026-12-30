@@ -2,9 +2,11 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
+pub mod actions;
 pub mod settings;
 pub mod shell;
 pub mod theme;
+pub mod views;
 pub mod widgets;
 
 gpui_kit_assets::icon_assets!(

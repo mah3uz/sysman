@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, Sizable};
@@ -30,6 +30,7 @@ use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
 use crate::ui::shell::{Focus, Tab, take_focus};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
@@ -254,12 +255,6 @@ fn load(key: Key, to: i64) -> Result<Stored> {
     Ok(Stored { key, buckets })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum View {
-    Overview,
-    Map,
-}
-
 #[derive(Default)]
 struct Charts {
     throughput: Rc<RefCell<ChartState>>,
@@ -273,7 +268,6 @@ pub struct Disk {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
-    view: View,
     range: Range,
     selected: Option<String>,
     holders: HashMap<String, Vec<Holder>>,
@@ -295,14 +289,6 @@ pub struct Disk {
     focus: Option<String>,
 }
 
-fn initial_view() -> View {
-    #[cfg(debug_assertions)]
-    if std::env::var("SYSMAN_DEV_DISK_VIEW").is_ok_and(|v| v.eq_ignore_ascii_case("map")) {
-        return View::Map;
-    }
-    View::Overview
-}
-
 fn wall_clock() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -320,7 +306,6 @@ impl Disk {
             me: cx.weak_entity(),
             live,
             feed,
-            view: initial_view(),
             range,
             selected: None,
             holders: HashMap::new(),
@@ -646,12 +631,14 @@ impl Disk {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_end()
-            .gap(rem_px(20.))
+            .gap_x(rem_px(20.))
+            .gap_y(rem_px(12.))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(240.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -677,6 +664,7 @@ impl Disk {
             )
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .items_end()
@@ -684,7 +672,7 @@ impl Disk {
                     .child(caption_label("Device", cx))
                     .child(picker),
             )
-            .child(self.view_switch(cx))
+            .child(self.view_switch(cx).ml_auto())
             .child(
                 div()
                     .flex()
@@ -1535,49 +1523,35 @@ impl Disk {
         })
     }
 
-    fn view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        let switch = segmented(
-            "disk-view",
-            [(View::Overview, "Overview"), (View::Map, "Disk Map")],
-            &self.view,
-            move |view, _, cx| {
-                this.update(cx, |d, cx| {
-                    d.view = view;
-                    cx.notify();
-                })
-                .ok();
-            },
-            cx,
-        );
+    fn view_switch(&self, cx: &App) -> Div {
         div()
             .flex()
             .flex_col()
             .items_end()
             .gap(rem_px(5.))
             .child(caption_label("View", cx))
-            .child(switch)
+            .children(views::switch(Tab::Disk, cx))
     }
 }
 
 impl Render for Disk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
-        let body = match self.view {
-            View::Overview => self.overview(sample.as_deref(), cx).into_any_element(),
-            View::Map => {
-                let live = self.live.clone();
-                self.map
-                    .get_or_insert_with(|| gpui::AppContext::new(cx, |cx| DiskMap::new(live, cx)))
-                    .clone()
-                    .into_any_element()
-            }
+        let map = views::current(Tab::Disk, cx) == View::DiskMap;
+        let body = if map {
+            let live = self.live.clone();
+            self.map
+                .get_or_insert_with(|| gpui::AppContext::new(cx, |cx| DiskMap::new(live, cx)))
+                .clone()
+                .into_any_element()
+        } else {
+            self.overview(sample.as_deref(), cx).into_any_element()
         };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .when(self.view == View::Map, |d| {
+            .when(map, |d| {
                 let t = theme(cx);
                 d.child(
                     div()

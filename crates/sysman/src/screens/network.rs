@@ -28,6 +28,7 @@ use crate::data::source::{Combine, Source, matching};
 use crate::screens::processes::Icons;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
@@ -452,15 +453,19 @@ impl Network {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_end()
-            .gap(rem_px(28.))
+            .gap_x(rem_px(28.))
+            .gap_y(rem_px(12.))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(240.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .items_start()
+                    .gap(rem_px(6.))
+                    .children(views::switch(Tab::Network, cx))
                     .child(div().text_size(t.caption).text_color(t.text_secondary).child(summary))
                     .when_some(self.error.clone(), |d, e| {
                         d.child(div().text_size(t.small_caption).text_color(t.orange).child(e))
@@ -482,6 +487,7 @@ impl Network {
             ))
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .items_end()

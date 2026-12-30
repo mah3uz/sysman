@@ -7,7 +7,7 @@ mod model;
 mod recorded;
 mod sources;
 mod strip;
-mod toolbar;
+pub(crate) mod toolbar;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

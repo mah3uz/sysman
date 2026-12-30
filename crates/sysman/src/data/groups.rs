@@ -209,7 +209,7 @@ pub fn load(path: &Path) -> Result<Vec<Group>> {
     Ok(file.groups)
 }
 
-const HEADER: &str = "# Process groups for sysman. Edit here or in the Groups tab.\n\
+const HEADER: &str = "# Process groups for sysman. Edit here or in Processes · Groups.\n\
 # match = \"any\" or \"all\"; each [[group.rule]] has field (comm, cmdline, user),\n\
 # op (is, contains, starts_with), value, and optionally not = true. Matching ignores case.\n\n";
 
