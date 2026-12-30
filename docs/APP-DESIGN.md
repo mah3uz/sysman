@@ -124,7 +124,8 @@ captions 10–11 secondary; axis labels 9. Spacing: page padding 20, column gap
 
 A screen is put together from `ui/widgets/` and theme values. A piece two
 screens need moves there before the second one uses it, and no screen writes
-its own text size or colour where the theme has one.
+its own text size or colour where the theme has one. An icon the component library does
+not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 
 | For | Use |
 | --- | --- |

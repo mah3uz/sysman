@@ -16,9 +16,21 @@ pub enum State {
     Failed,
 }
 
+impl State {
+    fn icon(self) -> IconName {
+        match self {
+            State::Nothing => IconName::Inbox,
+            State::NotPermitted => IconName::Lock,
+            State::Unavailable => IconName::CircleSlash,
+            State::Failed => IconName::TriangleAlert,
+        }
+    }
+}
+
 fn panel() -> Div {
     div()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .flex()
         .items_center()
@@ -29,16 +41,10 @@ fn panel() -> Div {
 pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     let detail = detail.into();
-    let icon = match state {
-        State::Nothing => IconName::Inbox,
-        State::NotPermitted => IconName::Lock,
-        State::Unavailable => IconName::CircleSlash,
-        State::Failed => IconName::TriangleAlert,
-    };
     panel()
         .flex_col()
         .px(rem_px(24.))
-        .child(Icon::new(icon).size_6().text_color(t.text_tertiary))
+        .child(Icon::new(state.icon()).size_6().text_color(t.text_tertiary))
         .child(
             div()
                 .text_size(t.panel_title)
@@ -119,4 +125,20 @@ pub fn command(text: &'static str, cx: &App) -> impl IntoIterator<Item = AnyElem
             .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into())))
             .into_any_element(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AssetSource;
+    use gpui_kit_assets::IconNamed;
+
+    use super::*;
+
+    #[test]
+    fn every_state_has_an_icon_the_app_carries() {
+        for state in [State::Nothing, State::NotPermitted, State::Unavailable, State::Failed] {
+            let icon = crate::ui::Assets.load(&state.icon().path());
+            assert!(matches!(icon, Ok(Some(_))), "{state:?} would show an empty space");
+        }
+    }
 }

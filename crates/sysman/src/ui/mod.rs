@@ -107,6 +107,7 @@ gpui_kit_assets::icon_assets!(
         Skull,
         Columns3,
         CircleStop,
+        CircleSlash,
     ]
 );
 
