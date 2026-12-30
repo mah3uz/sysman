@@ -46,9 +46,8 @@ pub struct ProcessScanner {
     /// The privileged helper's I/O and network counters, keyed by pid and start time.
     helper_io: Deltas<(u32, u64)>,
     helper_net: Deltas<(u32, u64)>,
-    users: HashMap<u32, String>,
+    users: Users,
     identity: HashMap<(u32, u64), Identity>,
-    passwd_mtime: Option<SystemTime>,
 }
 
 impl ProcessScanner {
@@ -67,9 +66,8 @@ impl ProcessScanner {
             deltas: Deltas::default(),
             helper_io: Deltas::default(),
             helper_net: Deltas::default(),
-            users: HashMap::new(),
+            users: Users::default(),
             identity: HashMap::new(),
-            passwd_mtime: None,
         })
     }
 
@@ -195,7 +193,7 @@ impl ProcessScanner {
         let uid = std::fs::metadata(self.sys.path(format!("/proc/{pid}")))
             .ok()
             .map(|m| m.uid());
-        let user = uid.map(|u| self.users.get(&u).cloned().unwrap_or_else(|| u.to_string()));
+        let user = uid.map(|u| self.users.name(u).map_or_else(|| u.to_string(), str::to_owned));
         let cmdline = self
             .sys
             .read_opt(format!("/proc/{pid}/cmdline"))
@@ -230,7 +228,7 @@ impl ProcessScanner {
     /// so they are read only for processes not seen on the previous call; `fds` is read every time.
     /// Returns the indices of those first-seen rows.
     pub fn fill_table(&mut self, rows: &mut [Process]) -> Vec<usize> {
-        self.refresh_users();
+        self.users.refresh(&self.sys);
         let mut old = std::mem::take(&mut self.identity);
         let mut new = Vec::new();
         for (i, r) in rows.iter_mut().enumerate() {
@@ -289,22 +287,35 @@ impl ProcessScanner {
             }
         }
     }
+}
 
-    fn refresh_users(&mut self) {
-        let mtime = std::fs::metadata(self.sys.path("/etc/passwd"))
+/// Account names by uid from `/etc/passwd`, read again only when the file changes.
+#[derive(Default)]
+pub struct Users {
+    names: HashMap<u32, String>,
+    mtime: Option<SystemTime>,
+}
+
+impl Users {
+    pub fn name(&self, uid: u32) -> Option<&str> {
+        self.names.get(&uid).map(String::as_str)
+    }
+
+    pub fn refresh(&mut self, sys: &Sys) {
+        let mtime = std::fs::metadata(sys.path("/etc/passwd"))
             .and_then(|m| m.modified())
             .ok();
-        if mtime.is_some() && mtime == self.passwd_mtime {
+        if mtime.is_some() && mtime == self.mtime {
             return;
         }
-        self.passwd_mtime = mtime;
-        self.users.clear();
-        for line in self.sys.read_opt("/etc/passwd").unwrap_or_default().lines() {
+        self.mtime = mtime;
+        self.names.clear();
+        for line in sys.read_opt("/etc/passwd").unwrap_or_default().lines() {
             let mut f = line.split(':');
             if let (Some(name), Some(_), Some(uid)) = (f.next(), f.next(), f.next())
                 && let Ok(uid) = uid.parse()
             {
-                self.users.entry(uid).or_insert_with(|| name.to_string());
+                self.names.entry(uid).or_insert_with(|| name.to_string());
             }
         }
     }
@@ -674,8 +685,8 @@ mod tests {
             .file("etc/passwd", "alice:x:1000:1000::/h:/bin/sh\n")
             .file("proc/5/stat", &stat(5, "a", 1, 0, 1, 10, 7));
         let mut s = scanner(&f);
-        s.refresh_users();
-        assert_eq!(s.users.get(&1000).map(String::as_str), Some("alice"));
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("alice"));
         let passwd = f.path().join("etc/passwd");
         let mtime = std::fs::metadata(&passwd).unwrap().modified().unwrap();
         std::fs::write(&passwd, "bob:x:1000:1000::/h:/bin/sh\n").unwrap();
@@ -685,20 +696,16 @@ mod tests {
             .unwrap()
             .set_modified(mtime)
             .unwrap();
-        s.refresh_users();
-        assert_eq!(
-            s.users.get(&1000).map(String::as_str),
-            Some("alice"),
-            "unchanged mtime, cached map"
-        );
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("alice"), "unchanged mtime, cached map");
         std::fs::File::options()
             .write(true)
             .open(&passwd)
             .unwrap()
             .set_modified(mtime + Duration::from_secs(5))
             .unwrap();
-        s.refresh_users();
-        assert_eq!(s.users.get(&1000).map(String::as_str), Some("bob"));
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("bob"));
     }
 
     #[test]

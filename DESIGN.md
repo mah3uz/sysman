@@ -237,7 +237,7 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"subscribe"}` | meta, then every record as produced; a client 32 lines behind is disconnected |
 | `{"cmd":"processes"}` | full process table now, CPU relative to this client's previous request (first answer takes ~0.5 s) |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now: protocol, local address and port, owning uid, and the holding processes (pid, start time, comm) where known |
-| `{"cmd":"connections"}` | `{"error":"not collected yet"}` |
+| `{"cmd":"connections"}` | every open TCP and connected UDP socket now: protocol, state, direction, both ends, owning uid and user, unit, process where known, bytes, round trip, retransmits, and since when this client has seen it |
 | `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 
@@ -267,6 +267,28 @@ its socket, too old to know `sockets`, no answer in time, or its own error
 (`schema::listeners::Listeners`, less `type` and `t`). Only the daemon's
 network namespace is listed: ports bound inside a container's own namespace
 are not.
+
+`connections` is also answered on request only, from four `NETLINK_SOCK_DIAG`
+dumps (TCP and UDP, IPv4 and IPv6), which any user may ask for; an answer that
+is cut short, late or refused is an error, never a shorter list, and a dump the
+kernel marks as interrupted is read again up to three times. TIME_WAIT and
+half-open sockets are left out (the kernel keeps no owner for them), and so are
+unconnected UDP sockets, which have no peer. The process is found as for
+`listeners`, with the helper's `connections` request for other users'; of
+several holders the longest-running is named, PID 1 last. The unit comes from
+the socket's cgroup id (Linux 5.8), looked up in a walk of `/sys/fs/cgroup`
+repeated only when an unknown id appears, else from the process's cgroup, so it
+is known without the helper and `holders_error` says why the process is not. A
+socket its process has closed may be reported with uid 0 whoever owned it, so it
+has no `user`. Direction is `in` when the local port is one we listen on,
+`unknown` when the remote port could be the service just as well (below 512, or
+one we listen on ourselves), else `out`; a connection that outlives its listener
+therefore reads `out`. `since` is kept per client connection, so a client that
+wants it keeps its connection open. At most 5,000 rows are sent, loopback
+dropped first; `total` counts them all. The reply is
+`schema::connections::Table` plus `type`. Most of a request's cost is reading
+the fd links of the user's own processes, as for `listeners`: about 20 ms of CPU
+with 5,200 of them, and 80 ms with 7,000 connections.
 
 A second daemon is refused when the socket answers; any other socket failure
 leaves the daemon logging without it. History is not served over the socket:

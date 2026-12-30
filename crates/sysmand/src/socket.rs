@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
+use crate::connections::Connections;
 use crate::daemon::unix_now;
 use crate::notify::Handle;
 use crate::sys::Sys;
@@ -90,6 +91,7 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()>
 fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
     let mut out = stream.try_clone()?;
     let mut scanner: Option<ProcessScanner> = None;
+    let mut table = Connections::default();
     for line in BufReader::new(stream).lines() {
         let line = line?;
         let cmd = serde_json::from_str::<Value>(&line)
@@ -114,7 +116,8 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
             }
             Some("processes") => processes(&mut scanner, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("listeners") => listeners(&sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
-            Some("connections" | "activity") => error("not collected yet"),
+            Some("connections") => connections(&mut table, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
+            Some("activity") => error("not collected yet"),
             Some("test_alert") => match alerts.test() {
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
@@ -171,6 +174,12 @@ fn listeners(sys: &Sys) -> Result<String> {
     if let Some(e) = found.holders_error {
         reply["holders_error"] = json!(e);
     }
+    Ok(reply.to_string())
+}
+
+fn connections(table: &mut Connections, sys: &Sys) -> Result<String> {
+    let mut reply = serde_json::to_value(table.scan(sys)?)?;
+    reply["type"] = "connections".into();
     Ok(reply.to_string())
 }
 
@@ -323,6 +332,71 @@ mod tests {
     }
 
     #[test]
+    fn connections_find_both_ends_of_a_loopback_pair_with_its_process_and_bytes() {
+        // read from the real kernel, so the request, the layouts and the byte order are checked too
+        use schema::connections::{Connection, Direction, Proto, Table};
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(server) = std::net::TcpListener::bind(bind) else {
+                eprintln!("skipped {bind}: no such address here");
+                continue;
+            };
+            let mut near = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+            let (mut far, _) = server.accept().unwrap();
+            near.write_all(&[1; 3000]).unwrap();
+            far.read_exact(&mut [0; 3000]).unwrap();
+            far.write_all(&[2; 200]).unwrap();
+            near.read_exact(&mut [0; 200]).unwrap();
+            let udp_far = std::net::UdpSocket::bind(bind).unwrap();
+            let udp = std::net::UdpSocket::bind(bind).unwrap();
+            udp.connect(udp_far.local_addr().unwrap()).unwrap();
+
+            let hub = Arc::new(Hub::default());
+            let (_dir, path) = start(&hub);
+            let s = UnixStream::connect(&path).unwrap();
+            let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+            let mut ask = || {
+                writeln!(&s, r#"{{"cmd":"connections"}}"#).unwrap();
+                let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(reply["type"], "connections", "{reply}");
+                serde_json::from_value::<Table>(reply).unwrap()
+            };
+            let find = |t: &Table, proto, local: std::net::SocketAddr| -> Connection {
+                let mut rows = t
+                    .connections
+                    .iter()
+                    .filter(|c| c.proto == proto && c.local.port == local.port() && c.local.addr == local.ip());
+                let row = rows.next().unwrap_or_else(|| panic!("{proto:?} {local} not listed"));
+                assert!(rows.next().is_none(), "{local} listed once");
+                row.clone()
+            };
+            let first = ask();
+            let (out, inn) = (
+                find(&first, Proto::Tcp, near.local_addr().unwrap()),
+                find(&first, Proto::Tcp, far.local_addr().unwrap()),
+            );
+            assert_eq!((out.direction, inn.direction), (Direction::Out, Direction::In));
+            assert_eq!((out.remote, inn.remote), (inn.local, out.local));
+            for c in [&out, &inn, &find(&first, Proto::Udp, udp.local_addr().unwrap())] {
+                assert_eq!((c.pid, c.state.as_str()), (Some(std::process::id()), "established"));
+                // SAFETY: geteuid has no preconditions.
+                assert_eq!(c.uid, unsafe { libc::geteuid() });
+            }
+            assert_eq!((inn.rx_bytes, out.rx_bytes), (Some(3000), Some(200)));
+            assert!(out.rtt_us.is_some() && out.retransmits.is_some());
+
+            // what was sent counts once acknowledged, which may take a moment; opening counts as one byte
+            let sent = (0..200).any(|_| {
+                thread::sleep(Duration::from_millis(5));
+                let t = ask();
+                let c = find(&t, Proto::Tcp, near.local_addr().unwrap());
+                assert_eq!((c.cookie, c.since), (out.cookie, out.since));
+                matches!(c.tx_bytes, Some(3000 | 3001))
+            });
+            assert!(sent, "3000 bytes sent, {:?} counted", out.tx_bytes);
+        }
+    }
+
+    #[test]
     fn process_identities_are_cached_per_client_and_dropped_with_the_process() {
         // the Processes tab asks every second; re-reading every cmdline and exe each time is the cost this avoids
         let f = Fixture::new()
@@ -368,9 +442,7 @@ mod tests {
             "{unknown}"
         );
         // known but not recorded yet is a different answer from a daemon too old to know them
-        for cmd in ["connections", "activity"] {
-            assert_eq!(ask(&path, cmd)["error"], "not collected yet");
-        }
+        assert_eq!(ask(&path, "activity")["error"], "not collected yet");
         assert!(ask(&path, "meta")["error"].is_string());
     }
 

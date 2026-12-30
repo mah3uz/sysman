@@ -14,9 +14,9 @@ pub const SOCKET: &str = "/run/sysman-helper/helper.sock";
 const TIMEOUT: Duration = Duration::from_millis(500);
 /// Modules running in the same tick share one reading; ticks are at least a second apart.
 const FRESH: Duration = Duration::from_millis(400);
-/// `sockets` is asked on demand while the app waits up to 5 s, and walks every fd on the machine.
+/// `sockets` and `connections` are asked on demand while the app waits up to 5 s, and walk every fd on the machine.
 const SOCKETS_TIMEOUT: Duration = Duration::from_secs(3);
-/// Any number of clients asking for listeners within this share one helper walk.
+/// Any number of clients asking for listeners, or for connections, within this share one helper walk.
 const SOCKETS_FRESH: Duration = Duration::from_secs(1);
 
 /// Talks to the optional privileged `sysman-helper`, one connection per request.
@@ -26,9 +26,11 @@ pub struct HelperClient {
     latest: Mutex<Option<(Instant, Option<Arc<Reading>>)>>,
     /// Held across the request, so at most one `sockets` is in flight.
     sockets: Mutex<Option<(Instant, SocketsAnswer)>>,
+    /// As `sockets`.
+    connections: Mutex<Option<(Instant, SocketsAnswer)>>,
 }
 
-type SocketsAnswer = Result<Arc<Sockets>, String>;
+pub type SocketsAnswer = Result<Arc<Sockets>, String>;
 
 impl HelperClient {
     pub fn new(path: PathBuf) -> Self {
@@ -36,6 +38,7 @@ impl HelperClient {
             path,
             latest: Mutex::new(None),
             sockets: Mutex::new(None),
+            connections: Mutex::new(None),
         }
     }
 
@@ -67,22 +70,31 @@ impl HelperClient {
 
     /// The listening sockets of every process, or why they are not known.
     pub fn sockets(&self) -> SocketsAnswer {
+        self.walk(&self.sockets, Request::Sockets, "sockets")
+    }
+
+    /// The connected sockets of every process, or why they are not known.
+    pub fn connections(&self) -> SocketsAnswer {
+        self.walk(&self.connections, Request::Connections, "connections")
+    }
+
+    fn walk(&self, latest: &Mutex<Option<(Instant, SocketsAnswer)>>, request: Request, name: &str) -> SocketsAnswer {
         if !self.present() {
             return Err("sysman-helper is not running".into());
         }
-        let mut cached = self.sockets.lock().expect("helper sockets lock");
+        let mut cached = latest.lock().expect("helper sockets lock");
         if let Some((t, answer)) = cached.as_ref()
             && t.elapsed() < SOCKETS_FRESH
         {
             return answer.clone();
         }
         let answer = self
-            .request::<Sockets>(Request::Sockets, SOCKETS_TIMEOUT)
+            .request::<Sockets>(request, SOCKETS_TIMEOUT)
             .map(Arc::new)
             .map_err(|e| match e.downcast_ref::<HelperError>() {
-                // an older helper lists the requests it knows, and sockets is not one of them
-                Some(HelperError(msg)) if msg.starts_with("expected ") && !msg.contains("sockets") => {
-                    "sysman-helper is older than sysmand and cannot list sockets; restart it".to_string()
+                // an older helper lists the requests it knows, and this is not one of them
+                Some(HelperError(msg)) if msg.starts_with("expected ") && !msg.contains(name) => {
+                    format!("sysman-helper is older than sysmand and cannot list {name}; restart it")
                 }
                 Some(HelperError(msg)) => format!("sysman-helper: {msg}"),
                 None => format!("{e:#}"),
