@@ -4,13 +4,13 @@ use gpui::{
     AnyElement, Context, Global, IntoElement, ParentElement, PathPromptOptions, SharedString, Styled, Task, Window,
     div, prelude::FluentBuilder,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Disableable, Sizable};
+use gpui_component::Disableable;
 
 use super::{Settings, error_row, footnote, group, group_title, row, status_value};
 use crate::charts::format::thousands;
 use crate::data::asn::{self, Owners};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::button;
 
 const NOTE: &str = "Connections can name the company or network an internet address belongs to, from a file on this \
                     machine. Choose ip2asn-combined.tsv.gz, which iptoasn.com gives away in the public domain; sysman \
@@ -101,18 +101,13 @@ impl Settings {
             .child(status_value(text.into(), tint, cx))
             .when(removable, |d| {
                 d.child(
-                    Button::new("owners-forget")
-                        .ghost()
-                        .small()
-                        .label("Forget")
+                    button("owners-forget", "Forget", cx)
                         .tooltip("Stop using this file. The file itself stays")
                         .on_click(cx.listener(|this, _, _, cx| this.choose_owners(None, cx))),
                 )
             })
             .child(
-                Button::new("owners-choose")
-                    .small()
-                    .label("Choose file…")
+                button("owners-choose", "Choose file…", cx)
                     .disabled(table._task.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.ask_for_owners(window, cx))),
             );

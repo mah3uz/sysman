@@ -774,7 +774,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "measures a made-up history: HISTORY=<file> cargo test --release -- --ignored history_cost --nocapture"]
+    #[ignore = "measures a made-up history: HISTORY=<file> cargo test -- --ignored history_cost --nocapture"]
     fn history_cost() {
         let path = std::path::PathBuf::from(std::env::var("HISTORY").unwrap());
         let now = std::env::var("AT").unwrap().parse::<i64>().unwrap();

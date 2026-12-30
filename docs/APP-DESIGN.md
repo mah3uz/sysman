@@ -72,8 +72,8 @@ crates/sysman/src/
   controls, finding, selected entry and scroll position, and scans the same
   span again; Processes its filter and the selected process by pid and start
   time (sort, columns and tree are preferences); Explorer its window, pin,
-  charts and compared processes; Connections its filters, grouping, selection
-  and which of its two lists showed; Security its range, search, selection and
+  charts and compared processes; Connections its filters, grouping, selection,
+  past range and which of its two lists showed; Security its range, search, selection and
   the filters and order of each part. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
@@ -162,7 +162,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
-| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. `tips` says what each bar holds, `dots` are quiet marks above them and `chosen` outlines the part in force. Event marks on a chart come from `TrendChart` |
+| Who or what a stacked chart is made of | `Theme::series` for the fills, five told apart by hue and by lightness or pattern, then grey for all the others; `legend::series` for each with its name and total, in the legend and in a tooltip |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
@@ -412,7 +413,8 @@ data supports one.
 
 **Connections** (`screens/connections/`) answers which program talks to whom.
 The daemon is asked only while the view shows, at the user's refresh interval
-and never sooner than the last answer took; nothing is recorded.
+and never sooner than the last answer took. sysmand also records them, unless
+that is turned off, and a past range reads those records in the same list.
 
 - Header line: connections, incoming, TCP ports listening, how many of those
   the network can reach, and the rates of all. A bound UDP port is as often a
@@ -427,7 +429,7 @@ and never sooner than the last answer took; nothing is recorded.
   Connections within this machine are hidden, with their number beside the
   switch that shows them. The search field takes a word, an address, or
   `app:`, `user:`, `unit:`, `port:`, `address:`, `state:`, `direction:` and
-  `protocol:`.
+  `protocol:`, and `owner:` with a table of network owners.
 - A program that cannot be named shows its service, else "Unknown program",
   and one line above the table says why. A connection that winds down keeps the program it
   had, which the kernel no longer tells.
@@ -438,6 +440,29 @@ and never sooner than the last answer took; nothing is recorded.
   its process and logs; its other connections. It stays when the
   connection closes. Nothing here closes a connection.
 - An older daemon, no daemon, no match and a list cut at 5,000 each say so.
+- Looking back: Now, 1 hr, 6 hr, 24 hr, 7 day or All. Search, filters, grouping
+  and the selected program or address stay. A line is what one program did with
+  one port of one address: Received, Sent, Total, Connections, Failed, First,
+  Last. State, delay and rates are not recorded, so they have no column. The
+  daemon is not asked meanwhile and need not run.
+- Traffic over time is stacked by program: the five busiest and grey for the
+  rest. Dragging narrows the list and the totals and keeps the chart; the time
+  is then a chip in the search field. A double-click clears it.
+- "New" marks the first contact of a known program with an address it connected
+  to: a grey word, a dot over the chart and a filter, never an alarm. It is
+  said only when the records begin before the shown time; when a connection
+  without a program or a sum of further addresses may have been an earlier one,
+  the inspector says it is not certain.
+- Records are by the minute for a day and by the hour after that. The status bar
+  says how far back they go and what they miss. Of more than 20,000 lines
+  the largest are listed, and a filter then reads all of them.
+- Network owner: the name of the network an internet address is in, from a file
+  chosen in Settings, or `network-owners.tsv.gz` in the user's or a system's
+  `sysman` data folder. The format is that of iptoasn.com's
+  `ip2asn-combined.tsv.gz` (public domain). sysman downloads nothing, reads the
+  file only while the view is open (about 10 MB of memory), and does not use its
+  country column. Without a file there is no such column, and the inspector
+  offers to choose one.
 
 ### 6.6 Disk and Disk Map
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,

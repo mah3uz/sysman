@@ -30,6 +30,7 @@ use crate::data::why::unescape;
 use crate::screens::logs::model::ticks;
 use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::button;
 use crate::ui::widgets::chip::{chip, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{fact, facts_card, state_line};
@@ -685,9 +686,7 @@ impl Connections {
                 let detail = "Turned on, sysmand records which addresses each program connected to, when, and how much \
                               it sent and received. It stays on this machine.";
                 unavailable("Connection history is off", detail.into()).child(
-                    Button::new("connections-turn-on")
-                        .small()
-                        .label("Turn on in Settings…")
+                    button("connections-turn-on", "Turn on in Settings…", cx)
                         .on_click(|_, _, cx| settings::open_connections(cx)),
                 )
             }

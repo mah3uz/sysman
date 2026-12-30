@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "measures a real table: OWNERS=<file> cargo test --release -- --ignored owners_cost --nocapture"]
+    #[ignore = "measures a real table: OWNERS=<file> cargo test -- --ignored owners_cost --nocapture"]
     fn owners_cost() {
         let path = std::env::var("OWNERS").unwrap();
         let began = std::time::Instant::now();
