@@ -35,6 +35,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{heading, section_with};
 use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
 use crate::ui::widgets::segmented::segmented;
@@ -583,10 +584,11 @@ impl Insights {
 
 fn severity_colour(s: Severity, t: &Theme) -> Hsla {
     match s {
-        Severity::Critical => t.red,
-        Severity::Warning => t.orange,
-        Severity::Advisory => t.blue,
+        Severity::Critical => Tone::Bad,
+        Severity::Warning => Tone::Warning,
+        Severity::Advisory => Tone::Notice,
     }
+    .colour(t)
 }
 
 fn kind_icon(kind: Kind) -> IconName {
@@ -916,16 +918,13 @@ impl Insights {
                             .child(g.comm.clone()),
                     )
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(rem_px(6.))
-                            .py(px(1.))
-                            .rounded_full()
-                            .bg(t.orange.opacity(0.15))
-                            .text_color(t.orange)
-                            .text_size(t.small_caption)
-                            .font_weight(t.weight_medium)
-                            .child(format!("{:.0} min observed", g.observed_s / 60.)),
+                        badge(
+                            format!("{:.0} min observed", g.observed_s / 60.),
+                            Tone::Warning.colour(t),
+                            cx,
+                        )
+                        .flex_shrink_0()
+                        .py(px(1.)),
                     ),
             )
             .child(Sparkline::new(("growth-spark", i), data, t.orange, span, 60., 150.).fit())

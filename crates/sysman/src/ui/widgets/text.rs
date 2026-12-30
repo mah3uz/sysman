@@ -20,6 +20,14 @@ pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .font_family(t.mono.clone())
+        .text_size(t.caption)
+        .child(text.into())
+}
+
 /// Label at the left, value at the right.
 pub fn key_value(label: impl Into<SharedString>, value: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
     let t = theme(cx);

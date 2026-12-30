@@ -19,6 +19,7 @@ use super::{Inspected, Logs, inspector, model};
 use crate::data::systemd::Ran;
 use crate::data::systemd::{Runner, System};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::inspector::{Outcome, action, actions, outcome, outcome_box};
 
 const COPIED: Duration = Duration::from_millis(1500);
 const COREDUMPCTL_TIMEOUT_S: u32 = 10;
@@ -208,15 +209,15 @@ impl Logs {
         let copied = self.copied.filter(|(r, _)| *r == row).map(|(_, which)| which);
         let copy = |id: &'static str, label: &'static str, icon: IconName, text: String, cx: &Context<Self>| {
             let done = copied == Some(id);
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(if done { IconName::Check } else { icon }))
-                .label(if done { "Copied" } else { label })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    this.copied_feedback(row, id, cx);
-                }))
+            action(
+                id,
+                if done { IconName::Check } else { icon },
+                if done { "Copied" } else { label },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                this.copied_feedback(row, id, cx);
+            }))
         };
         let (t_us, priority, from) = {
             let index = self.scan.index();
@@ -235,13 +236,7 @@ impl Logs {
             .and_then(|e| restart_target(kind, e, unsafe { libc::getuid() }));
         let crash = i.entry.as_deref().filter(|e| is_crash(e)).cloned();
         let restarting = self.restart.as_ref().filter(|(r, _)| *r == row).map(|(_, s)| s.clone());
-        let buttons = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(rem_px(2.))
-            .ml(rem_px(-6.))
+        let buttons = actions()
             .child(copy("logs-copy", "Copy", IconName::Copy, text, cx))
             .children(
                 i.entry
@@ -249,23 +244,16 @@ impl Logs {
                     .map(|e| copy("logs-copy-fields", "Copy fields", IconName::Copy, fields_json(e), cx)),
             )
             .children(crash.map(|e| {
-                Button::new("logs-backtrace")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::ListTree))
-                    .label("Show backtrace")
+                action("logs-backtrace", IconName::ListTree, "Show backtrace")
                     .on_click(move |_, window, cx| open_backtrace(&e, window, cx))
             }))
             .children(target.clone().filter(|_| restarting.is_none()).map(|_| {
-                Button::new("logs-restart")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::RotateCw))
-                    .label("Restart unit")
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                action("logs-restart", IconName::RotateCw, "Restart unit").on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.restart = Some((row, Restart::Confirm));
                         cx.notify();
-                    }))
+                    },
+                ))
             }));
         let status = target.zip(restarting).map(|(target, state)| {
             let unit = target.unit.clone();
@@ -273,19 +261,9 @@ impl Logs {
                 Restart::Confirm if self.no_agent && !target.user => Restart::NoAgent,
                 s => s,
             };
-            let line = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(rem_px(8.))
-                .px(rem_px(10.))
-                .py(rem_px(7.))
-                .rounded(t.card_radius)
-                .bg(t.card)
-                .text_size(t.caption);
+            let line = || outcome_box(cx).gap(rem_px(8.));
             match state {
-                Restart::Confirm => line
+                Restart::Confirm => line()
                     .child(
                         div()
                             .flex_1()
@@ -317,25 +295,19 @@ impl Logs {
                             .label("Restart")
                             .on_click(cx.listener(move |this, _, _, cx| this.run_restart(row, target.clone(), cx))),
                     ),
-                Restart::Running => line.text_color(t.text_secondary).child(format!("Restarting {unit}…")),
-                Restart::Done(Ok(())) => line
-                    .text_color(t.green)
-                    .child(Icon::new(IconName::Check).xsmall())
-                    .child(format!("Restarted {unit}")),
-                Restart::Done(Err(e)) => line
-                    .flex_col()
-                    .items_start()
-                    .gap(rem_px(2.))
-                    .child(
-                        div()
-                            .text_color(t.red)
-                            .font_weight(t.weight_semibold)
-                            .child(format!("Could not restart {unit}")),
-                    )
-                    .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(e)),
+                Restart::Running => outcome(Outcome::Running(format!("Restarting {unit}…")), cx),
+                Restart::Done(Ok(())) => outcome(Outcome::Done(format!("Restarted {unit}")), cx).gap(rem_px(8.)),
+                Restart::Done(Err(error)) => outcome(
+                    Outcome::Failed {
+                        title: format!("Could not restart {unit}"),
+                        error,
+                    },
+                    cx,
+                ),
                 Restart::NoAgent => {
                     let command = sudo_restart(&unit);
-                    line.flex_col()
+                    line()
+                        .flex_col()
                         .items_start()
                         .gap(rem_px(4.))
                         .child(

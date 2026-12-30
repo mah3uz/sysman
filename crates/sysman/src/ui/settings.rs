@@ -382,7 +382,7 @@ impl Settings {
                     .items_center()
                     .gap(rem_px(3.))
                     .rounded(rem_px(7.))
-                    .text_size(rem_px(11.))
+                    .text_size(t.caption)
                     .when(selected, |d| d.bg(t.card_hover).text_color(t.text))
                     .when(!selected, |d| {
                         d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))

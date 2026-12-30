@@ -1,0 +1,289 @@
+use gpui::{
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
+use gpui_component::menu::PopupMenu;
+use gpui_component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Icon, Sizable, Size};
+use gpui_kit_assets::IconName;
+
+use crate::ui::theme::{rem_px, theme};
+
+const SCROLLBAR: f32 = 16.;
+const CELL_PAD: f32 = 6.;
+const LEAD_PAD: f32 = 12.;
+const TEXT: f32 = 14.;
+
+pub trait Col: Copy + PartialEq + 'static {
+    fn key(self) -> &'static str;
+
+    fn label(self) -> &'static str;
+
+    fn width(self) -> f32;
+
+    fn share(self) -> f32 {
+        0.
+    }
+
+    fn numeric(self) -> bool {
+        false
+    }
+
+    fn leads(self) -> bool {
+        false
+    }
+}
+
+pub trait Rows: Sized + 'static {
+    type Col: Col;
+    /// Outlives a refresh and a new sort, so the selection stays with its subject and not with a line number.
+    type Key: Copy + PartialEq + 'static;
+
+    fn count(&self) -> usize;
+
+    fn key(&self, row: usize) -> Option<Self::Key>;
+
+    fn selected(&self) -> Option<Self::Key>;
+
+    fn select(&mut self, key: Option<Self::Key>);
+
+    fn sort(&self) -> (Self::Col, bool);
+
+    fn set_sort(&mut self, sort: (Self::Col, bool));
+
+    fn cell(&self, row: usize, col: Self::Col, cx: &mut Context<State<Self>>) -> AnyElement;
+
+    fn menu(&self, _row: usize, menu: PopupMenu) -> PopupMenu {
+        menu
+    }
+
+    fn empty(&self) -> &'static str;
+}
+
+pub type State<R> = TableState<Table<R>>;
+
+pub struct Table<R: Rows> {
+    pub rows: R,
+    cols: Vec<R::Col>,
+    widths: Vec<f32>,
+}
+
+impl<R: Rows> Table<R> {
+    pub fn new(rows: R) -> Self {
+        Self {
+            rows,
+            cols: Vec::new(),
+            widths: Vec::new(),
+        }
+    }
+
+    pub fn cols(&self) -> &[R::Col] {
+        &self.cols
+    }
+}
+
+pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window, cx: &mut App) -> Entity<State<R>> {
+    cx.new(|cx| {
+        let mut state = TableState::new(table, window, cx)
+            .row_selectable(false)
+            .col_selectable(false)
+            .col_movable(false);
+        if let Some(row) = show {
+            state.scroll_to_row(row, cx);
+        }
+        state
+    })
+}
+
+pub fn fit<R: Rows>(state: &Entity<State<R>>, cols: Vec<R::Col>, room: Pixels, window: &Window, cx: &mut App) {
+    let widths = widths(&cols, f32::from(room) - SCROLLBAR, window.rem_size() / px(16.));
+    let table = state.read(cx).delegate();
+    if table.widths != widths || table.cols != cols {
+        state.update(cx, |state, cx| {
+            let table = state.delegate_mut();
+            (table.cols, table.widths) = (cols, widths);
+            state.refresh(cx);
+        });
+    }
+}
+
+pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) -> Div {
+    let keys = keys.clone();
+    div()
+        .flex_1()
+        .min_h_0()
+        .text_size(rem_px(TEXT))
+        .font_features(theme(cx).numbers.clone())
+        // so the list's keys reach the screen after a row is clicked
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
+        .child(
+            DataTable::new(state)
+                .stripe(true)
+                .bordered(false)
+                .with_size(Size::Small),
+        )
+}
+
+pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
+    let shares: f32 = cols.iter().map(|c| c.share()).sum();
+    let fixed: f32 = cols.iter().filter(|c| c.share() == 0.).map(|c| c.width() * scale).sum();
+    let spare = (total - fixed).max(0.);
+    cols.iter()
+        .map(|c| match c.share() {
+            0. => c.width() * scale,
+            share => (spare * (share / shares)).max(c.width() * scale).floor(),
+        })
+        .collect()
+}
+
+pub fn toggle_sort<C: Col>((sort, descending): (C, bool), clicked: C) -> (C, bool) {
+    if clicked == sort {
+        (sort, !descending)
+    } else {
+        (clicked, clicked.numeric())
+    }
+}
+
+pub fn number(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .font_features(theme(cx).numbers.clone())
+        .child(text.into())
+        .into_any_element()
+}
+
+pub fn text(text: impl Into<SharedString>, colour: Hsla) -> AnyElement {
+    div()
+        .w_full()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_color(colour)
+        .child(text.into())
+        .into_any_element()
+}
+
+pub fn absent(col: impl Col, cx: &App) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .when(col.numeric(), |d| d.justify_end())
+        .text_color(theme(cx).text_tertiary)
+        .child("–")
+}
+
+/// A dash with its reason, since a value that may not be read is not a zero.
+pub fn not_permitted(row: usize, col: impl Col, cx: &App) -> AnyElement {
+    absent(col, cx)
+        .id((col.key(), row))
+        .tooltip(|window, cx| Tooltip::new("not permitted").build(window, cx))
+        .into_any_element()
+}
+
+impl<R: Rows> TableDelegate for Table<R> {
+    fn columns_count(&self, _: &App) -> usize {
+        self.cols.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.count()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let col = self.cols[col_ix];
+        let width = self.widths.get(col_ix).copied().unwrap_or_else(|| col.width());
+        // cells pad themselves, so the whole header cell takes the click
+        Column::new(col.key(), col.label()).width(px(width)).p_0()
+    }
+
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
+        let col = self.cols[col_ix];
+        let t = theme(cx);
+        let (sort, descending) = self.rows.sort();
+        div()
+            .id(("th", col_ix))
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.))
+            .px(rem_px(CELL_PAD))
+            .when(col.leads(), |d| d.pl(rem_px(LEAD_PAD)))
+            .when(col.numeric(), |d| d.justify_end())
+            .cursor_pointer()
+            .text_size(rem_px(TEXT - 1.))
+            .font_weight(t.weight_semibold)
+            .text_color(t.text)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(col.label()),
+            )
+            .when(col == sort, |d| {
+                d.child(
+                    Icon::new(if descending {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronUp
+                    })
+                    .size(rem_px(12.))
+                    .flex_shrink_0()
+                    .text_color(t.text_secondary),
+                )
+            })
+            .on_click(cx.listener(move |state, _, _, cx| {
+                let rows = &mut state.delegate_mut().rows;
+                rows.set_sort(toggle_sort(rows.sort(), col));
+                cx.notify();
+            }))
+    }
+
+    fn render_tr(&mut self, row: usize, _: &mut Window, cx: &mut Context<State<R>>) -> Stateful<Div> {
+        let tint = theme(cx).row_selected;
+        let key = self.rows.key(row);
+        let selected = key.is_some() && key == self.rows.selected();
+        div()
+            .id(("row", row))
+            .when(selected, |d| d.bg(tint))
+            .on_click(cx.listener(move |state, _, _, cx| {
+                state.delegate_mut().rows.select(key.filter(|_| !selected));
+                cx.notify();
+            }))
+    }
+
+    fn render_td(&mut self, row: usize, col_ix: usize, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
+        let col = self.cols[col_ix];
+        div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .px(rem_px(CELL_PAD))
+            .when(col.leads(), |d| d.pl(rem_px(LEAD_PAD)))
+            .overflow_hidden()
+            .child(self.rows.cell(row, col, cx))
+    }
+
+    fn context_menu(&mut self, row: usize, menu: PopupMenu, _: &mut Window, _: &mut Context<State<R>>) -> PopupMenu {
+        self.rows.menu(row, menu)
+    }
+
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
+        let t = theme(cx);
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .pt(rem_px(40.))
+            .text_size(t.caption)
+            .text_color(t.text_secondary)
+            .child(self.rows.empty())
+    }
+}

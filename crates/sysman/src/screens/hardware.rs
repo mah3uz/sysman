@@ -34,6 +34,7 @@ use crate::screens::dashboard::Groups;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Range, remembered};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
@@ -616,7 +617,7 @@ impl Hardware {
             row("hw-overview".into(), self.selected == Selection::Overview)
                 .child(div().w(rem_px(14.)))
                 .child(Icon::new(IconName::LayoutDashboard).small().text_color(t.text))
-                .child(div().text_size(rem_px(13.)).child("Overview"))
+                .child(div().text_size(t.panel_title).child("Overview"))
                 .on_click(cx.listener(|this, _, _, cx| this.select(Selection::Overview, cx))),
         );
         let visible = filter(&self.sections, &self.query);
@@ -663,11 +664,11 @@ impl Hardware {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(rem_px(13.))
+                            .text_size(t.panel_title)
                             .font_weight(t.weight_semibold)
                             .child(c.title()),
                     )
-                    .when(has_nodes, |d| d.child(badge(section.nodes.len(), t)))
+                    .when(has_nodes, |d| d.child(count(section.nodes.len().to_string(), cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(c), cx))),
             );
             if open {
@@ -711,17 +712,6 @@ impl Hardware {
         }
         list
     }
-}
-
-fn badge(n: usize, t: &Theme) -> impl IntoElement + use<> {
-    div()
-        .px(rem_px(6.))
-        .rounded_full()
-        .bg(t.card_hover)
-        .text_size(t.small_caption)
-        .text_color(t.text_secondary)
-        .font_features(t.numbers.clone())
-        .child(n.to_string())
 }
 
 // ---------- detail ----------

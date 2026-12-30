@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
@@ -37,11 +37,13 @@ use crate::data::why;
 use crate::ui::context::Link;
 use crate::ui::places::Keep;
 use crate::ui::settings;
-use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::key_value;
+use crate::ui::widgets::{hairline_bottom, hairline_left, hairline_right, hairline_top};
 use catalog::{CHARTS, ChartDef, Group, HELPER_CHART, Hue, Preset, Scope, chart};
 use model::{CsvLine, MAX_PROCESSES, SPANS, View, ZOOM_IN, ZOOM_OUT};
 
@@ -828,30 +830,6 @@ fn range_text(from: f64, to: f64) -> String {
     } else {
         format!("{start} to {}", clock(to, "%-d %b %Y at %H:%M:%S"))
     }
-}
-
-fn hairline_right<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.right = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_bottom<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.bottom = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_left<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.left = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_top<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.top = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn dot(color: Hsla, size: f32) -> impl IntoElement {
-    div().size(rem_px(size)).rounded_full().bg(color).flex_shrink_0()
 }
 
 fn stat_row(label: &'static str, value: String, cx: &App) -> impl IntoElement {

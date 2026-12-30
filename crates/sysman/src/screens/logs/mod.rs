@@ -10,16 +10,14 @@ mod sources;
 mod strip;
 pub(crate) mod toolbar;
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use jiff::tz::TimeZone;
@@ -34,7 +32,9 @@ use crate::data::logs::{
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
 use crate::ui::theme::theme;
+use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
+use crate::ui::widgets::timeline::Brush;
 use kept::{Back, Kept};
 use model::{Controls, FINDINGS_KEY, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved, SavedFilter, Span};
 use recorded::{Ask, Recorded};
@@ -188,8 +188,7 @@ pub struct Logs {
     /// Scroll to the newest row once the next results are in.
     stick: bool,
     keys: FocusHandle,
-    strip: Rc<Cell<Bounds<Pixels>>>,
-    drag: Option<(f32, f32)>,
+    brush: Brush,
     lanes_open: bool,
     /// The lane and bucket of the mark under the pointer.
     lane_hover: Option<(usize, usize)>,
@@ -295,8 +294,7 @@ impl Logs {
             list: UniformListScrollHandle::new(),
             stick: true,
             keys: cx.focus_handle(),
-            strip: Rc::default(),
-            drag: None,
+            brush: Brush::default(),
             lanes_open: lanes.open,
             lane_hover: None,
             entry_rec: None,
@@ -1109,19 +1107,19 @@ impl Logs {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows: Vec<(usize, u32)> = self.entry_rows().collect();
-        if rows.is_empty() {
-            return;
-        }
-        let at = self.selected.and_then(|s| rows.iter().position(|(_, r)| *r == s));
-        let next = match at {
-            Some(at) => (at as isize + by).clamp(0, rows.len() as isize - 1) as usize,
-            None if by < 0 => rows.len() - 1,
-            None => 0,
+        let entry = |i: usize| match self.view.items[i] {
+            Item::Entry(v) => Some(v.row),
+            Item::BootEnd(_) => None,
         };
-        let (i, row) = rows[next];
-        self.select(Some(row), cx);
-        self.list.scroll_to_item(i, ScrollStrategy::Nearest);
+        let at = self
+            .selected
+            .and_then(|s| self.entry_rows().find(|(_, r)| *r == s))
+            .map(|(i, _)| i);
+        let next = rows::step(at, self.view.items.len(), by, |i| entry(i).is_some());
+        if let Some(i) = next {
+            self.select(entry(i), cx);
+            self.list.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
     }
 
     fn set_findings_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
@@ -1437,10 +1435,9 @@ impl Render for Logs {
                 if this.typing(window, cx) {
                     return;
                 }
-                match e.keystroke.key.as_str() {
-                    "escape" if this.selected.is_some() => this.select(None, cx),
-                    "up" => this.step(-1, cx),
-                    "down" => this.step(1, cx),
+                match list_key(e) {
+                    Some(ListKey::Close) if this.selected.is_some() => this.select(None, cx),
+                    Some(ListKey::Step(by)) => this.step(by, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

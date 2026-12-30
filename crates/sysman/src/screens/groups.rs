@@ -6,11 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -35,7 +35,9 @@ use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered_in};
 use crate::ui::widgets::segmented::segmented;
@@ -531,19 +533,19 @@ impl Groups {
             return;
         };
         let screen = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let screen = screen.clone();
-            alert
-                .title(SharedString::from(format!("Delete “{name}”?")))
-                .description("The group and its rules are removed from groups.toml. Recorded history is kept.")
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    screen.update(cx, |this, cx| this.delete(i, cx)).ok();
-                    true
-                })
-        });
+        Confirm {
+            title: format!("Delete “{name}”?").into(),
+            explain: "The group and its rules are removed from groups.toml. Recorded history is kept.".into(),
+            action: "Delete",
+            danger: true,
+        }
+        .ask(
+            move |_, cx| {
+                screen.update(cx, |this, cx| this.delete(i, cx)).ok();
+            },
+            window,
+            cx,
+        );
     }
 
     fn total_ram(&self, cx: &App) -> Option<u64> {
@@ -578,10 +580,6 @@ fn total_ram(live: &Entity<Live>, cx: &App) -> Option<u64> {
 /// The desktop icon index once it has loaded, else an empty one.
 fn icon_index(cx: &App) -> Arc<IconIndex> {
     cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default()
-}
-
-fn dot(color: Hsla, size: f32) -> Div {
-    div().flex_shrink_0().size(rem_px(size)).rounded_full().bg(color)
 }
 
 fn share(part: f64, whole: Option<u64>) -> String {
