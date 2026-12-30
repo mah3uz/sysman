@@ -2,7 +2,7 @@ mod files;
 pub(super) mod kernel;
 mod packages;
 mod run;
-mod units;
+pub(super) mod units;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -152,6 +152,37 @@ impl Change {
         self
     }
 
+    /// What happened to it, to follow its name.
+    pub fn what(&self) -> String {
+        let versions = match (&self.before, &self.after) {
+            (Some(b), Some(a)) if a == b => format!(" ({a})"),
+            (Some(b), Some(a)) => format!(" from {b} to {a}"),
+            (None, Some(a)) => format!(" ({a})"),
+            _ => String::new(),
+        };
+        let what = match self.kind {
+            Kind::Package(PackageChange::Installed) => "was installed",
+            Kind::Package(PackageChange::Removed) => "was removed",
+            Kind::Package(PackageChange::Downgraded) => "went back to an older version",
+            Kind::Package(PackageChange::Reinstalled) => "was installed again",
+            Kind::Package(_) => "was updated",
+            Kind::Kernel | Kind::Firmware => "changed",
+            Kind::FileWritten => "was changed",
+            Kind::FileMovedOrPermissions => "was moved, or its permissions changed",
+            Kind::UnitEnabled => "was set to start by itself",
+            Kind::UnitMasked => "was forbidden to start",
+            Kind::UnitLinkRemoved => "no longer starts everything it did",
+            Kind::BeganFailing => "began to fail",
+            Kind::StoppedFailing => "works again",
+            Kind::DeviceAdded => "was connected",
+            Kind::DeviceLost => "was disconnected",
+            Kind::LinkSpeed => "changed its link speed",
+            Kind::LinkLost => "lost its link",
+            Kind::Event(_) => "",
+        };
+        format!("{what}{versions}")
+    }
+
     fn touching(mut self, thing: Thing) -> Self {
         self.touches.push(thing);
         self
@@ -224,20 +255,20 @@ impl Range {
 }
 
 #[derive(Clone, Copy)]
-struct Stop<'a> {
+pub(super) struct Stop<'a> {
     cancel: &'a AtomicBool,
     deadline: Instant,
 }
 
 impl<'a> Stop<'a> {
-    fn new(cancel: &'a AtomicBool) -> Self {
+    pub(super) fn new(cancel: &'a AtomicBool) -> Self {
         Self {
             cancel,
             deadline: Instant::now() + SOURCE_BUDGET,
         }
     }
 
-    fn now(&self) -> bool {
+    pub(super) fn now(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || Instant::now() >= self.deadline
     }
 }
@@ -276,33 +307,39 @@ pub(super) fn run_within(limit: Duration, cancel: &AtomicBool, program: &str, ar
 
 type Step = fn(&mut Changes, Range, &Stop);
 
-const STEPS: [(&str, &[Subject], Step); 6] = [
+const STEPS: [(&str, &[Subject], Step); 7] = [
     ("packages", &[Subject::Packages], packages::load),
     ("flatpak", &[], packages::load_flatpak),
+    ("files", &[Subject::SystemFiles, Subject::UserFiles], files::load),
+    ("unit links", &[Subject::UnitLinks], units::load_links),
     (
         "kernel",
         &[Subject::Kernel, Subject::Devices, Subject::Bluetooth, Subject::Displays],
         kernel::load,
     ),
-    (
-        "units",
-        &[Subject::UnitLinks, Subject::SystemUnits, Subject::UserUnits],
-        units::load,
-    ),
-    ("files", &[Subject::SystemFiles, Subject::UserFiles], files::load),
+    ("units", &[Subject::SystemUnits, Subject::UserUnits], units::load),
     ("events", &[Subject::Events], load_events),
 ];
+const MADE: usize = 4;
 
 // Blocks, for up to tens of seconds on a slow machine: call it off the UI thread.
 pub fn load(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
+    load_steps(&STEPS, from_us, to_us, cancel)
+}
+
+pub fn made(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
+    load_steps(&STEPS[..MADE], from_us, to_us, cancel)
+}
+
+fn load_steps(steps: &[(&str, &[Subject], Step)], from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     let range = Range {
         from: from_us.min(to_us),
         to: from_us.max(to_us),
     };
     let mut out = Changes::default();
-    for (_, subjects, step) in STEPS {
+    for (_, subjects, step) in steps {
         if cancel.load(Ordering::Relaxed) {
-            for &subject in subjects {
+            for &subject in *subjects {
                 out.check(subject, vec![NOT_REACHED.into()]);
             }
             continue;

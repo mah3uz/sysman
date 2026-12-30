@@ -20,7 +20,7 @@ const MAX_FAILURES: usize = 50_000;
 const MAX_UNITS: usize = 200;
 const SAME_US: u64 = 2_000_000;
 
-pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
+pub(super) fn load_links(out: &mut Changes, range: Range, _: &Stop) {
     let (found, unread) = links(&roots(), range);
     if found.iter().any(|c| c.source == Source::SnapLinks) || Path::new("/var/lib/snapd/snaps").is_dir() {
         out.check(
@@ -30,7 +30,9 @@ pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
     }
     out.add(found);
     out.check(Subject::UnitLinks, unread);
+}
 
+pub(super) fn load(out: &mut Changes, range: Range, stop: &Stop) {
     let state = JournalState::read();
     if !Path::new("/run/systemd/system").is_dir() || state.missing {
         let why = "This system keeps no journal of systemd units";
@@ -177,9 +179,9 @@ fn snap(unit: &str) -> Option<(String, u64)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Key {
-    name: String,
-    user: bool,
+pub(in crate::data) struct Key {
+    pub name: String,
+    pub user: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -190,7 +192,7 @@ struct Failures {
     last: u64,
 }
 
-fn key(e: &Entry) -> Option<(Key, String)> {
+pub(in crate::data) fn key(e: &Entry) -> Option<(Key, String)> {
     let (name, user) = match (e.get("UNIT"), e.get("USER_UNIT")) {
         (Some(name), _) => (name, false),
         (_, Some(name)) => (name, true),

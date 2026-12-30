@@ -1,23 +1,30 @@
+mod compare;
 mod inspector;
 mod list;
 mod said;
 #[cfg(test)]
 mod tests;
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use self::compare::{Compared, Comparing};
 use self::list::{Axis, Col, Filter, Show, UnitRows};
 use self::said::{changed, compared, headline, missing, parts, phase, slowest, tick, time, total, trend, usual};
 use super::frame::{Frame, Framed};
 use super::list::Kind;
 use crate::charts::trend::{clock, nice_ticks};
+use crate::data::boot::compare::With;
 use crate::data::boot::{self, PhaseKind, Recorded};
+use crate::data::logs::current_boot_id;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
@@ -51,6 +58,7 @@ pub struct Kept {
     selected: Option<String>,
     whole: bool,
     trend_open: Option<bool>,
+    compared: Option<Compared>,
 }
 
 impl Default for Kept {
@@ -60,6 +68,7 @@ impl Default for Kept {
             selected: None,
             whole: true,
             trend_open: None,
+            compared: None,
         }
     }
 }
@@ -112,6 +121,8 @@ pub struct Boot {
     whole: bool,
     /// Unset until it is opened or closed by hand: the height of the window decides.
     trend_open: Option<bool>,
+    this_boot: String,
+    comparing: Option<Comparing>,
 }
 
 impl Keep for Boot {
@@ -131,6 +142,7 @@ impl Keep for Boot {
             selected: rows.selected.clone(),
             whole: self.whole,
             trend_open: self.trend_open,
+            compared: self.comparing.as_ref().map(Comparing::kept),
         }
     }
 }
@@ -147,7 +159,12 @@ impl Boot {
             trend: None,
             whole: kept.whole,
             trend_open: kept.trend_open,
+            this_boot: current_boot_id(),
+            comparing: None,
         };
+        if let Some(compared) = kept.compared {
+            this.resume(compared, cx);
+        }
         this.sync_inspector(cx);
         this.read(cx);
         this
@@ -344,35 +361,9 @@ impl Boot {
             false => ("Services", boot.phases.last().and_then(|p| p.length_us)),
         };
         let length = length.map_or_else(SharedString::default, |us| time(us).into());
-        let lane = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .child(
-                lane_label(IconName::Clock, label, length, t)
-                    .w(px(before))
-                    .pl(rem_px(12.))
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(rem_px(LANE))
-                    .flex()
-                    .items_center()
-                    .child(spans("boot-phases", bars, cx)),
-            )
-            .pr(px(after));
+        let lane = lane("boot-phases", label, length, bars, (before, after), cx);
         let (from, to) = axis.seconds();
-        let step = nice_ticks(0., (to - from) * f64::from(TICK_ROOM * 5.) / f64::from(room.max(1.)));
-        let step = step.get(1).copied().unwrap_or(1.).max(0.001);
-        let first = (from / step).ceil() as i64;
-        let last = (to / step).floor() as i64;
-        let ticks = (first..=last).map(|n| {
-            let at = n as f64 * step;
-            (((at - from) / (to - from)) as f32, tick(at))
-        });
+        let ticks = second_ticks(from, to, room);
         let drawn = (to > from && !boot.phases.is_empty()).then(|| {
             div()
                 .flex()
@@ -405,25 +396,15 @@ impl Boot {
             .flex()
             .flex_col()
             .gap(rem_px(2.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_x(rem_px(14.))
-                    .text_size(t.small_caption)
-                    .text_color(t.text_secondary)
-                    .font_features(t.numbers.clone())
-                    .children(phases.map(|(colour, word)| status(colour, word))),
-            )
+            .child(colours(phases, cx))
             .children(missing(boot).map(|text| caption(text, cx)))
     }
 
     fn trend(&self, open: bool, room: f32, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
-        let t = theme(cx);
         let boots = self.trend.as_ref().and_then(|t| t.as_deref().ok()).unwrap_or_default();
-        let chart = (open && boots.len() > 1).then(|| starts(boots, room, cx));
+        let compare = self.compare_button(cx);
+        let chart = (open && boots.len() > 1).then(|| self.starts(boots, room, cx));
         let said = trend(self.trend.as_ref());
         hairline_top(
             div()
@@ -449,11 +430,89 @@ impl Boot {
                             })
                             .flex_shrink_0(),
                         )
-                        .child(footnote(said, cx).flex_1().min_w_0().when(!open, |d| d.truncate())),
+                        .child(footnote(said, cx).flex_1().min_w_0().when(!open, |d| d.truncate()))
+                        .children(compare),
                 )
                 .children(chart),
-            t,
+            theme(cx),
         )
+    }
+
+    fn starts(&self, boots: &[Recorded], room: f32, cx: &mut Context<Self>) -> Div {
+        let this = cx.entity().downgrade();
+        let t = theme(cx);
+        let usual = usual(boots).map(|u| u.total_us);
+        let shown = &boots[boots.len().saturating_sub(STARTS.min((room / COLUMN) as usize))..];
+        let count = shown.len() as f32;
+        let highest = shown.iter().map(Recorded::total_us).max().unwrap_or(0);
+        let top = cut_above(usual, highest);
+        let seconds = |r: &Recorded| (r.finished_us / 1_000_000) as f64;
+        let each = shown.iter().map(|r| {
+            let head = format!("{} · {}", clock(seconds(r), "%b %-d %H:%M"), time(r.total_us()));
+            let timed = parts(r).into_iter();
+            let timed = timed.filter_map(|(kind, us)| Some(format!("{}: {}", phase(kind), time(us?))));
+            Column {
+                parts: parts(r).map(|(_, us)| us.unwrap_or(0)),
+                marked: !r.changes.is_empty(),
+                tip: [head]
+                    .into_iter()
+                    .chain(timed)
+                    .chain(changed(r))
+                    .map(Into::into)
+                    .collect(),
+            }
+        });
+        let at: Rc<[u64]> = shown.iter().map(|r| r.finished_us).collect();
+        let logs = Rc::clone(&at);
+        let open = move |i: usize, _: &mut Window, cx: &mut App| {
+            navigate(Tab::Logs, View::Main, Link::at(logs[i]), cx);
+        };
+        let ids: Vec<Option<String>> = shown
+            .iter()
+            .map(|r| self.before(boots).iter().any(|b| b.id == r.id).then(|| r.id.clone()))
+            .collect();
+        let menu = move |i: usize, menu: PopupMenu| {
+            let (at, this) = (at[i], this.clone());
+            let menu = menu.item(
+                PopupMenuItem::new("Open its log")
+                    .icon(Icon::new(IconName::FileText))
+                    .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, Link::at(at), cx)),
+            );
+            let Some(id) = ids[i].clone() else { return menu };
+            menu.item(
+                PopupMenuItem::new("Compare with this start")
+                    .icon(Icon::new(IconName::ArrowLeftRight))
+                    .on_click(move |_, window, cx| {
+                        let with = With::Start(id.clone());
+                        this.update(cx, |this, cx| this.compare(with, window, cx)).ok();
+                    }),
+            )
+        };
+        let colours = parts(&shown[0]).map(|(kind, _)| phase_colour(kind, t));
+        let every = (count * TICK_ROOM / room.min(count * COLUMN_MAX)).ceil() as usize;
+        let days = shown.iter().enumerate().rev().step_by(every.max(1));
+        let days = days.map(|(i, r)| ((i as f32 + 0.5) / count, clock(seconds(r), "%b %-d")));
+        let mut notes = Vec::new();
+        if shown.len() < boots.len() {
+            notes.push(format!("The latest {} are shown.", shown.len()));
+        }
+        if shown.iter().any(|r| !r.changes.is_empty()) {
+            notes.push("A dot marks a start after packages changed.".to_owned());
+        }
+        if let Some(usual) = usual {
+            notes.push(format!("The line is the usual {}.", time(usual)));
+        }
+        if highest > top {
+            notes.push(format!("Columns with a gap took more than {}.", time(top)));
+        }
+        notes.push("Right-click a column to compare it with this start.".to_owned());
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(3.))
+            .child(columns("boot-starts", each.collect(), colours, usual, open, menu, cx))
+            .child(timeline::ticks(days, cx).w(rem_px(COLUMN_MAX * count)).max_w_full())
+            .child(caption(notes.join(" "), cx))
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -486,57 +545,59 @@ impl Boot {
     }
 }
 
-fn starts(boots: &[Recorded], room: f32, cx: &App) -> Div {
-    let t = theme(cx);
-    let usual = usual(boots).map(|u| u.total_us);
-    let shown = &boots[boots.len().saturating_sub(STARTS.min((room / COLUMN) as usize))..];
-    let count = shown.len() as f32;
-    let highest = shown.iter().map(Recorded::total_us).max().unwrap_or(0);
-    let top = cut_above(usual, highest);
-    let seconds = |r: &Recorded| (r.finished_us / 1_000_000) as f64;
-    let each = shown.iter().map(|r| {
-        let head = format!("{} · {}", clock(seconds(r), "%b %-d %H:%M"), time(r.total_us()));
-        let timed = parts(r).into_iter();
-        let timed = timed.filter_map(|(kind, us)| Some(format!("{}: {}", phase(kind), time(us?))));
-        Column {
-            parts: parts(r).map(|(_, us)| us.unwrap_or(0)),
-            marked: !r.changes.is_empty(),
-            tip: [head]
-                .into_iter()
-                .chain(timed)
-                .chain(changed(r))
-                .map(Into::into)
-                .collect(),
-        }
-    });
-    let at: Vec<u64> = shown.iter().map(|r| r.finished_us).collect();
-    let open = move |i: usize, _: &mut Window, cx: &mut App| {
-        navigate(Tab::Logs, View::Main, Link::at(at[i]), cx);
-    };
-    let colours = parts(&shown[0]).map(|(kind, _)| phase_colour(kind, t));
-    let every = (count * TICK_ROOM / room.min(count * COLUMN_MAX)).ceil() as usize;
-    let days = shown.iter().enumerate().rev().step_by(every.max(1));
-    let days = days.map(|(i, r)| ((i as f32 + 0.5) / count, clock(seconds(r), "%b %-d")));
-    let mut notes = Vec::new();
-    if shown.len() < boots.len() {
-        notes.push(format!("The latest {} are shown.", shown.len()));
-    }
-    if shown.iter().any(|r| !r.changes.is_empty()) {
-        notes.push("A dot marks a start after packages changed.".to_owned());
-    }
-    if let Some(usual) = usual {
-        notes.push(format!("The line is the usual {}.", time(usual)));
-    }
-    if highest > top {
-        notes.push(format!("Columns with a gap took more than {}.", time(top)));
-    }
+fn lane(
+    id: &str,
+    label: impl Into<SharedString>,
+    length: impl Into<SharedString>,
+    bars: impl IntoIterator<Item = Span>,
+    (before, after): (f32, f32),
+    cx: &App,
+) -> Div {
     div()
         .flex()
-        .flex_col()
-        .gap(rem_px(3.))
-        .child(columns("boot-starts", each.collect(), colours, usual, open, cx))
-        .child(timeline::ticks(days, cx).w(rem_px(COLUMN_MAX * count)).max_w_full())
-        .child(caption(notes.join(" "), cx))
+        .flex_row()
+        .items_center()
+        .child(
+            lane_label(IconName::Clock, label, length, theme(cx))
+                .w(px(before))
+                .pl(rem_px(12.))
+                .flex_shrink_0(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(rem_px(LANE))
+                .flex()
+                .items_center()
+                .child(spans(id, bars, cx)),
+        )
+        .pr(px(after))
+}
+
+fn second_ticks(from: f64, to: f64, room: f32) -> Vec<(f32, String)> {
+    let step = nice_ticks(0., (to - from) * f64::from(TICK_ROOM * 5.) / f64::from(room.max(1.)));
+    let step = step.get(1).copied().unwrap_or(1.).max(0.001);
+    let first = (from / step).ceil() as i64;
+    let last = (to / step).floor() as i64;
+    let ticks = (first..=last).map(|n| {
+        let at = n as f64 * step;
+        (((at - from) / (to - from)) as f32, tick(at))
+    });
+    ticks.collect()
+}
+
+fn colours(of: impl IntoIterator<Item = (Hsla, String)>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(rem_px(14.))
+        .text_size(t.small_caption)
+        .text_color(t.text_secondary)
+        .font_features(t.numbers.clone())
+        .children(of.into_iter().map(|(colour, word)| status(colour, word)))
 }
 
 fn phase_colour(kind: PhaseKind, t: &Theme) -> Hsla {
@@ -566,11 +627,34 @@ mod dev {
             kept.filter.show = Show::Chain;
         }
         kept.trend_open = asked("trend").then_some(true);
+        if asked("compare") {
+            kept.compared = Some(Compared::of(With::Before));
+        }
+    }
+
+    fn made_up() -> Option<u64> {
+        let last = asked("slow").then_some(70_100);
+        last.or_else(|| {
+            ["device", "same", "incomplete"]
+                .into_iter()
+                .any(asked)
+                .then_some(12_400)
+        })
+    }
+
+    pub fn found(read: compare::Found) -> compare::Found {
+        let cases = ["slow", "device", "same", "incomplete"]
+            .into_iter()
+            .filter(|case| asked(case));
+        cases.filter_map(boot::compare::made_up::case).next().map_or(read, Ok)
     }
 
     pub fn boot(read: ReadBoot) -> ReadBoot {
         if asked("unavailable") {
             return Err("This system is not run by systemd.".into());
+        }
+        if let Some(last) = made_up() {
+            return Ok(boot::compare::made_up::boot(last));
         }
         let mut boot = read?;
         if asked("container") {
@@ -601,6 +685,9 @@ mod dev {
                  Join the systemd-journal group and sign in again to see them."
                     .into(),
             );
+        }
+        if let Some(last) = made_up() {
+            return Ok(boot::compare::made_up::trend(last));
         }
         let mut boots = read?;
         if asked("one") {
@@ -647,6 +734,9 @@ impl Framed for Boot {
 
 impl Render for Boot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.comparing.is_some() {
+            return self.comparison(window, cx);
+        }
         let query = self.rows(cx).filter.query.clone();
         self.ensure_widgets("Search by name", query, window, cx);
         let panes = self.panes(

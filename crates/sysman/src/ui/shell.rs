@@ -1099,10 +1099,13 @@ fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 /// Development aid for measuring frame cost without input, sixty events a second: `scroll,x,y` wheels whatever is
-/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1.
+/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1; `menu,x,y` and `click,x,y` press once.
 #[cfg(debug_assertions)]
 fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
-    use gpui::{Modifiers, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+        ScrollWheelEvent, TouchPhase, point,
+    };
     let mut parts = spec.split(',');
     let kind = parts.next().unwrap_or_default().trim().to_owned();
     let n: Vec<f32> = parts.filter_map(|s| s.trim().parse().ok()).collect();
@@ -1129,8 +1132,44 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
                         modifiers: Modifiers::default(),
                     })
                 }
+                ("menu" | "click", &[x, y]) => {
+                    let at = point(px(x), px(y));
+                    let button = if kind == "menu" {
+                        MouseButton::Right
+                    } else {
+                        MouseButton::Left
+                    };
+                    let modifiers = Modifiers::default();
+                    let hover = MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers,
+                    };
+                    let press = MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseMove(hover), cx))
+                        .ok();
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseDown(press), cx))
+                        .ok();
+                    let release = MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                    };
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseUp(release), cx))
+                        .ok();
+                    return;
+                }
                 _ => {
-                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover,x0,x1,y");
+                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover,x0,x1,y or menu|click,x,y");
                     return;
                 }
             };

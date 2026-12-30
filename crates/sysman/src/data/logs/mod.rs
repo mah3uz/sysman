@@ -31,7 +31,7 @@ pub use query::{
 };
 #[cfg(test)]
 pub use scan::fake;
-pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, entry_hash, now_us};
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

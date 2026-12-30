@@ -173,7 +173,7 @@ pub fn now_us() -> u64 {
         .map_or(0, |d| d.as_micros() as u64)
 }
 
-fn current_boot_id() -> String {
+pub fn current_boot_id() -> String {
     #[cfg(debug_assertions)]
     if let Some(demo) = super::demo::get() {
         return demo.boot.clone();

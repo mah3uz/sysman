@@ -177,7 +177,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
-| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest |
+| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
@@ -765,7 +765,27 @@ opens and again on request (`data/boot.rs`).
   its log at that moment and the unit in Services.
 - *Earlier starts*: a column for each of the latest 60 at most, in the colours of
   the bar, with a dot over those that followed a package change. A click opens
-  the log of that start. It is folded in a low window.
+  the log of that start, and its menu (right-click) compares this start with it.
+  It is folded in a low window; "Compare with a usual start" stays. That takes
+  the latest start whose total is within a fifth or 5 s of the usual, with the
+  same kernel if there is one. With fewer than 3 to judge by it takes the start
+  before.
+- *Comparison* (`compare.rs`, read by `data/boot/compare`): takes the place of the
+  list until "Back to this start" or Esc. One sentence says what differs most.
+  Under it are what else changed between the two (nearest to a slow unit or a
+  missing device first, the rest folded), both starts on one axis with the units
+  that took much longer or ran at one only, units that failed at one only,
+  warnings of one only, and devices of one only. A line opens its place in Logs.
+  - Messages are compared as patterns, so other numbers, ids and addresses make
+    no difference. What the 4 starts before the earlier one also had now and then
+    is folded, as are units that timers and sockets start.
+  - A change is only ever "also changed", never the cause.
+  - A start that was cut short, pruned, not finished or without a sign-in is
+    never said to lack something it had no time for; a banner says what can't be
+    compared.
+  - The first 10 minutes of each are read, off the UI thread, and stopped when
+    left. Without a journal the kernel's log file gives devices, warnings and
+    kernel versions of the last two starts.
 - What is not known is said: no firmware or loader times, a container or a soft
   restart (services only), a machine still starting (no total, and what is not
   finished), one start in the log, or a log this user may not read. A unit

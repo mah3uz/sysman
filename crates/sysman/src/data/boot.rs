@@ -1,3 +1,5 @@
+pub mod compare;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -312,6 +314,13 @@ impl Recorded {
         let running = self.kernel_us.unwrap_or(0) + self.initrd_us.unwrap_or(0) + self.userspace_us;
         self.finished_us.saturating_sub(running)
     }
+}
+
+/// Shorter than this, a difference between two starts is chance.
+const MORE_US: u64 = 5_000_000;
+
+pub fn clearly_longer(us: u64, than_us: u64) -> bool {
+    us > than_us + (than_us / 5).max(MORE_US)
 }
 
 pub fn read_trend() -> Result<Vec<Recorded>, String> {
