@@ -11,6 +11,7 @@ pub mod insights;
 pub mod live;
 pub mod logs;
 pub mod net;
+pub mod now;
 pub mod prefs;
 pub mod pressure;
 pub mod process;
