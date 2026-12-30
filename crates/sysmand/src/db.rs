@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -474,7 +475,7 @@ impl Db {
         let max = self.max_connections();
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM conn_1m WHERE t < ?1", [now - CONN_MINUTES_S])?;
-        // whole hours, so that every row of conn_1m has its hour, by which its remote is known to be in use
+        // whole hours, so that every row of conn_1m has its hour, by which its owner is known to be in use
         let expired = hour(now - i64::from(self.connections.days) * 86400);
         let mut deleted = tx.execute("DELETE FROM conn_hourly WHERE t < ?1", [expired])?;
         let size: i64 = tx.query_row(CONNECTIONS_STORED, [], |r| r.get(0))?;
@@ -517,19 +518,13 @@ impl Db {
             tx.execute("DELETE FROM conn_hourly WHERE t = ?1", [hour])?;
             tx.execute(
                 "INSERT INTO conn_hourly
-                 SELECT ?1, owner_id, dir, proto, remote_id, port, sum(count), sum(failed), sum(rx), sum(tx),
+                 SELECT ?1, owner_id, dir, proto, remote, port, sum(count), sum(failed), sum(rx), sum(tx),
                    sum(retransmits), min(rtt_min_us)
-                 FROM conn_1m WHERE t >= ?1 AND t < ?2 GROUP BY owner_id, dir, proto, remote_id, port",
+                 FROM conn_1m WHERE t >= ?1 AND t < ?2 GROUP BY owner_id, dir, proto, remote, port",
                 [hour, end],
             )?;
             tx.commit()?;
         }
-        while self.conn.execute(
-            "DELETE FROM remotes WHERE id IN
-               (SELECT id FROM remotes WHERE id NOT IN (SELECT remote_id FROM conn_hourly) LIMIT 20000)",
-            [],
-        )? > 0
-        {}
         let tx = self.conn.transaction()?;
         forget_unused(&tx)?;
         tx.commit()?;
@@ -549,9 +544,9 @@ fn hour(t: i64) -> i64 {
 fn write_connections(tx: &Transaction, t: i64, rows: &[Row]) -> Result<()> {
     let add = |table: &str| {
         tx.prepare_cached(&format!(
-            "INSERT INTO {table} (t, owner_id, dir, proto, remote_id, port, count, failed, rx, tx, retransmits, rtt_min_us)
+            "INSERT INTO {table} (t, owner_id, dir, proto, remote, port, count, failed, rx, tx, retransmits, rtt_min_us)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT (t, owner_id, dir, proto, remote_id, port) DO UPDATE SET
+             ON CONFLICT (t, owner_id, dir, proto, remote, port) DO UPDATE SET
                count = count + excluded.count, failed = failed + excluded.failed,
                rx = rx + excluded.rx, tx = tx + excluded.tx, retransmits = retransmits + excluded.retransmits,
                rtt_min_us = coalesce(min(rtt_min_us, excluded.rtt_min_us), rtt_min_us, excluded.rtt_min_us)"
@@ -584,13 +579,9 @@ fn write_connections(tx: &Transaction, t: i64, rows: &[Row]) -> Result<()> {
             [r.owner.uid.map_or(-1, i64::from), unit, program],
         )?;
         let remote = match r.remote {
-            Some(addr) => intern(
-                tx,
-                "SELECT id FROM remotes WHERE addr = ?1",
-                "INSERT INTO remotes (addr) VALUES (?1)",
-                [addr.to_string()],
-            )?,
-            None => 0,
+            Some(IpAddr::V4(a)) => a.octets().to_vec(),
+            Some(IpAddr::V6(a)) => a.octets().to_vec(),
+            None => Vec::new(),
         };
         for (table, t) in [(&mut minute, t), (&mut hourly, hour(t))] {
             table.execute(params![
@@ -645,8 +636,7 @@ fn oldest_kept(tx: &Transaction, share: f64) -> Result<i64> {
 
 fn forget_unused(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
-        "DELETE FROM remotes WHERE id NOT IN (SELECT remote_id FROM conn_hourly);
-         DELETE FROM conn_owners WHERE id NOT IN (SELECT owner_id FROM conn_hourly);
+        "DELETE FROM conn_owners WHERE id NOT IN (SELECT owner_id FROM conn_hourly);
          DELETE FROM units WHERE id NOT IN (SELECT unit_id FROM conn_owners UNION SELECT unit_id FROM execs
            UNION SELECT unit_id FROM exec_hourly);
          DELETE FROM programs WHERE id NOT IN (SELECT program_id FROM conn_owners UNION SELECT program_id FROM execs
@@ -751,6 +741,11 @@ fn fold_crash(tx: &Transaction, e: &Event) -> Result<()> {
 /// table that exists. One transaction, so a failure leaves the database as it was.
 fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // only development builds made this layout, so its rows are not carried over
+    let old = "SELECT 1 FROM pragma_table_info('conn_1m') WHERE name = 'remote_id'";
+    if tx.query_row(old, [], |_| Ok(())).optional()?.is_some() {
+        tx.execute_batch("DROP TABLE conn_1m; DROP TABLE conn_hourly; DROP TABLE remotes")?;
+    }
     tx.execute_batch(SCHEMA)?;
     let mut has = tx.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?;
     for (table, column, kind) in ADDED_COLUMNS {
@@ -1813,13 +1808,32 @@ mod tests {
             "units",
             "execs",
             "exec_hourly",
-            "remotes",
             "conn_1m",
             "conn_hourly",
             "conn_owners",
         ] {
             assert_eq!(count(&db, table), 0, "{table}");
         }
+    }
+
+    #[test]
+    fn conn_tables_of_a_development_build_are_made_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Connection::open(dir.path().join("h.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE remotes (id INTEGER PRIMARY KEY, addr TEXT NOT NULL UNIQUE);
+             CREATE TABLE conn_1m (t INTEGER, remote_id INTEGER NOT NULL);
+             CREATE TABLE conn_hourly (t INTEGER, remote_id INTEGER NOT NULL);
+             INSERT INTO conn_1m VALUES (60, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let mut db = open(&dir);
+        db.write(&conns(3600, vec![conn(1, 10)])).unwrap();
+        assert_eq!(stored(&db, "conn_1m"), [(3600, 1, 10, Some(10))]);
+        assert_eq!(stored(&db, "conn_hourly"), [(3600, 1, 10, Some(10))]);
+        let gone = "SELECT count(*) FROM sqlite_schema WHERE name = 'remotes'";
+        assert_eq!(db.conn.query_row(gone, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]
@@ -1875,6 +1889,16 @@ mod tests {
             .collect()
     }
 
+    fn addresses(db: &Db) -> Vec<Vec<u8>> {
+        db.conn
+            .prepare("SELECT DISTINCT remote FROM conn_hourly ORDER BY remote")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     #[test]
     fn conn_minutes_add_up_in_their_hour_and_a_minute_written_twice_is_added_to() {
         let dir = tempfile::tempdir().unwrap();
@@ -1886,7 +1910,8 @@ mod tests {
         db.write(&conns(7140, vec![conn(1, 8)])).unwrap();
         assert_eq!(stored(&db, "conn_1m"), [(3600, 2, 13, Some(10)), (7140, 1, 8, Some(8))]);
         assert_eq!(stored(&db, "conn_hourly"), [(3600, 3, 21, Some(8))]);
-        for table in ["remotes", "conn_owners", "units", "programs"] {
+        assert_eq!(addresses(&db), [vec![0, 0, 0, 1]]);
+        for table in ["conn_owners", "units", "programs"] {
             assert_eq!(count(&db, table), 1, "{table}");
         }
         let nobody = Row {
@@ -1895,16 +1920,16 @@ mod tests {
             ..conn(1, 1)
         };
         db.write(&conns(7200, vec![nobody])).unwrap();
-        let ids: (i64, i64, i64, i64) = db
+        let ids: (i64, i64, i64, Vec<u8>) = db
             .conn
             .query_row(
-                "SELECT uid, unit_id, program_id, remote_id FROM conn_hourly JOIN conn_owners ON id = owner_id
+                "SELECT uid, unit_id, program_id, remote FROM conn_hourly JOIN conn_owners ON id = owner_id
                  WHERE t = 7200",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
-        assert_eq!(ids, (-1, 0, 0, 0), "uid 0 would say root");
+        assert_eq!(ids, (-1, 0, 0, Vec::new()), "uid 0 would say root");
     }
 
     #[test]
@@ -1928,12 +1953,12 @@ mod tests {
         );
         db.write(&sample(17 * day + 3600, 1.0)).unwrap();
         assert_eq!(
-            (count(&db, "conn_hourly"), count(&db, "remotes")),
-            (1, 1),
+            (count(&db, "conn_hourly"), addresses(&db)),
+            (1, vec![vec![0, 0, 0, 2]]),
             "hours for 7 days"
         );
         db.write(&sample(30 * day, 1.0)).unwrap();
-        for table in ["conn_hourly", "remotes", "conn_owners", "units"] {
+        for table in ["conn_hourly", "conn_owners", "units"] {
             assert_eq!(count(&db, table), 0, "{table}");
         }
         let left: String = db
@@ -1985,34 +2010,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);
         let day = 86400;
+        // an address whose bytes nothing else in the file would hold by chance
+        let addr = |n: u8| [203, 0, 113, n];
+        let row = |n, rx| conn(u32::from_be_bytes(addr(n)), rx);
         // the first of these hours has lost its minutes to age by the time the others are written
         for (t, remote) in [(0, 1), (day * 2, 2), (day * 2 + 1800, 3), (day * 2 + 3600, 4)] {
-            db.write(&conns(t, vec![conn(remote, 9), conn(200, 1)])).unwrap();
+            db.write(&conns(t, vec![row(remote, 9), row(200, 1)])).unwrap();
         }
         let mut db = {
             drop(db);
             open(&dir)
         };
-        let remotes = |db: &Db| -> Vec<String> {
-            db.conn
-                .prepare("SELECT addr FROM remotes ORDER BY id")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        let on_disk = |addr: &str| {
+        let on_disk = |n: u8| {
             ["h.db", "h.db-wal"].iter().any(|f| {
                 let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
-                bytes.windows(addr.len()).any(|w| w == addr.as_bytes())
+                bytes.windows(4).any(|w| w == addr(n))
             })
         };
-        assert!(on_disk("0.0.0.3"));
+        assert!(on_disk(3));
         db.delete_connections(Some(day * 2 + 1800), Some(day * 2 + 3600))
             .unwrap();
-        assert_eq!(remotes(&db), ["0.0.0.1", "0.0.0.200", "0.0.0.2", "0.0.0.4"]);
-        assert!(!on_disk("0.0.0.3"), "nor in free pages or the log");
+        assert_eq!(addresses(&db), [1, 2, 4, 200].map(addr));
+        assert!(!on_disk(3), "nor in free pages or the log");
         let half: Vec<_> = stored(&db, "conn_hourly")
             .into_iter()
             .filter(|r| r.0 == day * 2)
@@ -2020,9 +2039,9 @@ mod tests {
         assert_eq!(half.iter().map(|r| r.2).sum::<i64>(), 10, "the half hour that stays");
 
         db.delete_connections(None, Some(1)).unwrap();
-        assert_eq!(remotes(&db).len(), 3, "an hour whose minutes are gone goes whole");
+        assert_eq!(addresses(&db).len(), 3, "an hour whose minutes are gone goes whole");
         db.delete_connections(None, None).unwrap();
-        for table in ["conn_1m", "conn_hourly", "remotes", "conn_owners", "units", "programs"] {
+        for table in ["conn_1m", "conn_hourly", "conn_owners", "units", "programs"] {
             assert_eq!(count(&db, table), 0, "{table}");
         }
     }

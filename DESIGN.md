@@ -201,8 +201,7 @@ programs   (id, exe, comm)                               UNIQUE (exe, comm)
 units      (id, name UNIQUE)
 execs      (t_us, pid, ppid, uid, program_id, parent_id, unit_id, cmdline, t_end_us, status)  PK (t_us, pid)
 exec_hourly (t, uid, program_id, parent_id, unit_id, count, failed, first_us, last_us)  PK (t, uid, program_id, parent_id, unit_id)
-remotes    (id, addr UNIQUE)
-conn_1m    (t, owner_id, dir, proto, remote_id, port, count, failed, rx, tx, retransmits, rtt_min_us)  PK (t, owner_id, dir, proto, remote_id, port)
+conn_1m    (t, owner_id, dir, proto, remote, port, count, failed, rx, tx, retransmits, rtt_min_us)  PK (t, owner_id, dir, proto, remote, port)
 conn_hourly (same)
 conn_owners (id, uid, unit_id, program_id)               UNIQUE (uid, unit_id, program_id)
 ```
@@ -210,9 +209,9 @@ conn_owners (id, uid, unit_id, program_id)               UNIQUE (uid, unit_id, p
 Nothing writes `execs` and `exec_hourly` yet. In the tables from `programs` on
 `status` is the raw wait status, `port` is the service's port and never the
 ephemeral one, and an unknown unit, program or parent is id 0, so primary keys
-hold no nulls. `remotes`, `conn_owners`, `units` and `programs` rows nothing
-refers to are pruned, so a writer looks their ids up in each transaction and
-never remembers them.
+hold no nulls. `remote` is the address itself, 4 bytes for IPv4 and 16 for IPv6.
+`conn_owners`, `units` and `programs` rows nothing refers to are pruned, so a
+writer looks their ids up in each transaction and never remembers them.
 
 - `t` is integer Unix seconds.
 - **Series** are the numeric (and boolean) leaves of a sample, named by JSON
@@ -242,7 +241,8 @@ never remembers them.
   creates missing tables, then each of `ADDED_COLUMNS` missing from its table is
   added with `ALTER TABLE … ADD COLUMN`. New databases take the same path, so a
   new and an upgraded database have the same shape. An existing database is
-  never rebuilt.
+  never rebuilt, except that connection tables in the layout of a development
+  build (a `remote_id` column) are dropped and created anew.
 - **Retention** runs hourly as per-key range deletes on primary keys. When it
   deletes `procs` rows, `cgroups` rows no process refers to go with them.
 Connection history is pruned in a transaction of its own, so a failure there
@@ -256,7 +256,7 @@ costs no sample; it runs with the recording off as well.
 | `proc_rollup_1m`, `procs`, `cgroups` | 7 days | `proc_rollup_days` |
 | `events` | 90 days | `events_days` |
 | `conn_1m` | 24 h, and within `max_mb` | |
-| `conn_hourly`, `conn_owners`, `remotes` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
+| `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
 | JSONL | 2 days | `log_days` |
 | `meta`, `events_state` | forever | |
 
@@ -285,7 +285,7 @@ A thread of its own (`conns`) records who connected where. With
   own address, are left out. Traffic that is routed through the machine, and
   connections inside a container's own network namespace, are not its sockets.
 - A minute holds at most 200 rows per owner and 2,000 in all. What is beyond
-  is added up per owner in one row with `remote_id` 0 and `port` 0.
+  is added up per owner in one row with an empty `remote` and `port` 0.
 - Each closed minute is one record to the SQLite thread, which adds it to
   `conn_1m` and `conn_hourly` in one transaction. It is handed over without
   waiting; ten minutes are held while the queue is full, then the oldest is
@@ -301,10 +301,10 @@ A thread of its own (`conns`) records who connected where. With
 
 Measured 2026-12-30 on the 32-thread desktop above, in % of one core: 0.05 with
 about 90 sockets, 0.13 with 200 new connections a second, 0.35 while 30,000
-connections are open, and up to 5 MB of memory at that number. A minute with 14
-rows, two of them new addresses, writes about 48 MB a day and stores 1 MB; with
-28 rows, eight new, 110 MB and 2.3 MB. Most of the writing is the index of
-`remotes`, where every new address lands on another page.
+connections are open, and up to 5 MB of memory at that number. A day of
+one-minute records, each with 12 repeated addresses and 2 new ones, writes
+29 MB and stores 1 MB; with 20 and 8, 49 MB and 2.3 MB; with 100 and 100,
+270 MB and 19 MB.
 
 ### Socket
 

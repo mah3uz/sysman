@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(stored(), empty);
         conn.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
-             INSERT INTO conn_1m SELECT i, 1, 'out', 'tcp', 1, 443, 1, 0, 10, 10, 0, NULL FROM n;",
+             INSERT INTO conn_1m SELECT i, 1, 'out', 'tcp', x'CB007101', 443, 1, 0, 10, 10, 0, NULL FROM n;",
         )
         .unwrap();
         assert!(stored() > empty + 100_000);
