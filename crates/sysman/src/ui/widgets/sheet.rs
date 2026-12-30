@@ -1,7 +1,37 @@
-use gpui::{Entity, ParentElement, Render, Styled, Window, px};
+use gpui::{Entity, ParentElement, Pixels, Render, Styled, Window, px};
 use gpui_component::dialog::Dialog;
 
 use crate::ui::theme::{rem_px, theme};
+
+/// What the dialog's title and margins take beside its text.
+const AROUND: f32 = 150.;
+
+/// The height of a view in a [`titled`] dialog, `wanted` where the window has it; `more` is what else is in it.
+pub fn room(wanted: f32, more: f32, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let left = window.viewport_size().height - rem_px(AROUND + more).to_pixels(rem);
+    left.min(rem_px(wanted).to_pixels(rem))
+}
+
+/// A dialog with a title and a button to close it.
+pub fn titled(
+    dialog: Dialog,
+    title: &'static str,
+    view: Entity<impl Render>,
+    width: f32,
+    window: &Window,
+    cx: &gpui::App,
+) -> Dialog {
+    let (t, rem) = (theme(cx), window.rem_size());
+    dialog
+        .title(title)
+        .w(rem_px(width).to_pixels(rem))
+        .margin_top(rem_px(40.).to_pixels(rem))
+        .bg(t.window)
+        .border_color(t.control_border)
+        .rounded(rem_px(12.))
+        .child(view)
+}
 
 /// A dialog that is one view from edge to edge, in the middle of the window and never taller than it.
 pub fn sheet(

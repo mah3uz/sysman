@@ -1,4 +1,5 @@
 pub mod asn;
+pub mod bookmarks;
 pub mod boot;
 pub mod cause;
 pub mod changes;
@@ -8,6 +9,7 @@ pub mod connections;
 pub mod cron;
 pub mod desktop;
 pub mod diskmap;
+pub mod draft;
 pub mod events;
 pub mod groups;
 pub mod hardware;

@@ -50,6 +50,10 @@
 - **Logs, charts:** drag across the bars to zoom in, as deep as you like, with a way back. Split them by level, service, app or user. Beside them: who writes the most, at which hours it repeats, and what changed since the time before, which it only compares when it is fair to.
 - **Log files in Logs:** programs that write their own log file, such as a compositor, a game launcher or a web server, are listed by program with their size. They open in the same list, search and chart as the journal, alone or together with it in order of time. Older, compressed parts are read too, and any file or folder can be added. Files are read where they are and never copied.
 - **Logs, details of an entry:** what everything else logged just before and after it, the other runs of the same service and how each ended, the session it belongs to, and the catalog's explanation where there is one. A failed service's card shows its own error and whether it is still broken. The list can show the time between lines.
+- **Logs, keep and share:** select several entries to copy, save (text, CSV or JSON lines) or bookmark with a note. A **report**
+  puts them in order with what the computer was doing at the time, ready for a bug report or a message; names and addresses
+  of people and computers are replaced, and recognised passwords always are. Bookmarks keep their text after the log is gone.
+- **Saved files** can be read only by you, in every screen that saves.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

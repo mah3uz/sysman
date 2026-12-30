@@ -39,7 +39,7 @@ pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
 impl Logs {
     pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (selected, open) = (self.selected.is_some(), self.inspector_open());
+        let (selected, open) = (self.has_details(), self.inspector_open());
         let follows = self.span.reaches_now();
         let title = || {
             div()
@@ -93,9 +93,10 @@ impl Logs {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
             )
+            .child(self.marks_button(cx).ml_auto())
+            .child(self.export_menu(cx))
             .child(
                 inspector_button(Button::new("logs-inspector").small(), "entry", selected, open)
-                    .ml_auto()
                     .selected(open)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
@@ -310,6 +311,9 @@ impl Logs {
             };
             status(colour, model::tally_label(kind, n, units))
         });
+        let saving = self.saving_line(cx);
+        let idle = saving.is_none();
+        let tallies = tallies.filter(|_| idle);
         let backend = match (self.scan.backend(), self.status.and_then(|s| s.backend)) {
             (Some(Backend::Journalctl), _) | (None, Some(Backend::Journalctl)) => "Journal through journalctl",
             _ => "Journal",
@@ -340,6 +344,7 @@ impl Logs {
             t,
         )
         .child(status(tone.colour(t), summary).min_w_0().truncate())
+        .children(saving)
         .children(tallies)
         .child(div().flex_1())
         .child(div().flex_shrink_0().child(source))

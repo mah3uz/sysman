@@ -3,11 +3,13 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::FindingKind;
 
 use super::charts::short;
+use super::export::report_item;
 use super::list::STALE;
 use super::toolbar::severity_colour;
 use super::{Card, Logs, model, now_us, recorded};
@@ -251,6 +253,15 @@ impl Logs {
                                     .child(format!("×{}", card.count)),
                             )
                         })
+                        .context_menu({
+                            let (logs, members) = (cx.entity().downgrade(), card.members.clone());
+                            move |menu, _, _| {
+                                let (logs, members) = (logs.clone(), members.clone());
+                                menu.item(report_item(move |window, cx| {
+                                    logs.update(cx, |l, cx| l.report_finding(&members, window, cx)).ok();
+                                }))
+                            }
+                        })
                 }))
         });
         Some(
@@ -335,6 +346,7 @@ impl Logs {
             1 => "1 entry".to_string(),
             n => format!("{n} entries"),
         };
+        let members = card.members.clone();
         let recorded = self.finding_rec.as_ref().map(|r| {
             div()
                 .flex()
@@ -397,6 +409,16 @@ impl Logs {
                                     .flex_wrap()
                                     .text_size(t.caption),
                             ),
+                    )
+                    .child(
+                        Button::new("logs-finding-report")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ClipboardList))
+                            .label("Report")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.report_finding(&members, window, cx);
+                            })),
                     )
                     .child(recorded::open_in_explorer(
                         "logs-finding-explorer",

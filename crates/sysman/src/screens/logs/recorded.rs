@@ -110,6 +110,37 @@ pub(super) fn read(ask: &Ask) -> Read {
     }
 }
 
+impl Read {
+    /// What the charts show, in words: each value at the last mark, and its highest.
+    pub fn lines(&self, ask: &Ask, tz: &TimeZone) -> Vec<String> {
+        let us = |s: i64| s.max(0) as u64 * 1_000_000;
+        let clock = |s: i64| model::clock(us(s), "%H:%M", tz);
+        let width_s = step(&self.cpu).or_else(|| step(&self.temp)).unwrap_or(60.);
+        let line = |name: &str, data: &[Bucket], show: &dyn Fn(f64) -> String| {
+            let top = data.iter().max_by(|a, b| a.max.total_cmp(&b.max))?;
+            let highest = format!("highest {} at {}", show(top.max), clock(top.t));
+            Some(match value_at(data, ask.at(), width_s) {
+                Some(v) => format!("{name}: {} at {}, {highest}", show(v), clock(ask.at())),
+                None => format!("{name}: {highest}"),
+            })
+        };
+        let percent = |v: f64| format!("{v:.0}%");
+        let process = self.process.as_ref();
+        let values = [
+            line("CPU use", &self.cpu, &percent),
+            line("Memory in use", &self.mem, &percent),
+            line("CPU temperature", &self.temp, &|v| temperature(v, 0)),
+            process.and_then(|(name, data)| line(name, data, &bytes)),
+        ];
+        let mut out: Vec<String> = values.into_iter().flatten().collect();
+        if !out.is_empty() {
+            out.insert(0, format!("From {} to {}", clock(ask.span.0), clock(ask.span.1)));
+        }
+        out.extend(self.why.clone());
+        out
+    }
+}
+
 /// sysman's last readings before a boot was cut off.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Last {
