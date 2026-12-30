@@ -1059,6 +1059,30 @@ file with the same `name` replaces an earlier one. A file lists `words`, device 
 (what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
 a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
 
+## Hosting an agent
+
+`crates/sysman/src/data/agent/` runs the user's own AI agent over the Agent
+Client Protocol, version 1, spoken directly as JSON lines. sysman holds no
+account and no keys, and sends an agent nothing but what `Talk::say` is given.
+
+- **Only agents that ask are offered.** `find` knows how to start each so that
+  it asks before it acts. The mode is set and confirmed before the first
+  message; if it is missing or changes, the talk ends. An agent without a known
+  way is listed as found, not as hosted.
+- **Every yes is for once.** Only an option of the kind `allow_once` with an id
+  of its own is ever chosen; lasting ones and a change of mode are refused.
+- **A keeper stands between.** sysman starts itself again with
+  `--agent-keeper`; that process is the subreaper of the agent and ends all it
+  started when the control pipe closes, which the kernel also does when sysman
+  dies. `Event::Ended` comes after the last of them is gone.
+- **Held by Landlock** where the kernel has it: writing only below the talk's
+  own folder, the agent's own folders and the temporary ones. `Held` says what
+  is stopped. Requests to running services and the mode, owner and times of
+  files never are. The agent's own settings stay writable to it. The limit
+  can't be lifted from a running agent, also not by a yes.
+- **Quoted text** goes in through `Quote`: masked by `crates/redact`, each line
+  marked, said to be data.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and
