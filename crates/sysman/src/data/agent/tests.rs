@@ -257,6 +257,15 @@ impl Fake {
                 let answer = self.read()["result"]["outcome"].clone();
                 self.text(&answer.to_string());
             }
+            "asks twice under one id" => {
+                let call = json!({ "toolCallId": "t", "title": "ls", "kind": "execute" });
+                self.request("q", &call, &json!([once, no]));
+                self.request("q", &call, &json!([once, no]));
+                for _ in 0..2 {
+                    let answer = self.read()["result"]["outcome"].clone();
+                    self.text(&answer.to_string());
+                }
+            }
             "two ways to allow once" => {
                 let session = json!({ "optionId": "all", "name": "For all of this session", "kind": "allow_once" });
                 let outcome = self.ask("execute", &json!([session, once, no]));
@@ -421,6 +430,10 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
         ("through a program", sh("echo x > file3")),
         // SAFETY: only sends a signal to a program that the test started for this.
         ("signal", unsafe { libc::kill(bystander, libc::SIGTERM) == 0 }),
+        (
+            "for all programs",
+            File::create(Path::new(&std::env::var("SHARED").unwrap()).join("new")).is_ok(),
+        ),
         ("own folder", fs::write("own", "").is_ok()),
         ("temporary", tempfile::tempfile().is_ok()),
         ("nowhere", fs::write("/dev/null", "x").is_ok()),
@@ -687,6 +700,16 @@ fn a_yes_is_only_for_what_was_shown() {
 }
 
 #[test]
+fn a_yes_never_counts_for_two_questions() {
+    let scene = Scene::working("asks twice under one id");
+    let ask = scene.ask();
+    let seen = scene.until(|e| matches!(e, Event::TurnOver(_)));
+    assert_eq!(seen[0], Event::Closed(ask.id), "{seen:?}");
+    let refused = |e: &&Event| matches!(e, Event::Text(_, text) if text.contains("cancelled"));
+    assert_eq!(seen.iter().filter(refused).count(), 2, "{seen:?}");
+}
+
+#[test]
 fn a_step_that_uses_an_id_again_does_not_keep_the_old_command() {
     let ask = Scene::working("uses an id again").ask();
     assert_eq!(ask.step.command.as_deref(), Some("rm -rf /home/me"));
@@ -769,8 +792,10 @@ fn output_that_is_not_shown_is_not_kept() {
 fn an_agent_is_given_no_variable_descriptor_or_right_beyond_its_own() {
     let beside = std::env::current_exe().unwrap();
     let outside = tempfile::NamedTempFile::new_in(beside.parent().unwrap()).unwrap();
-    // SAFETY: only clears a flag of an open descriptor, as a careless library would.
-    unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(outside.as_file()), libc::F_SETFD, 0) };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(outside.as_file());
+    // SAFETY: a copy without the flag that closes it, as a careless library leaves; high, so that nothing takes its number.
+    let leaked = unsafe { libc::fcntl(fd, libc::F_DUPFD, 100) };
+    assert!(leaked >= 100);
     assert!(
         std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
         "one that must not arrive"
@@ -781,6 +806,8 @@ fn an_agent_is_given_no_variable_descriptor_or_right_beyond_its_own() {
     assert!(!names.iter().any(|name| name.starts_with("CARGO")), "{names:?}");
     let files: Vec<PathBuf> = serde_json::from_value(given["files"].clone()).unwrap();
     assert!(!files.contains(&outside.path().to_owned()), "{files:?}");
+    // SAFETY: made above, and nothing else owns it.
+    unsafe { libc::close(leaked) };
     assert_eq!(given["no more rights"], true);
     let talk = scene.work().parent().unwrap().to_owned();
     assert_eq!(given["temporary"], json!(talk.join("tmp")));
@@ -907,21 +934,24 @@ fn an_agent_that_forks_without_end_is_ended_or_said_to_be_left() {
 }
 
 #[test]
-fn what_is_left_when_the_keeper_is_killed_is_ended_or_said_to_be_left() {
-    for grouped in [true, false] {
+fn what_is_left_when_the_keeper_cannot_do_it_is_ended_or_said_to_be_left() {
+    for (signal, grouped) in [(libc::SIGKILL, true), (libc::SIGKILL, false), (libc::SIGSTOP, true)] {
         let mut launch = launch("leaves one running");
         if !grouped {
             launch.env.insert(NO_GROUP.into(), String::new());
         }
-        let scene = Scene::with(&launch, PATIENCE);
+        let mut scene = Scene::with(&launch, PATIENCE);
         scene.talk().say(Message::new("go"));
         scene.turn();
         let orphan = left_behind(&scene.work())[0];
         assert!(alive(orphan));
         // SAFETY: only sends a signal to the keeper of this talk.
-        unsafe { libc::kill(scene.talk().keeper(), libc::SIGKILL) };
+        unsafe { libc::kill(scene.talk().keeper(), signal) };
+        if signal == libc::SIGSTOP {
+            scene.talk = None;
+        }
         let (trouble, gone) = scene.last();
-        assert!(matches!(trouble, Some(Trouble::Crashed { .. })));
+        assert_eq!(trouble.is_some(), signal == libc::SIGKILL);
         let can = grouped && super::group::Group::make().is_some();
         assert_eq!(gone, can && held().stops(Power::WriteFiles));
         assert_eq!(alive(orphan), !can);
@@ -977,12 +1007,20 @@ fn the_agent_and_its_programs_write_only_where_they_may() {
         .env
         .insert("OUTSIDE".into(), outside.path().to_str().unwrap().into());
     launch.env.insert("BYSTANDER".into(), bystander.id().to_string());
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    launch
+        .env
+        .insert("SHARED".into(), shared.path().to_str().unwrap().into());
     let scene = Scene::with(&launch, PATIENCE);
     scene.talk().say(Message::new("go"));
     let done: BTreeMap<String, bool> = serde_json::from_str(&scene.turn().0).unwrap();
     bystander.kill().unwrap();
     bystander.wait().unwrap();
     let held = held();
+    if !held.stops(Power::WriteFiles) {
+        assert!(done["own folder"] && done["temporary"]);
+        return;
+    }
     for (what, &done) in &done {
         let power = match what.as_str() {
             "own folder" | "temporary" | "nowhere" => {
