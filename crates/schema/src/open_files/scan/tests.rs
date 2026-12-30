@@ -123,13 +123,15 @@ fn a_running_program_and_the_libraries_it_maps_count_as_users() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("program");
     std::fs::copy("/usr/bin/sleep", &program).unwrap();
-    let start = || Running::start(Command::new(&program).arg("60").stdin(Stdio::null()));
-    let (mut running, mut libc) = (start(), None);
-    until("libc mapped", || {
-        // a program written a moment ago can still be busy when it is started
-        if running.0.try_wait().unwrap().is_some() {
-            running = start();
-        }
+    let mut running = None;
+    until("the copy starts", || {
+        // until every other test's child has closed the copy it inherited, the kernel calls it busy
+        running = Command::new(&program).arg("60").stdin(Stdio::null()).spawn().ok();
+        running.is_some()
+    });
+    let running = Running(running.unwrap());
+    let mut libc = None;
+    until("libc is mapped", || {
         let maps = std::fs::read_to_string(format!("/proc/{}/maps", running.pid())).unwrap_or_default();
         libc = maps
             .split_whitespace()

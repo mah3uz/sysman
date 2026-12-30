@@ -9,7 +9,8 @@ use schema::helper::{Reading, Request, Sockets, Status};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub const SOCKET: &str = "/run/sysman-helper/helper.sock";
+pub use schema::helper::SOCKET;
+
 /// Well inside the tick deadline, so a stuck helper costs a tick its helper data and nothing else.
 const TIMEOUT: Duration = Duration::from_millis(500);
 /// Modules running in the same tick share one reading; ticks are at least a second apart.

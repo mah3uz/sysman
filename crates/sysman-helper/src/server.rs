@@ -3,12 +3,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use schema::helper::{self, Reading, Request, Sockets, Status};
-use serde_json::json;
+use schema::open_files::{self, Answer, Deleted, Query};
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::flows::Flows;
 use crate::net::Net;
@@ -17,7 +19,10 @@ use crate::{procs, rapl, smart};
 
 const MIN_GAP: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 8;
-const MAX_LINE: u64 = 256;
+// the longest path as JSON, every byte of it escaped
+const MAX_LINE: u64 = 32 << 10;
+const MAX_NUMBERS: usize = 256;
+const OPEN_FILES_LIMIT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
 pub const FLOWS_IDLE: Duration = Duration::from_secs(120);
 
@@ -27,6 +32,8 @@ pub struct Sources {
     pub net: Result<Net, String>,
     pub flows: OnDemand<Result<Flows, String>>,
     pub smart: Arc<Mutex<smart::Latest>>,
+    /// Held while walking every process, so that a walk stuck in the kernel stops only later ones of its kind.
+    pub open_files: Mutex<()>,
 }
 
 impl Sources {
@@ -104,6 +111,37 @@ impl Sources {
         procs::connections(&self.root)
     }
 
+    pub fn open(&self, pid: u32, start_ticks: u64) -> Result<Answer, String> {
+        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| {
+            open_files::open_of(&self.root, pid, start_ticks, stop).map_err(|e| e.to_string())
+        })?
+    }
+
+    pub fn users(&self, of: &Query) -> Result<Answer, String> {
+        check(of)?;
+        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| open_files::users_of(&self.root, of, stop))?
+    }
+
+    pub fn deleted(&self) -> Result<Deleted, String> {
+        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| open_files::deleted_held(&self.root, stop))
+    }
+
+    fn one_at_a_time<T>(&self, limit: Duration, walk: impl FnOnce(&dyn Fn() -> bool) -> T) -> Result<T, String> {
+        let asked = Instant::now();
+        let _walking = loop {
+            match self.open_files.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) if asked.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
+                Err(TryLockError::WouldBlock) => {
+                    return Err("an earlier request for open files is still waiting for a process or a disk".into());
+                }
+            }
+        };
+        let deadline = Instant::now() + limit;
+        Ok(walk(&|| Instant::now() >= deadline))
+    }
+
     pub fn flows(&self) -> Result<helper::Flows, String> {
         self.flows
             .ask()
@@ -112,6 +150,18 @@ impl Sources {
             .as_ref()?
             .read()
             .map_err(|e| format!("{e:#}"))
+    }
+}
+
+fn check(of: &Query) -> Result<(), String> {
+    match of {
+        Query::Below(place) if !place.path.is_absolute() => Err("the folder's path must be absolute".into()),
+        Query::Device {
+            numbers, filesystems, ..
+        } if numbers.len() + filesystems.len() > MAX_NUMBERS => {
+            Err(format!("at most {MAX_NUMBERS} device numbers at once"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -171,22 +221,24 @@ fn client(stream: UnixStream, sources: &Sources) -> std::io::Result<()> {
 }
 
 fn answer(line: &str, sources: &Sources) -> String {
-    let inodes = |found: Result<Sockets, String>| match found {
-        Ok(s) => serde_json::to_value(s),
-        Err(e) => Ok(json!({ "error": e })),
-    };
+    fn or_error<T: Serialize>(found: Result<T, String>) -> serde_json::Result<Value> {
+        match found {
+            Ok(answer) => serde_json::to_value(answer),
+            Err(e) => Ok(json!({ "error": e })),
+        }
+    }
     let reply = match serde_json::from_str::<Request>(line) {
         Ok(Request::Status) => serde_json::to_value(sources.status()),
         Ok(Request::Read) => serde_json::to_value(sources.read()),
-        Ok(Request::Sockets) => inodes(sources.sockets()),
-        Ok(Request::Connections) => inodes(sources.connections()),
-        Ok(Request::Flows) => match sources.flows() {
-            Ok(f) => serde_json::to_value(f),
-            Err(e) => Ok(json!({ "error": e })),
-        },
+        Ok(Request::Sockets) => or_error(sources.sockets()),
+        Ok(Request::Connections) => or_error(sources.connections()),
+        Ok(Request::Flows) => or_error(sources.flows()),
+        Ok(Request::Open { pid, start_ticks }) => or_error(sources.open(pid, start_ticks)),
+        Ok(Request::Users { of }) => or_error(sources.users(&of)),
+        Ok(Request::Deleted) => or_error(sources.deleted()),
         Ok(Request::Startup) => Ok(json!({"error": "not collected yet"})),
         Err(_) => Ok(json!({
-            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"} or {"cmd":"flows"}"#
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"} or {"cmd":"deleted"}"#
         })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
@@ -194,8 +246,6 @@ fn answer(line: &str, sources: &Sources) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
 
     fn sources(root: &std::path::Path) -> Sources {
@@ -204,6 +254,7 @@ mod tests {
             net: Err("loading: Operation not permitted".into()),
             flows: OnDemand::new(FLOWS_IDLE),
             smart: Arc::default(),
+            open_files: Mutex::default(),
         }
     }
 
@@ -296,5 +347,98 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    fn open_file_tree(root: &std::path::Path) {
+        let p = root.join("proc/9");
+        for d in ["fd", "fdinfo", "ns"] {
+            std::fs::create_dir_all(p.join(d)).unwrap();
+        }
+        let write = |name: &str, text: &str| std::fs::write(p.join(name), text).unwrap();
+        write("stat", "9 (x) S 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 1 1 0\n");
+        write("status", "Name:\tx\nUid:\t1001\t1001\t1001\t1001\n");
+        write("mountinfo", "20 1 8:1 / / rw - nfs4 server:/ rw\n");
+        write("maps", "");
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, p.join(name)).unwrap();
+        link("mnt:[1]", "ns/mnt");
+        link("/", "root");
+        for (fd, target) in [("3", "/srv/a/x"), ("4", "/home/someone/private")] {
+            link(target, &format!("fd/{fd}"));
+            write(&format!("fdinfo/{fd}"), "pos:\t0\nflags:\t0100000\nmnt_id:\t20\n");
+        }
+    }
+
+    #[test]
+    fn users_of_a_folder_names_nothing_outside_it() {
+        let root = tempfile::tempdir().unwrap();
+        open_file_tree(root.path());
+        let s = sources(root.path());
+        let ask = |line: &str| -> Value { serde_json::from_str(&answer(line, &s)).unwrap() };
+        let reply = ask(r#"{"cmd":"users","of":{"below":{"mount":20,"fs":[8,1],"path":"/srv/a"}}}"#);
+        let missed = json!({"unread": 0, "unreached": 0, "unchecked": 0, "hidden": true});
+        let mut want = json!({"processes": [{"pid": 9, "start_ticks": 555, "uid": 1001, "entries": [
+            {"use": "read", "kind": "file", "fd": 3, "path": "/srv/a/x", "dev": [8, 1], "deleted": false, "mount": 20}
+        ]}]});
+        want.as_object_mut()
+            .unwrap()
+            .extend(missed.as_object().unwrap().clone());
+        assert_eq!(reply, want);
+        let reply = ask(r#"{"cmd":"open","pid":9,"start_ticks":554}"#);
+        assert!(
+            reply["error"].as_str().unwrap().contains("ended"),
+            "a reused pid: {reply}"
+        );
+        let reply = ask(r#"{"cmd":"open","pid":9,"start_ticks":555}"#);
+        assert_eq!(reply["processes"][0]["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(ask(r#"{"cmd":"deleted"}"#)["files"], json!([]));
+    }
+
+    #[test]
+    fn a_target_is_checked_before_any_process_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let of = |of: Value| s.users(&serde_json::from_value(of).unwrap()).unwrap_err();
+        assert!(of(json!({"below": {"mount": 1, "fs": [8, 1], "path": "srv"}})).contains("absolute"));
+        let many = vec![[8, 1]; MAX_NUMBERS + 1];
+        assert!(of(json!({"device": {"block": true, "numbers": many}})).contains("at most"));
+        let not_a_query: Value = serde_json::from_str(&answer(r#"{"cmd":"users","of":{"path":"/x"}}"#, &s)).unwrap();
+        assert!(not_a_query["error"].as_str().unwrap().starts_with("expected "));
+    }
+
+    #[test]
+    fn the_longest_folder_fits_a_request() {
+        let path = "\u{1}".repeat(4096);
+        let place = open_files::Place {
+            mount: u32::MAX,
+            fs: open_files::Dev(u32::MAX, u32::MAX),
+            path: path.into(),
+        };
+        let line = serde_json::to_string(&Request::Users {
+            of: Query::Below(place),
+        })
+        .unwrap();
+        assert!((line.len() as u64) < MAX_LINE, "{}", line.len());
+    }
+
+    #[test]
+    fn a_walk_stuck_in_the_kernel_blocks_only_its_own_kind_and_not_for_ever() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let stuck = s.open_files.lock().unwrap();
+        let limit = Duration::from_millis(100);
+        thread::scope(|scope| {
+            let late = scope.spawn(|| s.one_at_a_time(limit, |_| ()));
+            assert!(late.join().unwrap().unwrap_err().contains("still waiting"));
+        });
+        s.status();
+        drop(stuck);
+        let mut walks = 0;
+        s.one_at_a_time(limit, |stop| {
+            while !stop() {
+                walks += 1;
+            }
+        })
+        .unwrap();
+        assert!(walks > 0, "a walk that is not stuck ends by itself");
     }
 }

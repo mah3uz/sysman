@@ -769,6 +769,8 @@ impl Kept {
 
     fn add(&mut self, proc: &Proc, taking: Taking) {
         self.total += taking.total;
+        self.count += taking.entries.len();
+        self.bytes += taking.entries.iter().map(|e| cost(&e.path)).sum::<usize>();
         self.processes.push(Process {
             pid: proc.pid,
             start_ticks: proc.start_ticks,
@@ -776,7 +778,6 @@ impl Kept {
             total: Some(taking.total as u64),
             entries: taking.entries,
         });
-        self.measure();
         while self.over() && self.most > 1 {
             self.most /= 2;
             self.processes.iter_mut().for_each(|p| p.entries.truncate(self.most));
