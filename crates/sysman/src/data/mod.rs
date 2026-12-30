@@ -15,4 +15,5 @@ pub mod process;
 pub mod source;
 pub mod systemd;
 pub mod test_alert;
+pub mod units;
 pub mod why;
