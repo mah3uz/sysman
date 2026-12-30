@@ -4,6 +4,7 @@ pub mod categories;
 pub mod entry;
 pub mod findings;
 pub mod packages;
+pub mod patterns;
 pub mod reader;
 
 pub use entry::Entry;
