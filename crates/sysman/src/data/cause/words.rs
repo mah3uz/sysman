@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::areas::Areas;
-use super::world::{Body, World};
+use super::world::{Body, Node, World};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Symptom {
@@ -293,9 +293,17 @@ pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
     asked
 }
 
+// A target only groups services, and a unit that is not installed is only a name another unit mentions.
+pub fn answers_to_a_name(node: &Node) -> bool {
+    !matches!(&node.body, Body::Unit(u) if u.load == "not-found" || u.name.ends_with(".target") || u.name.ends_with(".slice"))
+}
+
 fn named(word: &str, world: &World) -> Vec<usize> {
     const MOST: usize = 12;
     let scored = world.nodes.iter().enumerate().filter_map(|(i, n)| {
+        if !answers_to_a_name(n) {
+            return None;
+        }
         let whole = n.stem().to_lowercase() == word;
         let exact = n.words().iter().any(|w| w == word);
         let begins = word.chars().count() >= 4 && n.words().iter().any(|w| w.starts_with(word));

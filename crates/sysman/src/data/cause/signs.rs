@@ -5,7 +5,7 @@ use super::facts::*;
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
 use super::{Action, Evidence, Source, Thing, Try};
-use crate::data::changes::{Change, Kind as ChangeKind, PackageChange, Role};
+use crate::data::changes::{self, Change, Kind as ChangeKind, PackageChange, Role};
 use crate::data::events::Kind as EventKind;
 use crate::data::hardware::gib;
 use crate::data::startup::clean;
@@ -224,7 +224,7 @@ impl Scope<'_> {
                 && u.since_us
                     .is_some_and(|t| self.facts.now_us.saturating_sub(t) < RESTART_RECENT_US));
         let mut start = false;
-        let (weight, says) = if u.active == "failed" {
+        let (mut weight, says) = if u.active == "failed" {
             let how = match result {
                 "oom-kill" => "failed because memory ran out".into(),
                 "timeout" => "failed because it took too long".into(),
@@ -267,6 +267,13 @@ impl Scope<'_> {
         } else {
             return None;
         };
+        // one that also failed on the days before is how this computer usually is, not what went wrong
+        let new = self
+            .changes()
+            .any(|c| c.kind == ChangeKind::BeganFailing && Self::touches(c, &self.world.nodes[i]));
+        if self.broad && self.moment.is_none() && !new {
+            weight = Weight::Middle;
+        }
         let mut sign = self.sign(i, weight, u.since_us, says);
         sign.evidence.push(Evidence {
             source,
@@ -488,9 +495,9 @@ impl Scope<'_> {
         writers.sort_by_key(|w| std::cmp::Reverse(w.1));
         if let Some((name, bps)) = writers.first().filter(|w| w.1 > 1_000_000) {
             sign.why.push(format!(
-                "Of all programs, {} writes the most now: {} a second, perhaps to another disk.",
+                "Of all programs, {} writes the most now: {}, perhaps to another disk.",
                 clean(name),
-                gib_small(*bps)
+                rate(*bps)
             ));
         }
         sign.tries.push(say(
@@ -690,6 +697,10 @@ impl Scope<'_> {
                     let Some(mut sign) = self.heavy(i, node, p, false) else {
                         continue;
                     };
+                    // a little load that may well be usual is not worth a word
+                    if raised.is_none() && sign.weight == Weight::Weak {
+                        continue;
+                    }
                     let share = use_now / f64::from(self.facts.cores.max(1));
                     let much = cpu.is_none_or(|c| share >= c.now * 0.3);
                     if !much {
@@ -701,7 +712,7 @@ impl Scope<'_> {
                         } else {
                             Weight::Middle
                         };
-                        sign.why.insert(0, self.stands_out(r));
+                        sign.why.insert(0, format!("{}.", reading(r)));
                         sign.evidence.push(measured(r, self.facts.now_us));
                     }
                     found = true;
@@ -715,7 +726,7 @@ impl Scope<'_> {
                     "The processor is busy, but with many programs and not one."
                 };
                 let mut sign = self.sign(0, Weight::Middle, None, what.into());
-                sign.why.push(self.stands_out(r));
+                sign.why.push(format!("{}.", reading(r)));
                 sign.evidence.push(measured(r, self.facts.now_us));
                 sign.tries.push(say(if r.what == What::Temperature {
                     "Look whether the air openings are free and clean, and whether the fans turn."
@@ -833,14 +844,6 @@ impl Scope<'_> {
         all
     }
 
-    fn stands_out(&self, m: &Measure) -> String {
-        let unit = if m.what == What::Temperature { "°C" } else { "%" };
-        let usual = m.usual.map_or(String::new(), |u| {
-            format!("; usually {:.0} {unit}, and seldom above {:.0}", u.typical, u.high)
-        });
-        format!("{}: {:.0} {unit} now{usual}.", clean(&m.label), m.now)
-    }
-
     fn slow_start(&self) -> Option<Sign> {
         let s = self.facts.start_up.as_ref()?.as_ref().ok()?;
         let over = match s.longest_usual_s.zip(s.usual_s) {
@@ -943,7 +946,7 @@ impl Scope<'_> {
             };
             let mut sign = self.sign(node, weight, Some(n.first_us), says);
             sign.why.push(format!(
-                "It was written {} since {}.",
+                "It was written {}, first {}.",
                 times(n.count),
                 ago(n.first_us, self.facts.now_us)
             ));
@@ -1025,6 +1028,17 @@ impl Scope<'_> {
         ) && !(c.with_packages && !matches!(c.kind, ChangeKind::Package(_)))
     }
 
+    fn touches(c: &Change, node: &Node) -> bool {
+        let Thing::Unit { name, user } = &node.thing else {
+            return false;
+        };
+        let unit = changes::Thing::Unit {
+            name: name.clone(),
+            user: *user,
+        };
+        c.touches.contains(&unit)
+    }
+
     fn concerns(&self, c: &Change, i: usize) -> bool {
         let node = &self.world.nodes[i];
         if matches!(node.body, Body::Computer | Body::Lost { .. } | Body::Volume(_)) {
@@ -1039,12 +1053,7 @@ impl Scope<'_> {
             Some(Role::Kernel | Role::Firmware) => !of.is_empty() && of != "sound output",
             _ => false,
         };
-        let touched = c.touches.iter().any(|t| match (t, &node.thing) {
-            (crate::data::changes::Thing::Unit { name, user }, Thing::Unit { name: n, user: u }) => {
-                name == n && user == u
-            }
-            _ => false,
-        });
+        let touched = Self::touches(c, node);
         let package = tokens(&c.name);
         let stem = tokens(node.stem());
         role || touched || (matches!(c.kind, ChangeKind::Package(_)) && !stem.is_empty() && package.starts_with(&stem))
@@ -1129,8 +1138,22 @@ fn capital(word: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-fn gib_small(bytes: u64) -> String {
-    format!("{:.0} MB", bytes as f64 / 1e6)
+pub fn reading(m: &Measure) -> String {
+    let unit = if m.what == What::Temperature { "°C" } else { "%" };
+    let usual = m.usual.map_or(String::new(), |u| {
+        format!(
+            " (usually {:.0}, most of the time between {:.0} and {:.0})",
+            u.typical, u.low, u.high
+        )
+    });
+    format!("{}: {:.0} {unit} now{usual}", clean(&m.label), m.now)
+}
+
+pub fn rate(bytes: u64) -> String {
+    match bytes as f64 {
+        b if b >= 1e6 => format!("{:.1} MB a second", b / 1e6),
+        b => format!("{:.0} kB a second", b / 1e3),
+    }
 }
 
 fn log_line(l: &Line) -> Evidence {

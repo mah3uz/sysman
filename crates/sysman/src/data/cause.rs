@@ -16,7 +16,8 @@ pub use areas::{Area, Areas};
 pub use facts::Machine;
 pub use live::Live;
 
-use super::changes::Kind as ChangeKind;
+use super::changes::{self, Kind as ChangeKind};
+use super::hardware::gib;
 use super::startup::clean;
 use super::units::Id;
 use gather::Gather;
@@ -254,7 +255,9 @@ impl<'a> Look<'a> {
                 let mut found: BTreeSet<usize> = kinds.flat_map(|k| world.of_kind(k)).collect();
                 // a word such as "bluetooth" is also the name of the service
                 let own = world.nodes.iter().enumerate().filter(|(_, n)| {
-                    matches!(n.body, Body::Unit(_)) && words.kinds.iter().any(|k| n.stem().eq_ignore_ascii_case(k))
+                    matches!(n.body, Body::Unit(_))
+                        && words::answers_to_a_name(n)
+                        && words.kinds.iter().any(|k| n.stem().eq_ignore_ascii_case(k))
                 });
                 found.extend(own.map(|(i, _)| i));
                 let lost = world.nodes.iter().enumerate().filter(|(_, n)| {
@@ -409,8 +412,24 @@ impl<'a> Look<'a> {
                 programs
                     .iter()
                     .take(5)
-                    .map(|(b, name)| format!("{}: {:.1} MB a second.", clean(name), *b as f64 / 1e6)),
+                    .map(|(b, name)| format!("{}: {}.", clean(name), signs::rate(*b))),
             );
+        }
+        if has(Symptom::Space) {
+            let volumes = self.world.nodes.iter().filter_map(|n| match &n.body {
+                Body::Volume(v) => Some(v),
+                _ => None,
+            });
+            out.extend(volumes.map(|v| {
+                let used = 100. * v.used as f64 / v.total.max(1) as f64;
+                let grew = v.grew_day.filter(|g| *g >= 1e8);
+                let grew = grew.map_or(String::new(), |g| format!("; {} more than a day ago", gib(g as u64)));
+                format!(
+                    "{}: {used:.0} % used, {} left{grew}.",
+                    clean(&v.mount),
+                    gib(v.available)
+                )
+            }));
         }
         if has(Symptom::Changed) && self.broad {
             let mut recent: Vec<_> = scope
@@ -418,7 +437,12 @@ impl<'a> Look<'a> {
                 .filter(|c| !c.with_packages || matches!(c.kind, ChangeKind::Package(_)))
                 .filter(|c| self.facts.now_us.saturating_sub(c.when.to_us) <= YESTERDAY_US)
                 .collect();
-            // what a person notices first: the parts that have a role, then the newest
+            // programs write their own settings all day, so those are only counted
+            let own = |c: &&changes::Change| {
+                c.source == changes::Source::FileTimes && !c.name.starts_with("/etc/") && c.name.starts_with('/')
+            };
+            let settings = recent.iter().filter(|c| own(c)).count();
+            recent.retain(|c| !own(c));
             recent.sort_by_key(|c| (c.role.is_none(), std::cmp::Reverse(c.when.to_us)));
             out.extend(
                 recent
@@ -426,6 +450,11 @@ impl<'a> Look<'a> {
                     .take(CHANGES_TOLD)
                     .map(|c| format!("{}.", scope.change_text(c))),
             );
+            if settings > 0 {
+                out.push(format!(
+                    "{settings} settings files in your own folder were changed, mostly by programs themselves."
+                ));
+            }
             if recent.len() > CHANGES_TOLD {
                 out.push(format!("And {} more changes.", recent.len() - CHANGES_TOLD));
             }
@@ -470,6 +499,30 @@ impl<'a> Look<'a> {
         ok.into_iter().filter(|(_, ok)| *ok).map(|(s, _)| s).collect()
     }
 
+    fn state(&self, node: &Node) -> String {
+        if !matches!(node.body, Body::Computer) {
+            return state(node, self.facts.now_us);
+        }
+        let own = self
+            .facts
+            .measures
+            .iter()
+            .flat_map(|m| &m.0)
+            .filter(|m| m.thing == Thing::Computer);
+        let mut parts: Vec<String> = own.map(signs::reading).collect();
+        let count = |of: fn(&Body) -> bool| self.world.nodes.iter().filter(|n| of(&n.body)).count();
+        parts.push(format!(
+            "{} services",
+            count(|b| matches!(b, Body::Unit(u) if u.name.ends_with(".service")))
+        ));
+        parts.push(format!(
+            "{} programs",
+            count(|b| matches!(b, Body::Program(p) if !p.all.is_empty()))
+        ));
+        parts.push(format!("{} devices", count(|b| matches!(b, Body::Device(_)))));
+        parts.join("; ")
+    }
+
     fn looked_at(&self) -> Vec<Looked> {
         let mut near: Vec<(u8, usize)> = self
             .reached
@@ -485,7 +538,7 @@ impl<'a> Look<'a> {
                 Looked {
                     thing: node.thing.clone(),
                     label: clean(&node.label),
-                    state: clean(&state(node, self.facts.now_us)),
+                    state: clean(&self.state(node)),
                     links,
                 }
             })

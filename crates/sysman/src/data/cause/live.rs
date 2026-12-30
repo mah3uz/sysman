@@ -588,7 +588,9 @@ impl Machine for Live {
             .and_then(|p| process::table(&p).map_err(|e| e.to_string()));
         let live = asked.is_ok();
         let rows = asked.map_or_else(|_| own_processes(), |t| t.rows);
-        let programs = rows.iter().filter(|p| p.pid != 2 && p.ppid != 2);
+        let programs = rows
+            .iter()
+            .filter(|p| p.pid != 2 && p.ppid != 2 && p.pid != std::process::id());
         let mut facts: Vec<ProcessFact> = programs.map(process_fact).collect();
         if !live {
             facts.iter_mut().for_each(|p| p.cpu_pct = None);

@@ -4,7 +4,7 @@ use super::areas::Areas;
 use super::facts::*;
 use super::words::{GROUPS, tokens};
 use super::{Source, Thing};
-use crate::data::changes::{self, Changes, Kind as ChangeKind};
+use crate::data::changes::{self, Changes, Kind as ChangeKind, Subject};
 use crate::data::units::Id;
 
 pub const NEAR: u8 = 1;
@@ -285,9 +285,9 @@ impl World {
                     continue;
                 }
                 let has = |text: &str| tokens(text).iter().any(|w| group.named.contains(&w.as_str()));
-                let links = if has(node.stem()) {
+                let links = if group.named.contains(&node.stem()) {
                     NEAR
-                } else if has(&u.description) {
+                } else if has(node.stem()) || has(&u.description) {
                     LOOSE
                 } else {
                     continue;
@@ -421,7 +421,13 @@ impl Facts {
             Some(Ok(seen)) => note(Source::Log, seen.unread.clone()),
             None => {}
         }
-        for check in self.changes.iter().flat_map(|c| &c.checked) {
+        let beside = [Subject::Bluetooth, Subject::Displays];
+        for check in self
+            .changes
+            .iter()
+            .flat_map(|c| &c.checked)
+            .filter(|c| !beside.contains(&c.subject))
+        {
             note(Source::Changes, check.unread.clone());
         }
         note(

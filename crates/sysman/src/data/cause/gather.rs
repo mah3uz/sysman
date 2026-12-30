@@ -160,14 +160,25 @@ impl Gather {
     // Asks for what only matters once it is known what the question is about.
     pub fn follow(&mut self, world: &World, asked: &[usize], reached: &BTreeMap<usize, u8>, about: bool) {
         let units = reached.keys().filter_map(|i| match &world.nodes[*i].body {
-            Body::Unit(u) if asked.contains(i) || reached[i] <= 1 || u.active == "failed" => {
-                Some((reached[i], u.name.clone(), u.user))
+            Body::Unit(u)
+                if asked.contains(i)
+                    || u.active == "failed"
+                    || u.sub == "auto-restart"
+                    || (reached[i] <= 1 && !asked.contains(&0)) =>
+            {
+                Some((
+                    !asked.contains(i),
+                    u.active != "failed",
+                    reached[i],
+                    u.name.clone(),
+                    u.user,
+                ))
             }
             _ => None,
         });
         let mut units: Vec<_> = units.collect();
         units.sort();
-        for (_, name, user) in units.into_iter().take(MAX_DETAILS) {
+        for (.., name, user) in units.into_iter().take(MAX_DETAILS) {
             if self.once(format!("unit {user} {name}")) {
                 let source = if user {
                     Source::UserServices

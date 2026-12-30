@@ -5,6 +5,9 @@ unit = [
   { name = "bluetooth.service", description = "Bluetooth service", load = "loaded", active = "active", sub = "running", main_pid = 612, since_ago = "5h", file_state = "enabled" },
   { name = "backup-mail.service", description = "Send the backup report", load = "loaded", active = "inactive", sub = "dead", one_shot = true, triggered_by = ["backup-mail.timer"], since_ago = "20h" },
   { name = "odd-job.service", description = "Rotate old notes", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "4h50m" },
+  { name = "network.target", user = true, load = "not-found", active = "inactive", sub = "dead" },
+  { name = "bluetooth.target", user = true, load = "not-found", active = "inactive", sub = "dead" },
+  { name = "sound.target", description = "Sound Card", load = "loaded", active = "active", sub = "active" },
   { name = "pipewire.service", user = true, description = "PipeWire Multimedia Service", load = "loaded", active = "active", sub = "running", main_pid = 900, since_ago = "5h" },
   { name = "wireplumber.service", user = true, description = "Multimedia Service Session Manager", load = "loaded", active = "active", sub = "running", main_pid = 901, since_ago = "5h", needs = ["pipewire.service"] },
 ]

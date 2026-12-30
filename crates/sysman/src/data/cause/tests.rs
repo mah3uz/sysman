@@ -61,6 +61,7 @@ struct FixtureChange {
     after: Option<String>,
     role: Option<String>,
     device: Option<String>,
+    unit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -220,6 +221,15 @@ impl Case {
     }
 }
 
+fn touches(c: &FixtureChange) -> Vec<changes::Thing> {
+    let device = c.device.iter().map(|d| changes::Thing::Device(d.clone()));
+    let unit = c.unit.iter().map(|u| changes::Thing::Unit {
+        name: u.clone(),
+        user: false,
+    });
+    device.chain(unit).collect()
+}
+
 struct Fixture(Case);
 
 impl Machine for Fixture {
@@ -311,6 +321,7 @@ impl Machine for Fixture {
         let kind = |k: &str| match k {
             "upgraded" => Kind::Package(PackageChange::Upgraded),
             "device_lost" => Kind::DeviceLost,
+            "began_failing" => Kind::BeganFailing,
             other => panic!("no such change: {other}"),
         };
         let role = |r: &str| match r {
@@ -328,7 +339,7 @@ impl Machine for Fixture {
                     before: c.before.clone(),
                     after: c.after.clone(),
                     role: c.role.as_deref().map(role),
-                    touches: c.device.iter().map(|d| changes::Thing::Device(d.clone())).collect(),
+                    touches: touches(c),
                     more: 0,
                     with_packages: false,
                     source: changes::Source::Journal,
@@ -469,6 +480,9 @@ macro_rules! cases {
 }
 
 cases! {
+    slow_network_and_nothing_is_unusual,
+    what_is_wrong_with_this_computer_when_a_service_failed_for_weeks,
+    what_is_wrong_with_this_computer_when_a_service_began_to_fail_today,
     a_service_the_log_names_only_in_a_message_written_by_another_program,
     a_word_no_thing_here_has,
     it_just_happened_a_disk_was_unplugged,
@@ -522,23 +536,4 @@ fn the_same_questions_get_a_useful_answer_when_no_area_file_exists() {
         lost <= 1,
         "{lost} questions lean on an area file; the method itself must answer them"
     );
-}
-
-#[test]
-#[ignore = "reads this machine's services, hardware, history and journal"]
-fn real_answer() {
-    let text = std::env::var("ASK").unwrap_or_else(|_| "no sound".into());
-    let start = match text.split_once('=') {
-        Some(("thing", t)) => Start::Thing {
-            thing: thing(t),
-            at_us: None,
-        },
-        Some(("ago", s)) => Start::Moment(crate::data::logs::now_us() - seconds(s) * 1_000_000),
-        _ => Start::Words(text.clone()),
-    };
-    let began = Instant::now();
-    let answer = find(&start, &AtomicBool::new(false), &mut |a| {
-        println!("{:?}: {:?}, {} causes, reading {:?}", began.elapsed(), a.outcome, a.causes.len(), a.reading);
-    });
-    println!("{:?} in all\n{answer:#?}", began.elapsed());
 }
