@@ -141,7 +141,7 @@ const POWER_IDS: &[&str] = &[
     ids::SLEEP_STOP,
 ];
 const SESSION_IDS: &[&str] = &[ids::SESSION_NEW, ids::SESSION_STOP, ids::SEAT_NEW, ids::SEAT_REMOVED];
-const CRON_IDENTIFIERS: &[&str] = &["crond", "CROND", "CRON", "cron", "anacron", "atd", "crontab"];
+pub const CRON_IDENTIFIERS: &[&str] = &["crond", "CROND", "CRON", "cron", "anacron", "atd", "crontab"];
 const HARDWARE_SUBSYSTEMS: &[&str] = &[
     "usb",
     "pci",
