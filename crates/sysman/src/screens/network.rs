@@ -101,7 +101,7 @@ struct Stored {
 }
 
 fn load(range: Range, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let known = history.paths("/net/")?;
     let from = to - range.span_s();
     let interfaces = matching(known.iter().map(String::as_str), PREFIX, "/rx_bps", |_| true);

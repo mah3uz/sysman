@@ -235,9 +235,10 @@ echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq
 | `{"cmd":"subscribe"}` | meta, then every record as it is produced |
 | `{"cmd":"processes"}` | the full process table now |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now, with the processes holding it where known |
+| `{"cmd":"flush"}` | an answer once `history.db` holds every sample so far |
 
 History is read directly from `history.db` (SQLite, WAL mode; open it
-read-only). The record format and table layout are in [DESIGN.md](DESIGN.md)
+read-only). Samples reach it once a minute, or on `flush`. The record format and table layout are in [DESIGN.md](DESIGN.md)
 and `crates/schema`.
 
 ## Limits

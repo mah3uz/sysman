@@ -248,8 +248,7 @@ impl Db {
         Ok(rows)
     }
 
-    /// Fills in the samples a kill or a power cut kept from the database. The log has no process table, so the
-    /// history of single processes stays without them.
+    /// Adds the samples a kill or a power cut kept from the database, less the process table, which is not logged.
     pub fn refill(&mut self, log_dir: &Path) -> Result<()> {
         let newest: Option<i64> = self.conn.query_row(
             "SELECT max((SELECT max(t) FROM points WHERE series_id = series.id)) FROM series",

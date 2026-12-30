@@ -243,7 +243,7 @@ struct Stored {
 }
 
 fn load(range: Range, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let mut known = Vec::new();
     for prefix in Metric::PREFIXES {
         known.extend(history.paths(prefix)?);

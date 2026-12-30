@@ -650,7 +650,7 @@ fn queries(layout: &Layout, snap: &Snapshot, range: Range) -> Vec<Query> {
 }
 
 fn load(queries: Vec<Query>, to: i64) -> Result<HashMap<String, Vec<Bucket>>> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     queries
         .into_iter()
         .map(|q| Ok((q.key, q.source.query(&history, to - q.span_s, to, BUCKETS)?)))

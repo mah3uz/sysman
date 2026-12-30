@@ -17,8 +17,11 @@ mod sys;
 #[cfg(test)]
 mod testutil;
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -45,29 +48,38 @@ fn main() {
 
 static HISTORY: OnceLock<db::Shared> = OnceLock::new();
 
-/// Writes the history still in memory when the service is stopped. Called before any other thread starts, as each
-/// inherits the mask that leaves the signal to this one.
+static STOP_FD: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_stop(signal: libc::c_int) {
+    let byte = signal as u8;
+    // SAFETY: write is async-signal-safe, and the byte outlives the call.
+    unsafe { libc::write(STOP_FD.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
+}
+
+/// Writes the history still in memory before a stop ends the process as it otherwise would.
 fn flush_on_stop() -> Result<()> {
-    // SAFETY: the set is initialised by sigemptyset before use, and all pointers are to locals that outlive the calls.
-    let stop = unsafe {
-        let mut set = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
+    let (mut stopped, fd) = UnixStream::pair()?;
+    STOP_FD.store(fd.into_raw_fd(), Ordering::Relaxed);
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only calls write; a signal the parent had ignored stays ignored.
+        unsafe {
+            if libc::signal(signal, on_stop as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
     thread::Builder::new().name("stop".into()).spawn(move || {
-        let mut signal = 0;
-        // SAFETY: both pointers are to initialised locals.
-        while unsafe { libc::sigwait(&stop, &mut signal) } != 0 {}
+        let mut signal = [0];
+        if stopped.read_exact(&mut signal).is_err() {
+            return;
+        }
         if let Some(Err(e)) = HISTORY.get().map(db::Shared::flush) {
             eprintln!("db: {e:#}");
         }
-        // SAFETY: neither signal has a handler, so raising it unblocked ends the process as it would have at first.
+        // SAFETY: both calls take plain numbers.
         unsafe {
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &stop, std::ptr::null_mut());
-            libc::raise(signal);
+            libc::signal(signal[0].into(), libc::SIG_DFL);
+            libc::raise(signal[0].into());
         }
     })?;
     Ok(())

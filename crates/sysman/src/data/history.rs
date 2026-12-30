@@ -1,9 +1,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use schema::processes::Process;
+
+use crate::data::live::socket_path;
 
 const RAW_MAX_S: i64 = 6 * 3600;
 const MINUTE_MAX_S: i64 = 7 * 86400;
@@ -141,7 +148,51 @@ pub fn bucket_width(from: i64, to: i64, buckets: u32) -> i64 {
     width(Tier::for_span(to - from), from, to, buckets)
 }
 
+/// The daemon writes its samples once a minute; twice that leaves room for a slow disk.
+const HELD_S: i64 = 120;
+/// Processes are read this often, so asking sooner brings no more of them.
+const ASK_EVERY: Duration = Duration::from_secs(10);
+const ASK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// When the daemon was last asked to write what it holds.
+static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Any answer will do: an older daemon does not know the command, and holds nothing.
+fn flush(socket: &Path) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(ASK_TIMEOUT))?;
+    stream.write_all(b"{\"cmd\":\"flush\"}\n")?;
+    BufReader::new(stream).read_line(&mut String::new())?;
+    Ok(())
+}
+
+/// The lock is held while asking, so a screen that loads meanwhile waits for the same answer.
+fn ask(asked: &Mutex<Option<Instant>>, socket: Option<&Path>, again: Option<Duration>) {
+    let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+    let due = asked.is_none_or(|at| again.is_some_and(|again| at.elapsed() >= again));
+    if due && socket.is_some_and(|s| flush(s).is_ok()) {
+        *asked = Some(Instant::now());
+    }
+}
+
 impl History {
+    /// For a screen with live rings: they hold all since the app started, so the daemon is asked only once.
+    pub fn joined(path: &Path) -> Result<Self> {
+        ask(&ASKED, socket_path().as_deref(), None);
+        Self::open(path)
+    }
+
+    /// With every reading up to `to`, for what the live rings do not hold.
+    pub fn complete_to(path: &Path, to: i64) -> Result<Self> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if to > now - HELD_S {
+            ask(&ASKED, socket_path().as_deref(), Some(ASK_EVERY));
+        }
+        Self::open(path)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         Ok(Self {
@@ -367,6 +418,29 @@ impl History {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What `procs_at` would give for the scan `table` read at `t`, which history may not hold yet.
+    pub fn procs_in(&self, table: &[Process], t: i64, limit: usize) -> Result<Vec<(Proc, ProcPoint)>> {
+        let mut rows: Vec<&Process> = table.iter().collect();
+        rows.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM procs
+             WHERE pid = ?1 AND start_time = ?2",
+        )?;
+        let mut out = Vec::new();
+        for r in rows.into_iter().take(limit) {
+            let proc = stmt
+                .query_row(params![r.pid, r.start_time as i64], proc_row)
+                .optional()?;
+            let point = ProcPoint {
+                t,
+                cpu_pct: Some(r.cpu_pct),
+                rss_bytes: Some(r.rss_bytes as i64),
+            };
+            out.extend(proc.map(|p| (p, point)));
+        }
+        Ok(out)
+    }
+
     /// The total of `field` over the instances `ids`, summed at each instant before bucketing, so
     /// a restart counts once and the band shows the swing of the total, not of one member.
     pub fn procs_sum(&self, ids: &[i64], field: ProcField, from: i64, to: i64, buckets: u32) -> Result<Vec<Bucket>> {
@@ -518,7 +592,66 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+
+    /// A daemon that answers every line with `reply`, and how often it was asked to write.
+    fn daemon(dir: &tempfile::TempDir, reply: &'static str) -> (PathBuf, Arc<AtomicUsize>) {
+        let path = dir.path().join("sysman.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(line, "{\"cmd\":\"flush\"}\n");
+                count.fetch_add(1, Ordering::SeqCst);
+                writeln!(&stream, "{reply}").unwrap();
+            }
+        });
+        (path, asked)
+    }
+
+    #[test]
+    fn the_daemon_is_asked_to_write_once_for_the_rings_and_seldom_for_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, count) = daemon(&dir, r#"{"type":"flush"}"#);
+        let count = || count.load(Ordering::SeqCst);
+        let asked = Mutex::new(None);
+        ask(&asked, None, None);
+        ask(&asked, Some(&dir.path().join("nobody.sock")), None);
+        assert!(
+            asked.lock().unwrap().is_none(),
+            "a daemon that starts later is still asked"
+        );
+        for _ in 0..3 {
+            ask(&asked, Some(&path), None);
+        }
+        assert_eq!(
+            count(),
+            1,
+            "each time costs a page per series, so a chart that reloads must not ask again"
+        );
+        ask(&asked, Some(&path), Some(ASK_EVERY));
+        assert_eq!(count(), 1);
+        ask(&asked, Some(&path), Some(Duration::ZERO));
+        assert_eq!(count(), 2, "a process's history has nothing newer than the last answer");
+    }
+
+    #[test]
+    fn an_older_daemon_is_not_asked_again_and_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, count) = daemon(&dir, r#"{"error":"unknown command \"flush\"; known: meta"}"#);
+        let asked = Mutex::new(None);
+        for _ in 0..3 {
+            ask(&asked, Some(&path), None);
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1, "it writes every sample at once");
+    }
 
     const HOUR: i64 = 3600;
     const DAY: i64 = 86400;
@@ -814,6 +947,20 @@ mod tests {
         assert!(
             h.procs_at(100, 30, 10).unwrap().is_empty(),
             "stale readings are not current"
+        );
+
+        let row = |pid, cpu_pct, rss_bytes| Process {
+            pid,
+            start_time: 100,
+            cpu_pct,
+            rss_bytes,
+            ..Default::default()
+        };
+        let table = [row(7, 99., 9), row(42, 5., 2), row(4242, 40., 3)];
+        assert_eq!(
+            h.procs_in(&table, 10, 10).unwrap(),
+            at,
+            "the live scan gives the list its stored rows would, less a process with no history to open"
         );
 
         assert_eq!(h.sample_count("/cpu/total_pct", 0, 4).unwrap(), 2);

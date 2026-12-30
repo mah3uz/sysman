@@ -73,7 +73,7 @@ pub(super) struct Read {
 }
 
 pub(super) fn read(ask: &Ask) -> Read {
-    let Ok(history) = History::open(&db_path()) else {
+    let Ok(history) = History::complete_to(&db_path(), ask.span.1) else {
         return Read::default();
     };
     let (from, to) = ask.span;

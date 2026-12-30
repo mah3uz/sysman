@@ -329,7 +329,7 @@ impl Hardware {
                 .push(s.path);
         }
         let task = cx.background_executor().spawn(async move {
-            let history = History::open(&db_path())?;
+            let history = History::joined(&db_path())?;
             let mut out = HashMap::new();
             for (domain, source) in sources {
                 out.insert(domain, source.query(&history, from, to, CHART_BUCKETS)?);

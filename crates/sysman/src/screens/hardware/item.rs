@@ -52,7 +52,7 @@ pub(super) struct ItemView {
 }
 
 fn load(paths: Vec<String>, range: Range, to: i64) -> anyhow::Result<HashMap<String, Vec<Bucket>>> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let from = to - range.span_s();
     let mut out = HashMap::new();
     for p in paths {

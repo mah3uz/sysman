@@ -153,7 +153,33 @@ a day (≈1.3 per 10 s tick).
    `retention.log_days` are deleted at rollover. ~290 KB/minute.
 2. **SQLite** (own thread, bounded queue; when full, records are dropped and
    counted, so the database never delays the crash log). WAL,
-   `synchronous=NORMAL`, one transaction per record.
+   `synchronous=NORMAL`. Events, alerts and meta records are written at once,
+   each record in its own transaction. Samples are held in memory and written
+   in one transaction by the first sample of the next minute, with the rollups
+   that minute closes.
+
+Samples are held because `points`, `proc_points` and the rollups are ordered by
+series or process, then time: a transaction changes about one 4 KB page per
+series and per process in each table, however many samples it brings, and each
+page is written twice (WAL, then database). Measured at the default
+interval with 377 series and 750 processes: 130 MB a minute written at every tick,
+24 MB held. The hourly prune adds about 30 MB each time.
+
+- **Written earlier**: the first sample after a start, on a `suspend` event, on
+  SIGTERM or SIGINT, before a prune, when more than 8 MB is held, and on the
+  socket's `flush`. New `series` and `procs` rows are written at once, so the app
+  finds a new process by name straight away and the held rows only need its id.
+- **A write that fails** (a full disk) keeps what is held for the next try, and
+  drops it past 8 MB.
+- **A kill or a power cut** loses what is held, never the database's
+  integrity; a power cut also what the kernel had not written yet. At the next
+  start the samples newer than the newest stored one are read back from the last
+  4 MB of that day's crash log. It has no process table, so `proc_points` and
+  its rollup keep a gap of up to a minute there. A sample is read back only when
+  its time is past everything stored, so none is counted twice.
+- **Checkpoints** run every 12,000 WAL pages (48 MB) rather than SQLite's 1,000,
+  which one minute exceeds: a page changed in four minutes is then copied to the
+  database once.
 
 ### Database
 
@@ -239,6 +265,7 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now: protocol, local address and port, owning uid, and the holding processes (pid, start time, comm) where known |
 | `{"cmd":"connections"}` | every open TCP and connected UDP socket now: protocol, state, direction, both ends, owning uid and user, unit, process where known, bytes, round trip, retransmits, and since when this client has seen it |
 | `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
+| `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 
 `listeners` is answered on request only, never per tick. Sockets come from
@@ -293,7 +320,11 @@ with 5,200 of them, and 80 ms with 7,000 connections.
 
 A second daemon is refused when the socket answers; any other socket failure
 leaves the daemon logging without it. History is not served over the socket:
-the app opens `history.db` read-only (WAL allows concurrent readers).
+the app opens `history.db` read-only (WAL allows concurrent readers). As the
+newest minute may still be held, the app sends `flush` before it reads what its
+live rings do not hold: once for the charts the rings continue, and for the
+history of single processes when its end is less than two minutes old, at most
+every 10 s. An older app does not ask, and sees history up to a minute late.
 
 ## Privileged helper
 

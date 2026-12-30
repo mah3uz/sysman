@@ -247,7 +247,7 @@ struct Stored {
 }
 
 fn load(range: Range, pci: String, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let known = history.paths(&device_prefix(&pci))?;
     let set: HashSet<String> = known.iter().cloned().collect();
     let from = to - range.span_s();

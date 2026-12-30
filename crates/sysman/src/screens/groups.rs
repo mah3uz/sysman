@@ -131,8 +131,9 @@ struct Stored {
     series: Vec<Series>,
 }
 
-fn load(groups: Vec<Group>, range: Range, to: i64) -> Result<Vec<Series>> {
-    let history = History::open(&db_path())?;
+/// `live_from` is where the live trail takes over.
+fn load(groups: Vec<Group>, range: Range, to: i64, live_from: i64) -> Result<Vec<Series>> {
+    let history = History::complete_to(&db_path(), live_from)?;
     let from = to - range.span_s();
     let procs = history.procs_between(from, to)?;
     groups
@@ -349,9 +350,10 @@ impl Groups {
         self.loading = true;
         let (range, version, groups) = (self.range, self.version, self.groups.clone());
         self.attempt = Some((range, version, now));
+        let live_from = self.trail.first().map_or(now, |(t, _)| *t) as i64;
         let task = cx
             .background_executor()
-            .spawn(async move { load(groups, range, now as i64) });
+            .spawn(async move { load(groups, range, now as i64, live_from) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
