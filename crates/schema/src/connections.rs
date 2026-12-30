@@ -67,4 +67,7 @@ pub struct Table {
     /// Why other users' processes may be unnamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holders_error: Option<String>,
+    /// Why UDP is missing from the list, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udp_error: Option<String>,
 }

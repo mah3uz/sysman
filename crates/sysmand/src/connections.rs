@@ -69,8 +69,11 @@ pub struct Connections {
 impl Connections {
     /// Every open TCP and connected UDP socket in the daemon's network namespace.
     pub fn scan(&mut self, sys: &Sys) -> Result<Table> {
-        let socks = dump_all()?;
-        Ok(self.table(sys, socks, unix_now()))
+        let (socks, udp_error) = dump_all(dump)?;
+        Ok(Table {
+            udp_error,
+            ..self.table(sys, socks, unix_now())
+        })
     }
 
     fn table(&mut self, sys: &Sys, socks: Vec<Sock>, now: f64) -> Table {
@@ -140,6 +143,7 @@ impl Connections {
             connections,
             total,
             holders_error,
+            udp_error: None,
         }
     }
 
@@ -276,17 +280,28 @@ impl Sock {
     }
 }
 
-/// The four socket tables, complete or an error.
-fn dump_all() -> Result<Vec<Sock>> {
+/// The TCP tables, complete or an error, and the UDP tables, complete or why they are missing: `udp_diag` is a module
+/// of its own, which a host may lack.
+fn dump_all(
+    mut dump: impl FnMut(Proto, bool, &[u8], Instant) -> Result<Option<Vec<Sock>>>,
+) -> Result<(Vec<Sock>, Option<String>)> {
     let deadline = Instant::now() + TIMEOUT;
-    let mut out = Vec::new();
-    for (proto, states) in [(Proto::Tcp, TCP_STATES), (Proto::Udp, UDP_STATES)] {
+    let mut both = |proto, states| -> Result<Vec<Sock>> {
+        let mut out = Vec::new();
         for v6 in [false, true] {
             let what = || format!("listing {proto:?} sockets over IPv{}", if v6 { 6 } else { 4 });
             out.extend(retry(|| dump(proto, v6, states, deadline)).with_context(what)?);
         }
+        Ok(out)
+    };
+    let mut socks = both(Proto::Tcp, TCP_STATES)?;
+    match both(Proto::Udp, UDP_STATES) {
+        Ok(udp) => {
+            socks.extend(udp);
+            Ok((socks, None))
+        }
+        Err(e) => Ok((socks, Some(format!("{e:#}")))),
     }
-    Ok(out)
 }
 
 /// Runs `dump` until the table holds still for one, a bounded number of times.
@@ -983,5 +998,23 @@ mod tests {
         ] {
             assert_eq!(unit_name(path).as_deref(), unit, "{path}");
         }
+    }
+
+    #[test]
+    fn a_host_without_udp_diag_still_lists_tcp_and_says_what_is_missing() {
+        // one absent module must not hide every connection, nor pass for a host with no UDP
+        let only = |works: Proto| {
+            dump_all(move |proto, v6, _, _| {
+                if proto != works {
+                    bail!("no module");
+                }
+                let n = 1 + u64::from(v6);
+                Ok(Some(vec![sock(n, end("192.0.2.1", 40000), end("198.51.100.2", 443))]))
+            })
+        };
+        let (socks, udp_error) = only(Proto::Tcp).unwrap();
+        assert_eq!(socks.len(), 2);
+        assert!(udp_error.unwrap().contains("no module"));
+        assert!(only(Proto::Udp).is_err(), "without TCP there is no list to give");
     }
 }

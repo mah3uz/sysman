@@ -285,7 +285,8 @@ has no `user`. Direction is `in` when the local port is one we listen on,
 one we listen on ourselves), else `out`; a connection that outlives its listener
 therefore reads `out`. `since` is kept per client connection, so a client that
 wants it keeps its connection open. At most 5,000 rows are sent, loopback
-dropped first; `total` counts them all. The reply is
+dropped first; `total` counts them all. When only UDP cannot be
+listed (`udp_diag` is a module of its own), TCP is sent and `udp_error` says why. The reply is
 `schema::connections::Table` plus `type`. Most of a request's cost is reading
 the fd links of the user's own processes, as for `listeners`: about 20 ms of CPU
 with 5,200 of them, and 80 ms with 7,000 connections.
