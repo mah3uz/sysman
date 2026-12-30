@@ -195,16 +195,18 @@ pub(super) fn read(
     (from, to): (u64, u64),
     stop: impl Fn() -> bool,
 ) -> (Vec<Held>, Vec<Reader>, Vec<FileRead>) {
-    let n = asked.paths.len().max(1);
+    let sources: Vec<Option<Source>> = asked.paths.iter().map(|p| source(p)).collect();
+    let readable = |s: &&Option<Source>| s.as_ref().is_some_and(|s| s.closed.is_none());
+    let n = sources.iter().filter(readable).count().max(1);
     let started = Instant::now();
     let (mut lists, mut readers, mut reads) = (vec![], vec![], vec![]);
-    for (at, path) in asked.paths.iter().enumerate() {
+    for (at, (path, source)) in asked.paths.iter().zip(sources).enumerate() {
         let room = Room {
             from,
             to,
             entries: ENTRIES * asked.reach / n,
             bytes: BYTES * asked.reach / n,
-            until: started + TIME * asked.reach as u32 * (at as u32 + 1) / n as u32,
+            until: started + TIME * asked.reach as u32 * (readers.len() as u32 + 1) / n as u32,
         };
         let mut read = FileRead {
             path: path.clone(),
@@ -214,7 +216,7 @@ pub(super) fn read(
             newest_us: None,
             back_to_us: None,
         };
-        let Some(source) = source(path) else {
+        let Some(source) = source else {
             read.closed = Some(Why::Missing);
             reads.push(read);
             continue;
@@ -443,6 +445,17 @@ mod tests {
         assert_eq!(asked(&["/a.log", "/b.log", "/a.log"]), (2, false));
         assert_eq!(asked(&["/a.log", "journal"]), (1, true));
         assert_eq!(asked(&["journal"]), (0, true));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_takes_no_room_from_the_others() {
+        let dir = Dir::new();
+        let gone = dir.0.path().join("gone.log");
+        let at = |i: i64| jiff::Timestamp::from_second(1_798_000_000 + i).unwrap();
+        let text: String = (0..30_000).map(|i| format!("{} line {i}\n", at(i))).collect();
+        let there = dir.file("a.log", &text);
+        let (held, _, _) = read(&asked(&[&gone, &there]), ALL, || false);
+        assert_eq!(held.len(), 30_000);
     }
 
     #[test]
