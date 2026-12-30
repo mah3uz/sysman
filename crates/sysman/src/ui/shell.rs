@@ -353,7 +353,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(open: Option<Tab>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
         cx.set_global(navigator);
         let live = cx.new(|_| Live::default());
@@ -371,12 +371,14 @@ impl Shell {
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
         #[cfg(debug_assertions)]
-        let tab = std::env::var("SYSMAN_DEV_TAB")
-            .ok()
-            .and_then(|name| Tab::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(&name)))
-            .unwrap_or(Tab::Dashboard);
+        let tab = open.unwrap_or_else(|| {
+            std::env::var("SYSMAN_DEV_TAB")
+                .ok()
+                .and_then(|name| Tab::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(&name)))
+                .unwrap_or(Tab::Dashboard)
+        });
         #[cfg(not(debug_assertions))]
-        let tab = Tab::Dashboard;
+        let tab = open.unwrap_or(Tab::Dashboard);
         let pause_after = PauseAfter::load();
         #[cfg(debug_assertions)]
         let idle_after = std::env::var("SYSMAN_DEV_PAUSE_AFTER_S")

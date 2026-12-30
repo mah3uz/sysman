@@ -4,16 +4,52 @@ use gpui::{
 use gpui_component::Root;
 
 use sysman::ui;
-use sysman::ui::shell::Shell;
+use sysman::ui::shell::{Shell, Tab};
+
+const USAGE: &str = "usage: sysman [--open disk|processes|logs|explorer]";
+
+#[derive(Debug, PartialEq)]
+enum Args {
+    Run(Option<Tab>),
+    Help,
+    Bad,
+}
+
+fn parse_args(args: &[&str]) -> Args {
+    match args {
+        [] => Args::Run(None),
+        ["--help"] => Args::Help,
+        ["--open", screen] => match *screen {
+            "disk" => Args::Run(Some(Tab::Disk)),
+            "processes" => Args::Run(Some(Tab::Processes)),
+            "logs" => Args::Run(Some(Tab::Logs)),
+            "explorer" => Args::Run(Some(Tab::Explorer)),
+            _ => Args::Bad,
+        },
+        _ => Args::Bad,
+    }
+}
 
 fn main() {
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let tab = match parse_args(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Args::Run(tab) => tab,
+        Args::Help => return println!("{USAGE}"),
+        Args::Bad => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
     gpui_platform::application()
         .with_assets(ui::Assets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpui_component::init(cx);
             ui::theme::init(cx);
 
-            let shell = cx.new(Shell::new);
+            let shell = cx.new(|cx| Shell::new(tab, cx));
             #[cfg(debug_assertions)]
             if std::env::var_os("SYSMAN_DEV_OPEN_AFTER_DATA").is_some() {
                 open_when_ready(shell, cx);
@@ -78,4 +114,32 @@ fn app_id() -> String {
         return id;
     }
     "sysman".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_known_screens_open_and_anything_else_is_refused() {
+        assert_eq!(parse_args(&[]), Args::Run(None));
+        assert_eq!(parse_args(&["--help"]), Args::Help);
+        for (screen, tab) in [
+            ("disk", Tab::Disk),
+            ("processes", Tab::Processes),
+            ("logs", Tab::Logs),
+            ("explorer", Tab::Explorer),
+        ] {
+            assert_eq!(parse_args(&["--open", screen]), Args::Run(Some(tab)));
+        }
+        for bad in [
+            &["--open"][..],
+            &["--open", "gpu"],
+            &["--open", "disk", "logs"],
+            &["disk"],
+            &["--verbose"],
+        ] {
+            assert_eq!(parse_args(bad), Args::Bad, "{bad:?}");
+        }
+    }
 }
