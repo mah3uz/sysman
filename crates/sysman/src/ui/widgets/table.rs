@@ -157,15 +157,32 @@ pub fn fitting<C: Col>(all: &[C], needed: &[C], least: usize, room: f32) -> Vec<
 }
 
 pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
-    let shares: f32 = cols.iter().map(|c| c.share()).sum();
-    let fixed: f32 = cols.iter().filter(|c| c.share() == 0.).map(|c| c.width() * scale).sum();
-    let spare = (total - fixed).max(0.);
-    cols.iter()
-        .map(|c| match c.share() {
-            0. => c.width() * scale,
-            share => (spare * (share / shares)).max(c.width() * scale).floor(),
-        })
-        .collect()
+    let mut held: Vec<bool> = cols.iter().map(|c| c.share() == 0.).collect();
+    loop {
+        let (kept, free): (Vec<_>, Vec<_>) = cols.iter().zip(&held).partition(|(_, held)| **held);
+        let spare = (total - kept.iter().map(|(c, _)| c.width() * scale).sum::<f32>()).max(0.);
+        let shares: f32 = free.iter().map(|(c, _)| c.share()).sum();
+        let width = |c: &C| spare * (c.share() / shares);
+        // a column held at its least leaves less for the others
+        match (0..cols.len()).find(|&i| !held[i] && width(&cols[i]) < cols[i].width() * scale) {
+            Some(i) => held[i] = true,
+            None => {
+                return cols
+                    .iter()
+                    .zip(&held)
+                    .map(|(c, held)| if *held { c.width() * scale } else { width(c).floor() })
+                    .collect();
+            }
+        }
+    }
+}
+
+pub fn place<C: Col>(cols: &[C], of: C, room: f32, scale: f32) -> (f32, f32) {
+    let widths = widths(cols, room - SCROLLBAR, scale);
+    let at = cols.iter().position(|c| *c == of).unwrap_or(0);
+    let before: f32 = widths[..at].iter().sum();
+    let pad = CELL_PAD * scale;
+    (before + pad, room - before - widths[at] + pad)
 }
 
 pub fn toggle_sort<C: Col>((sort, descending): (C, bool), clicked: C) -> (C, bool) {
@@ -356,5 +373,49 @@ impl<R: Rows> TableDelegate for Table<R> {
             .text_size(t.caption)
             .text_color(t.text_secondary)
             .child(self.rows.empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Of {
+        Name,
+        Bar,
+        Took,
+    }
+
+    impl Col for Of {
+        fn key(self) -> &'static str {
+            ""
+        }
+
+        fn label(self) -> &'static str {
+            ""
+        }
+
+        fn width(self) -> f32 {
+            [200., 100., 80.][self as usize]
+        }
+
+        fn share(self) -> f32 {
+            [0.4, 1., 0.][self as usize]
+        }
+    }
+
+    const COLS: [Of; 3] = [Of::Name, Of::Bar, Of::Took];
+
+    #[test]
+    fn a_column_at_its_least_does_not_push_the_last_one_out_of_sight() {
+        assert_eq!(widths(&COLS, 480., 1.), [200., 200., 80.]);
+        assert_eq!(widths(&COLS, 1480., 1.), [400., 1000., 80.]);
+    }
+
+    #[test]
+    fn what_stands_above_a_column_lines_up_with_its_text() {
+        let (before, after) = place(&COLS, Of::Bar, 480. + SCROLLBAR, 1.);
+        assert_eq!((before, after), (206., 80. + SCROLLBAR + 6.));
     }
 }

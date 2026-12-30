@@ -135,7 +135,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
@@ -156,6 +156,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `placed` puts something else where such a bar stands |
+| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
 
@@ -612,6 +613,29 @@ for here (`data/timers.rs`, `data/cron.rs`).
 - What is not recorded is said: cron keeps no result, folder scripts and anacron
   jobs have no set times, systemd forgets results at a restart, other users'
   crontabs can't be read, and whether a cron daemon runs is not checked.
+
+**Boot** (`screens/services/boot/`) is the third view: why does this computer
+take so long to start, and did an update make it slower? It is read once when it
+opens and again on request (`data/boot.rs`).
+
+- *Sentence*: how long it took, the part that took longest, the slowest service
+  that was ready before the end, and what the latest 30 starts before it, timed
+  in the same parts, usually took. It names the part that grew only when this
+  start took a fifth and 5 s longer. It never says what turning a unit off would
+  save.
+- *Bar and list*: the parts of the start as one bar, and under it each unit on
+  the same axis, longest first. "Services only" leaves out what came before
+  them. The critical chain is blue and has a word beside it; teal is not
+  finished.
+- *Inspector*: when it began, what it started right after, the critical chain,
+  its log at that moment and the unit in Services.
+- *Earlier starts*: a column for each of the latest 60 at most, in the colours of
+  the bar, with a dot over those that followed a package change. A click opens
+  the log of that start. It is folded in a low window.
+- What is not known is said: no firmware or loader times, a container or a soft
+  restart (services only), a machine still starting (no total, and what is not
+  finished), one start in the log, or a log this user may not read. A unit
+  started again since is not listed: systemd keeps only its latest start.
 
 ## 7. Memory pressure index
 

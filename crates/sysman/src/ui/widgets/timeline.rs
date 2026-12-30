@@ -12,8 +12,12 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::mark::dot;
 
 const BARS_HEIGHT: f32 = 40.;
+const COLUMNS_HEIGHT: f32 = 76.;
+const COLUMN_MARK: f32 = 8.;
+pub const COLUMN_MAX: f32 = 28.;
 pub const LANE: f32 = 17.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
 const REACH: f32 = 6.;
@@ -131,24 +135,7 @@ pub fn bars<const N: usize>(
         .items_end()
         .gap(px(1.))
         .cursor_col_resize()
-        .children(stacks.map(|stack| {
-            let total = total(&stack) as f32;
-            div()
-                .flex_1()
-                .h(relative(total / max.max(1) as f32))
-                .when(total > 0., |d| d.min_h(px(1.)))
-                .flex()
-                .flex_col_reverse()
-                .rounded_t(px(1.5))
-                .overflow_hidden()
-                .children(
-                    stack
-                        .into_iter()
-                        .zip(colours)
-                        .filter(|(n, _)| *n > 0)
-                        .map(|(n, c)| div().w_full().h(relative(n as f32 / total)).bg(c)),
-                )
-        }))
+        .children(stacks.map(|s| stack(s, colours, max).flex_1()))
         .when(max == 0, |d| {
             d.child(
                 div()
@@ -160,6 +147,109 @@ pub fn bars<const N: usize>(
                     .bg(theme(cx).hairline),
             )
         })
+}
+
+fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], max: u64) -> Div {
+    let total = parts.iter().sum::<u64>() as f32;
+    div()
+        .h(relative((total / max.max(1) as f32).min(1.)))
+        .when(total > 0., |d| d.min_h(px(1.)))
+        .flex()
+        .flex_col_reverse()
+        .rounded_t(px(1.5))
+        .overflow_hidden()
+        .children(
+            parts
+                .into_iter()
+                .zip(colours)
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, c)| div().w_full().h(relative(n as f32 / total)).bg(c)),
+        )
+}
+
+pub struct Column<const N: usize> {
+    pub parts: [u64; N],
+    pub marked: bool,
+    pub tip: Vec<SharedString>,
+}
+
+/// One column for each thing measured, oldest first, against what is `usual`. One far above that is drawn cut.
+pub fn columns<const N: usize>(
+    id: &'static str,
+    columns: Vec<Column<N>>,
+    colours: [Hsla; N],
+    usual: Option<u64>,
+    on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let t = theme(cx);
+    let on_click = Rc::new(on_click);
+    let highest = columns.iter().map(|c| c.parts.iter().sum()).max().unwrap_or(0);
+    let top = cut_above(usual, highest);
+    let line = usual.map(|usual| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(relative(usual as f32 / top.max(1) as f32))
+            .h(px(1.))
+            .bg(t.text_secondary)
+    });
+    let count = columns.len() as f32;
+    let drawn = columns.into_iter().enumerate().map(|(i, column)| {
+        let Column { parts, marked, tip } = column;
+        let cut = parts.iter().sum::<u64>() > top;
+        let on_click = Rc::clone(&on_click);
+        div()
+            .id((id, i))
+            .relative()
+            .flex_1()
+            .h_full()
+            .pt(rem_px(COLUMN_MARK))
+            .px(px(1.))
+            .rounded(px(2.))
+            .cursor_pointer()
+            .hover(|d| d.bg(t.card_hover))
+            .children(marked.then(|| {
+                div()
+                    .absolute()
+                    .top(rem_px(1.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(dot(t.text, 4.))
+            }))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(stack(parts, colours, top).w_full())
+                    .children(cut.then(|| div().absolute().top(rem_px(5.)).w_full().h(px(2.)).bg(t.window))),
+            )
+            .tooltip(move |window, cx| {
+                let tip = tip.clone();
+                Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
+            })
+            .on_click(move |_, window, cx| on_click(i, window, cx))
+    });
+    div()
+        .relative()
+        .w(rem_px(COLUMN_MAX * count))
+        .max_w_full()
+        .h(rem_px(COLUMNS_HEIGHT))
+        .flex()
+        .flex_row()
+        .children(drawn)
+        .child(div().absolute().inset_0().top(rem_px(COLUMN_MARK)).children(line))
+}
+
+/// The value a column reaches at full height: one that took ten times as long would flatten all others.
+pub fn cut_above(usual: Option<u64>, highest: u64) -> u64 {
+    usual.map_or(highest, |usual| highest.min(usual * 2))
 }
 
 pub struct Span {
@@ -409,5 +499,12 @@ mod tests {
         assert_eq!(drawn(Some((0.6, 0.2))), Some(Brushed::Slice(0.2, 0.6)));
         assert_eq!(drawn(Some((0.5, 0.501))), Some(Brushed::Click));
         assert_eq!(drawn(None), None, "a release that began elsewhere is not ours");
+    }
+
+    #[test]
+    fn one_very_long_start_does_not_flatten_the_others() {
+        assert_eq!(cut_above(Some(40), 300), 80, "the usual one still has half the height");
+        assert_eq!(cut_above(Some(40), 50), 50, "nothing is cut where all fit");
+        assert_eq!(cut_above(None, 300), 300);
     }
 }

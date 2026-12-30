@@ -175,6 +175,21 @@ fn a_unit_started_just_after_what_it_follows_waited_for_it_on_a_slow_machine_too
 }
 
 #[test]
+fn what_began_long_after_a_target_was_reached_did_not_hold_it_up() {
+    let mut fake = machine();
+    fake.units = vec![
+        ("multi.target", 12 * S, 12 * S, 0, vec!["local.target"]),
+        ("local.target", 3 * S, 3 * S, 0, vec!["disk.mount", "container.mount"]),
+        ("disk.mount", 2 * S, 3 * S, 0, vec![]),
+        ("container.mount", 11 * S, 11 * S, 0, vec![]),
+    ];
+    assert_eq!(
+        names(&read_from(&fake).unwrap().chain),
+        ["multi.target", "local.target", "disk.mount"]
+    );
+}
+
+#[test]
 fn a_cycle_ends_the_chain() {
     let mut fake = machine();
     fake.units = vec![
