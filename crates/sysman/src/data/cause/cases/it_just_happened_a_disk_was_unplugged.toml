@@ -1,0 +1,7 @@
+moment_ago = "1m"
+change = [{ at_ago = "80s", kind = "device_lost", name = "Acme Portable Disk", device = "usb 9999:0001" }]
+[expect]
+thing = "device:usb 9999:0001"
+sure = "likely"
+says = ["Acme Portable Disk"]
+not_blamed = ["system:odd-job.service"]

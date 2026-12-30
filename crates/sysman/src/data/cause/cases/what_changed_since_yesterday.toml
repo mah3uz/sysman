@@ -1,0 +1,9 @@
+words = "what changed since yesterday"
+change = [
+  { at_ago = "10h", kind = "upgraded", name = "linux", before = "6.1.1", after = "6.2.0", role = "kernel" },
+  { at_ago = "10h", kind = "upgraded", name = "notepad", before = "1.0", after = "1.1" },
+]
+[expect]
+outcome = "nothing"
+about = ["linux", "notepad"]
+not_about = ["fonts-extra"]

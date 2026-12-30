@@ -1,0 +1,8 @@
+words = "my game closed"
+log = [{ t_ago = "4m", kind = "crash", program = "starpilot", pid = 4400, priority = 2, text = "Process 4400 (starpilot) of user 1000 dumped core." }]
+change = [{ at_ago = "3h", kind = "upgraded", name = "acme-graphics", before = "1.0", after = "1.1", role = "graphics" }]
+[expect]
+thing = "program:starpilot"
+sure = "likely"
+says = ["starpilot", "crashed"]
+at_most = 1

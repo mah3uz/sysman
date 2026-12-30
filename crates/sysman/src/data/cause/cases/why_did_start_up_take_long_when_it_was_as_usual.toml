@@ -1,0 +1,4 @@
+words = "slow boot"
+[expect]
+outcome = "nothing"
+about = ["21 s"]

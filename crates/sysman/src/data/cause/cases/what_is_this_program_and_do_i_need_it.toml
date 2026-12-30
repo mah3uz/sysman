@@ -1,0 +1,5 @@
+words = "what is notepad"
+about = ["You started it from the menu.", "Closing it ends only this program."]
+[expect]
+outcome = "nothing"
+about = ["You started it from the menu", "Closing it"]

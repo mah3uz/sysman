@@ -1,0 +1,7 @@
+words = "no sound"
+[unread]
+log = "Only your own journal can be read"
+system_units = "The system manager did not answer."
+[expect]
+outcome = "nothing"
+unread = ["log", "system_units"]

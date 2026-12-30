@@ -1,0 +1,12 @@
+program = "drawtool"
+log = [
+  { t_ago = "7m", kind = "crash", program = "drawtool", pid = 4600, priority = 2, text = "Process 4600 (drawtool) of user 1000 dumped core." },
+  { t_ago = "5m", kind = "crash", program = "drawtool", pid = 4610, priority = 2, text = "Process 4610 (drawtool) of user 1000 dumped core." },
+]
+change = [{ at_ago = "55m", kind = "upgraded", name = "drawtool", before = "2.0", after = "3.0" }]
+[expect]
+thing = "program:drawtool"
+sure = "likely"
+says = ["drawtool", "crashed"]
+why = ["2.0", "3.0"]
+at_most = 1

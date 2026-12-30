@@ -1,0 +1,9 @@
+thing = "device:net:enp3s0"
+device = [{ id = "net:enp3s0", label = "Acme Gigabit (enp3s0)", kind = "wired network card", names = ["enp3s0", "0000:03:00.0"], driver = "acmenet", needs_driver = true }]
+measure = [{ of = "device:net:enp3s0", what = "link_speed", label = "Link speed", now = 100, usual = { low = 1000, typical = 1000, high = 1000, days = 14 } }]
+[expect]
+thing = "device:net:enp3s0"
+sure = "likely"
+says = ["100", "1000"]
+tries = ["cable"]
+at_most = 1

@@ -1,0 +1,11 @@
+words = "vpn does not connect"
+unit = [
+  { name = "office-vpn.service", description = "Office VPN", load = "loaded", active = "inactive", sub = "dead", result = "dependency", since_ago = "9m", needs = ["office-keys.service"], file_state = "enabled" },
+  { name = "office-keys.service", description = "Fetch the office keys", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 5, since_ago = "9m" },
+]
+[expect]
+thing = "system:office-keys.service"
+sure = "likely"
+says = ["office-keys.service", "failed"]
+results = ["office-vpn.service"]
+at_most = 1

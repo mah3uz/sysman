@@ -1,0 +1,9 @@
+words = "headphones do not connect over bluetooth"
+unit = [{ name = "bluetooth.service", description = "Bluetooth service", load = "loaded", active = "inactive", sub = "dead", file_state = "disabled" }]
+without = ["process:612"]
+[expect]
+thing = "system:bluetooth.service"
+sure = "likely"
+says = ["bluetooth.service", "not running"]
+tries = ["systemctl start bluetooth.service"]
+at_most = 1

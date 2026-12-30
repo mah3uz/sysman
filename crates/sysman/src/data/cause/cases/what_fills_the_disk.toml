@@ -1,0 +1,9 @@
+words = "what fills my disk"
+volume = [{ mount = "/home", total = 800000000000, used = 796000000000, available = 3000000000, grew_day = 210000000000, usual_growth_day = 700000000 }]
+process = [{ pid = 3300, name = "recorder", command = "/usr/bin/recorder", state = "S", cpu_pct = 20, memory = 400000000, mine = true, write_bps = 9000000, start_time = 1759999000 }]
+[expect]
+thing = "mount:/home"
+sure = "likely"
+says = ["/home", "full"]
+why = ["recorder"]
+at_most = 1

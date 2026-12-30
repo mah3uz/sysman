@@ -1,0 +1,13 @@
+words = "no sound"
+device = [{ id = "pci:0000:00:1f.3", label = "Acme Audio Controller", kind = "sound card", names = ["0000:00:1f.3"], needs_driver = true }]
+restart_needed = []
+change = [{ at_ago = "40m", kind = "upgraded", name = "linux", before = "6.1.1", after = "6.2.0", role = "kernel" }]
+[unread]
+sound = "The sound server did not answer."
+[expect]
+thing = "computer"
+sure = "likely"
+says = ["restart"]
+why = ["linux"]
+results = ["Acme Audio Controller"]
+at_most = 1
