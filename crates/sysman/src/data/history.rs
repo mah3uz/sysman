@@ -533,10 +533,12 @@ impl History {
     /// The span's tier, or a coarser one when `from` predates the finer tier's data and the coarser reaches further.
     fn series_tier(&self, id: i64, from: i64, to: i64) -> Result<Tier> {
         let mut tier = Tier::for_span(to - from);
-        if tier == Tier::Raw && self.coarser_reaches("points", "rollup_1m", "series_id", id, from)? {
+        if tier == Tier::Raw && self.coarser_reaches("points", ("rollup_1m", Tier::Minute), "series_id", id, from)? {
             tier = Tier::Minute;
         }
-        if tier == Tier::Minute && self.coarser_reaches("rollup_1m", "rollup_15m", "series_id", id, from)? {
+        if tier == Tier::Minute
+            && self.coarser_reaches("rollup_1m", ("rollup_15m", Tier::Quarter), "series_id", id, from)?
+        {
             tier = Tier::Quarter;
         }
         Ok(tier)
@@ -548,17 +550,26 @@ impl History {
             return Ok(Tier::Minute);
         }
         for &id in ids {
-            if self.coarser_reaches("proc_points", "proc_rollup_1m", "proc_id", id, from)? {
+            if self.coarser_reaches("proc_points", ("proc_rollup_1m", Tier::Minute), "proc_id", id, from)? {
                 return Ok(Tier::Minute);
             }
         }
         Ok(Tier::Raw)
     }
 
-    fn coarser_reaches(&self, fine: &'static str, coarse: &'static str, key: &str, id: i64, from: i64) -> Result<bool> {
+    fn coarser_reaches(
+        &self,
+        fine: &'static str,
+        (coarse, tier): (&'static str, Tier),
+        key: &str,
+        id: i64,
+        from: i64,
+    ) -> Result<bool> {
         let Some(coarse) = self.oldest(coarse, key, id)? else {
             return Ok(false);
         };
+        // a rollup carries the start of its minute, which is before the first point even when nothing was pruned
+        let coarse = coarse + tier.resolution_s() - 1;
         Ok(self
             .oldest(fine, key, id)?
             .is_none_or(|fine| from < fine && coarse < fine))
@@ -813,6 +824,23 @@ mod tests {
             h.series("/cpu/total_pct", ancient, ancient + HOUR, 60).unwrap()[0].avg,
             9.,
             "past the minute rollup's retention, the quarter-hour one"
+        );
+    }
+
+    #[test]
+    fn a_series_that_began_within_a_minute_is_not_taken_for_a_pruned_one() {
+        // read as minutes, a rate counts for a quarter of the time it held in 15 s buckets
+        let (dir, conn) = db();
+        conn.execute_batch(
+            "INSERT INTO points (series_id, t, value) VALUES (1, 2748, 5), (1, 3590, 6);
+             INSERT INTO rollup_1m (series_id, t, min, avg, max, count) VALUES (1, 2700, 5, 5, 5, 30);
+             INSERT INTO rollup_15m (series_id, t, min, avg, max, count) VALUES (1, 1800, 5, 5, 5, 30);",
+        )
+        .unwrap();
+        let b = history(&dir).series("/cpu/total_pct", 1800, 3600, 120).unwrap();
+        assert_eq!(
+            b.iter().map(|b| (b.t, b.avg)).collect::<Vec<_>>(),
+            [(2745, 5.), (3585, 6.)]
         );
     }
 
