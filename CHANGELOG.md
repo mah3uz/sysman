@@ -8,10 +8,13 @@
   - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
   - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
+- **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
+- **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
 - **Logs:** an out-of-memory kill reported by `systemd-oomd` counts only when `systemd-oomd` logged it.
 - **Logs:** "Repeated failed sign-ins" counts only failures logged by a program that checks passwords; any program could
   fake it before. Failures at a lock screen that runs as you no longer count towards it.
+- **Logs:** a finding for a successful sign-in that follows repeated failures.
 - **Logs:** clearing a filter keeps the selected entry in view.
 - **Explorer** no longer crashes when wide side panels leave the charts almost no room.
 - Every screen shows the collector's last readings as soon as it opens, instead of saying there is no GPU, helper or
