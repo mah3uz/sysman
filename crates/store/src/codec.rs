@@ -9,6 +9,8 @@ use crate::{Column, Kind, Readings};
 const FORMAT: u8 = 1;
 const LEVEL: i32 = 3;
 const LARGEST: u64 = 64 * 1024 * 1024;
+/// Several times what the largest write or block holds; a small forged block could name a thousand times more.
+const MOST_ROWS: usize = 1 << 20;
 
 const EMPTY: u8 = 0;
 const WHOLE: u8 = 1;
@@ -249,6 +251,7 @@ pub fn encode(rows: &Readings) -> Result<Vec<u8>> {
         keys.is_sorted_by(|a, b| a < b),
         "rows to pack are out of order or repeated"
     );
+    ensure!(keys.len() <= MOST_ROWS, "more rows than a block may have");
     let mut spans: Vec<(i64, Span)> = Vec::new();
     for (i, (id, _)) in keys.iter().enumerate() {
         match spans.last_mut() {
@@ -297,7 +300,7 @@ fn spans(bytes: &mut Bytes, most: usize) -> Result<(Vec<IdRows>, usize)> {
         ensure!(len > 0 && len <= most, "block with too many rows");
         spans.push((id, total, len));
         total += len;
-        ensure!(total <= most, "block with too many rows");
+        ensure!(total <= most.min(MOST_ROWS), "block with too many rows");
         last = id;
     }
     Ok((spans, total))

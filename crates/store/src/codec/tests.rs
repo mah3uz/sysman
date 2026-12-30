@@ -164,6 +164,26 @@ fn a_payload_that_makes_no_sense_is_refused_without_running_out_of_memory() {
     let mut huge = vec![Kind::Points.number(), 1, 2];
     put(&mut huge, u64::MAX);
     assert!(decode(Kind::Points, &pack(&huge).unwrap()).is_err());
+
+    // a valid block of one id, a second between its rows and the same value in each
+    let block = |rows: usize| {
+        let mut payload = vec![Kind::Points.number(), 1, 2];
+        put(&mut payload, rows as u64);
+        payload.extend([2, 2]);
+        payload.resize(payload.len() + rows - 2, 0);
+        payload.extend([WHOLE | SAME, 2]);
+        pack(&payload).unwrap()
+    };
+    assert_eq!(decode(Kind::Points, &block(1000)).unwrap().len(), 1000);
+    let bomb = block((1 << 20) + 1);
+    let error = decode(Kind::Points, &bomb).unwrap_err().to_string();
+    assert!(error.contains("too many rows"), "{} bytes: {error}", bomb.len());
+    assert!(ids(Kind::Points, &bomb).is_err());
+    let mut rows = Readings::new(Kind::Points);
+    for t in 0..=(1i64 << 20) {
+        rows.push(1, t, &[0.5.into()]);
+    }
+    assert!(encode(&rows).is_err(), "what is written can always be read");
 }
 
 #[test]

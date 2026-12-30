@@ -1103,12 +1103,10 @@ fn reopen_minutes(conn: &Connection) -> Result<(Open<Acc>, Open<ProcAcc>)> {
     Ok((minute, proc_minute))
 }
 
-/// Every write closes the minutes before its own, so only the last few can hold points no minute has.
-const LAST_WRITES: i64 = 10;
-
 fn unrolled(tx: &Transaction, raw: Kind, rolled: Kind, mut each: impl FnMut(&Readings, usize, i64, i64)) -> Result<()> {
     let reader = Reader::default();
-    let mut rows = reader.last_written(tx, raw, LAST_WRITES)?;
+    // every write closes the minutes before its own, so only the last minute can hold points no minute has
+    let mut rows = reader.last_written(tx, raw)?;
     if rows.is_empty() {
         let Some(last) = reader.last(tx, raw)? else {
             return Ok(());
@@ -1883,6 +1881,22 @@ mod tests {
         db.write(&sample(240, 30.0)).unwrap();
         db.write(&sample(300, 99.0)).unwrap();
         assert_eq!(rollup(&db, Kind::Quarter), [(0, 10.0, 20.0, 30.0, 3)]);
+    }
+
+    #[test]
+    fn a_minute_written_many_times_keeps_its_peak_over_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        // each app that opens asks for what is held
+        for i in 0..25 {
+            db.write(&sample(6000 + i * 2, if i == 0 { 100. } else { 1. })).unwrap();
+            db.flush().unwrap();
+        }
+        drop(db);
+        let mut db = open(&dir);
+        db.write(&sample(6060, 1.)).unwrap();
+        let (_, min, _, max, count) = rollup(&db, Kind::Minute)[0];
+        assert_eq!((min, max, count), (1., 100., 25));
     }
 
     #[test]

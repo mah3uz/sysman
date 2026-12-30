@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::read::{Packing, readable};
@@ -50,6 +50,10 @@ pub(crate) enum Age {
 }
 
 pub(crate) fn put(tx: &Transaction, rows: Readings, age: Age) -> Result<()> {
+    put_with(tx, rows, age, codec::encode)
+}
+
+fn put_with(tx: &Transaction, rows: Readings, age: Age, encode: impl Fn(&Readings) -> Result<Vec<u8>>) -> Result<()> {
     let rows = merge(rows);
     let kind = rows.kind();
     let table = kind.shape().packed;
@@ -76,7 +80,13 @@ pub(crate) fn put(tx: &Transaction, rows: Readings, age: Age) -> Result<()> {
             known.extend(&new);
             new = merge(known);
         }
-        write.execute(params![key, codec::encode(&new)?])?;
+        let data = encode(&new)?;
+        // the rows it was made from are deleted later, and nothing else would notice a fault
+        ensure!(
+            codec::decode(kind, &data)? == new,
+            "a block of {table} does not read back as it was packed"
+        );
+        write.execute(params![key, data])?;
     }
     Ok(())
 }
@@ -187,4 +197,38 @@ pub fn prune(tx: &Transaction, kind: Kind, before: i64) -> Result<i64> {
         .execute(params![kind.number(), slot * kind.shape().span])?;
     }
     Ok(slot * kind.shape().span)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_that_does_not_read_back_is_not_written_over_a_good_one() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::TABLES).unwrap();
+        let rows = |t: i64| {
+            let mut rows = Readings::new(Kind::Points);
+            rows.push(1, t, &[0.5.into()]);
+            rows
+        };
+        let tx = conn.transaction().unwrap();
+        put(&tx, rows(10), Age::Newer).unwrap();
+        let faulty = |good: &Readings| {
+            let mut wrong = Readings::new(Kind::Points);
+            for (i, (id, t)) in good.keys().iter().enumerate() {
+                let bits = good.bits(i, 0).unwrap() ^ 1;
+                wrong.push(*id, *t, &[f64::from_bits(bits).into()]);
+            }
+            codec::encode(&wrong)
+        };
+        assert!(
+            put_with(&tx, rows(20), Age::Newer, faulty).is_err(),
+            "one bit is enough"
+        );
+        let kept: Vec<u8> = tx
+            .query_row("SELECT data FROM packed_points", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(codec::decode(Kind::Points, &kept).unwrap(), rows(10));
+    }
 }

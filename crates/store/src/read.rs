@@ -484,16 +484,19 @@ impl Reader {
         Ok(times.into_iter().max())
     }
 
-    pub fn last_written(&self, conn: &Connection, kind: Kind, writes: i64) -> Result<Readings> {
+    /// All of `recent` since the start of the minute in which the newest write begins.
+    pub fn last_written(&self, conn: &Connection, kind: Kind) -> Result<Readings> {
         let mut out = Readings::new(kind);
         if !self.layout(conn)?.packs {
             return Ok(out);
         }
-        let mut blocks: Vec<i64> = conn
-            .prepare_cached("SELECT n FROM recent WHERE kind = ?1 ORDER BY n DESC LIMIT ?2")?
-            .query_map([i64::from(kind.number()), writes], |r| r.get(0))?
+        let blocks: Vec<i64> = conn
+            .prepare_cached(
+                "SELECT n FROM recent WHERE kind = ?1 AND last_t >=
+                   (SELECT first_t / 60 * 60 FROM recent WHERE kind = ?1 ORDER BY n DESC LIMIT 1) ORDER BY n",
+            )?
+            .query_map([kind.number()], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        blocks.reverse();
         for n in blocks {
             if let Some(rows) = self.block(conn, kind, "recent", n)? {
                 out.extend(&rows);
