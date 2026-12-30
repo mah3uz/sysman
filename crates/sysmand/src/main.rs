@@ -2,6 +2,7 @@ mod alerts;
 mod collector;
 mod collectors;
 mod config;
+mod connections;
 mod daemon;
 mod db;
 mod deltas;
