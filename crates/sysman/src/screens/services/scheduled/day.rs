@@ -6,7 +6,7 @@ use jiff::{Timestamp, ToSpan};
 use super::super::inspector::length;
 use super::list::{Item, Key, Row};
 use crate::charts::trend::clock;
-use crate::data::timers::{DayRun, Outcome, What};
+use crate::data::timers::{DayRun, Outcome, Timer, What};
 use crate::ui::widgets::mark::Tone;
 
 pub const DAY_US: u64 = 24 * 3600 * 1_000_000;
@@ -35,7 +35,7 @@ impl Day {
         }
     }
 
-    pub fn from_us(self, now_us: u64, tz: &TimeZone) -> u64 {
+    pub fn start_us(self, now_us: u64, tz: &TimeZone) -> u64 {
         let days = match self {
             Self::Yesterday => -1,
             Self::Today => 0,
@@ -53,6 +53,7 @@ impl Day {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     Planned,
+    Running,
     Ran(Tone),
 }
 
@@ -71,7 +72,6 @@ pub struct Lane {
     pub name: String,
     pub runs: usize,
     pub bars: Vec<Bar>,
-    /// Where it runs at the same time as another.
     pub meets: Vec<(f32, f32)>,
 }
 
@@ -86,7 +86,6 @@ pub struct Strip {
     pub from_us: u64,
     pub lanes: Vec<Lane>,
     pub meetings: Vec<Meeting>,
-    /// Some job runs too often to be compared with the others.
     pub often: bool,
 }
 
@@ -102,6 +101,10 @@ struct Together {
     from: u64,
     to: u64,
     lanes: BTreeSet<usize>,
+}
+
+fn minute(us: u64) -> u64 {
+    us / MINUTE_US * MINUTE_US
 }
 
 fn hm(us: u64) -> String {
@@ -120,11 +123,29 @@ fn went(row: Option<&Row>, run: &DayRun, now_us: u64) -> (Mark, &'static str, u6
     };
     let same = of.filter(|r| r.start_us.is_some_and(|s| s.abs_diff(run.start_us) < MINUTE_US));
     match same.map(|r| &r.outcome) {
-        Some(Outcome::Running) => (Mark::Ran(Tone::Notice), "still running", now_us.max(end)),
+        Some(Outcome::Running) => (Mark::Running, "still running", now_us.max(end)),
         Some(Outcome::Succeeded) => (Mark::Ran(Tone::Good), "succeeded", end),
         Some(Outcome::Failed(_)) => (Mark::Ran(Tone::Bad), "failed", end),
         None => (Mark::Ran(Tone::Quiet), "started, its result is no longer known", end),
     }
+}
+
+/// The last runs that something other than the timer began.
+pub fn by_hand(timers: &[Timer], from_us: u64) -> impl Iterator<Item = DayRun> {
+    timers.iter().filter_map(move |t| {
+        let run = t.run.as_ref()?;
+        let start_us = run.start_us.filter(|s| (from_us..from_us + DAY_US).contains(s))?;
+        let own = t.last_us.is_some_and(|last| last.abs_diff(start_us) < MINUTE_US);
+        (!own).then(|| DayRun {
+            what: What::Timer {
+                name: t.name.clone(),
+                user: t.user,
+            },
+            start_us,
+            took_us: run.took_us,
+            planned: false,
+        })
+    })
 }
 
 /// The stretches in which two or more jobs run, to the minute where a length is not known.
@@ -132,8 +153,9 @@ fn together(lanes: &[Vec<Run>]) -> Vec<Together> {
     let mut edges: Vec<(u64, bool, usize)> = Vec::new();
     for (i, runs) in lanes.iter().enumerate().filter(|(_, runs)| runs.len() <= OFTEN) {
         for r in runs {
-            edges.push((r.from, true, i));
-            edges.push((r.to.max(r.from + MINUTE_US), false, i));
+            let minute = minute(r.from);
+            edges.push((minute, true, i));
+            edges.push((r.to.max(minute + MINUTE_US), false, i));
         }
     }
     edges.sort_unstable();
@@ -145,7 +167,11 @@ fn together(lanes: &[Vec<Run>]) -> Vec<Together> {
             *active.entry(lane).or_default() += 1;
             if active.len() > 1 {
                 if !open {
-                    out.push(Together { from: at, to: at, lanes: BTreeSet::new() });
+                    out.push(Together {
+                        from: at,
+                        to: at,
+                        lanes: BTreeSet::new(),
+                    });
                     open = true;
                 }
                 out.last_mut().expect("just opened").lanes.extend(active.keys());
@@ -219,7 +245,7 @@ pub fn strip(rows: &[Row], runs: &[DayRun], from_us: u64, now_us: u64) -> Strip 
                 .map(|runs| {
                     let (first, last) = (&runs[0], &runs[runs.len() - 1]);
                     let with: BTreeSet<usize> = mine()
-                        .filter(|m| m.from < last.to.max(last.from + MINUTE_US) && first.from < m.to)
+                        .filter(|m| m.from < last.to.max(minute(last.from) + MINUTE_US) && minute(first.from) < m.to)
                         .flat_map(|m| m.lanes.iter().copied())
                         .filter(|l| *l != i)
                         .collect();
@@ -236,7 +262,13 @@ pub fn strip(rows: &[Row], runs: &[DayRun], from_us: u64, now_us: u64) -> Strip 
                     }
                 })
                 .collect(),
-            meets: mine().map(|m| (share(m.from), share(m.to))).collect(),
+            meets: mine()
+                .map(|m| {
+                    // a minute is no length known, so it is drawn as the moment its marks are
+                    let to = if m.to - m.from > MINUTE_US { m.to } else { m.from };
+                    (share(m.from), share(to))
+                })
+                .collect(),
         }
     });
     Strip {
@@ -254,22 +286,28 @@ pub fn strip(rows: &[Row], runs: &[DayRun], from_us: u64, now_us: u64) -> Strip 
 }
 
 fn joined(runs: &[Run]) -> Vec<&[Run]> {
-    runs.chunk_by(|a, b| a.mark == b.mark && b.from.saturating_sub(a.to) < JOIN_US).collect()
+    runs.chunk_by(|a, b| a.mark == b.mark && b.from.saturating_sub(a.to) < JOIN_US)
+        .collect()
 }
 
 fn said(runs: &[Run]) -> String {
     let (first, last) = (&runs[0], &runs[runs.len() - 1]);
     if runs.len() > 1 {
-        return format!("{} times from {} to {}, {}", runs.len(), hm(first.from), hm(last.from), first.said);
+        return format!(
+            "{} times from {} to {}, {}",
+            runs.len(),
+            hm(first.from),
+            hm(last.from),
+            first.said
+        );
     }
     let took = first.took.map(|us| match first.mark {
         Mark::Planned => format!(", took {} last time", length(us)),
-        Mark::Ran(_) => format!(", took {}", length(us)),
+        _ => format!(", took {}", length(us)),
     });
     format!("{} {}{}", hm(first.from), first.said, took.unwrap_or_default())
 }
 
-/// The strip in one sentence, for a reader who does not hover over the marks.
 pub fn summary(strip: &Strip, day: Day, now_us: u64) -> String {
     let word = day.label().to_lowercase();
     let jobs = strip.lanes.len();
@@ -285,7 +323,11 @@ pub fn summary(strip: &Strip, day: Day, now_us: u64) -> String {
         _ => "run",
     };
     let jobs = format!("{jobs} job{} {verb} {word}", if jobs == 1 { "" } else { "s" });
-    let next = strip.meetings.iter().find(|m| m.from_us >= now_us).or(strip.meetings.last());
+    let next = strip
+        .meetings
+        .iter()
+        .find(|m| m.from_us >= now_us)
+        .or(strip.meetings.last());
     let Some(m) = next else {
         return format!("{jobs}, none known to overlap");
     };
@@ -295,7 +337,10 @@ pub fn summary(strip: &Strip, day: Day, now_us: u64) -> String {
         [] => String::new(),
     };
     match strip.meetings.len() {
-        1 => format!("{jobs}, {names} together at {}", hm(m.from_us)),
-        n => format!("{jobs}, {n} times together: {names} at {}", hm(m.from_us)),
+        1 => format!("{jobs}, two or more together at {}: {names}", hm(m.from_us)),
+        n => format!(
+            "{jobs}, two or more together {n} times, as at {}: {names}",
+            hm(m.from_us)
+        ),
     }
 }

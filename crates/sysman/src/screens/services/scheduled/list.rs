@@ -11,7 +11,7 @@ use super::super::list::Owner;
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Bad, Job, Started, When};
 use crate::data::startup::clean;
-use crate::data::timers::{self, Outcome, Timer};
+use crate::data::timers::{Outcome, Timer};
 use crate::data::units::Id;
 use crate::data::why::unescape;
 use crate::screens::processes::wall_clock;
@@ -34,7 +34,6 @@ pub enum Item {
     Timer(Timer),
     Job(Job),
     Bad(Bad),
-    /// A file cron leaves alone, and why.
     Skipped(PathBuf, &'static str),
 }
 
@@ -135,9 +134,11 @@ fn short(command: &str) -> String {
     clean(format!("{program} {rest}").trim())
 }
 
-fn sentence_case(text: &str) -> String {
+pub fn sentence_case(text: &str) -> String {
     let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 impl Row {
@@ -223,28 +224,31 @@ impl Row {
         }
     }
 
-    /// Each schedule in words, where there are words for it, and as it is written.
     pub fn schedules(&self) -> Vec<(Option<String>, String)> {
-        let said = |words: Option<String>| words.map(|w| sentence_case(&w));
         match &self.item {
-            Item::Timer(t) => {
-                let of = |s: &timers::Schedule| (said(s.words.clone()), s.original.clone());
-                t.schedule.iter().map(of).collect()
-            }
+            Item::Timer(t) => t
+                .schedule
+                .iter()
+                .map(|s| (s.words.clone(), s.original.clone()))
+                .collect(),
             Item::Job(j) => {
-                let words = said(j.words()).map(|w| match &j.zone {
-                    Some(zone) => format!("{w} ({zone} time)"),
+                let words = j.words().map(|w| match &j.zone {
+                    Some(zone) => format!("{w} ({} time)", clean(zone)),
                     None => w,
                 });
-                vec![(words, clean(&j.original))]
+                let name = j.name.as_ref().map(|n| format!(" {n}")).unwrap_or_default();
+                vec![(words, clean(&format!("{}{name}", j.original)))]
             }
             _ => Vec::new(),
         }
     }
 
     fn words(&self) -> String {
-        let each = self.schedules().into_iter().map(|(words, original)| words.unwrap_or(original));
-        each.collect::<Vec<_>>().join("; ")
+        let each = self
+            .schedules()
+            .into_iter()
+            .map(|(words, original)| words.unwrap_or(original));
+        sentence_case(&each.collect::<Vec<_>>().join("; "))
     }
 
     fn original(&self) -> String {
@@ -302,7 +306,6 @@ impl Row {
         }
     }
 
-    /// The command as it is written, for what has one.
     pub fn command(&self) -> Option<&str> {
         match &self.item {
             Item::Job(j) => Some(&j.command),
@@ -313,15 +316,30 @@ impl Row {
 }
 
 pub fn rows(timers: Vec<Timer>, table: cron::Table, started: &[Started], now_us: u64, tz: &TimeZone) -> Vec<Row> {
-    let bad = table.bad.into_iter().map(|b| Row::file(Key::Line(b.file.clone(), b.line), Item::Bad(b)));
+    let bad = table
+        .bad
+        .into_iter()
+        .map(|b| Row::file(Key::Line(b.file.clone(), b.line), Item::Bad(b)));
     // editors and packages leave the other kinds behind on every machine
     let skipped = table.ignored.into_iter().filter(|(_, why)| !why.ends_with("file"));
     let skipped = skipped.map(|(file, why)| Row::file(Key::Line(file.clone(), 0), Item::Skipped(file, why)));
     let jobs = table.jobs.into_iter().map(|j| Row::job(j, started, now_us, tz));
-    let mut rows: Vec<Row> = timers.into_iter().map(Row::timer).chain(jobs).chain(bad).chain(skipped).collect();
+    let mut rows: Vec<Row> = timers
+        .into_iter()
+        .map(Row::timer)
+        .chain(jobs)
+        .chain(bad)
+        .chain(skipped)
+        .collect();
     rows.sort_by_cached_key(|r| {
         let next = r.next.first().copied().unwrap_or(u64::MAX);
-        (r.rank(), next, r.name().to_lowercase(), r.user())
+        (
+            r.rank(),
+            r.word().1 != "Running",
+            next,
+            r.name().to_lowercase(),
+            r.user(),
+        )
     });
     rows
 }
@@ -475,7 +493,6 @@ pub struct ScheduleRows {
     pub filter: Filter,
     pub selected: Option<Key>,
     pub sort: (Col, bool),
-    /// Places in `all`.
     pub shown: Vec<usize>,
     pub counts: Counts,
 }
@@ -493,7 +510,9 @@ impl ScheduleRows {
     }
 
     pub fn rebuild(&mut self) {
-        let mut shown: Vec<usize> = (0..self.all.len()).filter(|i| self.filter.takes(&self.all[*i])).collect();
+        let mut shown: Vec<usize> = (0..self.all.len())
+            .filter(|i| self.filter.takes(&self.all[*i]))
+            .collect();
         let (col, descending) = self.sort;
         if self.sort != (Col::State, false) {
             shown.sort_by(|a, b| {
@@ -539,9 +558,19 @@ fn count(rows: &[Row], filter: &Filter) -> Counts {
     };
     let of = |f: Filter| rows.iter().filter(|r| f.takes(r)).count();
     Counts {
-        status: Status::ALL.map(|status| of(Filter { status, ..filter.clone() })),
+        status: Status::ALL.map(|status| {
+            of(Filter {
+                status,
+                ..filter.clone()
+            })
+        }),
         kind: Kind::ALL.map(|kind| of(Filter { kind, ..filter.clone() })),
-        owner: Owner::ALL.map(|owner| of(Filter { owner, ..filter.clone() })),
+        owner: Owner::ALL.map(|owner| {
+            of(Filter {
+                owner,
+                ..filter.clone()
+            })
+        }),
     }
 }
 

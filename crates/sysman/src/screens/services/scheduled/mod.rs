@@ -38,7 +38,7 @@ use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::rows::{ListKey, list_key, step};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled};
@@ -55,6 +55,11 @@ const READ_EVERY: Duration = Duration::from_secs(30);
 /// A run asked for here shows as running before it ends.
 const SOON: Duration = Duration::from_secs(1);
 const LANES: usize = 5;
+const LANES_LOW: usize = 3;
+/// A window lower than this has the list to think of.
+const LOW: f32 = 600.;
+/// Beside the details in a small window, what explains the strip would take more room than the list.
+const NARROW: f32 = 420.;
 const TICK_ROOM: f32 = 60.;
 const FILES: usize = 3;
 
@@ -111,7 +116,11 @@ fn find() -> Found {
         #[allow(unused_mut)]
         let mut found = Found {
             timers: timers::load(),
-            table: cron::load(root, &accounts::own_name().unwrap_or_default(), &crate::data::systemd::System),
+            table: cron::load(
+                root,
+                &accounts::own_name().unwrap_or_default(),
+                &crate::data::systemd::System,
+            ),
             starts: cron::starts((wall_clock() * 1e6) as u64),
         };
         #[cfg(debug_assertions)]
@@ -122,14 +131,17 @@ fn find() -> Found {
 
 #[cfg(all(debug_assertions, not(test)))]
 fn dev_overdue(timers: &mut Timers) {
-    let Ok(name) = std::env::var("SYSMAN_DEV_OVERDUE") else { return };
+    let Ok(name) = std::env::var("SYSMAN_DEV_OVERDUE") else {
+        return;
+    };
     for t in timers.timers.iter_mut().filter(|t| t.name == name) {
         t.overdue = true;
-        t.next_us = t.next_us.map(|us| us.min((wall_clock() * 1e6) as u64) - 3 * 3600 * 1_000_000);
+        t.next_us = t
+            .next_us
+            .map(|us| us.min((wall_clock() * 1e6) as u64) - 3 * 3600 * 1_000_000);
     }
 }
 
-/// What the inspector shows of a timer's unit, `None` until it is read.
 struct Inspected {
     key: Key,
     log: Option<Result<Log, LogError>>,
@@ -284,9 +296,11 @@ impl Scheduled {
     fn draw_day(&mut self, cx: &App) {
         let Some(found) = &self.found else { return };
         let (tz, now_us) = (TimeZone::system(), (wall_clock() * 1e6) as u64);
-        let from_us = self.day.from_us(now_us, &tz);
+        let from_us = self.day.start_us(now_us, &tz);
         let started = found.starts.as_ref().map_or(&[][..], |s| &s.started);
-        let runs = timers::day(&found.timers.timers, &found.table.jobs, started, from_us, now_us, &tz);
+        let mut runs = timers::day(&found.timers.timers, &found.table.jobs, started, from_us, now_us, &tz);
+        runs.extend(day::by_hand(&found.timers.timers, from_us));
+        runs.sort_by_key(|r| r.start_us);
         self.strip = strip(&self.rows(cx).all, &runs, from_us, now_us);
     }
 
@@ -318,7 +332,6 @@ impl Scheduled {
         cx.notify();
     }
 
-    /// Selects a job named elsewhere on the page, dropping the filters if they hide it.
     fn go_to(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         if self.rows(cx).row_of(&key).is_none() {
             self.clear_filters(window, cx);
@@ -349,7 +362,6 @@ impl Scheduled {
         self.read_log(cx);
     }
 
-    /// Reads the log of the unit the selected timer starts, again when it has run since.
     fn read_log(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.inspected.as_ref().map(|i| i.key.clone()) else {
             return;
@@ -373,7 +385,9 @@ impl Scheduled {
         let task = cx.background_executor().spawn(async move {
             let log = log::read(&id, None)?;
             match log.runs.last() {
-                Some(last) if failed && matches!(last.ending, Ending::Failed(_)) => log::read(&id, Some(&last.invocation)),
+                Some(last) if failed && matches!(last.ending, Ending::Failed(_)) => {
+                    log::read(&id, Some(&last.invocation))
+                }
                 _ => Ok(log),
             }
         });
@@ -526,7 +540,7 @@ impl Scheduled {
                 d.text_color(tone.colour(t)).font_weight(t.weight_semibold)
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(|f| f.status = s, cx)));
-            let note = (s == Status::Failed && by_cron).then(|| "Timers only: cron keeps no result".to_owned());
+            let note = (s == Status::Failed && by_cron).then(|| "Cron keeps no result".to_owned());
             noted(row, note)
         });
         let kinds = Kind::ALL.into_iter().zip(counts.kind).map(|(k, n)| {
@@ -539,7 +553,7 @@ impl Scheduled {
             )
             .child(number(n))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(|f| f.kind = k, cx)));
-            let note = (k == Kind::Cron && by_cron).then(|| "Whether cron is running is not checked".to_owned());
+            let note = (k == Kind::Cron && by_cron).then(|| "Cron itself is not checked".to_owned());
             noted(row, note)
         });
         let owners = Owner::ALL.into_iter().zip(counts.owner).map(|(o, n)| {
@@ -568,8 +582,7 @@ impl Scheduled {
             .children(owners)
     }
 
-    /// A day with a line per job, so runs that fall together stand in one column.
-    fn strip(&self, room: f32, tall: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn strip(&self, room: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let t = theme(cx);
         let now_us = (wall_clock() * 1e6) as u64;
@@ -578,6 +591,7 @@ impl Scheduled {
             Some(_) => summary(&self.strip, self.day, now_us),
         };
         let lanes = self.strip.lanes.len();
+        let few = if height < LOW { LANES_LOW } else { LANES };
         let head = div()
             .flex()
             .flex_row()
@@ -606,7 +620,7 @@ impl Scheduled {
                     .font_features(t.numbers.clone())
                     .child(said),
             )
-            .children((lanes > LANES).then(|| {
+            .children((lanes > few).then(|| {
                 let label = match self.all_lanes {
                     true => "Show fewer".to_owned(),
                     false => format!("Show all {lanes}"),
@@ -621,7 +635,7 @@ impl Scheduled {
                     }))
             }));
         let labels = LANE_LABELS.min(room * 0.35);
-        let shown = if self.all_lanes { lanes } else { lanes.min(LANES) };
+        let shown = if self.all_lanes { lanes } else { lanes.min(few) };
         let rows: Vec<AnyElement> = self.strip.lanes[..shown]
             .iter()
             .enumerate()
@@ -643,22 +657,23 @@ impl Scheduled {
                 .child(
                     div()
                         .id("scheduled-day-lanes")
-                        .max_h(rem_px(tall))
+                        .max_h(rem_px(height * 0.35))
                         .overflow_y_scroll()
-                        .child(
-                            div().relative().children(rows).children(now.map(|f| {
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left(rem_px(labels))
-                                    .right_0()
-                                    .child(slice((f, f)).top_0().bottom_0().bg(t.text_secondary))
-                            })),
-                        ),
+                        .child(div().relative().children(rows).children(now.map(|f| {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(rem_px(labels))
+                                .right_0()
+                                .child(slice((f, f)).top_0().bottom_0().bg(t.text_secondary))
+                        }))),
                 )
                 .child(timeline::ticks(ticks, cx).ml(rem_px(labels)).mt(rem_px(2.)))
-                .children(self.not_shown().map(|text| caption(text, cx).mt(rem_px(4.))))
+                .when(room >= NARROW, |d| {
+                    d.child(self.legend(cx).mt(rem_px(4.)))
+                        .children(self.not_shown().map(|text| caption(text, cx).mt(rem_px(2.))))
+                })
         });
         hairline_bottom(
             div()
@@ -672,17 +687,44 @@ impl Scheduled {
         )
     }
 
+    fn legend(&self, cx: &App) -> gpui::Div {
+        let t = theme(cx);
+        let drawn = |mark: Mark| self.strip.lanes.iter().flat_map(|l| &l.bars).any(|b| b.mark == mark);
+        let marks = [
+            (Mark::Planned, "Planned"),
+            (Mark::Ran(Tone::Good), "Succeeded"),
+            (Mark::Ran(Tone::Bad), "Failed"),
+            (Mark::Running, "Running"),
+            (Mark::Ran(Tone::Quiet), "Started, result not known"),
+        ];
+        let marks = marks.into_iter().filter(|(m, _)| drawn(*m));
+        let together = (!self.strip.meetings.is_empty()).then_some((t.orange, "At the same time as another"));
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_x(rem_px(14.))
+            .text_size(t.small_caption)
+            .text_color(t.text_secondary)
+            .children(
+                marks
+                    .map(|(m, word)| (mark_colour(m, t), word))
+                    .chain(together)
+                    .map(|(colour, word)| status(colour, word)),
+            )
+    }
+
     /// What is missing from the day, so a gap is not taken for a run that did not happen.
     fn not_shown(&self) -> Option<String> {
         let found = self.found.as_ref()?;
         let mut out = Vec::new();
         if self.day != Day::Tomorrow {
             if !found.timers.timers.is_empty() {
-                out.push("Only a timer's last run is kept, and systemd forgets it at a restart.".to_owned());
+                out.push("systemd remembers only a timer's last run, and loses that at a restart.".to_owned());
             }
             match &found.starts {
                 Err(LogError::NotPermitted) if !found.table.jobs.is_empty() => {
-                    out.push("When cron jobs started is not permitted to be read.".into());
+                    out.push("When cron jobs started is not shown: reading the system's log is not permitted.".into());
                 }
                 Err(LogError::Failed(e)) => out.push(format!("When cron jobs started could not be read: {e}.")),
                 _ => {}
@@ -693,7 +735,7 @@ impl Scheduled {
             out.push("Folder scripts and anacron jobs have no set times.".into());
         }
         if self.strip.often {
-            out.push("Jobs that run more than once an hour are not compared.".into());
+            out.push("Jobs that run oftener than hourly are not compared.".into());
         }
         (!out.is_empty()).then(|| out.join(" "))
     }
@@ -709,7 +751,14 @@ impl Scheduled {
             tip: b.tip.clone().into(),
         });
         let meets = lane.meets.iter().map(|&(from, to)| {
-            placed(div().absolute().top_0().bottom_0(), from, to).bg(t.orange)
+            let around = div()
+                .absolute()
+                .inset_0()
+                .left(px(-2.))
+                .right(px(-2.))
+                .rounded(px(1.))
+                .bg(t.orange);
+            placed(div().absolute().top_0().bottom_0(), from, to).child(around)
         });
         let key = lane.key.clone();
         let selected = key.is_some() && key == self.rows(cx).selected;
@@ -720,7 +769,9 @@ impl Scheduled {
             .items_center()
             .rounded(rem_px(4.))
             .when(selected, |d| d.bg(t.row_selected))
-            .when(key.is_some() && !selected, |d| d.cursor_pointer().hover(|d| d.bg(t.card)))
+            .when(key.is_some() && !selected, |d| {
+                d.cursor_pointer().hover(|d| d.bg(t.card))
+            })
             .child(
                 lane_label(icon, lane.name.clone(), lane.runs.to_string(), t)
                     .w(rem_px(labels))
@@ -748,11 +799,13 @@ impl Scheduled {
         let Some(found) = &self.found else {
             return Vec::new();
         };
-        let missing = self.unavailable(false).map(|why| format!("The system's timers can't be listed: {why}"));
+        let missing = self
+            .unavailable(false)
+            .map(|why| format!("The system's timers can't be listed: {why}"));
         let unread = found.timers.timers.iter().find(|t| t.unread.is_some());
-        let unread = unread.and_then(|t| t.unread.as_ref()).map(|why| {
-            format!("Some timers may be missing or incomplete, as not all could be read: {why}")
-        });
+        let unread = unread
+            .and_then(|t| t.unread.as_ref())
+            .map(|why| format!("Some timers may be missing or incomplete, as not all could be read: {why}"));
         let files = &found.table.unreadable;
         let refused = (!files.is_empty()).then(|| {
             let each: Vec<String> = files
@@ -761,8 +814,15 @@ impl Scheduled {
                 .map(|(f, why)| format!("{} ({why})", f.display()))
                 .collect();
             let more = files.len().saturating_sub(FILES);
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("Some cron jobs are missing, as these could not be read: {}{more}", each.join(", "))
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!(
+                "Some cron jobs are missing, as these could not be read: {}{more}",
+                each.join(", ")
+            )
         });
         [missing, unread, refused]
             .into_iter()
@@ -798,6 +858,7 @@ impl Scheduled {
 fn mark_colour(mark: Mark, t: &Theme) -> gpui::Hsla {
     match mark {
         Mark::Planned => t.blue,
+        Mark::Running => t.teal,
         Mark::Ran(Tone::Quiet) => t.text_secondary,
         Mark::Ran(tone) => tone.colour(t),
     }
@@ -805,13 +866,20 @@ fn mark_colour(mark: Mark, t: &Theme) -> gpui::Hsla {
 
 /// What was looked at, so an empty list is not taken for a machine that does nothing by itself.
 fn nothing(filter: &Filter, counts: &Counts, timers: bool) -> (SharedString, String) {
-    const CRON: &str = "/etc/crontab, /etc/cron.d, the hourly, daily, weekly and monthly folders, /etc/anacrontab and \
-                        your own crontab";
-    let timed = if timers { "the timers of systemd, " } else { "" };
+    const FOLDERS: &str = "/etc/cron.hourly, /etc/cron.daily, /etc/cron.weekly and /etc/cron.monthly";
+    const OTHERS: &str = "Other users' own crontabs can't be read.";
     let looked = match filter.kind {
-        Kind::Timers => "Looked at the timers of the system and your user.".to_owned(),
-        Kind::Any => format!("Looked at {timed}{CRON}. Other users' own crontabs can't be read."),
-        _ => format!("Looked at {CRON}. Other users' own crontabs can't be read."),
+        Kind::Any => {
+            let timed = if timers { "the timers of systemd, " } else { "" };
+            format!(
+                "Looked at {timed}/etc/crontab, /etc/cron.d, the hourly, daily, weekly and monthly folders, \
+                 /etc/anacrontab and your own crontab. {OTHERS}"
+            )
+        }
+        Kind::Timers => "Looked at the timers of the system and your user.".into(),
+        Kind::Cron => format!("Looked at /etc/crontab, /etc/cron.d and your own crontab. {OTHERS}"),
+        Kind::Folders => format!("Looked in {FOLDERS}."),
+        Kind::Anacron => "Looked at /etc/anacrontab.".into(),
     };
     let kind = match filter.kind {
         Kind::Any => "jobs".into(),
@@ -867,8 +935,8 @@ impl Render for Scheduled {
         if let Some(table) = &self.table {
             table::fit(table, Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
         }
-        let tall = f32::from(window.viewport_size().height) / scale * 0.35;
-        let strip = self.strip(f32::from(room) / scale, tall, cx).into_any_element();
+        let height = f32::from(window.viewport_size().height) / scale;
+        let strip = self.strip(f32::from(room) / scale, height, cx).into_any_element();
         let banners = self.banners(cx);
         let body = self.body(cx);
         let keys = self.keys.clone();

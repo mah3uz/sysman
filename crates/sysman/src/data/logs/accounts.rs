@@ -118,7 +118,6 @@ fn user_by_id(uid: u32) -> Lookup<User> {
     )
 }
 
-/// The name of whoever runs the app.
 pub fn own_name() -> Option<String> {
     let user = user_by_id(unsafe { libc::getuid() }).ok()??;
     Some(user.name)

@@ -196,11 +196,10 @@ pub fn spans(id: &str, spans: impl IntoIterator<Item = Span>, cx: &App) -> State
         }))
 }
 
-/// Where [`spans`] draws one, wide enough to see.
 pub fn placed<D: Styled>(d: D, from: f32, to: f32) -> D {
-    // a mark at the very end would otherwise be drawn past the edge
-    let d = if to - from <= 0. && from > 0.5 {
-        d.right(relative(1. - from))
+    // held by its end, or a mark at the very end would be drawn past the edge
+    let d = if from > 0.5 {
+        d.right(relative(1. - to))
     } else {
         d.left(relative(from))
     };

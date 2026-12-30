@@ -3,7 +3,7 @@ use gpui_component::{Disableable, Icon};
 use gpui_kit_assets::IconName;
 
 use super::super::inspector::{FACT_LABEL, Past, RUNS, came_of, history, length, lines, runs, when};
-use super::list::{Item, Key, Row, Status, near};
+use super::list::{Item, Key, Row, Status, near, sentence_case};
 use super::{Found, Inspected, Scheduled};
 use crate::charts::format::duration;
 use crate::data::cron::When;
@@ -26,9 +26,9 @@ use crate::ui::widgets::state::command;
 use crate::ui::widgets::text::{caption, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
 
+const SAME_RUN_US: u64 = 5_000_000;
 const DAEMON: &str = "sysman does not check whether a cron daemon is running.";
 
-/// The state in one sentence, with what is not recorded said as such.
 pub fn sentence(row: &Row, found: &Found) -> String {
     match &row.item {
         Item::Timer(t) => of_timer(t),
@@ -36,12 +36,19 @@ pub fn sentence(row: &Row, found: &Found) -> String {
             "This line is not a valid job: {}. Cron does not run a line it can't read.",
             b.why
         ),
-        Item::Skipped(_, why) => format!("Cron leaves this file alone: {}.", match *why {
-            "not executable" => "it is not executable",
-            why => why,
-        }),
+        Item::Skipped(_, why) => format!(
+            "Cron leaves this file alone: {}.",
+            match *why {
+                "not executable" => "it is not executable",
+                why => why,
+            }
+        ),
         Item::Job(j) => {
-            let keeper = if matches!(j.when, When::Anacron { .. }) { "Anacron" } else { "Cron" };
+            let keeper = if matches!(j.when, When::Anacron { .. }) {
+                "Anacron"
+            } else {
+                "Cron"
+            };
             let last = match (&found.starts, row.last()) {
                 _ if matches!(j.when, When::Folder(_)) => {
                     return "Its own run times are not recorded: cron starts the whole folder, not this script.".into();
@@ -98,9 +105,11 @@ fn of_timer(t: &Timer) -> String {
     }
 }
 
-/// What the confirmation says.
 pub fn explain(t: &Timer) -> String {
-    let mut out = format!("systemd starts {} now. The timer and its times stay as they are.", unescape(&t.unit));
+    let mut out = format!(
+        "systemd starts {} now. The timer and its times stay as they are.",
+        unescape(&t.unit)
+    );
     if !t.user {
         out.push_str(" The system asks for your password first.");
     }
@@ -267,8 +276,12 @@ impl Scheduled {
         actions()
             .children(run)
             .when(!t.unit.is_empty(), |d| {
-                d.child(to_logs(unit_logs_query(&t.unit)))
-                    .child(open("scheduled-unit", IconName::Layers, "What it starts", &t.unit))
+                d.child(to_logs(unit_logs_query(&t.unit))).child(open(
+                    "scheduled-unit",
+                    IconName::Layers,
+                    "What it starts",
+                    &t.unit,
+                ))
             })
             .child(open("scheduled-timer", IconName::Timer, "The timer", &t.name))
     }
@@ -279,7 +292,6 @@ impl Scheduled {
         Some(outcome(came_of(action), cx))
     }
 
-    /// What else runs when it does, on the day shown.
     fn meetings(&self, row: &Row, cx: &App) -> Option<Div> {
         const SHOWN: usize = 4;
         let name = row.name();
@@ -290,7 +302,7 @@ impl Scheduled {
         }
         let rows = met.iter().take(SHOWN).map(|m| {
             let others: Vec<String> = m.names.iter().filter(|n| **n != name).cloned().collect();
-            fact(when(m.from_us), others.join(", "), FACT_LABEL, cx)
+            fact(near(m.from_us, wall_clock()), others.join(", "), FACT_LABEL, cx)
         });
         let more = met.len().saturating_sub(SHOWN);
         Some(
@@ -309,7 +321,7 @@ fn facts(row: &Row, cx: &App) -> Option<Div> {
     for (words, original) in row.schedules() {
         out.push(kv(
             "Schedule",
-            words.unwrap_or_else(|| "sysman has no words for this one".into()),
+            words.map_or_else(|| "sysman has no words for this one".into(), |w| sentence_case(&w)),
         ));
         let label = div().w(rem_px(FACT_LABEL)).flex_shrink_0();
         out.push(
@@ -353,13 +365,29 @@ fn facts(row: &Row, cx: &App) -> Option<Div> {
     (!out.is_empty()).then(|| facts_card(cx).children(out))
 }
 
+/// The log leaves out how a run ended well, which systemd still knows of the last one.
+pub fn completed(log: &[Run], t: &Timer) -> Vec<Run> {
+    let mut runs = log.to_vec();
+    if let (Some(last), Some(known)) = (runs.last_mut(), &t.run)
+        && let (Some(start), Some(took)) = (known.start_us, known.took_us)
+        && last.ending == Ending::Open
+        && known.outcome == Outcome::Succeeded
+        && last.start_us.abs_diff(start) < SAME_RUN_US
+    {
+        last.end_us = Some(last.start_us + took);
+        last.ending = Ending::Clean;
+    }
+    runs
+}
+
 fn past(i: &Inspected, row: &Row, found: &Found, cx: &App) -> Option<Div> {
     if let Item::Timer(t) = &row.item {
         let Some(Ok(log)) = &i.log else { return None };
+        let past = completed(&log.runs, t);
         let running = matches!(&t.run, Some(r) if r.outcome == Outcome::Running);
-        let last = log.runs.last().map(|r| r.invocation.clone());
+        let last = past.last().map(|r| r.invocation.clone());
         let open = |r: &Run| running && r.ending == Ending::Open && last.as_ref() == Some(&r.invocation);
-        return runs(&log.runs, &open, cx);
+        return runs(&past, &open, cx);
     }
     let since = found.starts.as_ref().ok()?.since_us;
     let starts = &row.starts[row.starts.len().saturating_sub(RUNS)..];
@@ -382,7 +410,6 @@ fn past(i: &Inspected, row: &Row, found: &Found, cx: &App) -> Option<Div> {
     history("Starts", &past, cx).map(|d| d.child(caption(all, cx)))
 }
 
-/// The command, and the file it stands in.
 fn written(row: &Row, cx: &App) -> Option<Div> {
     let Key::Line(file, line) = &row.key else { return None };
     let t = theme(cx);
@@ -410,7 +437,11 @@ fn written(row: &Row, cx: &App) -> Option<Div> {
             let text = cx.background_executor().spawn(async move { about::files(&paths) });
             text_sheet::open(head, text, window, cx);
         });
-        let at = if *line > 0 { format!("{name}, line {line}") } else { name };
+        let at = if *line > 0 {
+            format!("{name}, line {line}")
+        } else {
+            name
+        };
         div()
             .flex()
             .flex_col()
