@@ -1,3 +1,4 @@
+mod ends;
 mod files;
 pub(super) mod kernel;
 mod packages;
@@ -356,9 +357,13 @@ pub fn load_packages(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     out
 }
 
-fn load_events(out: &mut Changes, range: Range, _: &Stop) {
+fn load_events(out: &mut Changes, range: Range, stop: &Stop) {
     let path = db_path();
     if !path.exists() {
+        // the alerts stay unread either way
+        if JournalState::read().unread().is_none() {
+            out.add(ends::unclean(range, stop).unwrap_or_default());
+        }
         return out.check(Subject::Events, vec!["sysmand has not recorded any history yet".into()]);
     }
     let read = History::open(&path)

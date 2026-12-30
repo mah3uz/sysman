@@ -308,7 +308,7 @@ pub fn symptoms(text: &str) -> BTreeSet<Symptom> {
     let whole = has(COMPUTER) && found.contains(&Symptom::Ended);
     if reboots || power || whole || (goes && has(&["off", "down"])) {
         found.insert(Symptom::Off);
-        if !has(&["crash", "crashed", "crashes"]) {
+        if whole || !has(&["crash", "crashed", "crashes"]) {
             found.remove(&Symptom::Ended);
         }
     }

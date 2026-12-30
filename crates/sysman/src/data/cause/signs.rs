@@ -854,7 +854,22 @@ impl Scope<'_> {
                 ago(last.when.to_us, self.facts.now_us)
             ),
         );
-        sign.why.push(format!("{}.", clean(&last.name)));
+        sign.why
+            .extend(last.name.split(" · ").filter_map(|part| match part.split_once(": ") {
+                // what every ordinary restart leaves too says nothing
+                Some(("reset reason", "software reset" | "ACPI power transition")) => None,
+                Some(("reset reason", why)) => {
+                    Some(format!("The hardware noted why it started again: {}.", clean(why)))
+                }
+                _ if part.starts_with("journal confirms") => {
+                    Some("The log breaks off in the middle, with no sign of a shutdown.".into())
+                }
+                _ if part.contains("while suspended") => Some("It was asleep when it happened.".into()),
+                _ => None,
+            }));
+        if sign.why.is_empty() {
+            sign.why.push("The log holds no sign of a shutdown.".into());
+        }
         let before: Vec<String> = ends[1..].iter().map(|c| ago(c.when.to_us, self.facts.now_us)).collect();
         if !before.is_empty() {
             sign.why.push(format!("It also happened {}.", before.join(" and ")));
