@@ -92,7 +92,7 @@ impl table::Col for Col {
     fn width(self) -> f32 {
         match self {
             Self::State => 112.,
-            Self::Name => 190.,
+            Self::Name => 160.,
             Self::Description => 190.,
             Self::Since => 80.,
             Self::Restarts => 86.,
@@ -293,7 +293,7 @@ impl Filter {
             Status::Any => true,
             Status::Failed => units::rank(u) == 0,
             Status::Starting => units::rank(u) == 1,
-            Status::Running => running(u),
+            Status::Running => units::rank(u) == 2,
             Status::Changed => changed(u, started_up),
         }
     }
@@ -312,16 +312,8 @@ impl Filter {
     }
 
     pub fn takes(&self, u: &Unit, started_up: StartedUp) -> bool {
-        self.owner.takes(u.user)
-            && self.takes_kind(u)
-            && self.takes_status(u, started_up)
-            && self.takes_text(u)
+        self.owner.takes(u.user) && self.takes_kind(u) && self.takes_status(u, started_up) && self.takes_text(u)
     }
-}
-
-/// A service that did its work and left counts as active for systemd, but nothing of it runs.
-pub fn running(u: &Unit) -> bool {
-    units::rank(u) == 2 || (u.active == "active" && u.kind != "service")
 }
 
 pub fn word(u: &Unit) -> (Tone, &'static str) {
@@ -366,7 +358,9 @@ pub fn display_name(u: &Unit) -> String {
 
 fn compare(a: &Unit, b: &Unit, col: Col) -> Ordering {
     match col {
-        Col::State => units::rank(a).cmp(&units::rank(b)).then_with(|| word(a).1.cmp(word(b).1)),
+        Col::State => units::rank(a)
+            .cmp(&units::rank(b))
+            .then_with(|| word(a).1.cmp(word(b).1)),
         Col::Name => display_name(a).to_lowercase().cmp(&display_name(b).to_lowercase()),
         Col::Description => a.description.to_lowercase().cmp(&b.description.to_lowercase()),
         Col::Since => a.since.cmp(&b.since),
@@ -411,9 +405,14 @@ impl UnitRows {
 
     pub fn rebuild(&mut self) {
         let (filter, started_up) = (&self.filter, self.started_up);
-        let ordered = self.units.ordered();
+        let mut ordered = self.units.ordered();
+        ordered.retain(|u| !self.mirrored(u));
         let (col, descending) = self.sort;
-        let mut shown: Vec<&Unit> = ordered.iter().copied().filter(|u| filter.takes(u, started_up)).collect();
+        let mut shown: Vec<&Unit> = ordered
+            .iter()
+            .copied()
+            .filter(|u| filter.takes(u, started_up))
+            .collect();
         if self.sort != (Col::State, false) {
             shown.sort_by(|a, b| {
                 let by = compare(a, b, col);
@@ -422,6 +421,13 @@ impl UnitRows {
         }
         self.shown = shown.into_iter().map(Unit::id).collect();
         self.counts = count(&ordered, filter, started_up);
+    }
+
+    /// A user's manager lists the machine's devices and mounts again.
+    fn mirrored(&self, u: &Unit) -> bool {
+        u.user
+            && matches!(u.kind.as_str(), "device" | "mount" | "swap")
+            && self.units.get(&Id { user: false, ..u.id() }).is_some()
     }
 
     pub fn unit(&self, row: usize) -> Option<&Unit> {
@@ -437,6 +443,10 @@ impl UnitRows {
             State::Unavailable(reason) => Some(reason),
             _ => None,
         }
+    }
+
+    pub fn unavailable_altogether(&self) -> bool {
+        [false, true].iter().all(|user| self.unavailable(*user).is_some())
     }
 
     pub fn reading(&self) -> bool {
@@ -546,9 +556,9 @@ impl table::Rows for UnitRows {
                 .children(u.user.then(|| badge("user", t.text_secondary, cx).flex_shrink_0()))
                 .into_any_element(),
             Col::Description => text(u.description.clone(), t.text_secondary),
-            Col::Since => u.since.map_or_else(absent, |us| {
-                number(started(us / 1_000_000, wall_clock()), cx)
-            }),
+            Col::Since => u
+                .since
+                .map_or_else(absent, |us| number(started(us / 1_000_000, wall_clock()), cx)),
             Col::Restarts => u.restarts.map_or_else(absent, |n| number(n.to_string(), cx)),
             Col::Cpu => u.cpu_ns.map_or_else(absent, |ns| number(cpu_time(ns as f64 / 1e9), cx)),
             Col::Memory => u.memory.map_or_else(absent, |b| number(bytes(b as f64), cx)),

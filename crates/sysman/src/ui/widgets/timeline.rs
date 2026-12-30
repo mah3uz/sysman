@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
-    prelude::FluentBuilder, px, relative, size,
+    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};

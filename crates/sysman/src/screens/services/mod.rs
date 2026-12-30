@@ -55,7 +55,7 @@ const SELECTED_EVERY: Duration = Duration::from_secs(5);
 const RUNNING_EVERY: Duration = Duration::from_secs(30);
 const LANES: usize = 4;
 const LANE_LABELS: f32 = 220.;
-const TICKS: usize = 7;
+const TICK_ROOM: f32 = 60.;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Kept {
@@ -418,7 +418,9 @@ impl Services {
             move || {
                 let about = about::about(&id);
                 let ports = match &about {
-                    Ok(About { cgroup: Some(cgroup), .. }) => ports(cgroup),
+                    Ok(About {
+                        cgroup: Some(cgroup), ..
+                    }) => ports(cgroup),
                     _ => Ok(Vec::new()),
                 };
                 (about, ports)
@@ -586,11 +588,12 @@ impl Services {
         let t = theme(cx);
         let rows = self.rows(cx);
         let (filter, counts) = (&rows.filter, &rows.counts);
-        let ready = !rows.reading();
-        let number = |n: usize| item_count(if ready || n > 0 { n.to_string() } else { "…".into() }, cx);
+        let known = !rows.reading() && !rows.unavailable_altogether();
+        let unknown = if rows.reading() { "…" } else { "–" };
+        let number = |n: usize| item_count(if known || n > 0 { n.to_string() } else { unknown.into() }, cx);
         let statuses = Status::ALL.into_iter().zip(counts.status).map(|(s, n)| {
-            let unknown = s == Status::Changed && counts.unread > 0;
-            let count = if unknown { item_count("…", cx) } else { number(n) };
+            let unread = s == Status::Changed && counts.unread > 0;
+            let count = if unread { item_count("…", cx) } else { number(n) };
             let failed = s == Status::Failed && n > 0;
             item(
                 format!("services-status-{}", s.label()),
@@ -634,7 +637,7 @@ impl Services {
                 .flex()
                 .flex_col()
                 .child(row)
-                .children(missing.map(|reason| item_note(reason.to_owned(), cx)))
+                .children(missing.map(|reason| item_note(short(reason), cx)))
         });
         sidebar_list("services-groups", cx)
             .child(group("State", cx))
@@ -646,7 +649,7 @@ impl Services {
     }
 
     /// A line per unit that failed or kept restarting, from what the collector recorded.
-    fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn timeline(&self, room: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let t = theme(cx);
         let read = self.failures.as_ref().filter(|(range, ..)| *range == self.range);
@@ -690,6 +693,7 @@ impl Services {
                     .font_features(t.numbers.clone())
                     .child(summary),
             );
+        let labels = LANE_LABELS.min(room * 0.45);
         let lanes = failures.map(|(to, failures)| {
             let length = self.range.span_s() as f32;
             let at = |s: i64| 1. - ((to - s) as f32 / length).clamp(0., 1.);
@@ -714,7 +718,7 @@ impl Services {
                     .when(known, |d| d.cursor_pointer().hover(|d| d.bg(t.card)))
                     .child(
                         lane_label(IconName::CircleX, name, f.at.len().to_string(), t)
-                            .w(rem_px(LANE_LABELS))
+                            .w(rem_px(labels))
                             .flex_shrink_0(),
                     )
                     .child(
@@ -729,17 +733,23 @@ impl Services {
                         }
                     }))
             });
-            let ticks = relative_ticks(self.range.span_s() as f64, TICKS)
+            let ticks = relative_ticks(self.range.span_s() as f64, ((room - labels) / TICK_ROOM) as usize + 1)
                 .into_iter()
                 .map(|ago| (1. - ago as f32 / length, ago_label(ago)));
             div().pb(rem_px(6.)).flex().flex_col().children(rows).child(
                 timeline::ticks(ticks.filter(|(f, _)| *f > 0.02), cx)
-                    .ml(rem_px(LANE_LABELS))
+                    .ml(rem_px(labels))
                     .mt(rem_px(2.)),
             )
         });
         hairline_bottom(
-            div().flex_shrink_0().flex().flex_col().px(rem_px(14.)).child(head).children(lanes),
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .px(rem_px(14.))
+                .child(head)
+                .children(lanes),
             t,
         )
     }
@@ -760,9 +770,9 @@ impl Services {
         [&units.system, &units.user]
             .into_iter()
             .filter_map(|s| match s {
-                Reach::Ready {
-                    files_error: Some(e),
-                } => Some(format!("Only loaded units are listed, as unit files could not be read: {e}")),
+                Reach::Ready { files_error: Some(e) } => Some(format!(
+                    "Only loaded units are listed, as unit files could not be read: {e}"
+                )),
                 _ => None,
             })
             .chain(match (&units.system, &units.user) {
@@ -817,6 +827,13 @@ impl Services {
         let table = self.table.as_ref().expect("built before the body");
         table::table(table, &self.keys, cx).into_any_element()
     }
+}
+
+/// Without the error in brackets, which the page itself shows.
+fn short(reason: &str) -> String {
+    reason
+        .split_once(" (")
+        .map_or_else(|| reason.to_owned(), |(said, _)| format!("{said}."))
 }
 
 /// What was looked at, so an empty list is not taken for a machine without services.
@@ -895,7 +912,10 @@ impl Render for Services {
             let scale = window.rem_size() / px(16.);
             table::fit(table, Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
         }
-        let timeline = self.timeline(cx).into_any_element();
+        let timeline = (!self.rows(cx).unavailable_altogether()).then(|| {
+            self.timeline(f32::from(room) / f32::from(window.rem_size()) * 16., cx)
+                .into_any_element()
+        });
         let banners = self.banners(cx);
         let body = self.body(cx);
         let keys = self.keys.clone();
@@ -932,7 +952,7 @@ impl Render for Services {
                             .min_w_0()
                             .h_full()
                             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
-                            .child(timeline)
+                            .children(timeline)
                             .child(body),
                     )
                     .child(inspector),

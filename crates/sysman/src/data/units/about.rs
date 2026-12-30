@@ -119,10 +119,7 @@ fn cuts_off(props: &Props) -> Option<CutsOff> {
         .contains(&bus.as_str())
     {
         Some(CutsOff::SignIn)
-    } else if is(
-        &before,
-        &["network.target", "network-pre.target"],
-    ) {
+    } else if is(&before, &["network.target", "network-pre.target"]) {
         Some(CutsOff::Network)
     } else {
         None
@@ -216,7 +213,11 @@ mod tests {
         ]));
         assert_eq!(a.needed_by, ["app.service", "part.service"]);
         assert_eq!(a.wanted_by, ["app.service", "multi-user.target"]);
-        assert_eq!(a.needs, ["db.service"], "a slice is how it is filed, not something it needs");
+        assert_eq!(
+            a.needs,
+            ["db.service"],
+            "a slice is how it is filed, not something it needs"
+        );
     }
 
     #[test]

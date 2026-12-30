@@ -34,6 +34,8 @@ const FACT_LABEL: f32 = 84.;
 const RUNS: usize = 12;
 const RUN_LINES: usize = 4;
 const NAMES: usize = 6;
+const ERRORS: usize = 3;
+const LINE_ROWS: usize = 3;
 const CHART_HEIGHT: f32 = 96.;
 /// Processes are recorded every ten seconds; a longer hole is one in which nothing ran.
 const GAP_S: f64 = 25.;
@@ -135,7 +137,11 @@ pub(super) fn explain(verb: Verb, u: &Unit, about: Option<&About>, active: impl 
         if !with.is_empty() {
             let names: Vec<String> = with.iter().take(NAMES).map(|n| unescape(n)).collect();
             let more = with.len() - names.len();
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
             out.push(format!("These stop with it: {}{more}.", names.join(", ")));
         }
         if verb == Verb::Stop && !about.triggered_by.is_empty() {
@@ -190,7 +196,10 @@ pub(super) fn sentence(u: &Unit) -> String {
             format!("{}: {why}.", at("Failed").unwrap_or_else(|| "Failed".into()))
         }
         ("activating", "auto-restart", _) => {
-            let times = u.restarts.filter(|n| *n > 0).map(|n| format!(" It was restarted {n} times so far."));
+            let times = u
+                .restarts
+                .filter(|n| *n > 0)
+                .map(|n| format!(" It was restarted {n} times so far."));
             format!("It ended and systemd will start it again.{}", times.unwrap_or_default())
         }
         ("activating", ..) => at("Starting since").map_or("Starting.".into(), |s| format!("{s}.")),
@@ -213,9 +222,7 @@ pub(super) fn sentence(u: &Unit) -> String {
         (_, _, "masked") => "Masked: it is blocked from starting until it is unmasked.".into(),
         (_, _, "not-found") => "Not installed. Another unit names it, but it has no unit file.".into(),
         (_, _, "bad-setting" | "error") => "systemd ignores it because its unit file has an error.".into(),
-        _ => at("Not running. It stopped").map_or("Not running. It has not run since the machine started.".into(), |s| {
-            format!("{s}.")
-        }),
+        _ => at("Not running. It stopped").map_or("Not running.".into(), |s| format!("{s}.")),
     }
 }
 
@@ -224,7 +231,7 @@ fn ending(run: &Run, now_open: bool) -> (Tone, String) {
         Ending::Failed(why) => (Tone::Bad, format!("failed: {why}")),
         Ending::Clean => (Tone::Quiet, "ended normally".into()),
         Ending::Open if now_open => (Tone::Good, "still active".into()),
-        Ending::Open => (Tone::Warning, "no end was recorded".into()),
+        Ending::Open => (Tone::Quiet, "no end was recorded".into()),
     }
 }
 
@@ -246,6 +253,30 @@ fn track(runs: &[Run], open: &dyn Fn(&Run) -> bool, now_us: u64) -> Vec<(f32, f3
             (at(r.start_us), at(end.min(next.unwrap_or(end))))
         })
         .collect()
+}
+
+fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
+    let t = theme(cx);
+    let rows = lines.iter().map(|l| {
+        let tone = match l.priority {
+            0..=3 => Tone::Bad,
+            4 => Tone::Warning,
+            _ => Tone::Quiet,
+        };
+        let text = mono(l.message.clone(), cx).text_size(t.small_caption);
+        div()
+            .flex()
+            .flex_row()
+            .gap(rem_px(7.))
+            .child(row_mark(tone, t).mt(rem_px(2.)))
+            .child(text.flex_1().min_w_0().line_clamp(LINE_ROWS))
+            .child(
+                caption(when(l.t_us), cx)
+                    .font_features(t.numbers.clone())
+                    .flex_shrink_0(),
+            )
+    });
+    facts_card(cx).child(caption(heading, cx)).children(rows)
 }
 
 impl Services {
@@ -310,21 +341,21 @@ impl Services {
         };
         let u = &u;
         let (tone, word) = word(u);
-        let since = u.since.map(when).unwrap_or_default();
         body.child(head)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(rem_px(8.))
-                    .child(state_line(tone.colour(t), word, noun(u), since, cx))
+                    .child(state_line(tone.colour(t), word, noun(u), String::new(), cx))
                     .child(div().text_size(t.caption).child(sentence(u)))
-                    .children(self.lines(i, u, cx))
+                    .children(self.failed_lines(i, u, cx))
                     .child(self.buttons(i, u, cx))
                     .children(self.outcome(&i.id, cx)),
             )
             .child(self.facts(u, cx))
             .children(self.runs(i, u, cx))
+            .children(self.errors(i, u, cx))
             .children(self.usage(i, u, cx))
             .children(self.listening(i, cx))
             .children(self.relations(i, cx))
@@ -332,46 +363,31 @@ impl Services {
             .into_any_element()
     }
 
-    /// The last lines of the run that failed, else the last errors the unit logged.
-    fn lines(&self, i: &Inspected, u: &Unit, cx: &App) -> Option<Div> {
-        let t = theme(cx);
+    /// The last lines of the run that failed. Also why there is no log to show, for every unit.
+    fn failed_lines(&self, i: &Inspected, u: &Unit, cx: &App) -> Option<Div> {
         let failed = units::rank(u) == 0;
-        let lines: &[Line] = match &i.log {
-            Some(Ok(log)) => &log.lines,
-            Some(Err(LogError::NotPermitted)) => {
-                return Some(caption(
-                    "Its log is not permitted: join the systemd-journal group and sign in again to read it.",
-                    cx,
-                ));
-            }
-            Some(Err(LogError::Failed(e))) => return Some(caption(format!("Its log could not be read: {e}"), cx)),
-            None if failed => return Some(caption("Reading its log…", cx)),
-            None => return None,
-        };
-        if lines.is_empty() {
-            return failed.then(|| caption("It logged nothing in this run, or the log is no longer kept.", cx));
+        match &i.log {
+            Some(Ok(log)) if failed && log.lines.is_empty() => Some(caption(
+                "It logged nothing in this run, or the log is no longer kept.",
+                cx,
+            )),
+            Some(Ok(log)) if failed => Some(lines("Last lines of this run", &log.lines, cx)),
+            Some(Err(LogError::NotPermitted)) => Some(caption(
+                "Its log is not permitted: join the systemd-journal group and sign in again to read it.",
+                cx,
+            )),
+            Some(Err(LogError::Failed(e))) => Some(caption(format!("Its log could not be read: {e}"), cx)),
+            None if failed => Some(caption("Reading its log…", cx)),
+            _ => None,
         }
-        let heading = if failed { "Last lines of this run" } else { "Last errors it logged" };
-        let rows = lines.iter().map(|l| {
-            let tone = match l.priority {
-                0..=3 => Tone::Bad,
-                4 => Tone::Warning,
-                _ => Tone::Quiet,
-            };
-            div()
-                .flex()
-                .flex_row()
-                .gap(rem_px(7.))
-                .child(row_mark(tone, t).mt(rem_px(2.)))
-                .child(
-                    mono(l.message.clone(), cx)
-                        .text_size(t.small_caption)
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .child(caption(when(l.t_us), cx).font_features(t.numbers.clone()).flex_shrink_0())
-        });
-        Some(facts_card(cx).child(caption(heading, cx)).children(rows))
+    }
+
+    fn errors(&self, i: &Inspected, u: &Unit, cx: &App) -> Option<Div> {
+        let log = i.log.as_ref()?.as_ref().ok()?;
+        let latest = &log.lines[log.lines.len().saturating_sub(ERRORS)..];
+        (units::rank(u) != 0 && !latest.is_empty()).then(|| {
+            section(IconName::TriangleAlert, "Errors in its log", cx).child(lines("The latest it wrote", latest, cx))
+        })
     }
 
     fn buttons(&self, i: &Inspected, u: &Unit, cx: &mut Context<Self>) -> Div {
@@ -388,12 +404,7 @@ impl Services {
         let verbs = actions().children(verbs);
         let logs = |id: &'static str, label: &'static str, query: String| {
             action(id, IconName::FileText, label).on_click(move |_, _, cx| {
-                navigate(
-                    Tab::Logs,
-                    View::Main,
-                    Link::from(Subject::LogQuery(query.clone())),
-                    cx,
-                )
+                navigate(Tab::Logs, View::Main, Link::from(Subject::LogQuery(query.clone())), cx)
             })
         };
         let process = about.and_then(|a| a.main.clone()).map(|main| {
@@ -475,21 +486,22 @@ impl Services {
                 "disabled" => "No, only when something asks for it",
                 "static" => "Only when something asks for it",
                 "indirect" => "Through another unit that is enabled with it",
-                "generated" => "Made by systemd from another file",
-                "transient" => "Made by a program for this run only",
+                "generated" => "Set by another file, such as fstab or autostart",
+                "transient" => "No, a program made it for this run only",
                 other => list::enabled(other),
             }
             .to_owned()
         });
-        let running = u.active != "inactive" && u.active != "failed";
+        let lives = u.active != "inactive" && u.active != "failed";
+        let live = |label: &'static str, value: Option<String>| {
+            (lives && (u.kind == "service" || value.is_some())).then(|| kv(label, value))
+        };
         facts_card(cx)
             .child(kv("Starts itself", starts))
-            .when(running, |d| {
-                d.child(kv("Main PID", u.main_pid.map(|p| p.to_string())))
-                    .child(kv("Memory", u.memory.map(|b| bytes(b as f64))))
-                    .child(kv("CPU time", u.cpu_ns.map(|ns| cpu_time(ns as f64 / 1e9))))
-                    .child(kv("Tasks", u.tasks.map(|n| n.to_string())))
-            })
+            .children(live("Main PID", u.main_pid.map(|p| p.to_string())))
+            .children(live("Memory", u.memory.map(|b| bytes(b as f64))))
+            .children(live("CPU time", u.cpu_ns.map(|ns| cpu_time(ns as f64 / 1e9))))
+            .children(live("Tasks", u.tasks.map(|n| n.to_string())))
             .when(u.kind == "service", |d| {
                 d.child(kv("Restarts", u.restarts.map(|n| n.to_string())))
             })
@@ -499,9 +511,8 @@ impl Services {
         let Some(Ok(log)) = &i.log else { return None };
         let t = theme(cx);
         let runs = &log.runs[log.runs.len().saturating_sub(RUNS)..];
-        let open = |r: &Run| {
-            u.active != "inactive" && u.active != "failed" && u.invocation.as_deref() == Some(&r.invocation)
-        };
+        let open =
+            |r: &Run| u.active != "inactive" && u.active != "failed" && u.invocation.as_deref() == Some(&r.invocation);
         let now_us = (wall_clock() * 1e6) as u64;
         let first = runs.first()?;
         let line = |r: &Run| {
@@ -556,12 +567,7 @@ impl Services {
                         .flex_shrink_0(),
                 )
                 .on_click(move |_, _, cx| {
-                    navigate(
-                        Tab::Logs,
-                        View::Main,
-                        Link::from(Subject::LogQuery(query.clone())),
-                        cx,
-                    )
+                    navigate(Tab::Logs, View::Main, Link::from(Subject::LogQuery(query.clone())), cx)
                 })
         });
         let ends = div()
@@ -588,10 +594,10 @@ impl Services {
         if !matches!(u.kind.as_str(), "service" | "scope" | "slice" | "socket" | "mount") {
             return None;
         }
-        let head = section(IconName::ChartLine, "CPU and memory", cx);
+        let named = || section(IconName::ChartLine, "CPU and memory", cx);
         let usage = match i.usage.as_ref() {
-            None => return Some(head.child(caption("Reading its history…", cx))),
-            Some(Err(e)) => return Some(head.child(caption(format!("History unavailable: {e}"), cx))),
+            None => return Some(named().child(caption("Reading its history…", cx))),
+            Some(Err(e)) => return Some(named().child(caption(format!("History unavailable: {e}"), cx))),
             Some(Ok(usage)) => usage,
         };
         let this = cx.entity().downgrade();
@@ -603,41 +609,55 @@ impl Services {
             },
             cx,
         );
-        let head = head.child(div().flex().child(picker));
+        let picker = div().flex().child(picker);
         if usage.processes == 0 {
             let range = self.usage_range.label();
-            return Some(head.child(caption(format!("None of its processes was recorded in the last {range}."), cx)));
+            return Some(named().child(picker).child(caption(
+                format!("None of its processes was recorded in the last {range}."),
+                cx,
+            )));
         }
         let t = theme(cx);
         let span = (usage.from as f64, usage.to as f64);
         let trend = |n: usize| {
             let width = usage.width_s as f64;
-            TrendChart::new(self.charts[n].clone(), self.version, span, width, (width * 1.5).max(GAP_S))
-                .relative_axis()
-                .y(YScale::Zero)
-                .height(px(CHART_HEIGHT))
+            TrendChart::new(
+                self.charts[n].clone(),
+                self.version,
+                span,
+                width,
+                (width * 1.5).max(GAP_S),
+            )
+            .relative_axis()
+            .y(YScale::Zero)
+            .height(px(CHART_HEIGHT))
         };
         Some(
-            head.child(chart(
-                IconName::Cpu,
-                "CPU",
-                trend(0)
-                    .line(usage.cpu.as_slice().into(), t.green, "CPU")
-                    .unit(Figure::Percent),
-                None,
-                "Percent of one core, all its processes together.",
-                cx,
-            ))
-            .child(chart(
-                IconName::MemoryStick,
-                "Memory",
-                trend(1)
-                    .line(usage.memory.as_slice().into(), t.blue, "Memory")
-                    .unit(Figure::Bytes),
-                None,
-                "Its processes added up, so memory they share counts more than once.",
-                cx,
-            )),
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(16.))
+                .child(picker)
+                .child(chart(
+                    IconName::Cpu,
+                    "CPU",
+                    trend(0)
+                        .line(usage.cpu.as_slice().into(), t.green, "CPU")
+                        .unit(Figure::Percent),
+                    None,
+                    "Percent of one core, all its processes together.",
+                    cx,
+                ))
+                .child(chart(
+                    IconName::MemoryStick,
+                    "Memory",
+                    trend(1)
+                        .line(usage.memory.as_slice().into(), t.blue, "Memory")
+                        .unit(Figure::Bytes),
+                    None,
+                    "Its processes added up, so memory they share counts more than once.",
+                    cx,
+                )),
         )
     }
 

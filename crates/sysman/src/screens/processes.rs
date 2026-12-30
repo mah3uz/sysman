@@ -1991,7 +1991,7 @@ impl Processes {
 
 /// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
 /// why.rs words its notes as clauses; they stand alone here.
-fn sentence_case(s: &str) -> String {
+pub(crate) fn sentence_case(s: &str) -> String {
     let mut chars = s.chars();
     chars
         .next()
@@ -2564,66 +2564,58 @@ impl Processes {
                 cx,
             ))
         })
-        .child(
-            chart(
-                IconName::MemoryStick,
-                "Memory (RSS)",
-                self.chart(0)
-                    .dashed(earlier(ProcField::Rss), t.blue.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Rss), t.blue, "RSS")
-                    .unit(Unit::Bytes),
-                None,
-                "Resident set size: pages in RAM, shared pages counted in full.",
-                cx,
+        .child(chart(
+            IconName::MemoryStick,
+            "Memory (RSS)",
+            self.chart(0)
+                .dashed(earlier(ProcField::Rss), t.blue.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Rss), t.blue, "RSS")
+                .unit(Unit::Bytes),
+            None,
+            "Resident set size: pages in RAM, shared pages counted in full.",
+            cx,
+        ))
+        .child(chart(
+            IconName::Cpu,
+            "CPU",
+            self.chart(1)
+                .dashed(earlier(ProcField::Cpu), t.green.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Cpu), t.green, "CPU")
+                .unit(Unit::Percent),
+            None,
+            "Percent of one core, from the CPU-time delta between scans; can exceed 100%.",
+            cx,
+        ))
+        .child(chart(
+            IconName::FileText,
+            "File descriptors",
+            self.chart(2)
+                .dashed(earlier(ProcField::Fds), t.purple.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Fds), t.purple, "FDs")
+                .unit(Unit::Index),
+            None,
+            fds_note,
+            cx,
+        ))
+        .child(chart(
+            IconName::HardDrive,
+            "Disk I/O",
+            self.chart(3)
+                .line(field(ProcField::Read), t.blue, "Read")
+                .line(field(ProcField::Write), t.orange, "Write")
+                .unit(Unit::BytesPerSec),
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(rem_px(10.))
+                    .child(swatch(t.blue, "Read"))
+                    .child(swatch(t.orange, "Write"))
+                    .into_any_element(),
             ),
-        )
-        .child(
-            chart(
-                IconName::Cpu,
-                "CPU",
-                self.chart(1)
-                    .dashed(earlier(ProcField::Cpu), t.green.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Cpu), t.green, "CPU")
-                    .unit(Unit::Percent),
-                None,
-                "Percent of one core, from the CPU-time delta between scans; can exceed 100%.",
-                cx,
-            ),
-        )
-        .child(
-            chart(
-                IconName::FileText,
-                "File descriptors",
-                self.chart(2)
-                    .dashed(earlier(ProcField::Fds), t.purple.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Fds), t.purple, "FDs")
-                    .unit(Unit::Index),
-                None,
-                fds_note,
-                cx,
-            ),
-        )
-        .child(
-            chart(
-                IconName::HardDrive,
-                "Disk I/O",
-                self.chart(3)
-                    .line(field(ProcField::Read), t.blue, "Read")
-                    .line(field(ProcField::Write), t.orange, "Write")
-                    .unit(Unit::BytesPerSec),
-                Some(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(rem_px(10.))
-                        .child(swatch(t.blue, "Read"))
-                        .child(swatch(t.orange, "Write"))
-                        .into_any_element(),
-                ),
-                io_note,
-                cx,
-            ),
-        )
+            io_note,
+            cx,
+        ))
         .into_any_element()
     }
 

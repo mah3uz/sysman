@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
@@ -199,9 +199,15 @@ pub fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
 pub enum Outcome {
     Running(String),
     Done(String),
-    Failed { title: String, error: String },
+    Failed {
+        title: String,
+        error: String,
+    },
     /// Nothing on the desktop asks for a password, so the user is given the command.
-    NoAgent { title: String, command: String },
+    NoAgent {
+        title: String,
+        command: String,
+    },
 }
 
 pub fn outcome_box(cx: &App) -> Div {

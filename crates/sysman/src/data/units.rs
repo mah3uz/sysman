@@ -108,8 +108,9 @@ pub fn rank(u: &Unit) -> u8 {
     match (u.active.as_str(), u.sub.as_str()) {
         ("failed", _) => 0,
         ("activating", _) => 1,
-        ("active" | "reloading", "running") => 2,
-        _ => 3,
+        ("active", "exited") => 3,
+        ("active" | "reloading" | "deactivating", _) => 2,
+        _ => 4,
     }
 }
 

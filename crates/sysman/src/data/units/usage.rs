@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use rusqlite::params;
 
 use super::Id;
@@ -17,6 +17,9 @@ pub struct Usage {
 }
 
 pub fn usage(id: &Id, from: i64, to: i64) -> Result<Usage> {
+    if cfg!(test) {
+        bail!("not read in tests");
+    }
     let uid = unsafe { libc::getuid() };
     usage_in(&History::complete_to(&db_path(), to)?, id, uid, from, to)
 }
@@ -73,6 +76,9 @@ pub struct Failures {
 
 /// Units that failed or restarted over and over since `from`, the latest first; `None` when nothing records them.
 pub fn failures(from: i64, to: i64) -> Result<Option<Vec<Failures>>> {
+    if cfg!(test) {
+        bail!("not read in tests");
+    }
     failures_in(&History::open(&db_path())?, from, to)
 }
 
@@ -90,7 +96,11 @@ fn failures_in(history: &History, from: i64, to: i64) -> Result<Option<Vec<Failu
          WHERE kind IN ('unit_failed', 'restart_loop') AND t >= ?1 AND t < ?2 AND json_valid(data) ORDER BY t",
     )?;
     let rows = stmt.query_map(params![from, to], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, bool>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
     })?;
     let mut out: Vec<Failures> = Vec::new();
     for row in rows {
@@ -138,7 +148,11 @@ mod tests {
     fn a_unit_counts_the_groups_inside_it() {
         let inside = "/system.slice/docker.service/payload/x";
         assert!(holds(inside, &id("docker.service", false), 1000));
-        assert!(!holds("/system.slice/docker.service.d", &id("docker.service", false), 1000));
+        assert!(!holds(
+            "/system.slice/docker.service.d",
+            &id("docker.service", false),
+            1000
+        ));
         let session = "/user.slice/user-1000.slice/user@1000.service/init.scope";
         assert!(holds(session, &id("user@1000.service", false), 1000));
     }

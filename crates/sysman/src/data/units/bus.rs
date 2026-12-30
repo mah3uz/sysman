@@ -10,6 +10,7 @@ use zbus::zvariant::OwnedObjectPath;
 
 use super::{Connect, Listed, Manager, ReadError, Signal, get, kind, which};
 use crate::data::why::{Props, binds_to, bus_within, get_all, holds_session};
+use crate::screens::processes::sentence_case;
 
 /// Longer than a single property read needs: listing unit files reads the disk.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,7 +32,8 @@ pub(super) fn connect(user: bool) -> Connect {
         thread::spawn(move || tx.send(bus_within(!user, TIMEOUT)));
         let conn = rx
             .recv_timeout(TIMEOUT)
-            .map_err(|_| format!("The {} bus did not answer.", which(!user)))??;
+            .map_err(|_| format!("The {} bus did not answer.", which(!user)))?
+            .map_err(|e| format!("{}.", sentence_case(&e)))?;
         Ok(Box::new(Bus { conn, user }) as Box<dyn Manager>)
     })
 }
