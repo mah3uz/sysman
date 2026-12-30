@@ -7,16 +7,13 @@ use std::time::{Duration, Instant};
 use journal::Entry;
 use journal::files::{self, FileLog, Listing, Options, Source, Why};
 
-/// What one look at the files asked for may hold and take, shared among them; [`Files::reach`] multiplies it.
 const ENTRIES: usize = 50_000;
 const BYTES: usize = 16 << 20;
 const TIME: Duration = Duration::from_secs(4);
 const PAGE: usize = 2_000;
 pub const REACH_MAX: usize = 8;
-/// Following stops once this much is held.
 pub(super) const HELD_MAX: usize = 2 * REACH_MAX * BYTES;
 
-/// The log files a scan reads beside the journal, or in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
     pub paths: Vec<PathBuf>,
@@ -34,21 +31,17 @@ impl Default for Files {
     }
 }
 
-/// How far a file was read, and why no further.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRead {
     pub path: PathBuf,
     pub program: String,
     pub closed: Option<Why>,
-    /// Said by the system about the part that could not be read.
     pub error: Option<String>,
-    /// The time of its last entry, in the range or not.
     pub newest_us: Option<u64>,
-    /// Set when the range has older entries, which were left out.
     pub back_to_us: Option<u64>,
 }
 
-/// An entry of a file, packed small: files are not kept open to read a line again, as they can be emptied.
+/// Kept in memory, as the file can be emptied or removed while its lines are on screen.
 #[derive(Debug)]
 pub struct Held {
     t_us: u64,
@@ -127,15 +120,13 @@ fn options(added: Vec<PathBuf>) -> Options {
     options
 }
 
-/// Looks through the usual folders and what every process holds open, which takes a moment: call it from a
-/// background task, and only when the list is asked for.
+/// Walks folders and every process's open files: only for a background task, when the list is asked for.
 pub fn find(added: Vec<PathBuf>) -> Arc<Listing> {
     let found = Arc::new(files::sources(&options(added)));
     *LISTING.lock().unwrap_or_else(PoisonError::into_inner) = Some(found.clone());
     found
 }
 
-/// What the last [`find`] gave.
 pub fn listed() -> Option<Arc<Listing>> {
     LISTING.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
@@ -160,7 +151,6 @@ pub(super) struct Reader {
     at: usize,
 }
 
-/// What is asked of every file: from when to when, how much, and when to give up.
 struct Room {
     from: u64,
     to: u64,
@@ -169,7 +159,6 @@ struct Room {
     until: Instant,
 }
 
-/// The entries within `from..=to` in order of time, each file's own order kept, and the files left to follow.
 pub(super) fn read(
     asked: &Files,
     (from, to): (u64, u64),
@@ -277,7 +266,6 @@ fn merged(mut lists: Vec<VecDeque<Held>>) -> Vec<Held> {
     }
 }
 
-/// What was written since the last call. It asks for each file's size and name, and reads only what is new.
 pub(super) fn newer(readers: &mut Vec<Reader>, reads: &mut [FileRead]) -> Vec<Held> {
     let mut lists = vec![];
     readers.retain_mut(|r| match r.log.newer() {

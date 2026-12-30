@@ -69,7 +69,6 @@ impl Stop {
 /// then, the one with the row's hash that is the same number of identical ones in as the row is in the index
 /// ([`Index::occurrence`](super::Index::occurrence)).
 pub struct Fetcher {
-    /// Opened when first needed: the lines of log files are held by the index.
     journal: Option<Journal>,
     scan: Arc<Scan>,
     cache: VecDeque<(u32, Arc<Entry>)>,

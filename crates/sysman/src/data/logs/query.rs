@@ -98,7 +98,6 @@ pub struct Conditions {
     pub fields: Vec<(String, String)>,
     pub text: Vec<String>,
     pub patterns: Vec<Pattern>,
-    /// Log files to read in place of the journal, or beside it when [`JOURNAL`] is one of them.
     pub files: Vec<String>,
 }
 

@@ -49,7 +49,7 @@ const IDENTITY_FIELDS: &[&str] = &[
     "MESSAGE",
 ];
 
-/// What a scan covers: one span, plus filters the journal applies so less is read, and log files.
+/// What a scan covers: one span, plus filters the journal applies so less is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     pub span: Span,
@@ -402,7 +402,6 @@ impl Builder {
         self.out.rows.push(row);
     }
 
-    /// Adds what is not in the journal, up to a time.
     fn add_beside(
         &mut self,
         to_us: u64,
@@ -585,12 +584,10 @@ impl Scan {
         self.follow.store(on, Ordering::Relaxed);
     }
 
-    /// While the screen is hidden the log files are left alone; what they gain is read when it is seen again.
     pub fn set_hidden(&self, hidden: bool) {
         self.hidden.store(hidden, Ordering::Relaxed);
     }
 
-    /// How far each log file asked for was read, in the order they were asked for.
     pub fn files(&self) -> Vec<FileRead> {
         self.files.lock().unwrap().clone()
     }
@@ -1149,7 +1146,6 @@ impl SearchSpec {
             && !self.not.fields.iter().any(|(f, v)| e.get(f) == Some(v))
     }
 
-    /// The rows of log files among `rows` that match.
     fn in_files(&self, index: &Index, rows: Range<usize>) -> Vec<u32> {
         let held = |i: &usize| index.held(&index.rows()[*i]).is_some_and(|h| self.matches_held(h));
         rows.filter(held).map(|i| i as u32).collect()

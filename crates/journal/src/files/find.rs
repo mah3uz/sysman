@@ -148,7 +148,6 @@ impl Options {
     }
 }
 
-/// The log that `path` is a part of, without looking for any other.
 pub fn one(path: &Path, options: &Options) -> Option<Source> {
     let mut s = Search::new(options);
     s.added(path);

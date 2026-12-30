@@ -118,7 +118,6 @@ impl FileLog {
         })
     }
 
-    /// The part being read back.
     pub fn part(&self) -> &Part {
         &self.source.parts[self.opened - 1]
     }
@@ -127,7 +126,6 @@ impl FileLog {
         self.source.parts.get(self.opened)
     }
 
-    /// Passes over what was written after `us`: whole parts without opening them, and most of a large plain one.
     pub fn skip_after(&mut self, us: u64) -> io::Result<()> {
         let parts = &self.source.parts;
         // the last of them was written to after `us`, but begun before it

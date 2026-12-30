@@ -18,8 +18,7 @@ pub struct Row {
     pub hash: u64,
     /// Interned display source, see [`Index::name`].
     pub source: u32,
-    /// Journal rows: interned syslog identifier. Package rows: index into [`Index::transactions`]. Rows of a log
-    /// file: index into what is held of the files.
+    /// Interned syslog identifier; for a package the index of its transaction, for a log file's line that of its [`Held`].
     pub extra: u32,
     pub origin: u32,
     pub pid: u32,
@@ -29,7 +28,6 @@ pub struct Row {
     /// Syslog priority 0..=7.
     pub priority: u8,
     pub package: bool,
-    /// Read from a log file, and not from the journal.
     pub file: bool,
 }
 
@@ -545,7 +543,6 @@ impl Index {
         r.package.then(|| self.transactions.get(r.extra as usize)).flatten()
     }
 
-    /// The entry behind a row of a log file.
     pub fn held(&self, r: &Row) -> Option<&Held> {
         r.file.then(|| self.held.get(r.extra as usize)).flatten()
     }

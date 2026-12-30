@@ -120,8 +120,6 @@ impl Reader {
         Ok(())
     }
 
-    /// Passes over most of the lines at the end of a plain file that `is_later`, which gives `None` for one without
-    /// a time.
     pub fn pass_over(&mut self, is_later: impl Fn(&str) -> Option<bool>) -> io::Result<()> {
         let Bytes::Plain(file) = &self.bytes else { return Ok(()) };
         let (mut low, mut high) = (0, self.end);
