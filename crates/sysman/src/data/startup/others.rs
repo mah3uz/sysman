@@ -83,7 +83,7 @@ mod tests {
         let ask = || others_of(&socket, 1000, &Cancel::default()).unwrap_err();
         assert!(ask().contains("not running"));
         let _listener = UnixListener::bind(&socket).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert!(ask().contains("may not ask"));
     }
 }
