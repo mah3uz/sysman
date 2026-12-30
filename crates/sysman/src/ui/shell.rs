@@ -31,6 +31,8 @@ use crate::screens::explorer::Explorer;
 use crate::screens::gpu::Gpu;
 use crate::screens::groups::Groups;
 use crate::screens::hardware::Hardware;
+#[cfg(debug_assertions)]
+use crate::screens::help::{self, Help, cases::Cases};
 use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
 use crate::screens::network::Network;
@@ -100,6 +102,8 @@ impl Tab {
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Explorer => "Explorer",
+            #[cfg(debug_assertions)]
+            Self::Insights if help::on() => "Help",
             Self::Insights => "Insights",
             Self::Gpu => "GPU",
             Self::Energy => "Energy",
@@ -117,6 +121,8 @@ impl Tab {
             Self::Network => IconName::Network,
             Self::Disk => IconName::HardDrive,
             Self::Explorer => IconName::Activity,
+            #[cfg(debug_assertions)]
+            Self::Insights if help::on() => IconName::LifeBuoy,
             Self::Insights => IconName::Lightbulb,
             Self::Gpu => IconName::Monitor,
             Self::Energy => IconName::Zap,
@@ -379,6 +385,8 @@ impl Shell {
                 .ok()
                 .and_then(|name| views::named(&name))
         });
+        #[cfg(debug_assertions)]
+        let place = place.or_else(help::place);
         let (tab, view) = place.unwrap_or((Tab::Dashboard, View::Main));
         views::remember(tab, view, cx);
         let pause_after = PauseAfter::load();
@@ -918,6 +926,10 @@ fn mount(
         View::Security => return Mounted::plain(cx.new(|_| Security)),
         #[cfg(debug_assertions)]
         View::Connections => return Mounted::plain(cx.new(|_| Connections)),
+        #[cfg(debug_assertions)]
+        View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
+        #[cfg(debug_assertions)]
+        View::Cases => return Mounted::plain(cx.new(Cases::new)),
     }
     match tab {
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),
@@ -930,6 +942,8 @@ fn mount(
         Tab::Services => Mounted::plain(cx.new(|_| Services)),
         Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
         Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
+        #[cfg(debug_assertions)]
+        Tab::Insights if help::on() => keeping(kept, cx, Help::new),
         Tab::Insights => Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
         Tab::Logs => keeping(kept, cx, |kept, cx| Logs::new(kept, link, cx)),
     }

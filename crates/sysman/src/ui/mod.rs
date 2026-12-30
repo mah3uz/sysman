@@ -108,6 +108,9 @@ gpui_kit_assets::icon_assets!(
         Columns3,
         CircleStop,
         CircleSlash,
+        LifeBuoy,
+        Hand,
+        Router,
     ]
 );
 

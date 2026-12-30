@@ -1,12 +1,17 @@
 pub mod app_icon;
+pub mod button;
+pub mod callout;
 pub mod card;
+pub mod chain;
 pub mod confirm;
 pub mod detail_sheet;
+pub mod fold;
 pub mod hint;
 pub mod inspector;
 pub mod legend;
 pub mod mark;
 pub mod panel;
+pub mod permission;
 pub mod range;
 pub mod rows;
 pub mod segmented;
