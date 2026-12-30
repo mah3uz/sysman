@@ -2,11 +2,10 @@ use gpui::{
     Anchor, AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px, relative,
 };
+use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable};
-use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
 use super::facets::{key_of, title};
@@ -32,7 +31,7 @@ const SPLITS: [Option<Field>; 5] = [
     Some(Field::Category),
 ];
 const AXIS: f32 = 34.;
-const ERRORS_LEAST: f32 = 3.;
+pub(super) const ERRORS_LEAST: f32 = 3.;
 const UNLIT: f32 = 0.25;
 /// The room one name needs to have its count beside it.
 const COUNTED: f32 = 90.;
@@ -76,6 +75,16 @@ fn places(before: &[Option<String>; PARTS], now: &[&str]) -> [Option<usize>; PAR
         }
     }
     out
+}
+
+/// The levels a bar is made of, the worst first, and the filter each stands for.
+pub(super) fn levels(t: &Theme) -> [(&'static str, Hsla, Level); 4] {
+    [
+        ("Errors", t.red, Level::Errors),
+        ("Warnings", t.orange, Level::Warning),
+        ("Notices", t.blue, Level::Notice),
+        ("Info", t.text_tertiary.opacity(0.35), Level::All),
+    ]
 }
 
 enum Click {
@@ -261,7 +270,7 @@ impl Logs {
     }
 
     pub(super) fn bars_across(&self) -> usize {
-        let most = if self.lanes_open { LANE_BUCKETS } else { BUCKETS };
+        let most = if self.lanes_open() { LANE_BUCKETS } else { BUCKETS };
         crate::data::logs::buckets_in(self.view.across, most)
     }
 
@@ -276,12 +285,12 @@ impl Logs {
             }
             Brushed::DoubleClick => {
                 self.zoom(None, cx);
-                if self.lanes_open {
+                if self.lanes_open() {
                     self.set_category(None, cx);
                 }
             }
             _ => {
-                if self.lanes_open
+                if self.lanes_open()
                     && let Some(mark) = self.lane_hover
                 {
                     self.narrow_to_mark(mark, cx);
@@ -363,11 +372,10 @@ impl Logs {
             )
         });
         row.child(back("logs-trail-whole", None, whole, "Back to the whole range"))
-            .children((trail.len() > 1).then(|| step().child(" …")))
-            .children(earlier.map(|e| {
-                let row = div().flex_shrink_0().flex().flex_row().gap(rem_px(5.));
-                row.child(step()).child(e)
-            }))
+            .children((trail.len() > 1).then(step))
+            .children((trail.len() > 1).then(|| div().flex_shrink_0().child("…")))
+            .children(earlier.is_some().then(step))
+            .children(earlier)
             .child(step())
             .child(
                 div()
@@ -396,23 +404,32 @@ impl Logs {
         self.strip.places = places;
     }
 
+    /// How a counted value reads, and the filter it is.
+    pub(super) fn value_of(&self, field: Field, value: &str) -> (SharedString, Choice) {
+        let name = match (field, value.parse()) {
+            (Field::User, Ok(uid)) => self.person(uid),
+            _ => value.to_string(),
+        };
+        let label = Category::from_key(value).filter(|_| field == Field::Category);
+        let shown = label.map_or_else(|| model::plain(&name), |c| model::category_label(c).to_string());
+        let choice = Choice::new(title(field), Part::Key(key_of(field)), name);
+        (shown.into(), choice)
+    }
+
     /// What the bars are made of from the top down, and how much of each is in every bar.
     fn made_of(&self, t: &Theme) -> (Vec<Made>, Vec<[u64; PARTS + 1]>) {
         let Some(split) = &self.view.split else {
             let bands = |b: &Bucket| [b.errors, b.warnings, b.notices, b.info, 0, 0].map(u64::from);
             let bars: Vec<_> = self.view.buckets.iter().map(bands).collect();
-            let levels = [
-                ("Errors", t.red, Level::Errors),
-                ("Warnings", t.orange, Level::Warning),
-                ("Notices", t.blue, Level::Notice),
-                ("Info", t.text_tertiary.opacity(0.35), Level::All),
-            ];
-            let made = levels.into_iter().enumerate().map(|(i, (name, colour, level))| Made {
-                name: name.into(),
-                colour,
-                count: bars.iter().map(|b| b[i]).sum(),
-                click: Click::Level(level),
-            });
+            let made = levels(t)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, colour, level))| Made {
+                    name: name.into(),
+                    colour,
+                    count: bars.iter().map(|b| b[i]).sum(),
+                    click: Click::Level(level),
+                });
             return (made.collect(), bars);
         };
         let hues = [t.blue, t.teal, t.indigo, t.green, t.purple];
@@ -422,24 +439,13 @@ impl Logs {
             let Some((i, v)) = place.and_then(|i| Some((i, split.values.get(i)?))) else {
                 continue;
             };
-            let (value, shown) = match split.field {
-                Field::User => {
-                    let name = v.value.parse().map_or(v.value.clone(), |uid| self.person(uid));
-                    (name.clone(), name)
-                }
-                Field::Category => {
-                    let known = Category::from_key(&v.value);
-                    let label = known.map_or_else(|| v.value.clone(), |c| model::category_label(c).to_string());
-                    (v.value.clone(), label)
-                }
-                _ => (v.value.clone(), v.value.clone()),
-            };
+            let (name, choice) = self.value_of(split.field, &v.value);
             order.push(i);
             made.push(Made {
-                name: model::plain(&shown).into(),
+                name,
                 colour,
                 count: v.by_priority.total().into(),
-                click: Click::Value(Choice::new(title(split.field), Part::Key(key_of(split.field)), value)),
+                click: Click::Value(choice),
             });
         }
         let other: u64 = split.buckets.iter().map(|b| u64::from(b[PARTS])).sum();
@@ -528,7 +534,7 @@ impl Logs {
     }
 
     /// Entries over time, with what they are of, the dragged slice and the way back from one.
-    pub(super) fn strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn strip(&self, end: Option<Button>, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (from, to) = self.view.across;
         let (made, bars) = self.made_of(t);
@@ -627,14 +633,7 @@ impl Logs {
                 .gap(rem_px(8.))
                 .child(self.trail(HINT, cx))
                 .child(self.split_button(cx))
-                .child(
-                    Button::new("logs-lanes")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ChevronDown))
-                        .tooltip("Lanes by category, with what sysman recorded")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_lanes_open(true, cx))),
-                ),
+                .children(end),
         )
         .child(
             div()

@@ -4,9 +4,6 @@ use gpui::{
     Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels,
     StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Icon, Sizable};
-use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
 use super::Logs;
@@ -20,7 +17,6 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
 const LABELS: f32 = 128.;
@@ -329,22 +325,18 @@ impl Logs {
             t,
         )
         .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(10.))
-                .child(div().w(rem_px(LABELS)).child(caption_label("Lanes", cx)))
-                .child(self.trail("Drag across to zoom in · click a mark for its entries", cx))
-                .child(legend)
-                .child(
-                    Button::new("logs-lanes")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ChevronUp))
-                        .tooltip("Back to the strip")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_lanes_open(false, cx))),
-                ),
+            self.panel_head(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(10.))
+                    .child(self.trail("Drag across to zoom in · click a mark for its entries", cx))
+                    .child(legend),
+                cx,
+            ),
         )
         .child(
             div()

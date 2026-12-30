@@ -1,7 +1,9 @@
 pub(crate) mod actions;
 mod around;
+mod charts;
 mod chips;
 mod command;
+mod compare;
 mod explain;
 mod facets;
 mod findings;
@@ -48,6 +50,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
+use charts::Charts;
 use explain::Explanation;
 use facets::Facets;
 use gaps::Text;
@@ -269,7 +272,7 @@ pub struct Logs {
     keys: FocusHandle,
     brush: Brush,
     strip: Strip,
-    lanes_open: bool,
+    charts: Charts,
     /// The lane and bucket of the mark under the pointer.
     lane_hover: Option<(usize, usize)>,
     entry_rec: Option<Recorded>,
@@ -407,7 +410,7 @@ impl Logs {
             keys: cx.focus_handle(),
             brush: Brush::default(),
             strip: Strip::load(lanes.split.as_deref()),
-            lanes_open: lanes.open,
+            charts: Charts::load(&lanes),
             lane_hover: None,
             entry_rec: None,
             finding_rec: None,
@@ -863,25 +866,6 @@ impl Logs {
         }
     }
 
-    fn set_lanes_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.lanes_open = open;
-        self.lane_hover = None;
-        self.save_lanes();
-        self.recompute(cx);
-        cx.notify();
-    }
-
-    fn save_lanes(&self) {
-        let pref = LanesPref {
-            open: self.lanes_open,
-            split: self.strip.split.map(|f| facets::key_of(f).to_string()),
-        };
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(LANES_KEY, &pref);
-    }
-
     /// CPU and temperature behind the lanes, re-read only when the scope has moved by more than a sliver.
     fn record_lanes(&mut self, cx: &mut Context<Self>) {
         let (from, to) = (secs(self.view.across.0), secs(self.view.across.1));
@@ -1078,8 +1062,8 @@ impl Logs {
             dropped: scan.index().dropped(),
             hits: search.map_or(0, |s| s.hits().len()),
             settled: !scan.state().is_running() && !searching,
-            lanes: self.lanes_open,
-            split: self.strip.split.filter(|_| !self.lanes_open),
+            lanes: self.lanes_open(),
+            split: self.strip.split.filter(|_| !self.lanes_open()),
         }
     }
 
@@ -1155,12 +1139,13 @@ impl Logs {
             _ if self.stick || (at_end && self.following()) => self.list.scroll_to_bottom(),
             _ => {}
         }
-        if self.lanes_open && !self.view.lanes.is_empty() {
+        if self.lanes_open() && !self.view.lanes.is_empty() {
             self.record_lanes(cx);
         }
         self.settle_pending(cx);
         self.put_back(cx);
         self.count_facets(cx);
+        self.count_chart(cx);
         self.count_suggestions(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
@@ -1742,11 +1727,7 @@ impl Render for Logs {
         let sources = sidebar::sidebar(&self.left, sources, window, cx);
         let header = self.header(cx).into_any_element();
         let findings = self.findings(window, cx);
-        let strip = if self.lanes_open {
-            self.lanes(window, cx).into_any_element()
-        } else {
-            self.strip(window, cx).into_any_element()
-        };
+        let strip = self.over_time(window, cx);
         let strip = div().flex_shrink_0().relative().child(strip).when(self.stale(), |d| {
             d.opacity(list::STALE)
                 .child(div().id("logs-strip-stale").absolute().inset_0().occlude())

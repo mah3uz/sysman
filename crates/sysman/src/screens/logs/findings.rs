@@ -7,6 +7,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::FindingKind;
 
+use super::charts::short;
 use super::list::STALE;
 use super::toolbar::severity_colour;
 use super::{Card, Logs, model, now_us, recorded};
@@ -57,7 +58,8 @@ impl Logs {
             .clamp(1., 4.) as usize;
         let filtered = !self.parsed.is_empty() || self.controls.window.is_some();
         let outside = if stale { 0 } else { self.view.outside };
-        let fits = cols * if filtered { ROWS_FILTERED } else { ROWS };
+        let tight = filtered || self.charts.open && short(window);
+        let fits = cols * if tight { ROWS_FILTERED } else { ROWS };
         let shown = if self.findings_all {
             cards.len()
         } else {

@@ -613,6 +613,31 @@ pub struct LanesPref {
     /// The filter key of what the strip is split by; by level where there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
+    #[serde(default)]
+    pub panel: Panel,
+    /// The filter key of what the largest writers are counted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+}
+
+/// What opens with the strip, one at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    #[default]
+    Lanes,
+    Who,
+    Repeats,
+    Compared,
+}
+
+impl Panel {
+    pub const ALL: [(Panel, &'static str); 4] = [
+        (Panel::Lanes, "Lanes"),
+        (Panel::Who, "Who"),
+        (Panel::Repeats, "When it repeats"),
+        (Panel::Compared, "Compared with before"),
+    ];
 }
 
 /// The column of times between rows.
