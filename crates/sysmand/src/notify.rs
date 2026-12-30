@@ -806,6 +806,13 @@ mod tests {
         conn.emit_signal(to, SERVER_PATH, SERVER, member, &(id, text)).unwrap();
     }
 
+    /// Who called Notify: the bus delivers a signal addressed to a connection whatever its match rules say.
+    fn client_of(server: MessageIterator) -> String {
+        let is_notify = |m: &Message| m.header().member().is_some_and(|m| m.as_str() == "Notify");
+        let call = server.map_while(Result::ok).find(is_notify).unwrap();
+        call.header().sender().unwrap().to_string()
+    }
+
     /// The alerts thread on a private bus, with every wait shortened.
     struct Rig {
         handle: Handle,
@@ -957,23 +964,24 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_server_is_not_given_the_old_ones_ids() {
+    fn a_replaced_server_is_neither_obeyed_nor_are_its_ids_given_to_the_new_one() {
         // on the new server that number is some other program's notification
         let Some(bus) = PrivateBus::start() else { return };
         let old = Server::start(&bus, &["actions"], 10);
+        let watcher = MessageIterator::from(old.conn.clone());
         let rig = Rig::start(&bus);
         let mut feed = rig.handle.feed();
         feed.send(fired("disk_space"));
         old.next();
         old.conn.release_name(SERVER).unwrap();
         let new = Server::start(&bus, &["actions"], 10);
-        feed.send(vec![Change::Escalated(alert("disk_space", Severity::Critical, None))]);
-        assert_eq!(new.next().replaces, 0);
-        emit(&old.conn, None, "ActionInvoked", 11, "default");
+        emit(&old.conn, Some(&client_of(watcher)), "ActionInvoked", 11, "default");
         assert!(
             rig.launched.recv_timeout(A_WHILE).is_err(),
             "it no longer owns the name"
         );
+        feed.send(vec![Change::Escalated(alert("disk_space", Severity::Critical, None))]);
+        assert_eq!(new.next().replaces, 0);
     }
 
     #[test]
@@ -1177,19 +1185,11 @@ mod tests {
         let rig = Rig::start(&bus);
         rig.handle.feed().send(fired("disk_space"));
         let id = server.next().id;
-        // the bus delivers a signal addressed to a connection whatever its match rules say
-        let target = watcher
-            .map_while(Result::ok)
-            .find(|m| m.header().member().is_some_and(|m| m.as_str() == "Notify"))
-            .unwrap()
-            .header()
-            .sender()
-            .unwrap()
-            .to_string();
+        let target = client_of(watcher);
         let stranger = bus.connect();
         for to in [None, Some(target.as_str())] {
-            emit(&stranger, to, "ActivationToken", id, "stolen");
             emit(&stranger, to, "ActionInvoked", id, "default");
+            emit(&stranger, to, "ActivationToken", id, "stolen");
         }
         assert!(rig.launched.recv_timeout(A_WHILE).is_err());
         emit(&server.conn, Some(&target), "ActionInvoked", id, "default");
