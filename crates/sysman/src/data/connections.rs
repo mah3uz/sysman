@@ -148,7 +148,7 @@ fn clean(text: &mut String) {
     text.retain(|c| !c.is_control());
 }
 
-fn command_line(pid: u32) -> String {
+pub fn command_line(pid: u32) -> String {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let mut text = String::from_utf8_lossy(&raw).replace('\0', " ");
     clean(&mut text);

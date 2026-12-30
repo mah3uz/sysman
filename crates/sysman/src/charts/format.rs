@@ -163,6 +163,10 @@ pub fn thousands(n: i64) -> String {
     if n < 0 { format!("-{out}") } else { out }
 }
 
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n as i64), if n == 1 { one } else { many })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

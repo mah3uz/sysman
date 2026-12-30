@@ -3,7 +3,7 @@ mod dev;
 mod watch;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit_assets::IconName;
@@ -656,10 +656,7 @@ pub(super) fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<
         }
         let mount = unescape(f[4]);
         let read_only = [f[5], f[sep + 3]].iter().any(|o| o.split(',').any(|o| o == "ro"));
-        let outside = ["/media", "/run/media"]
-            .iter()
-            .any(|p| Path::new(&mount).starts_with(p))
-            || removable(source);
+        let outside = below_media(&mount) || removable(source);
         devices.entry(f[2]).or_default().push((mount, read_only, outside));
     }
     devices
@@ -669,6 +666,15 @@ pub(super) fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
+fn below_media(mount: &str) -> bool {
+    ["/media", "/run/media"].iter().any(|p| Path::new(mount).starts_with(p))
+}
+
+/// A drive that is unplugged after use. USB disks count although only sticks call themselves removable.
+pub fn ejectable(mount: &str, source: &str) -> bool {
+    below_media(mount) || removable(source) || on_usb(source)
+}
+
 fn unescape(s: &str) -> String {
     s.replace("\\040", " ")
         .replace("\\011", "\t")
@@ -676,14 +682,17 @@ fn unescape(s: &str) -> String {
         .replace("\\134", "\\")
 }
 
+fn in_sysfs(source: &str) -> Option<PathBuf> {
+    let device = std::fs::canonicalize(source).ok()?;
+    std::fs::canonicalize(Path::new("/sys/class/block").join(device.file_name()?)).ok()
+}
+
+fn on_usb(source: &str) -> bool {
+    in_sysfs(source).is_some_and(|sys| sys.iter().any(|part| part.to_string_lossy().starts_with("usb")))
+}
+
 pub(super) fn removable(source: &str) -> bool {
-    let Ok(device) = std::fs::canonicalize(source) else {
-        return false;
-    };
-    let Some(name) = device.file_name() else {
-        return false;
-    };
-    let Ok(sys) = std::fs::canonicalize(Path::new("/sys/class/block").join(name)) else {
+    let Some(sys) = in_sysfs(source) else {
         return false;
     };
     [sys.join("removable"), sys.join("../removable")]

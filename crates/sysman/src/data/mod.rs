@@ -13,6 +13,7 @@ pub mod history;
 pub mod insights;
 pub mod live;
 pub mod logs;
+pub mod lookup;
 pub mod net;
 pub mod now;
 pub mod open_files;
