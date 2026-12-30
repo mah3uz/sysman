@@ -22,6 +22,8 @@
 - **Explorer** no longer crashes when wide side panels leave the charts almost no room.
 - Every screen shows the collector's last readings as soon as it opens, instead of saying there is no GPU, helper or
   filesystem until the next refresh.
+- **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
+  IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
 - The history database's write-ahead file is cut back to 64 MB after a large write.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
