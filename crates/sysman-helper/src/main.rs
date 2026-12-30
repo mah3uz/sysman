@@ -1,5 +1,6 @@
 mod flows;
 mod net;
+mod on_demand;
 mod procs;
 mod rapl;
 mod server;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::on_demand::OnDemand;
 use crate::server::Sources;
 
 const USAGE: &str = "usage: sysman-helper [--socket PATH] [--group NAME]
@@ -63,7 +65,7 @@ fn run() -> Result<()> {
     let root = PathBuf::from("/");
     let sources = Sources {
         net: net::Net::load().map_err(|e| format!("{e:#}")),
-        flows: Default::default(),
+        flows: OnDemand::new(server::FLOWS_IDLE),
         smart: Arc::default(),
         root: root.clone(),
     };

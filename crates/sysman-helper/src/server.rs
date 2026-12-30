@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,18 +12,20 @@ use serde_json::json;
 
 use crate::flows::Flows;
 use crate::net::Net;
+use crate::on_demand::OnDemand;
 use crate::{procs, rapl, smart};
 
 const MIN_GAP: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 8;
 const MAX_LINE: u64 = 256;
 const IDLE: Duration = Duration::from_secs(60);
+pub const FLOWS_IDLE: Duration = Duration::from_secs(120);
 
 /// Every data source; each one that fails is reported in `status` and leaves the others working.
 pub struct Sources {
     pub root: PathBuf,
     pub net: Result<Net, String>,
-    pub flows: OnceLock<Result<Flows, String>>,
+    pub flows: OnDemand<Result<Flows, String>>,
     pub smart: Arc<Mutex<smart::Latest>>,
 }
 
@@ -60,7 +62,9 @@ impl Sources {
             },
         );
         set("net", self.net.as_ref().map(drop).map_err(Clone::clone));
-        if let Some(flows) = self.flows.get() {
+        let flows = self.flows.running();
+        let flows = flows.as_ref().and_then(|f| f.get());
+        if let Some(flows) = flows {
             set("flows", flows.as_ref().map(drop).map_err(Clone::clone));
         }
         // some drives read and others not: the feature works, and the reason for the rest is kept
@@ -70,7 +74,7 @@ impl Sources {
         if let Ok(Net { missing: Some(e), .. }) = &self.net {
             errors.insert("net".into(), e.clone());
         }
-        if let Some(Ok(Flows { missing: Some(e), .. })) = self.flows.get() {
+        if let Some(Ok(Flows { missing: Some(e), .. })) = flows {
             errors.insert("flows".into(), e.clone());
         }
         Status {
@@ -102,6 +106,8 @@ impl Sources {
 
     pub fn flows(&self) -> Result<helper::Flows, String> {
         self.flows
+            .ask()
+            .map_err(|e| format!("starting the idle thread: {e}"))?
             .get_or_init(|| Flows::load().map_err(|e| format!("{e:#}")))
             .as_ref()?
             .read()
@@ -196,7 +202,7 @@ mod tests {
         Sources {
             root: root.to_path_buf(),
             net: Err("loading: Operation not permitted".into()),
-            flows: Err("loading: Operation not permitted".to_string()).into(),
+            flows: OnDemand::new(FLOWS_IDLE),
             smart: Arc::default(),
         }
     }
@@ -230,16 +236,17 @@ mod tests {
     #[test]
     fn flows_start_on_request_and_say_why_they_are_off() {
         let root = tempfile::tempdir().unwrap();
-        let mut s = sources(root.path());
+        let s = sources(root.path());
+        let status = s.status();
+        assert!(!status.features.contains_key("flows") && !status.errors.contains_key("flows"));
+        assert!(s.flows.running().is_none(), "status must not start them");
+
+        let off = || Err("loading: Operation not permitted".to_string());
+        s.flows.ask().unwrap().get_or_init(off);
         let status = s.status();
         assert!(!status.features["flows"]);
         assert_eq!(status.errors["flows"], "loading: Operation not permitted");
         assert_eq!(s.flows(), Err("loading: Operation not permitted".to_string()));
-
-        s.flows = OnceLock::new();
-        let status = s.status();
-        assert!(!status.features.contains_key("flows") && !status.errors.contains_key("flows"));
-        assert!(s.flows.get().is_none());
     }
 
     #[test]

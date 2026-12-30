@@ -330,7 +330,7 @@ these and nothing else.
   a request line is at most 256 bytes.
 - **Protocol.** Line-delimited JSON, one request per line:
   `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`
-  and, once `flows` has been asked for, `flows` → works) and `errors` (feature
+  and, while flows are counted, `flows` → works) and `errors` (feature
   → why it is off or partial);
   `{"cmd":"read"}` → RAPL energy counters (µJ, per powercap zone, with
   `max_energy_range_uj`), per-process cumulative counters for every pid
@@ -377,7 +377,9 @@ these and nothing else.
   clock, when the flow's counters started), so a
   reader takes the difference from its last reading only while `since_ns` is
   unchanged and the whole value otherwise, which also covers a restart of the
-  helper. When no program works the answer is an error. The types are
+  helper. Counting stops after two minutes without a `flows` request and the
+  next one starts it afresh, `evicted` from zero too, so a reader that wants
+  every flow asks more often than that. When no program works the answer is an error. The types are
   `schema::helper::{Request, Status, Reading, Sockets, Flows}`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
@@ -420,9 +422,10 @@ these and nothing else.
     while both TCP programs work, with `errors.net` naming what is not counted
     (`UDP receive not counted: …`).
   - Flows from a second object (`src/bpf/flows.bpf.c`), loaded and attached by
-    the first `flows` request and kept until the helper stops, so its programs
-    cost nothing where nobody asks and no failure there reaches the byte
-    counters above. What it cannot count is in `errors.flows`.
+    a `flows` request and kept until two minutes pass without another; then the
+    programs are detached and the maps freed, so they cost nothing where nobody
+    asks. A request that meets the detaching starts a new set of its own. No
+    failure there reaches the byte counters above. What it cannot count is in `errors.flows`.
     - TCP from the `inet_sock_set_state` tracepoint, attached as `tp_btf`: the
       classic form needs `perf_event_open`, which the unit's syscall filter
       refuses, and the object needs BTF anyway, so nothing older is lost. An
@@ -437,7 +440,7 @@ these and nothing else.
       connections a second, so a reader must not wait for the two to be equal.
       `failed` ended straight from `SYN_SENT`:
       refused, timed out, or given up by the program.
-    - Not counted: a connection older than the first request, one the program
+    - Not counted: a connection older than the request that started counting, one the program
       never accepted, one refused before a SYN was sent (no route), and the
       bytes of the longest open beyond 16,384 at once.
     - UDP from `fexit` on the same four functions as above. The peer is the
