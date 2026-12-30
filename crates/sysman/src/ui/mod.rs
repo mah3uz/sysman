@@ -4,6 +4,7 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
 pub mod context;
+pub mod palette;
 pub mod places;
 pub mod settings;
 pub mod shell;

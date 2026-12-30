@@ -33,6 +33,7 @@ use crate::data::desktop::IconIndex;
 use crate::data::live::socket_path;
 use crate::data::why::Why;
 use crate::screens::processes::Icons;
+use crate::ui::actions::ToggleDetails;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused, refresh_interval};
@@ -193,6 +194,10 @@ pub struct Connections {
 
 impl Keep for Connections {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let (model, ports) = (&self.talking.read(cx).model, &self.listening.read(cx).ports);
@@ -962,6 +967,9 @@ impl Render for Connections {
             .flex()
             .flex_col()
             .track_focus(&self.keys)
+            .when(self.inspected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
                     return;

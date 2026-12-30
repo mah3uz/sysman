@@ -1,4 +1,4 @@
-mod catalog;
+pub mod catalog;
 mod goto;
 mod model;
 
@@ -33,7 +33,7 @@ use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_pa
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::places::Keep;
 use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
@@ -372,6 +372,11 @@ impl Explorer {
         }
         for s in &this.selected {
             this.load_why(&s.proc, cx);
+        }
+        if let Some(Subject::Series(id)) = &link.subject
+            && let Some(chart) = chart(id)
+        {
+            this.focused = Some(chart.id);
         }
         if let Some(at_us) = link.at_us {
             let now = this.now(cx);

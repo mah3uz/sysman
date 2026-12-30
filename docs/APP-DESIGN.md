@@ -153,6 +153,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
+| A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
+| The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
 
 ## 5. Charts

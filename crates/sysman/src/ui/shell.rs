@@ -5,14 +5,14 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Decorations, Entity, Global, InteractiveElement, IntoElement, MouseButton,
+    App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable, Icon, Sizable};
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,7 @@ use crate::screens::security::Security;
 use crate::screens::services::Services;
 use crate::ui::actions::{GoBack, GoForward};
 use crate::ui::context::Link;
+use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
@@ -106,7 +107,7 @@ impl Tab {
         }
     }
 
-    fn icon(self) -> IconName {
+    pub(crate) fn icon(self) -> IconName {
         match self {
             Self::Dashboard => IconName::Gauge,
             Self::Processes => IconName::List,
@@ -131,6 +132,20 @@ impl Global for Navigator {}
 
 pub fn navigate(tab: Tab, view: View, link: Link, cx: &mut App) {
     with_shell(cx, move |shell, cx| shell.show(tab, view, &link, cx));
+}
+
+pub fn find(window: &mut Window, cx: &mut App) {
+    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
+    if let Some(shell) = shell {
+        let live = shell.update(cx, |shell, cx| {
+            // what the screen can do is asked of what has the keys
+            if !shell.body.contains_focused(window, cx) {
+                shell.focus_screen(window, cx);
+            }
+            shell.live.clone()
+        });
+        palette::open(live, window, cx);
+    }
 }
 
 pub fn step(direction: NavigationDirection, cx: &mut App) {
@@ -333,6 +348,10 @@ pub fn paused(cx: &App) -> bool {
 pub struct Shell {
     tab: Tab,
     active: Mounted,
+    /// Around the screen, for one with no list of its own to take the keys.
+    body: FocusHandle,
+    /// The open screen has yet to be given the keys, which needs the window a frame has.
+    unfocused: bool,
     kept: HashMap<(Tab, View), Kept>,
     places: Places,
     live: Entity<Live>,
@@ -398,6 +417,8 @@ impl Shell {
         let shell = Self {
             tab,
             active: mount(tab, None, &Link::default(), &live, &feed, cx),
+            body: cx.focus_handle(),
+            unfocused: true,
             kept: HashMap::new(),
             places: Places::default(),
             events: live::socket_path().map(live::spawn),
@@ -462,6 +483,7 @@ impl Shell {
             p.retain(|key| key.starts_with("app.") || key.starts_with("display."));
         }
         self.active = mount(self.tab, None, &Link::default(), &self.live, &self.feed, cx);
+        self.unfocused = true;
         cx.notify();
     }
 
@@ -499,6 +521,10 @@ impl Shell {
                 theme::window_appearance(window.appearance(), cx)
             }),
         ];
+        #[cfg(debug_assertions)]
+        if let Ok(text) = std::env::var("SYSMAN_DEV_PALETTE") {
+            palette::open_with(text, window, cx);
+        }
         #[cfg(debug_assertions)]
         if let Ok(spec) = std::env::var("SYSMAN_DEV_DRIVE") {
             drive(&spec, window, cx);
@@ -681,8 +707,13 @@ impl Shell {
             self.feed_eager = true;
             self.sync_feed();
             self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
+            self.unfocused = true;
         }
         cx.notify();
+    }
+
+    fn focus_screen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active.keys.as_ref().unwrap_or(&self.body).focus(window, cx);
     }
 
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -863,6 +894,10 @@ impl Render for Shell {
                 (*since, *n) = (Instant::now(), 0);
             }
         }
+        if self.unfocused && !window.has_active_dialog(cx) {
+            self.unfocused = false;
+            self.focus_screen(window, cx);
+        }
         let t = theme(cx);
         let waiting = self.live.read(cx).conn == Conn::Waiting;
         div()
@@ -881,7 +916,13 @@ impl Render for Shell {
             .font_weight(t.weight_body)
             .child(self.title_bar(window, cx))
             .when(waiting, |d| d.child(banner(cx)))
-            .child(div().flex_1().min_h_0().child(self.active.view.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.body)
+                    .child(self.active.view.clone()),
+            )
     }
 }
 
@@ -951,7 +992,8 @@ fn keeping<S: Keep>(
     build: impl FnOnce(Option<S::State>, &mut Context<S>) -> S,
 ) -> Mounted {
     let state = restored::<S>(kept);
-    Mounted::keeping(cx.new(|cx| build(state, cx)))
+    let screen = cx.new(|cx| build(state, cx));
+    Mounted::keeping(screen, cx)
 }
 
 /// Width the strip needs with labels, so it can fall back to icons before it would overflow.

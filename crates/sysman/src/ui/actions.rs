@@ -6,46 +6,77 @@ use crate::ui::settings;
 use crate::ui::shell::{self, Tab};
 use crate::ui::views;
 
-actions!(sysman, [OpenSettings, GoBack, GoForward]);
+actions!(
+    sysman,
+    [
+        OpenSettings,
+        GoBack,
+        GoForward,
+        Find,
+        ToggleDetails,
+        ToggleHierarchy,
+        CopyRow,
+        EndProcess,
+        KillProcess
+    ]
+);
 
 #[derive(Debug, Clone, PartialEq, Action)]
 #[action(namespace = sysman, no_json)]
 pub struct OpenTab(pub Tab);
 
 pub struct Binding {
+    /// Empty for an action that is only in the palette.
     pub keys: SharedString,
     pub action: Box<dyn Action>,
     pub label: &'static str,
     pub context: Option<&'static str>,
+    /// Done by the screen that is open, which handles it only while it can.
+    pub on_screen: bool,
+}
+
+impl Binding {
+    fn new(keys: impl Into<SharedString>, action: impl Action, label: &'static str) -> Self {
+        Self {
+            keys: keys.into(),
+            action: Box::new(action),
+            label,
+            context: None,
+            on_screen: false,
+        }
+    }
+
+    fn on_screen(self) -> Self {
+        Self {
+            on_screen: true,
+            ..self
+        }
+    }
+}
+
+pub fn commands() -> Vec<Binding> {
+    let tabs = Tab::ALL
+        .iter()
+        .take(9)
+        .enumerate()
+        .map(|(i, &tab)| Binding::new(format!("ctrl-{}", i + 1), OpenTab(tab), tab.label()));
+    tabs.chain([
+        Binding::new("ctrl-k", Find, "Find anything"),
+        Binding::new("ctrl-,", OpenSettings, "Settings"),
+        Binding::new("alt-left", GoBack, "Back"),
+        Binding::new("alt-right", GoForward, "Forward"),
+        Binding::new("", ToggleDetails, "Show or hide the details").on_screen(),
+        Binding::new("", CopyRow, "Copy the selected row").on_screen(),
+        Binding::new("", ToggleHierarchy, "Show processes as a tree").on_screen(),
+        Binding::new("", EndProcess, "End the selected process…").on_screen(),
+        Binding::new("", KillProcess, "Force the selected process to quit…").on_screen(),
+    ])
+    .collect()
 }
 
 /// A key that types text needs a context with `!Input`, or it would fire while typing.
 pub fn bindings() -> Vec<Binding> {
-    let tabs = Tab::ALL.iter().take(9).enumerate().map(|(i, &tab)| Binding {
-        keys: format!("ctrl-{}", i + 1).into(),
-        action: Box::new(OpenTab(tab)),
-        label: tab.label(),
-        context: None,
-    });
-    let settings = Binding {
-        keys: "ctrl-,".into(),
-        action: Box::new(OpenSettings),
-        label: "Settings",
-        context: None,
-    };
-    let back = Binding {
-        keys: "alt-left".into(),
-        action: Box::new(GoBack),
-        label: "Back",
-        context: None,
-    };
-    let forward = Binding {
-        keys: "alt-right".into(),
-        action: Box::new(GoForward),
-        label: "Forward",
-        context: None,
-    };
-    tabs.chain([settings, back, forward]).collect()
+    commands().into_iter().filter(|b| !b.keys.is_empty()).collect()
 }
 
 pub fn install(cx: &mut App) {
@@ -57,6 +88,7 @@ pub fn install(cx: &mut App) {
         });
         KeyBinding::load(&b.keys, b.action, context, false, None, &gpui::DummyKeyboardMapper).expect("valid keys")
     }));
+    cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
     cx.on_action(|_: &OpenSettings, cx| unless_dialog(cx, |_, cx| settings::open(cx)));
     cx.on_action(|_: &GoBack, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Back, cx)));
     cx.on_action(|_: &GoForward, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Forward, cx)));

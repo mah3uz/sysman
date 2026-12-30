@@ -41,6 +41,7 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
+use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
@@ -936,6 +937,13 @@ pub struct ProcessRows {
     comes_back: Option<(Key, String)>,
 }
 
+impl ProcessRows {
+    fn returns(&self, p: &Process) -> Option<String> {
+        let line = self.comes_back.as_ref().filter(|(k, _)| *k == key(p));
+        line.map(|(_, line)| line.clone())
+    }
+}
+
 impl table::Rows for ProcessRows {
     type Col = Col;
     type Key = Key;
@@ -1050,11 +1058,7 @@ impl table::Rows for ProcessRows {
             return menu;
         };
         let allowed = may_signal(&p, self.me.as_deref());
-        let returns = self
-            .comes_back
-            .as_ref()
-            .filter(|(k, _)| *k == key(&p))
-            .map(|(_, line)| line.clone());
+        let returns = self.returns(&p);
         let copy = |label: &'static str, text: String| {
             PopupMenuItem::new(label)
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
@@ -1225,6 +1229,11 @@ pub(crate) fn wall_clock() -> f64 {
         .map_or(0., |d| d.as_secs_f64())
 }
 
+/// The filter that shows the processes of one name; a name with a colon in it could read as `port:`.
+fn named(comm: &str) -> String {
+    port_query(comm).map_or_else(|| comm.to_owned(), |_| String::new())
+}
+
 /// A kept selection has no `comm`: it must not fall to another process once its own is gone.
 #[derive(Debug, Clone, PartialEq)]
 struct Wanted {
@@ -1244,6 +1253,7 @@ impl Kept {
     fn at(self, link: &Link) -> Self {
         match &link.subject {
             Some(Subject::Process { comm, instance }) => Self {
+                filter: instance.map_or_else(|| named(comm), |_| String::new()),
                 wanted: Some(Wanted {
                     instance: *instance,
                     comm: Some(comm.clone()),
@@ -1318,6 +1328,10 @@ pub fn toggle_column(cols: &[Col], col: Col) -> Vec<Col> {
 
 impl Keep for Processes {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let model = &self.rows(cx).model;
@@ -1785,6 +1799,21 @@ impl Processes {
     fn deselect(&mut self, cx: &mut Context<Self>) {
         self.with_rows(cx, |table| table.model.selected = None);
         self.sync_selection(cx);
+    }
+
+    fn copy_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &self.inspected {
+            let row = format!("{}\t{}\t{}", p.comm, p.pid, p.cmdline);
+            cx.write_to_clipboard(ClipboardItem::new_string(row));
+        }
+    }
+
+    fn ask_to_end(&mut self, signal: Signal, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(p) = rows.model.selected_process().cloned() {
+            let returns = rows.returns(&p);
+            confirm(p, signal, returns, window, cx);
+        }
     }
 
     fn set_proc_range(&mut self, range: Range, cx: &mut Context<Self>) {
@@ -2655,6 +2684,9 @@ impl Render for Processes {
                 .into_any_element()
         });
         let inspector = sidebar::sidebar(&self.inspector, inspector, window, cx);
+        let rows = self.rows(cx);
+        let selected = rows.model.selected_process();
+        let endable = selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
         div()
@@ -2662,6 +2694,17 @@ impl Render for Processes {
             .flex()
             .flex_row()
             .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
+            .when(self.inspected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+                    .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_row(cx)))
+            })
+            .when(endable, |d| {
+                d.on_action(cx.listener(|this, _: &EndProcess, window, cx| this.ask_to_end(Signal::Term, window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &KillProcess, window, cx| this.ask_to_end(Signal::Kill, window, cx)),
+                    )
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if list_key(e) == Some(ListKey::Close) && this.inspected.is_some() {
                     this.deselect(cx);
