@@ -61,35 +61,8 @@ int BPF_PROG(tcp_cleanup_rbuf_exit, struct sock *sk, int copied)
 SEC("fexit/udp_sendmsg")
 int BPF_PROG(udp_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len, int ret)
 {
-	if (!sock_loopback(sk) && !name_loopback(msg))
+	if (!sent_by_v6(sk) && !sock_loopback(sk) && !name_loopback(msg))
 		add(false, ret);
-	return 0;
-}
-
-// Linux 5.19 dropped noblock and later kernels addr_len; the loader enables the variant matching the kernel's BTF.
-SEC("fexit/udp_recvmsg")
-int BPF_PROG(udp_recvmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len, int flags, int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
-	return 0;
-}
-
-SEC("fexit/udp_recvmsg")
-int BPF_PROG(udp_recvmsg_addr_len_exit, struct sock *sk, struct msghdr *msg, __u64 len, int flags, int *addr_len,
-	     int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
-	return 0;
-}
-
-SEC("fexit/udp_recvmsg")
-int BPF_PROG(udp_recvmsg_noblock_exit, struct sock *sk, struct msghdr *msg, __u64 len, int noblock, int flags,
-	     int *addr_len, int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
 	return 0;
 }
 
@@ -101,31 +74,22 @@ int BPF_PROG(udpv6_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len,
 	return 0;
 }
 
-SEC("fexit/udpv6_recvmsg")
-int BPF_PROG(udpv6_recvmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len, int flags, int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
-	return 0;
-}
+// Linux 5.19 dropped noblock and later kernels addr_len; the loader enables the variant matching the kernel's BTF.
+#define RECVMSG(func, variant, ...)                                                                                    \
+	SEC("fexit/" #func)                                                                                            \
+	int BPF_PROG(func##variant, struct sock *sk, struct msghdr *msg, __u64 len, __VA_ARGS__, int ret)              \
+	{                                                                                                              \
+		if (takes_data(flags) && !sock_loopback(sk) && !name_loopback(msg))                                    \
+			add(true, ret);                                                                                \
+		return 0;                                                                                              \
+	}
 
-SEC("fexit/udpv6_recvmsg")
-int BPF_PROG(udpv6_recvmsg_addr_len_exit, struct sock *sk, struct msghdr *msg, __u64 len, int flags, int *addr_len,
-	     int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
-	return 0;
-}
-
-SEC("fexit/udpv6_recvmsg")
-int BPF_PROG(udpv6_recvmsg_noblock_exit, struct sock *sk, struct msghdr *msg, __u64 len, int noblock, int flags,
-	     int *addr_len, int ret)
-{
-	if (!sock_loopback(sk) && !name_loopback(msg))
-		add(true, ret);
-	return 0;
-}
+RECVMSG(udp_recvmsg, _exit, int flags)
+RECVMSG(udp_recvmsg, _addr_len_exit, int flags, int *addr_len)
+RECVMSG(udp_recvmsg, _noblock_exit, int noblock, int flags, int *addr_len)
+RECVMSG(udpv6_recvmsg, _exit, int flags)
+RECVMSG(udpv6_recvmsg, _addr_len_exit, int flags, int *addr_len)
+RECVMSG(udpv6_recvmsg, _noblock_exit, int noblock, int flags, int *addr_len)
 
 // Dropping a process's entry when it exits keeps the map bounded and a reused pid starting from zero.
 SEC("tp_btf/sched_process_exit")

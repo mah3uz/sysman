@@ -395,7 +395,10 @@ these and nothing else.
     `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg` and `udpv6_recvmsg` sums
     bytes per tgid in a BPF hash map. Loopback is excluded when the socket's
     destination or bound address, or a UDP message's address, is 127/8, `::1`
-    or v4-mapped 127/8. A `tp_btf/sched_process_exit` program removes a
+    or v4-mapped 127/8. A datagram to an IPv4 peer of an IPv6 socket passes
+    through both send functions and is counted by the IPv6 one; what is only
+    peeked at (`MSG_PEEK`) or comes from the error queue is not counted. A
+    `tp_btf/sched_process_exit` program removes a
     process's entry when it exits, keeping the map bounded and a reused pid at
     zero. Kernel structs are declared by hand with `preserve_access_index`, so
     no `vmlinux.h` is needed; the kernel must have BTF. An `fexit` program must
@@ -434,7 +437,7 @@ these and nothing else.
       program did not choose is a client; on a chosen port whoever is seen to
       speak first is, so a server's exchange already under way when counting
       starts can look outgoing. UDP has no connections, so those counts stay 0.
-      An IPv4 peer of an IPv6 socket is counted once, as IPv4.
+      An IPv4 peer of an IPv6 socket is shown as IPv4.
     - Attached, it holds about 7 MB of kernel memory. In a virtual machine,
       good for comparison only, 1,000 connections a second with both ends
       counted took 0.3% of one core, and each UDP datagram about 370 ns beside

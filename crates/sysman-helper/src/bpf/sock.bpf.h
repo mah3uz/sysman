@@ -3,6 +3,8 @@
 
 #define AF_INET 2
 #define AF_INET6 10
+#define MSG_PEEK 2
+#define MSG_ERRQUEUE 0x2000
 
 // Only the fields read here; CO-RE finds them in the running kernel's layout through BTF.
 struct in6_addr {
@@ -63,6 +65,18 @@ static __always_inline bool sock_loopback(struct sock *sk)
 		return true;
 	bpf_core_read(&a, sizeof(a), &sk->__sk_common.skc_v6_rcv_saddr);
 	return v6_loopback(a.in6_u.u6_addr32);
+}
+
+// udpv6_sendmsg hands datagrams to an IPv4 peer on to udp_sendmsg, and both programs would count them.
+static __always_inline bool sent_by_v6(struct sock *sk)
+{
+	return BPF_CORE_READ(sk, __sk_common.skc_family) == AF_INET6;
+}
+
+// What is peeked at is read again, and the error queue returns what was sent.
+static __always_inline bool takes_data(int flags)
+{
+	return !(flags & (MSG_PEEK | MSG_ERRQUEUE));
 }
 
 // An unconnected UDP socket names its peer per message, in a kernel copy of the sockaddr.

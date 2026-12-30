@@ -233,11 +233,6 @@ int BPF_PROG(tcp_accept_flags_exit, struct sock *sk, int flags, int *err, bool k
 	return accepted(ret);
 }
 
-static __always_inline bool v4_mapped(const __u32 *a)
-{
-	return !a[0] && !a[1] && a[2] == bpf_htonl(0xffff);
-}
-
 static __always_inline void set_datagram_peer(struct flow_key *key, struct sock *sk, struct msghdr *msg)
 {
 	void *name = BPF_CORE_READ(msg, msg_name);
@@ -260,7 +255,7 @@ static __always_inline void set_datagram_peer(struct flow_key *key, struct sock 
 	key->port = bpf_ntohs(port);
 }
 
-static __always_inline int datagram(struct sock *sk, struct msghdr *msg, bool rx, bool v6_send, int bytes)
+static __always_inline int datagram(struct sock *sk, struct msghdr *msg, bool rx, int bytes)
 {
 	struct flow_key key = {};
 	struct flow *f = NULL;
@@ -269,9 +264,6 @@ static __always_inline int datagram(struct sock *sk, struct msghdr *msg, bool rx
 	if (bytes <= 0 || sock_loopback(sk) || name_loopback(msg))
 		return 0;
 	set_datagram_peer(&key, sk, msg);
-	// udpv6_sendmsg hands these to udp_sendmsg, whose own program counts them
-	if (v6_send && v4_mapped(key.remote))
-		return 0;
 	set_process(&key);
 	key.protocol = IPPROTO_UDP;
 	// Only a port the program chose can be a service; there, whoever is seen to speak first is the client.
@@ -300,20 +292,20 @@ static __always_inline int datagram(struct sock *sk, struct msghdr *msg, bool rx
 SEC("fexit/udp_sendmsg")
 int BPF_PROG(flow_udp_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len, int ret)
 {
-	return datagram(sk, msg, false, false, ret);
+	return sent_by_v6(sk) ? 0 : datagram(sk, msg, false, ret);
 }
 
 SEC("fexit/udpv6_sendmsg")
 int BPF_PROG(flow_udpv6_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len, int ret)
 {
-	return datagram(sk, msg, false, true, ret);
+	return datagram(sk, msg, false, ret);
 }
 
 #define RECVMSG(func, variant, ...)                                                                                    \
 	SEC("fexit/" #func)                                                                                            \
 	int BPF_PROG(flow_##func##variant, struct sock *sk, struct msghdr *msg, __u64 len, __VA_ARGS__, int ret)       \
 	{                                                                                                              \
-		return datagram(sk, msg, true, false, ret);                                                            \
+		return takes_data(flags) ? datagram(sk, msg, true, ret) : 0;                                           \
 	}
 
 RECVMSG(udp_recvmsg, _exit, int flags)
