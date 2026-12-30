@@ -104,6 +104,27 @@ pub struct Rule {
     pub hold: u64,
 }
 
+impl Rule {
+    /// The first key the daemon would refuse, and why.
+    pub fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        let (key, limit) = match (self.above, self.below) {
+            (Some(limit), None) => ("above", limit),
+            (None, Some(limit)) => ("below", limit),
+            _ => return Err(("above", "or below must be set, and only one of them")),
+        };
+        if !limit.is_finite() {
+            return Err((key, "must be a finite number"));
+        }
+        if !self.series.starts_with('/') {
+            return Err(("series", "must start with /, as Explorer shows it"));
+        }
+        if self.hold == 0 {
+            return Err(("for", "must be at least 1 second"));
+        }
+        Ok(())
+    }
+}
+
 fn rules<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Rule>, D::Error> {
     BTreeMap::<String, toml::Value>::deserialize(d)?
         .into_iter()
@@ -116,17 +137,8 @@ fn rules<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Rule
 
 fn rule(value: toml::Value) -> Result<Rule> {
     let rule: Rule = value.try_into()?;
-    let ((Some(limit), None) | (None, Some(limit))) = (rule.above, rule.below) else {
-        bail!("needs exactly one of above and below");
-    };
-    if !limit.is_finite() {
-        bail!("above and below must be finite numbers");
-    }
-    if !rule.series.starts_with('/') {
-        bail!("series must start with /, as Explorer shows it");
-    }
-    if rule.hold == 0 {
-        bail!("for must be at least 1 second");
+    if let Err((key, problem)) = rule.check() {
+        bail!("{key} {problem}");
     }
     Ok(rule)
 }
