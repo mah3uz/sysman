@@ -17,7 +17,6 @@
 #define SOCK_DONE 1
 #define SOCK_BINDPORT_LOCK 8
 #define COMM_LEN 16
-#define MAX_FLOWS 16384
 
 struct tcp_sock {
 	__u64 bytes_received;
@@ -59,7 +58,6 @@ struct conn {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, MAX_FLOWS);
 	__type(key, struct flow_key);
 	__type(value, struct flow);
 } flows SEC(".maps");
@@ -74,7 +72,6 @@ struct {
 // A close runs in any context, so the process that made or accepted each connection is kept here.
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, MAX_FLOWS);
 	__type(key, __u64);
 	__type(value, struct conn);
 } conns SEC(".maps");

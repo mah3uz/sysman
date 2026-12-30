@@ -370,7 +370,7 @@ these and nothing else.
   own port is not in the answer. `comm` is the process's name when the flow
   was first seen, and `remote` is unspecified (`0.0.0.0` or `::`) for UDP
   received by a program that did not ask who sent it. Reading resets nothing, so any number of
-  clients may read. At most 16,384 flows are kept, about 3.5 MB of JSON; beyond
+  clients may read. 16,384 flows are kept, about 3.5 MB of JSON; beyond
   that one of the least recently used is dropped and `evicted` counts it; what
   it counted after its last reading is lost. A dropped flow that is used again
   starts from zero with a new `since_ns` (nanoseconds on the kernel's monotonic
@@ -449,7 +449,13 @@ these and nothing else.
       speak first is, so a server's exchange already under way when counting
       starts can look outgoing. UDP has no connections, so those counts stay 0.
       An IPv4 peer of an IPv6 socket is shown as IPv4.
-    - Attached, it holds about 7 MB of kernel memory. In a virtual machine,
+    - The kernel's least-recently-used map hands each CPU 128 free entries at a
+      time and evicts while others lie unused, so with 16,384 entries it would
+      start at 12,416 flows on 32 CPUs, near 8,000 on 64, and after a few
+      hundred on 256. Both tables therefore get 128 entries more for each
+      possible CPU, and never evict below 16,384; up to that many more flows
+      may be kept.
+    - Attached, it holds about 7 MB of kernel memory with 4 CPUs. In a virtual machine,
       good for comparison only, 1,000 connections a second with both ends
       counted took 0.3% of one core, and each UDP datagram about 370 ns beside
       the 180 ns of the byte counters.

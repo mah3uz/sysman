@@ -2,7 +2,7 @@ use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
-use libbpf_rs::{Link, MapCore, MapFlags, MapHandle, Object, ObjectBuilder};
+use libbpf_rs::{Link, MapCore, MapFlags, MapHandle, MapType, Object, ObjectBuilder, OpenObject};
 use schema::connections::{Direction, Proto};
 use schema::helper::Flow;
 
@@ -11,6 +11,8 @@ use crate::net::{self, Hook};
 const OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/flows.bpf.o"));
 
 const MAX_FLOWS: u32 = 16_384;
+// The kernel's LRU map sets up to 128 free entries aside for each CPU, and evicts while they lie unused.
+const SPARE_PER_CPU: u32 = 128;
 
 const TCP: &str = "TCP connections not counted";
 const TCP_IN: &str = "incoming TCP connections not counted";
@@ -80,6 +82,7 @@ const HOOKS: &[Hook] = &[
 pub struct Flows {
     flows: MapHandle,
     created: MapHandle,
+    capacity: u32,
     evicted: AtomicU64,
     ticks_per_second: u64,
     pub missing: Option<String>,
@@ -91,14 +94,16 @@ impl Flows {
     pub fn load() -> Result<Self> {
         let btf = libbpf_rs::Btf::from_vmlinux().context("reading the kernel's BTF")?;
         let (mut enabled, mut why) = net::choose(HOOKS, &net::arities(HOOKS, &btf));
-        let object = match load(&enabled) {
+        let cpus = libbpf_rs::num_possible_cpus().context("counting the CPUs")?;
+        let capacity = capacity(cpus);
+        let object = match load(&enabled, capacity) {
             Ok(object) => object,
             Err(e) => {
-                net::keep_loadable(HOOKS, &mut enabled, &mut why, |prog| load(&[prog]).map(drop));
+                net::keep_loadable(HOOKS, &mut enabled, &mut why, |prog| load(&[prog], capacity).map(drop));
                 if enabled.is_empty() {
                     return Err(e);
                 }
-                load(&enabled)?
+                load(&enabled, capacity)?
             }
         };
         // First, and alone: what is accepted while closes go unseen would never leave the table of open connections.
@@ -119,6 +124,7 @@ impl Flows {
         Ok(Self {
             flows: map("flows")?,
             created: map("created")?,
+            capacity,
             evicted: AtomicU64::new(0),
             ticks_per_second: u64::try_from(ticks_per_second).context("clock ticks per second")?,
             missing: (!why.is_empty()).then(|| net::describe(&why)),
@@ -137,7 +143,7 @@ impl Flows {
         // one batch of the map's full size, because the iterator takes a shorter one for the last
         let flows: Vec<Flow> = self
             .flows
-            .lookup_batch(MAX_FLOWS, MapFlags::ANY, MapFlags::ANY)?
+            .lookup_batch(self.capacity, MapFlags::ANY, MapFlags::ANY)?
             .filter_map(|(k, v)| parse_flow(&k, &v, self.ticks_per_second))
             .collect();
         // nothing deletes a flow, so an empty table that had some is one the iterator could not read
@@ -148,13 +154,24 @@ impl Flows {
     }
 }
 
-fn load(enabled: &[&str]) -> Result<Object> {
+fn capacity(cpus: usize) -> u32 {
+    MAX_FLOWS + SPARE_PER_CPU * cpus as u32
+}
+
+fn load(enabled: &[&str], capacity: u32) -> Result<Object> {
+    open(enabled, capacity)?.load().context("loading")
+}
+
+fn open(enabled: &[&str], capacity: u32) -> Result<OpenObject> {
     let mut open = ObjectBuilder::default().open_memory(OBJECT).context("opening")?;
     for mut prog in open.progs_mut() {
         let on = prog.name().to_str().is_some_and(|name| enabled.contains(&name));
         prog.set_autoload(on);
     }
-    open.load().context("loading")
+    for mut map in open.maps_mut().filter(|m| m.map_type() == MapType::LruHash) {
+        map.set_max_entries(capacity).context("sizing the maps")?;
+    }
+    Ok(open)
 }
 
 fn parse_flow(k: &[u8], v: &[u8], ticks_per_second: u64) -> Option<Flow> {
@@ -291,14 +308,20 @@ mod tests {
 
     #[test]
     fn the_object_matches_its_hooks_and_size_and_this_kernel() {
-        let mut open = ObjectBuilder::default().open_memory(OBJECT).unwrap();
+        let mut open = open(&[], capacity(64)).unwrap();
         let progs: HashSet<String> = open
             .progs_mut()
             .map(|p| p.name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(progs, HOOKS.iter().map(|h| h.prog.to_string()).collect());
-        let flows = open.maps_mut().find(|m| m.name() == "flows").unwrap();
-        assert_eq!(flows.max_entries(), MAX_FLOWS);
+        for name in ["flows", "conns"] {
+            let map = open.maps_mut().find(|m| m.name() == name).unwrap();
+            assert_eq!(
+                map.max_entries(),
+                24_576,
+                "{name} holds 16,384 beside what 64 CPUs set aside"
+            );
+        }
 
         let btf = libbpf_rs::Btf::from_vmlinux().expect("reading /sys/kernel/btf/vmlinux");
         let (_, why) = net::choose(HOOKS, &net::arities(HOOKS, &btf));
