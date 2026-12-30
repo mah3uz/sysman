@@ -134,10 +134,12 @@ impl Owners {
             return Err("it is empty".into());
         }
         if let Some(end) = ends.0.and_then(|e: u32| e.checked_add(1)) {
-            (table.v4.push(end), table.v4_owner.push(NOBODY));
+            table.v4.push(end);
+            table.v4_owner.push(NOBODY);
         }
         if let Some(end) = ends.1.and_then(|e: u128| e.checked_add(1)) {
-            (table.v6.push(end), table.v6_owner.push(NOBODY));
+            table.v6.push(end);
+            table.v6_owner.push(NOBODY);
         }
         table.v4.shrink_to_fit();
         table.v4_owner.shrink_to_fit();

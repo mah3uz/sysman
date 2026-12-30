@@ -156,7 +156,7 @@ fn the_same_program_stays_selected_and_searched_for_when_looking_back(cx: &mut T
             let r = t.model.rows.iter().find(|r| &*r.name == "fox").unwrap();
             t.model.selected = Some(Key::Connection(r.id()));
         });
-        this.set_controls(&|c: &mut Controls| c.phase = Some(model::Phase::Closing), cx);
+        this.set_controls(|c: &mut Controls| c.phase = Some(model::Phase::Closing), cx);
         this.set_when(When::Last(Range::H1), cx);
     });
     wait(cx);

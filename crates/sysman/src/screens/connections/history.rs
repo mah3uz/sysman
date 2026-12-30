@@ -501,9 +501,7 @@ impl Connections {
     pub(super) fn strip(&self, named: bool, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
         let chart = self.history.chart()?;
-        if self.history.shown.as_ref()?.oldest.is_none() {
-            return None;
-        }
+        self.history.shown.as_ref()?.oldest?;
         let (from, to) = chart.period;
         let picked = match self.past.read(cx).model.selected {
             Some(Key::App(app) | Key::Remote(app, _)) => Some(app),
