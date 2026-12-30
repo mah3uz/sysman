@@ -25,6 +25,15 @@ pub fn toolbar(cx: &App) -> Div {
 }
 
 pub fn search_field(input: Option<&Entity<InputState>>, chips: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
+    field(IconName::Search, input, chips, cx)
+}
+
+pub fn field(
+    icon: IconName,
+    input: Option<&Entity<InputState>>,
+    chips: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
     let t = theme(cx);
     div()
         .h(rem_px(30.))
@@ -41,7 +50,7 @@ pub fn search_field(input: Option<&Entity<InputState>>, chips: impl IntoIterator
         .bg(if t.mode.is_dark() { t.card } else { t.panel })
         .border_1()
         .border_color(t.control_border)
-        .child(Icon::new(IconName::Search).small().text_color(t.text_secondary))
+        .child(Icon::new(icon).small().text_color(t.text_secondary))
         .children(chips)
         .child(
             div()

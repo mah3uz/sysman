@@ -1,0 +1,284 @@
+use gpui::{
+    AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder,
+};
+use gpui_component::button::Button;
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
+
+use super::invented::{CASES, Case, End, Scene};
+use crate::ui::shell::Tab;
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::views;
+use crate::ui::widgets::button::button;
+use crate::ui::widgets::confirm::Confirm;
+use crate::ui::widgets::fold::fold;
+use crate::ui::widgets::inspector::{action, actions, inspector, outcome, section, sections, state_line, title};
+use crate::ui::widgets::mark::{row_mark, status};
+use crate::ui::widgets::permission::change;
+use crate::ui::widgets::rows::{self, ListKey, cell, list_key, row, rows as list};
+use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
+use crate::ui::widgets::state::{State, state};
+use crate::ui::widgets::text::body;
+use crate::ui::widgets::toolbar::{inspector_button, toolbar};
+
+const INSPECTOR: Widths = Widths::new(352., 280., 600.);
+/// Below this the list keeps the name and how it ended, and gives up what helped.
+const WIDE: f32 = 1000.;
+
+pub struct Cases {
+    cases: Vec<Case>,
+    selected: Option<usize>,
+    details: bool,
+    undone: bool,
+    right: Entity<Sidebar>,
+    scroll: UniformListScrollHandle,
+    keys: FocusHandle,
+    focused: bool,
+}
+
+impl Cases {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let kept = super::scene() != Some(Scene::Well);
+        Self::with(if kept { CASES.to_vec() } else { vec![] }, cx)
+    }
+
+    fn with(cases: Vec<Case>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            selected: None,
+            details: false,
+            undone: false,
+            right: cx.new(|_| Sidebar::on_demand("cases.right", Side::Right, INSPECTOR)),
+            scroll: UniformListScrollHandle::new(),
+            keys: cx.focus_handle(),
+            focused: false,
+            cases,
+        };
+        if !this.cases.is_empty() {
+            this.select(Some(0), cx);
+        }
+        this
+    }
+
+    fn select(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        self.selected = at;
+        self.details = false;
+        self.undone = false;
+        self.right.update(cx, |s, cx| s.set_collapsed(at.is_none(), cx));
+        cx.notify();
+    }
+
+    fn remove(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.cases.remove(at);
+        self.select(None, cx);
+    }
+
+    fn list(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+        if self.cases.is_empty() {
+            return state(
+                State::Nothing,
+                "No cases yet",
+                "When a problem is solved in Ask, you can keep it here. If it comes back, sysman shows what helped.",
+                cx,
+            )
+            .into_any_element();
+        }
+        list(
+            "cases-list",
+            self.cases.len(),
+            &self.scroll,
+            cx.processor(move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                let t = theme(cx);
+                range
+                    .map(|i| {
+                        let case = &this.cases[i];
+                        row(("case", i), this.selected == Some(i), cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(i), cx)))
+                            .child(row_mark(case.end.tone(), t))
+                            .child(cell(case.day, 48., cx))
+                            .child(
+                                Icon::new(case.icon)
+                                    .xsmall()
+                                    .text_color(t.text_secondary)
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(case.name))
+                            .when(wide, |d| d.child(cell(case.helped, 190., cx).truncate()))
+                            .child(
+                                status(case.end.tone().colour(t), case.end.word())
+                                    .w(rem_px(120.))
+                                    .flex_shrink_0(),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            }),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn inspector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.selected?;
+        let case = self.cases.get(at)?;
+        let t = theme(cx);
+        let this = cx.entity().downgrade();
+        let (close, delete, name) = (this.clone(), this.clone(), case.name);
+        let change_section = case.change.map(|card| {
+            let p = card.permission();
+            let undo = match (p.take_back, self.undone) {
+                (Err(text), _) => body(text, cx).text_color(t.text_secondary).into_any_element(),
+                (Ok(_), true) => {
+                    outcome(crate::ui::widgets::inspector::Outcome::Done("Taken back".into()), cx).into_any_element()
+                }
+                (Ok(_), false) => div()
+                    .flex()
+                    .child(
+                        button("case-undo", "Take back", cx)
+                            .icon(Icon::new(IconName::Undo2))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undone = true;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            };
+            section(IconName::PencilLine, "What was changed", cx)
+                .child(body(card.result(), cx))
+                .child(undo)
+                .child(fold("case-details", "Details", self.details, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.details = !this.details;
+                        cx.notify();
+                    })
+                    .ok();
+                }))
+                .when(self.details, |d| d.child(change(p, cx)))
+        });
+        let watching = case.end == End::Watching;
+        Some(
+            inspector("case-inspector", cx)
+                .child(
+                    sections()
+                        .child(title(
+                            Icon::new(case.icon).text_color(t.text_secondary),
+                            case.name,
+                            format!("Asked on {}", case.day),
+                            move |_, cx| {
+                                close.update(cx, |this, cx| this.select(None, cx)).ok();
+                            },
+                            cx,
+                        ))
+                        .child(state_line(
+                            case.end.tone().colour(t),
+                            case.end.word(),
+                            case.until,
+                            "",
+                            cx,
+                        ))
+                        .child(section(IconName::Search, "What was wrong", cx).child(body(case.cause, cx)))
+                        .child(section(IconName::CircleCheck, "What helped", cx).child(body(case.help, cx)))
+                        .children(change_section)
+                        .child(
+                            actions()
+                                .when(watching, |d| {
+                                    d.child(action("case-watch", IconName::EyeOff, "Stop watching").on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.cases[at].end = End::Fixed;
+                                            this.cases[at].until = "today";
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .child(action("case-copy", IconName::Copy, "Copy report").on_click({
+                                    let text = format!("{}\n{}\n{}", case.name, case.cause, case.help);
+                                    move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))
+                                }))
+                                .child(action("case-delete", IconName::Trash, "Delete case").on_click(
+                                    move |_, window, cx| {
+                                        let this = delete.clone();
+                                        Confirm {
+                                            title: format!("Delete “{name}”?").into(),
+                                            explain: "What helped is forgotten too. This cannot be taken back.".into(),
+                                            action: "Delete case",
+                                            danger: true,
+                                        }
+                                        .ask(
+                                            move |_, cx| {
+                                                this.update(cx, |this, cx| this.remove(at, cx)).ok();
+                                            },
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Cases {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.focused, true) {
+            self.keys.focus(window, cx);
+        }
+        let open = !self.right.read(cx).collapsed();
+        let wide = !open || window.viewport_size().width >= rem_px(WIDE).to_pixels(window.rem_size());
+        let list = self.list(wide, cx);
+        let content = sidebar::showing(&self.right, cx).then(|| self.inspector(cx)).flatten();
+        let right = sidebar::sidebar(&self.right, content, window, cx);
+        let sidebar = self.right.clone();
+        let keys = self.keys.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.keys)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                match list_key(e) {
+                    Some(ListKey::Close) if this.selected.is_some() => this.select(None, cx),
+                    Some(ListKey::Step(by)) => {
+                        this.select(rows::step(this.selected, this.cases.len(), by, |_| true), cx)
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                toolbar(cx)
+                    .children(views::switch(Tab::Insights, cx))
+                    .child(div().flex_1())
+                    .child(
+                        inspector_button(
+                            Button::new("cases-inspector").small(),
+                            "case",
+                            self.selected.is_some(),
+                            open,
+                        )
+                        .on_click(move |_, _, cx| sidebar.update(cx, |s, cx| s.toggle(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pt(rem_px(6.))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
+                            .child(list),
+                    )
+                    .child(right),
+            )
+    }
+}

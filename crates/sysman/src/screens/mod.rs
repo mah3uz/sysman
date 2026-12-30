@@ -8,6 +8,8 @@ pub mod explorer;
 pub mod gpu;
 pub mod groups;
 pub mod hardware;
+#[cfg(debug_assertions)]
+pub mod help;
 pub mod insights;
 pub mod logs;
 pub mod network;

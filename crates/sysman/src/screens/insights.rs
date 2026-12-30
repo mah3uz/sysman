@@ -32,14 +32,16 @@ use crate::screens::processes::Icons;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::views::View;
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{heading, section_with};
 use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{footnote, proportion};
+use crate::ui::widgets::toolbar::toolbar;
 
 const WINDOWS: [Range; 4] = [Range::H1, Range::H6, Range::H24, Range::D7];
 /// Rules re-read stored history this often; the pressure chart is topped up from the live rings in between.
@@ -632,86 +634,39 @@ impl Insights {
         let t = theme(cx);
         let tint = severity_colour(insight.severity, t);
         let (tab, link) = destination(insight);
-        div()
-            .id(("callout", i))
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(rem_px(12.))
-            .p(rem_px(14.))
-            .rounded(t.panel_radius)
-            .bg(tint.opacity(0.08))
-            .border_1()
-            .border_color(tint.opacity(0.25))
-            .cursor_pointer()
-            .hover(|d| d.bg(tint.opacity(0.13)))
-            .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
-            .child(icon_tile(kind_icon(insight.kind), tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child(insight.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.caption)
-                            .text_color(t.text_secondary)
-                            .child(insight.detail.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(t.card_value)
-                    .font_weight(t.weight_semibold)
-                    .font_features(t.numbers.clone())
-                    .text_color(tint)
-                    .child(insight.value.clone()),
-            )
-            .into_any_element()
+        callout(
+            kind_icon(insight.kind),
+            tint,
+            insight.title.clone(),
+            insight.detail.clone(),
+            cx,
+        )
+        .id(("callout", i))
+        .cursor_pointer()
+        .hover(|d| d.bg(tint.opacity(0.13)))
+        .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(t.card_value)
+                .font_weight(t.weight_semibold)
+                .font_features(t.numbers.clone())
+                .text_color(tint)
+                .child(insight.value.clone()),
+        )
+        .into_any_element()
     }
 
     fn all_clear(&self, cx: &App) -> AnyElement {
-        let t = theme(cx);
-        let tint = t.green;
-        div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(rem_px(12.))
-            .p(rem_px(14.))
-            .rounded(t.panel_radius)
-            .bg(tint.opacity(0.08))
-            .border_1()
-            .border_color(tint.opacity(0.25))
-            .child(icon_tile(IconName::CircleCheck, tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child("Nothing needs attention"),
-                    )
-                    .child(div().text_size(t.caption).text_color(t.text_secondary).child(
-                        "Swap, CPU, memory growth, pressure, OOM kills, GPU throttling and disk space all look \
-                             normal over recent history.",
-                    )),
-            )
-            .into_any_element()
+        callout(
+            IconName::CircleCheck,
+            Tone::Good.colour(theme(cx)),
+            "Nothing needs attention",
+            "Swap, CPU, memory growth, pressure, OOM kills, GPU throttling and disk space all look normal over recent \
+             history.",
+            cx,
+        )
+        .into_any_element()
     }
 
     fn happening(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1117,18 +1072,6 @@ impl Insights {
     }
 }
 
-fn icon_tile(icon: IconName, tint: Hsla) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .size(rem_px(28.))
-        .rounded(rem_px(8.))
-        .bg(tint)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).small().text_color(gpui::white()))
-}
-
 impl Render for Insights {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -1152,34 +1095,37 @@ impl Render for Insights {
         let pressure = self.pressure_section(cx).into_any_element();
         let growth = (!self.board.is_empty()).then(|| self.growth_section(cx).into_any_element());
         let consumers = self.consumers_section(cx).into_any_element();
+        let switch = views::switch(Tab::Insights, cx).map(|switch| toolbar(cx).child(switch));
+        let page = div().id("insights").flex_1().min_h_0().overflow_y_scroll().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(20.))
+                .p(page_padding)
+                .when_some(error, |d, error| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem_px(6.))
+                            .text_size(caption)
+                            .text_color(secondary)
+                            .child(Icon::new(IconName::Database).xsmall())
+                            .child(format!("{error}. Showing live data only where possible.")),
+                    )
+                })
+                .child(happening)
+                .child(pressure)
+                .children(growth)
+                .child(consumers),
+        );
         div()
-            .id("insights")
             .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem_px(20.))
-                    .p(page_padding)
-                    .when_some(error, |d, error| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem_px(6.))
-                                .text_size(caption)
-                                .text_color(secondary)
-                                .child(Icon::new(IconName::Database).xsmall())
-                                .child(format!("{error}. Showing live data only where possible.")),
-                        )
-                    })
-                    .child(happening)
-                    .child(pressure)
-                    .children(growth)
-                    .child(consumers),
-            )
+            .flex()
+            .flex_col()
+            .children(switch)
+            .child(page)
             .into_any_element()
     }
 }

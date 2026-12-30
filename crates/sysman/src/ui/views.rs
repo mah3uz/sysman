@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use gpui::{App, Global, IntoElement, Styled};
 
+#[cfg(debug_assertions)]
+use crate::screens::help;
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::widgets::segmented::segmented;
@@ -16,6 +18,10 @@ pub enum View {
     Security,
     #[cfg(debug_assertions)]
     Connections,
+    #[cfg(debug_assertions)]
+    Findings,
+    #[cfg(debug_assertions)]
+    Cases,
 }
 
 impl View {
@@ -27,6 +33,8 @@ impl View {
             Tab::Logs => &[Self::Main, Self::Security],
             #[cfg(debug_assertions)]
             Tab::Network => &[Self::Main, Self::Connections],
+            #[cfg(debug_assertions)]
+            Tab::Insights if help::on() => &[Self::Main, Self::Findings, Self::Cases],
             _ => &[Self::Main],
         }
     }
@@ -34,6 +42,8 @@ impl View {
     pub fn label(self, tab: Tab) -> &'static str {
         match self {
             Self::Main if tab == Tab::Disk => "Overview",
+            #[cfg(debug_assertions)]
+            Self::Main if tab == Tab::Insights && help::on() => "Ask",
             Self::Main => tab.label(),
             Self::Groups => "Groups",
             Self::DiskMap => "Disk Map",
@@ -41,6 +51,10 @@ impl View {
             Self::Security => "Security",
             #[cfg(debug_assertions)]
             Self::Connections => "Connections",
+            #[cfg(debug_assertions)]
+            Self::Findings => "Findings",
+            #[cfg(debug_assertions)]
+            Self::Cases => "Cases",
         }
     }
 }

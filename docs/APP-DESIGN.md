@@ -142,7 +142,14 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
 | Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
+| Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
+| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted |
+| Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
+| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
+| A line to type in | `toolbar::field`, which `search_field` is made of |
 | Text another program wrote | `text::mono` |
+| Sentences to read | `text::body`; `footnote` for what explains them |
 
 ## 5. Charts
 
