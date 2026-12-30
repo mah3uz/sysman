@@ -2,6 +2,7 @@ mod boot;
 mod inspector;
 mod list;
 mod scheduled;
+mod startup;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,7 @@ use schema::listeners::{Holder, Listener};
 
 pub use self::boot::Boot;
 pub use self::scheduled::Scheduled;
+pub use self::startup::Startup;
 
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
 use crate::charts::trend::{ChartState, ago_label, clock, relative_ticks};

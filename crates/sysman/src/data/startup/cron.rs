@@ -1,3 +1,5 @@
+use journal::redact;
+
 use super::{Found, Kind, hash};
 use crate::data::cron;
 use crate::data::systemd::Runner;
@@ -23,7 +25,14 @@ pub(super) fn load(found: &mut Found, runner: &dyn Runner) {
             job.stdin.as_deref().unwrap_or_default(),
             &script,
         ]);
-        let item = found.add(Kind::Cron, id, &name, &job.command, &job.file, fingerprint);
+        let item = found.add(
+            Kind::Cron,
+            id,
+            &name,
+            &redact::command(&job.command),
+            &job.file,
+            fingerprint,
+        );
         item.user = super::clean(&job.user);
     }
 }

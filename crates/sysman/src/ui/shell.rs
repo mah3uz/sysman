@@ -38,7 +38,7 @@ use crate::screens::logs::Logs;
 use crate::screens::network::Network;
 use crate::screens::processes::Processes;
 use crate::screens::security::Security;
-use crate::screens::services::{Boot, Scheduled, Services};
+use crate::screens::services::{Boot, Scheduled, Services, Startup};
 use crate::ui::actions::{GoBack, GoForward};
 use crate::ui::context::Link;
 use crate::ui::palette;
@@ -1003,6 +1003,7 @@ fn mount(
         View::Main | View::DiskMap => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
+        View::Startup => return keeping(kept, cx, Startup::new),
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
         View::Security => return keeping(kept, cx, Security::new),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),

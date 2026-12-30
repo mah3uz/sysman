@@ -662,7 +662,27 @@ for here (`data/timers.rs`, `data/cron.rs`).
   jobs have no set times, systemd forgets results at a restart, other users'
   crontabs can't be read, and whether a cron daemon runs is not checked.
 
-**Boot** (`screens/services/boot/`) is the third view: why does this computer
+**Startup** (`screens/services/startup/`) is the tab's third view: what starts
+with this computer, do I need it, and is anything there that I didn't put
+there? Services, timers, cron, desktop autostart, shell start-up files,
+preloaded libraries, device rules, kernel modules and SSH keys in one list
+(`data/startup.rs`), read when the view opens and with its reload button.
+
+- *Sidebar*: Show (New, Not from a package, Changed, Expected, Off, Not read),
+  Kind and Run by. Other users are listed only when the helper answers; else a
+  line at the foot says why not, with the way to its switch.
+- *New* is compared with what was seen before the app was started, so it stays
+  marked until "Mark as seen" or the next start. The first look at a source has
+  nothing to compare with and marks nothing.
+- *No alarm*: only New is blue and Not read is orange. An item that is not from
+  a package stays grey, and the text says that own scripts count as that. Where
+  no package manager is known, the owner is "not known".
+- *Inspector*: what starts it and where it came from in words, Turn off
+  (services, timers and autostart entries, confirmed), Mark as expected, what it
+  runs with passwords removed, and its file. After turning one off the list is
+  read again; what is still on is said to be.
+
+**Boot Time** (`screens/services/boot/`) is the fourth view: why does this computer
 take so long to start, and did an update make it slower? It is read once when it
 opens and again on request (`data/boot.rs`).
 
