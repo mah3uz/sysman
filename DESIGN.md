@@ -8,12 +8,12 @@ GPUI app (`sysman`) that shows them live and as history.
 | Topic | Decision |
 | --- | --- |
 | Order | Collector first, then the app. |
-| History | SQLite, plus a small fsync'd JSONL file kept as crash evidence. |
+| History | SQLite, plus a small crash log whose last samples are forced to disk. |
 | Live data | The daemon serves it over a Unix socket. |
 | Paths | XDG directories. |
 | DB model | Numeric series with rollups; list-shaped data as JSON snapshots. |
 | Processes | Every process recorded every 10 s (48 h raw, 7 days of 1-minute rollups); top N in the crash log; the full table also on the socket. Each instance's parent pid and cgroup path are recorded once, when it is first seen, so the app can say why a process ran after it has exited. |
-| JSONL | Today and yesterday, uncompressed. |
+| Crash log | A ring file of compressed samples, a day or two of them; `sysmand --log` prints it as JSON Lines. |
 | NVIDIA | NVML in-process; after an NVML timeout, `nvidia-smi` with a kill timeout until restart. |
 | Hardware | Vendor-neutral records. GPUs: NVIDIA, AMD, Intel (i915 and xe), generic DRM fallback. CPUs: x86 (AMD, Intel). |
 | Verification | This machine for AMD CPU, NVIDIA and amdgpu. Fixtures built from kernel docs for the rest, marked unverified on hardware. |
@@ -37,7 +37,7 @@ Cargo.toml                 workspace
 crates/schema              record types (serde), shared by daemon and app
 crates/config              config.toml types, paths, and comment-preserving edits, shared by daemon and app
 crates/journal             systemd journal reader, log categories and findings, package history parsers, log files
-crates/sysmand             daemon: config, collectors, scheduler, JSONL, SQLite, socket
+crates/sysmand             daemon: config, collectors, scheduler, crash log, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/sysman              GPUI app
 dist/sysmand.service       systemd user unit
@@ -49,7 +49,7 @@ dist/arch, dist/deb        Arch and Debian packaging; dist/install.sh for other 
 | --- | --- |
 | Config | `$XDG_CONFIG_HOME/sysman/config.toml` (default `~/.config/sysman/config.toml`) |
 | History | `$XDG_DATA_HOME/sysman/history.db` (default `~/.local/share/sysman/`) |
-| Crash log | `$XDG_DATA_HOME/sysman/log/YYYY-MM-DD.jsonl` |
+| Crash log | `$XDG_DATA_HOME/sysman/log/samples.ring` |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` |
 | Service | `~/.config/systemd/user/sysmand.service` (installed from `dist/`) |
 
@@ -74,7 +74,7 @@ malformed process, a vanished device) is skipped, never a module failure.
 | Module | Interval | Snapshot | Notes |
 | --- | --- | --- | --- |
 | system, cpu, memory, pressure, hwmon, gpu, disk, net | 2 s | | |
-| processes, cgroups | 10 s | yes | `processes.table` (all rows) is not logged to JSONL |
+| processes, cgroups | 10 s | yes | `processes.table` (all rows) stays out of the crash log |
 | helper | 10 s | | |
 | fs | 30 s | | |
 | netinfo, storage, power | 60 s | yes | |
@@ -150,16 +150,54 @@ a day (≈1.3 per 10 s tick).
 
 ### Writers
 
-1. **JSONL** (scheduler thread): compact JSON, one `write` per line,
-   `fdatasync` as described below.
-   A meta line at startup and at local midnight. Files older than
-   `retention.log_days` are deleted at rollover. ~290 KB/minute.
+1. **Crash log** (scheduler thread): each sample is written to the ring file
+   before the next tick and forced to disk as described below. A meta record at
+   startup and at local midnight.
 2. **SQLite** (own thread, bounded queue; when full, records are dropped and
    counted, so the database never delays the crash log). WAL,
    `synchronous=NORMAL`. Events, alerts and meta records are written at once,
    each record in its own transaction. Samples are held in memory and written
    in one transaction by the first sample of the next minute, with the rollups
    that minute closes.
+
+#### The crash log's file
+
+`log/samples.ring` is 32 MB for each of `retention.log_days` (at most 256 MB),
+all of it written once when it is made. A sample then overwrites the oldest one
+in place, so forcing it changes no file size or extent, which is most of the
+cost on ext4 and XFS.
+
+- **A record** starts on a 4 KB block: magic, CRC-32 of the rest, sequence
+  number, packed and unpacked length, then JSON lines packed with zstd. It holds
+  the samples since the last forced write and is rewritten as they come. Once
+  forced it is not touched until the ring comes round, so a power cut can only
+  tear samples that were never promised.
+- **Reading** takes the records whose CRC is right, in sequence order: a clock
+  can be set back. Torn, lost and half overwritten ones are left out.
+- **What it holds that `history.db` does not**: the minute not yet written
+  there, text values (throttle reasons, link and power states) and each GPU's
+  processes. Per-core values, sensors and errors are in both.
+- **How far back** depends on the state: a calm 30 s share a few blocks, a
+  forced sample takes one or two of its own. The default 64 MB holds, on a
+  32-thread desktop with 15 kB samples, 27 h of calm ones at 2 s and 45 h at
+  5 s, and 6 h or 14 h when each is forced.
+- **One writer**, held by a lock on the file. Another `log_days` makes a new
+  file with the newest samples that fit. A disk too full for the whole ring gets
+  4 MB until the next start.
+- **Daily `.jsonl` files** of older versions are still read, and deleted after
+  `log_days`.
+
+Written to disk for 240 samples of 15 kB, measured at the block device of a
+virtual machine:
+
+| | ext4 | btrfs |
+| --- | --- | --- |
+| append to a file, each forced | 9.3 MB | 28.2 MB |
+| ring, each forced | 1.5 MB | 24.3 MB |
+| ring, every 6th forced (calm at 5 s) | 0.5 MB | 3.5 MB |
+| ring, every 15th forced (calm at 2 s) | 0.4 MB | 1.8 MB |
+
+btrfs never overwrites in place, so only the fewer forced writes help there.
 
 #### When the crash log is forced
 
@@ -203,7 +241,7 @@ interval with 377 series and 750 processes: 130 MB a minute written at every tic
 - **A kill or a power cut** loses what is held, never the database's
   integrity; a power cut also what the kernel had not written yet. At the next
   start the samples newer than the newest stored one are read back from the last
-  4 MB of that day's crash log. It has no process table, so `proc_points` and
+  4 MB of the crash log. It has no process table, so `proc_points` and
   its rollup keep a gap of up to a minute there. A sample is read back only when
   its time is past everything stored, so none is counted twice.
 - **Checkpoints** run every 12,000 WAL pages (48 MB) rather than SQLite's 1,000,
@@ -286,7 +324,7 @@ costs no sample; it runs with the recording off as well.
 | `events` | 90 days | `events_days` |
 | `conn_1m` | 24 h, and within `max_mb` | |
 | `conn_hourly`, `conn_owners`, `remotes` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
-| JSONL | 2 days | `log_days` |
+| Crash log | 64 MB, a day or two | `log_days` × 32 MB |
 | `meta`, `events_state` | forever | |
 
 ### Connection history
@@ -735,7 +773,7 @@ events_state (name PRIMARY KEY, value)
   a filtered step maps every open file and that is hundreds of MB of RSS.
   A rotation (an active file's inode changes) reopens it before reading on,
   so the rotated file's unread tail is still read.
-- The thread never blocks the scheduler or the JSONL writer: it sends
+- The thread never blocks the scheduler or the crash log: it sends
   `{"type": "events", "events": [...], "state": {...}}` records to the
   SQLite writer's queue (waiting for room rather than dropping), and each
   record's events and resume point commit in one transaction. A failure is
