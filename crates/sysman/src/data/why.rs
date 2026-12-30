@@ -467,12 +467,16 @@ impl Default for Live {
 }
 
 fn bus(system: bool) -> Result<zbus::blocking::Connection, String> {
+    bus_within(system, TIMEOUT)
+}
+
+pub(crate) fn bus_within(system: bool, timeout: Duration) -> Result<zbus::blocking::Connection, String> {
     let builder = if system {
         zbus::blocking::connection::Builder::system()
     } else {
         zbus::blocking::connection::Builder::session()
     };
-    builder.and_then(|b| b.method_timeout(TIMEOUT).build()).map_err(|e| {
+    builder.and_then(|b| b.method_timeout(timeout).build()).map_err(|e| {
         format!(
             "the {} bus did not answer ({e})",
             if system { "system" } else { "session" }
@@ -480,9 +484,9 @@ fn bus(system: bool) -> Result<zbus::blocking::Connection, String> {
     })
 }
 
-type Props = HashMap<String, zbus::zvariant::OwnedValue>;
+pub(crate) type Props = HashMap<String, zbus::zvariant::OwnedValue>;
 
-fn get_all(bus: &zbus::blocking::Connection, dest: &str, path: &str, iface: &str) -> Result<Props, String> {
+pub(crate) fn get_all(bus: &zbus::blocking::Connection, dest: &str, path: &str, iface: &str) -> Result<Props, String> {
     bus.call_method(
         Some(dest),
         path,
@@ -516,7 +520,7 @@ const SESSION_TARGET: &str = "graphical-session.target";
 
 /// Whether stopping a unit takes the graphical session down: among the units that stop with it (`RequiredBy`,
 /// `BoundBy`) is the session target itself or a unit that BindsTo it. `PartOf` alone never counts.
-fn holds_session(stopped_with: &[String], binds_to: impl Fn(&str) -> Vec<String>) -> bool {
+pub(crate) fn holds_session(stopped_with: &[String], binds_to: impl Fn(&str) -> Vec<String>) -> bool {
     stopped_with.iter().any(|n| n == SESSION_TARGET)
         || stopped_with
             .iter()
@@ -524,7 +528,7 @@ fn holds_session(stopped_with: &[String], binds_to: impl Fn(&str) -> Vec<String>
             .any(|name| binds_to(name).iter().any(|n| n == SESSION_TARGET))
 }
 
-fn binds_to(bus: &zbus::blocking::Connection, name: &str) -> Vec<String> {
+pub(crate) fn binds_to(bus: &zbus::blocking::Connection, name: &str) -> Vec<String> {
     let Ok(path) = object_path(
         bus,
         "org.freedesktop.systemd1",
