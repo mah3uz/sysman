@@ -40,6 +40,7 @@ pub struct ProcessScanner {
     sys: Sys,
     io: bool,
     cmdline_max: usize,
+    redact: bool,
     clk_tck: f64,
     page_size: u64,
     deltas: Deltas<String>,
@@ -61,6 +62,7 @@ impl ProcessScanner {
             sys,
             io,
             cmdline_max,
+            redact: false,
             clk_tck: clk_tck as f64,
             page_size: page_size as u64,
             deltas: Deltas::default(),
@@ -69,6 +71,11 @@ impl ProcessScanner {
             users: Users::default(),
             identity: HashMap::new(),
         })
+    }
+
+    pub fn redacted(mut self) -> Self {
+        self.redact = true;
+        self
     }
 
     /// `None` on the first call, which only primes the counters. Rows carry no `user`, `fds`, `cmdline` or `exe`;
@@ -194,11 +201,13 @@ impl ProcessScanner {
             .ok()
             .map(|m| m.uid());
         let user = uid.map(|u| self.users.name(u).map_or_else(|| u.to_string(), str::to_owned));
-        let cmdline = self
-            .sys
-            .read_opt(format!("/proc/{pid}/cmdline"))
-            .unwrap_or_default()
-            .replace('\0', " ");
+        let cmdline = self.sys.read_opt(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        // on the whole text: a value cut short may no longer be recognised
+        let cmdline = if self.redact {
+            journal::redact::args(&cmdline.split('\0').collect::<Vec<_>>())
+        } else {
+            cmdline.replace('\0', " ")
+        };
         let exe = std::fs::read_link(self.sys.path(format!("/proc/{pid}/exe")))
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
@@ -359,7 +368,7 @@ pub struct Processes {
 impl Processes {
     pub fn new(opts: Options, sys: Sys) -> Result<Self> {
         Ok(Self {
-            scanner: ProcessScanner::new(sys, opts.io, opts.cmdline_max)?,
+            scanner: ProcessScanner::new(sys, opts.io, opts.cmdline_max)?.redacted(),
             opts,
         })
     }
@@ -724,6 +733,42 @@ mod tests {
         assert_eq!(top["cmdline"], "busy --flag");
         assert_eq!(top["fds"], 1);
         assert!(top["user"].is_string());
+    }
+
+    #[test]
+    fn the_recorded_sample_has_no_passwords_but_the_live_table_shows_what_proc_does() {
+        let f = Fixture::new()
+            .file("proc/5/stat", &stat(5, "app", 1, 0, 1, 10, 7))
+            .file("proc/5/cmdline", "app\0--password\0invented words\0--port\x001\0");
+        let mut c = Processes::new(Options::default(), f.sys()).unwrap();
+        assert!(c.sample().unwrap().is_none());
+        pause();
+        std::fs::write(f.path().join("proc/5/stat"), stat(5, "app", 1, 50, 1, 10, 7)).unwrap();
+        let v = c.sample().unwrap().unwrap();
+        for list in ["table", "top_cpu", "top_memory"] {
+            assert_eq!(v[list][0]["cmdline"], "app --password *** --port 1", "{list}");
+        }
+        let mut s = scanner(&f);
+        s.scan().unwrap();
+        let mut t = s.scan().unwrap().unwrap();
+        s.fill_table(&mut t.rows);
+        assert_eq!(row(&t, 5).cmdline, "app --password invented words --port 1");
+    }
+
+    #[test]
+    fn a_password_the_length_limit_would_cut_is_removed_first() {
+        let secret = "invented".repeat(8);
+        let f = Fixture::new()
+            .file("proc/5/stat", &stat(5, "app", 1, 0, 1, 10, 7))
+            .file("proc/5/cmdline", &format!("app\0postgres://me:{secret}@db/x\0"));
+        for max in 0..60 {
+            let mut s = ProcessScanner::new(f.sys(), false, max).unwrap().redacted();
+            s.scan().unwrap();
+            let mut t = s.scan().unwrap().unwrap();
+            s.fill_table(&mut t.rows);
+            let whole = "app postgres://me:***@db/x";
+            assert_eq!(row(&t, 5).cmdline, whole[..max.min(whole.len())]);
+        }
     }
 
     #[test]

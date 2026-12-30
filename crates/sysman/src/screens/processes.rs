@@ -1305,7 +1305,7 @@ struct Stored {
     earlier_runs: usize,
 }
 
-/// Same name and command line, started before `start`, and seen inside the range.
+/// Same name and recorded command line, started before `start`, and seen inside the range.
 fn earlier_runs(
     history: &History,
     name: &(String, String),
@@ -1313,9 +1313,14 @@ fn earlier_runs(
     from: i64,
     current: Option<i64>,
 ) -> Result<Vec<i64>> {
-    let (comm, cmdline) = name;
-    Ok(history
-        .find_procs(comm)?
+    let (comm, live) = name;
+    let found = history.find_procs(comm)?;
+    // the recorded one is shorter than the live one and has its passwords removed
+    let cmdline = found
+        .iter()
+        .find(|p| Some(p.id) == current)
+        .map_or(live.clone(), |p| p.cmdline.clone().unwrap_or_default());
+    Ok(found
         .into_iter()
         .filter(|p| {
             &p.comm == comm
@@ -3098,6 +3103,25 @@ mod tests {
         assert_eq!(memory_share(0.004), "<0.01%");
         assert_eq!(memory_share(0.), "0%", "kernel threads own no memory");
         assert_eq!(memory_share(12.34), "12.3%");
+    }
+
+    #[test]
+    fn earlier_runs_are_found_though_the_recorded_command_line_lost_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(schema::db::SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO procs (id, pid, start_time, comm, cmdline, first_t, last_t) VALUES
+             (1, 10, 100, 'app', 'app --token ***', 100, 200), (2, 11, 300, 'app', 'app --other', 300, 400),
+             (3, 12, 500, 'app', 'app --token ***', 500, 600);",
+        )
+        .unwrap();
+        let history = History::open(&path).unwrap();
+        let live = ("app".to_owned(), "app --token invented".to_owned());
+        assert_eq!(earlier_runs(&history, &live, 500, 0, Some(3)).unwrap(), [1]);
+        let unrecorded = ("app".to_owned(), "app --other".to_owned());
+        assert_eq!(earlier_runs(&history, &unrecorded, 700, 0, None).unwrap(), [2]);
     }
 
     fn proc(pid: u32, ppid: u32, comm: &str, rss: u64) -> Process {
