@@ -33,14 +33,16 @@ use crate::data::source::top_up;
 use crate::screens::processes::Icons;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered_in};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::text::{caption, proportion};
 
+const GROUPS_RANGE: &str = "groups";
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const LIST: Widths = Widths::new(340., 280., 480.);
@@ -278,7 +280,7 @@ impl Groups {
             file_error,
             save_error: None,
             version: 0,
-            range: remembered(Tab::Groups, cx),
+            range: remembered_in(Tab::Processes, GROUPS_RANGE, cx),
             metric: Metric::Memory,
             lens: Lens::Average,
             stored: None,
@@ -409,7 +411,7 @@ impl Groups {
     fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
         if range != self.range {
             self.range = range;
-            remember(Tab::Groups, range, cx);
+            remember_in(Tab::Processes, GROUPS_RANGE, range, cx);
             self.refresh(cx);
         }
     }
@@ -601,16 +603,18 @@ impl Groups {
             .pb(rem_px(12.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(rem_px(4.))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .child(div().text_size(rem_px(17.)).font_weight(t.weight_semibold).child("Groups"))
+                            .children(views::switch(Tab::Processes, cx))
                             .child(
                                 div()
                                     .id("groups-info")
@@ -630,7 +634,6 @@ impl Groups {
                         cx,
                     )),
             )
-            .child(div().flex_1())
             .when(self.loading, |d| d.child(caption("Loading…", cx)))
             .child(range_picker(
                 self.range,

@@ -12,9 +12,9 @@ your machine is doing, and a native app that shows it live and as history.
   Unix socket.
 - **`sysman`** is a GPUI desktop app that reads that data.
 
-No root is needed for either. The app has eleven tabs: Dashboard, Processes,
-GPU, Energy, Network, Disk (with a Disk Map), Hardware, Explorer, Insights, Logs
-and Groups.
+No root is needed for either. The app has ten tabs: Dashboard, Processes
+(with Groups), Logs, Network, Disk (with a Disk Map), Explorer, Insights, GPU,
+Energy and Hardware.
 
 ## Hardware support
 
@@ -294,7 +294,7 @@ checks; release builds ignore them:
 
 | Variable | Effect |
 | --- | --- |
-| `SYSMAN_DEV_TAB=<Tab>` | open on that tab |
+| `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |

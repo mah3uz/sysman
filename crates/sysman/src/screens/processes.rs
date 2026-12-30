@@ -45,12 +45,13 @@ use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
 use crate::ui::shell::{CONTROL_HEIGHT, Focus, Tab, navigate, pill, take_focus};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
-use crate::ui::widgets::panel::{caption_label, heading};
+use crate::ui::widgets::panel::heading;
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::caption;
@@ -2292,7 +2293,8 @@ impl Processes {
                 div()
                     .flex()
                     .flex_row()
-                    .child(caption_label("Processor", cx))
+                    .items_center()
+                    .children(views::switch(Tab::Processes, cx))
                     .child(div().flex_1())
                     .child(caption(cores_label, cx)),
             )

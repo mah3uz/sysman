@@ -48,6 +48,7 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             ui::theme::init(cx);
+            ui::actions::install(cx);
 
             let shell = cx.new(|cx| Shell::new(tab, cx));
             #[cfg(debug_assertions)]

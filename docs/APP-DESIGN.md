@@ -54,10 +54,21 @@ crates/sysman/src/
 - Side panes (Explorer, Hardware, Groups, Logs, Disk Map rail, the process inspector)
   are resizable by dragging their edge and collapsible; widths and collapsed
   state are remembered.
-- Tabs and Lucide icons: Dashboard `gauge`, Processes `list`, GPU `monitor`,
-  Energy `zap`, Network `network`, Disk `hard-drive`, Hardware `cpu`, Explorer
-  `activity`, Insights `lightbulb`, Logs `file-text`, Groups `layers`. Disk Map
-  is a sub-tab of Disk.
+- Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
+  Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
+  Explorer `activity`, Insights `lightbulb`, GPU `monitor`, Energy `zap`,
+  Hardware `cpu`.
+- Views: some tabs hold more than one screen, chosen with one shared switch
+  (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
+  Overview · Disk Map in Disk. The switch stands first in the header, in place
+  of the screen's title, and stays there in every view; Disk keeps it beside
+  Device and History. Each tab reopens at the view it last showed in this
+  session; a link from another screen opens the tab's own screen.
+- Services, Security and Connections are not built yet: debug builds show an
+  empty screen for each, release builds leave them out.
+- Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
+  first nine tabs, Ctrl+, opens Settings. A key that types text is never bound
+  where a field can have the focus, and none acts behind an open dialog.
 - When the window is narrower than the strip, labels collapse to icons with
   tooltips.
 - Default 1280×720, minimum 860×520.
@@ -263,8 +274,9 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 - Collector gap: `energy_full_design` is not collected yet (needed for health).
 
 ### 6.5 Network
-Header "Primary: <iface> · Router <gateway>"; big DOWNLOAD/UPLOAD; range
-picker; throughput chart; session totals; Per-app traffic (needs the helper's
+Header with the Network · Connections switch over "Primary: <iface> · Router
+<gateway>"; big DOWNLOAD/UPLOAD; range picker, on a second line in a narrow
+window; throughput chart; session totals; Per-app traffic (needs the helper's
 eBPF counters, else a helper hint); Adapters (glyph, name, Primary/Connected/No
 address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
@@ -322,9 +334,9 @@ Pressure events chart (last 2 h). Top consumers by average or peak over
 1h/6h/24h/7d from `proc_rollup_1m`, grouped by command.
 
 ### 6.10 Groups
-User-defined groups of processes matched by command name; combined memory and
-CPU over time from `proc_points`. Suggested groups from systemd cgroups
-(app-*.scope, services) shown as one-click presets. Stored in
+A view of Processes. User-defined groups of processes matched by command name;
+combined memory and CPU over time from `proc_points`. Suggested groups from
+systemd cgroups (app-*.scope, services) shown as one-click presets. Stored in
 `$XDG_CONFIG_HOME/sysman/groups.toml`.
 
 ### 6.11 Logs
@@ -346,10 +358,11 @@ what sysman recorded at the same moment. Reading and the index live in
   gap, "Ended without shutdown · next boot 93 s later"); saved filters (a name plus a query
   string, stored in `ui.toml`).
 - *Main column*, top to bottom:
-  1. Toolbar: search field (free text plus tokens, below), priority
-     segmented control (All, Notice+, Warning+, Errors), range picker
-     (5 min … 7 day, "This boot", or the boot picked in the sidebar), Follow
-     toggle (live tail, on only when the scope reaches now).
+  1. Toolbar: Logs · Security switch, sidebar toggle, search field (free text
+     plus tokens, below), priority segmented control (All, Notice+, Warning+,
+     Errors), range picker (5 min … 7 day, "This boot", or the boot picked in
+     the sidebar), Follow toggle (live tail, on only when the scope reaches
+     now).
   2. **Worth a look**: one row of finding cards for the scope (below), most
      severe first, at most two rows; each card is a title, one line of
      evidence and a count. Clicking one narrows the list to its entries,

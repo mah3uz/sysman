@@ -21,6 +21,8 @@ use crate::data::live::{self, Conn, Event, Live};
 use crate::data::prefs::prefs;
 use crate::data::process::{self, Interval, ProcessFeed};
 use crate::data::systemd;
+#[cfg(debug_assertions)]
+use crate::screens::connections::Connections;
 use crate::screens::dashboard::Dashboard;
 use crate::screens::disk::Disk;
 use crate::screens::energy::Energy;
@@ -32,14 +34,19 @@ use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
 use crate::screens::network::Network;
 use crate::screens::processes::Processes;
+#[cfg(debug_assertions)]
+use crate::screens::security::Security;
+#[cfg(debug_assertions)]
+use crate::screens::services::Services;
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
+use crate::ui::views::{self, View};
 use crate::ui::widgets::hairline;
 
 const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
 const STRIP_HEIGHT: Rems = rem_px(36.);
 const STRIP_INSET: Rems = rem_px(3.);
-const TAB_PADDING_X: Rems = rem_px(20.);
+const TAB_PADDING_X: Rems = rem_px(18.);
 const TAB_MIN_WIDTH: Rems = rem_px(64.);
 pub(crate) const CONTROL_HEIGHT: Rems = rem_px(32.);
 const TAB_FONT: Rems = rem_px(13.);
@@ -51,45 +58,49 @@ const DRAIN_EVERY: Duration = Duration::from_millis(250);
 pub enum Tab {
     Dashboard,
     Processes,
-    Gpu,
-    Energy,
+    #[cfg(debug_assertions)]
+    Services,
+    Logs,
     Network,
     Disk,
-    Hardware,
     Explorer,
     Insights,
-    Logs,
-    Groups,
+    Gpu,
+    Energy,
+    Hardware,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 11] = [
+    /// In the strip's order.
+    pub const ALL: &[Tab] = &[
         Self::Dashboard,
         Self::Processes,
-        Self::Gpu,
-        Self::Energy,
+        #[cfg(debug_assertions)]
+        Self::Services,
+        Self::Logs,
         Self::Network,
         Self::Disk,
-        Self::Hardware,
         Self::Explorer,
         Self::Insights,
-        Self::Logs,
-        Self::Groups,
+        Self::Gpu,
+        Self::Energy,
+        Self::Hardware,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Dashboard => "Dashboard",
             Self::Processes => "Processes",
-            Self::Gpu => "GPU",
-            Self::Energy => "Energy",
+            #[cfg(debug_assertions)]
+            Self::Services => "Services",
+            Self::Logs => "Logs",
             Self::Network => "Network",
             Self::Disk => "Disk",
-            Self::Hardware => "Hardware",
             Self::Explorer => "Explorer",
             Self::Insights => "Insights",
-            Self::Logs => "Logs",
-            Self::Groups => "Groups",
+            Self::Gpu => "GPU",
+            Self::Energy => "Energy",
+            Self::Hardware => "Hardware",
         }
     }
 
@@ -97,15 +108,16 @@ impl Tab {
         match self {
             Self::Dashboard => IconName::Gauge,
             Self::Processes => IconName::List,
-            Self::Gpu => IconName::Monitor,
-            Self::Energy => IconName::Zap,
+            #[cfg(debug_assertions)]
+            Self::Services => IconName::Layers,
+            Self::Logs => IconName::FileText,
             Self::Network => IconName::Network,
             Self::Disk => IconName::HardDrive,
-            Self::Hardware => IconName::Cpu,
             Self::Explorer => IconName::Activity,
             Self::Insights => IconName::Lightbulb,
-            Self::Logs => IconName::FileText,
-            Self::Groups => IconName::Layers,
+            Self::Gpu => IconName::Monitor,
+            Self::Energy => IconName::Zap,
+            Self::Hardware => IconName::Cpu,
         }
     }
 }
@@ -133,11 +145,16 @@ struct PendingFocus(Option<Focus>);
 
 impl Global for PendingFocus {}
 
-/// Switches tabs from inside a screen; the screen mounted there takes `focus` with [`take_focus`].
+/// Opens a tab's own screen from inside another; the screen mounted there takes `focus` with [`take_focus`].
 pub fn navigate(tab: Tab, focus: Option<Focus>, cx: &mut App) {
     cx.set_global(PendingFocus(focus));
+    show(tab, View::Main, cx);
+}
+
+/// Shows a view of a tab, switching to the tab if another is open.
+pub fn show(tab: Tab, view: View, cx: &mut App) {
     if let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) {
-        shell.update(cx, |shell, cx| shell.select(tab, cx)).ok();
+        shell.update(cx, |shell, cx| shell.show(tab, view, cx)).ok();
     }
 }
 
@@ -370,15 +387,15 @@ impl Shell {
         .detach();
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
+        let place = open.map(|tab| (tab, View::Main));
         #[cfg(debug_assertions)]
-        let tab = open.unwrap_or_else(|| {
+        let place = place.or_else(|| {
             std::env::var("SYSMAN_DEV_TAB")
                 .ok()
-                .and_then(|name| Tab::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(&name)))
-                .unwrap_or(Tab::Dashboard)
+                .and_then(|name| views::named(&name))
         });
-        #[cfg(not(debug_assertions))]
-        let tab = open.unwrap_or(Tab::Dashboard);
+        let (tab, view) = place.unwrap_or((Tab::Dashboard, View::Main));
+        views::remember(tab, view, cx);
         let pause_after = PauseAfter::load();
         #[cfg(debug_assertions)]
         let idle_after = std::env::var("SYSMAN_DEV_PAUSE_AFTER_S")
@@ -417,9 +434,7 @@ impl Shell {
     fn sync_feed(&self) {
         let ms = match self.tab {
             _ if self.paused => 0,
-            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Groups | Tab::Insights => {
-                self.refresh.0.as_millis() as u64
-            }
+            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Insights => self.refresh.0.as_millis() as u64,
             Tab::Network if self.helper_running => self.refresh.0.as_millis() as u64,
             _ => 0,
         };
@@ -619,14 +634,20 @@ impl Shell {
         cx.notify();
     }
 
-    fn select(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if tab != self.tab {
-            self.tab = tab;
+    fn show(&mut self, tab: Tab, view: View, cx: &mut Context<Self>) {
+        let same_tab = tab == self.tab;
+        if same_tab && view == views::current(tab, cx) {
+            return;
+        }
+        views::remember(tab, view, cx);
+        self.tab = tab;
+        // Disk draws both its views itself, so going back to the overview keeps the map as it was
+        if !(same_tab && tab == Tab::Disk) {
             self.feed_eager = true;
             self.sync_feed();
             self.active = mount(tab, &self.live, &self.feed, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -738,7 +759,7 @@ impl Shell {
                                 d.child(tab.label())
                             }
                         })
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.select(tab, cx))),
+                        .on_click(cx.listener(move |shell, _, _, cx| shell.show(tab, views::current(tab, cx), cx))),
                 )
         }))
     }
@@ -813,8 +834,17 @@ pub(crate) fn pill(button: Button, t: &Theme) -> Button {
     )
 }
 
+/// The screen for the tab's current view.
 fn mount(tab: Tab, live: &Entity<Live>, feed: &Entity<ProcessFeed>, cx: &mut App) -> AnyView {
     let (live, feed) = (live.clone(), feed.clone());
+    match views::current(tab, cx) {
+        View::Main | View::DiskMap => {}
+        View::Groups => return cx.new(|cx| Groups::new(live, feed, cx)).into(),
+        #[cfg(debug_assertions)]
+        View::Security => return cx.new(|_| Security).into(),
+        #[cfg(debug_assertions)]
+        View::Connections => return cx.new(|_| Connections).into(),
+    }
     match tab {
         Tab::Dashboard => cx.new(|cx| Dashboard::new(live, feed, cx)).into(),
         Tab::Processes => cx.new(|cx| Processes::new(live, feed, cx)).into(),
@@ -822,7 +852,8 @@ fn mount(tab: Tab, live: &Entity<Live>, feed: &Entity<ProcessFeed>, cx: &mut App
         Tab::Network => cx.new(|cx| Network::new(live, feed, cx)).into(),
         Tab::Disk => cx.new(|cx| Disk::new(live, feed, cx)).into(),
         Tab::Energy => cx.new(|cx| Energy::new(live, cx)).into(),
-        Tab::Groups => cx.new(|cx| Groups::new(live, feed, cx)).into(),
+        #[cfg(debug_assertions)]
+        Tab::Services => cx.new(|_| Services).into(),
         Tab::Explorer => cx.new(|cx| Explorer::new(live, cx)).into(),
         Tab::Hardware => cx.new(|cx| Hardware::new(live, cx)).into(),
         Tab::Insights => cx.new(|cx| Insights::new(live, feed, cx)).into(),
