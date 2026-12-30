@@ -13,13 +13,16 @@ mod skel {
     include!(concat!(env!("OUT_DIR"), "/net.skel.rs"));
 }
 
-/// A program in `net.bpf.c`, and what is lost without it.
-struct Hook {
-    prog: &'static str,
+/// An eBPF program, and what is lost without it.
+pub struct Hook {
+    pub prog: &'static str,
     /// The kernel function it hooks and that function's number of arguments, which the program must match.
-    kernel: Option<(&'static str, usize)>,
-    lost: &'static str,
+    pub kernel: Option<(&'static str, usize)>,
+    pub lost: &'static str,
 }
+
+/// What is lost → why.
+pub type Lost = BTreeMap<&'static str, String>;
 
 const TCP_SEND: &str = "TCP send not counted";
 const TCP_RECEIVE: &str = "TCP receive not counted";
@@ -139,18 +142,12 @@ fn start<'obj>(
     use libbpf_rs::skel::Skel;
 
     let btf = libbpf_rs::Btf::from_vmlinux().context("reading the kernel's BTF")?;
-    let (mut enabled, mut why) = choose(&arities(&btf));
+    let (mut enabled, mut why) = choose(HOOKS, &arities(HOOKS, &btf));
     let loaded = match load(first, &enabled) {
         Ok(loaded) => loaded,
         Err(e) => {
-            // the verifier rejecting one program fails the whole object, so find which by loading each alone
-            enabled.retain(|&prog| {
-                let mut object = std::mem::MaybeUninit::uninit();
-                let alone = load(&mut object, &[prog]).map(drop);
-                if let Err(e) = &alone {
-                    why.entry(lost(prog)).or_insert_with(|| format!("{e:#}"));
-                }
-                alone.is_ok()
+            keep_loadable(HOOKS, &mut enabled, &mut why, |prog| {
+                load(&mut std::mem::MaybeUninit::uninit(), &[prog]).map(drop)
             });
             if enabled.is_empty() {
                 return Err(e);
@@ -158,28 +155,11 @@ fn start<'obj>(
             load(second, &enabled)?
         }
     };
-    let mut links = Vec::new();
-    for prog in loaded.object().progs_mut() {
-        let Some(name) = prog.name().to_str().filter(|name| enabled.contains(name)) else {
-            continue;
-        };
-        match prog.attach() {
-            Ok(link) => links.push(link),
-            Err(e) => {
-                why.entry(lost(name)).or_insert_with(|| format!("attaching: {e:#}"));
-            }
-        }
-    }
-    let describe = || {
-        why.iter()
-            .map(|(lost, e)| format!("{lost}: {e}"))
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
+    let links = attach(loaded.object(), HOOKS, &enabled, &mut why);
     if why.contains_key(TCP_SEND) || why.contains_key(TCP_RECEIVE) {
-        anyhow::bail!(describe());
+        anyhow::bail!(describe(&why));
     }
-    let missing = (!why.is_empty()).then(describe);
+    let missing = (!why.is_empty()).then(|| describe(&why));
     Ok((loaded, links, missing))
 }
 
@@ -198,15 +178,56 @@ fn load<'obj>(
     open.load().context("loading")
 }
 
-fn lost(prog: &str) -> &'static str {
-    HOOKS
+/// Drops the programs this kernel refuses. The verifier rejecting one fails the whole object, so each is loaded alone.
+pub fn keep_loadable(
+    hooks: &[Hook],
+    enabled: &mut Vec<&'static str>,
+    why: &mut Lost,
+    load_alone: impl Fn(&'static str) -> Result<()>,
+) {
+    enabled.retain(|&prog| {
+        let alone = load_alone(prog);
+        if let Err(e) = &alone {
+            why.entry(lost(hooks, prog)).or_insert_with(|| format!("{e:#}"));
+        }
+        alone.is_ok()
+    });
+}
+
+/// Attaches the `enabled` programs of a loaded object; they stay attached while their links live.
+pub fn attach(object: &libbpf_rs::Object, hooks: &[Hook], enabled: &[&str], why: &mut Lost) -> Vec<libbpf_rs::Link> {
+    let mut links = Vec::new();
+    for prog in object.progs_mut() {
+        let Some(name) = prog.name().to_str().filter(|name| enabled.contains(name)) else {
+            continue;
+        };
+        match prog.attach() {
+            Ok(link) => links.push(link),
+            Err(e) => {
+                why.entry(lost(hooks, name))
+                    .or_insert_with(|| format!("attaching: {e:#}"));
+            }
+        }
+    }
+    links
+}
+
+pub fn describe(why: &Lost) -> String {
+    why.iter()
+        .map(|(lost, e)| format!("{lost}: {e}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn lost(hooks: &[Hook], prog: &str) -> &'static str {
+    hooks
         .iter()
         .find(|h| h.prog == prog)
         .map_or("some traffic not counted", |h| h.lost)
 }
 
 /// Number of arguments of each hooked kernel function, from the kernel's BTF.
-fn arities(btf: &libbpf_rs::Btf) -> HashMap<&'static str, usize> {
+pub fn arities(hooks: &[Hook], btf: &libbpf_rs::Btf) -> HashMap<&'static str, usize> {
     use libbpf_rs::ReferencesType;
     use libbpf_rs::btf::types::{Func, FuncProto};
 
@@ -215,7 +236,7 @@ fn arities(btf: &libbpf_rs::Btf) -> HashMap<&'static str, usize> {
         let Some(name) = func.name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some((hooked, _)) = HOOKS.iter().filter_map(|h| h.kernel).find(|(f, _)| *f == name) else {
+        let Some((hooked, _)) = hooks.iter().filter_map(|h| h.kernel).find(|(f, _)| *f == name) else {
             continue;
         };
         if let Ok(proto) = FuncProto::try_from(func.referenced_type()) {
@@ -227,10 +248,10 @@ fn arities(btf: &libbpf_rs::Btf) -> HashMap<&'static str, usize> {
 }
 
 /// The programs to load, at most one variant per kernel function, and why each lost count is lost.
-fn choose(arities: &HashMap<&str, usize>) -> (Vec<&'static str>, BTreeMap<&'static str, String>) {
+pub fn choose(hooks: &[Hook], arities: &HashMap<&str, usize>) -> (Vec<&'static str>, Lost) {
     let mut enabled = Vec::new();
     let mut why = BTreeMap::new();
-    for hook in HOOKS {
+    for hook in hooks {
         let Some((func, args)) = hook.kernel else {
             enabled.push(hook.prog);
             continue;
@@ -246,7 +267,7 @@ fn choose(arities: &HashMap<&str, usize>) -> (Vec<&'static str>, BTreeMap<&'stat
         }
     }
     // the variant that does not match leaves a reason although its sibling counts the same traffic
-    for hook in HOOKS.iter().filter(|h| enabled.contains(&h.prog)) {
+    for hook in hooks.iter().filter(|h| enabled.contains(&h.prog)) {
         why.remove(hook.lost);
     }
     (enabled, why)
@@ -287,7 +308,7 @@ mod tests {
     fn the_receive_variant_follows_the_kernels_argument_count() {
         // a program declaring the wrong arity reads past the context and the verifier rejects it
         for (args, suffix) in [(4, "_exit"), (5, "_addr_len_exit"), (6, "_noblock_exit")] {
-            let (enabled, why) = choose(&kernel(args));
+            let (enabled, why) = choose(HOOKS, &kernel(args));
             assert!(why.is_empty(), "{args}: {why:?}");
             let receive: Vec<_> = enabled.iter().filter(|p| p.contains("recvmsg")).collect();
             assert_eq!(
@@ -303,7 +324,7 @@ mod tests {
     fn an_unknown_signature_drops_only_its_own_count_with_a_reason() {
         let mut arities = kernel(7);
         arities.remove("udpv6_sendmsg");
-        let (enabled, why) = choose(&arities);
+        let (enabled, why) = choose(HOOKS, &arities);
         assert!(
             !enabled.iter().any(|p| p.contains("recvmsg") || p.starts_with("udpv6")),
             "{enabled:?}"
@@ -340,10 +361,10 @@ mod tests {
     fn this_kernel_matches_one_variant_of_every_hook() {
         // runs unprivileged: /sys/kernel/btf/vmlinux is world-readable; this machine's kernel has neither noblock nor addr_len
         let btf = libbpf_rs::Btf::from_vmlinux().expect("reading /sys/kernel/btf/vmlinux");
-        let arities = arities(&btf);
+        let arities = arities(HOOKS, &btf);
         assert_eq!(arities.get("udp_recvmsg"), Some(&4), "{arities:?}");
         assert_eq!(arities.get("udpv6_recvmsg"), Some(&4), "{arities:?}");
-        let (enabled, why) = choose(&arities);
+        let (enabled, why) = choose(HOOKS, &arities);
         assert!(why.is_empty(), "{why:?} with {arities:?}");
         assert!(enabled.contains(&"udp_recvmsg_exit") && enabled.contains(&"udpv6_recvmsg_exit"));
         assert_eq!(
