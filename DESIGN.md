@@ -454,6 +454,148 @@ events_state (name PRIMARY KEY, value)
 - Without journal access the thread records only what the user's journal
   holds, and says so once in `errors`.
 
+## Alerts
+
+`sysmand` sends a desktop notification when something needs the user's
+attention, with the app open or closed. An alert must be rare, true, and about
+something the user can act on; whatever is only interesting stays in Insights
+and Logs.
+
+### Rules
+
+On by default. "Held" means every reading over that time met the condition.
+
+| Rule | Fires when | Clears when | Urgency |
+| --- | --- | --- | --- |
+| `disk_space` | a filesystem is ≥ 90% used with < 20 GiB available; critical at ≥ 97% with < 5 GiB | used is 2 points under the line, or available is 10% over it | normal; critical |
+| `memory` | PSI `memory.full.avg60` ≥ 20%, or available < 5% of RAM with no swap or < 10% of it free; held 30 s | neither has held for 2 min | normal |
+| `oom` | the events thread records an OOM kill | at once (it is an event) | normal |
+| `drive_health` | SMART `passed` is false or lists a warning other than `temperature`; `media_errors` or a btrfs error counter rises; a btrfs device is missing | the verdict is good again; a risen counter is an event | critical |
+| `drive_temp` | an `nvme` or `drivetemp` sensor is at or above its own `max`; held 60 s | 5 °C under it for 2 min | normal |
+
+- Both disk conditions must hold: 90% of a 4 TB drive leaves 400 GB, and a
+  small `/boot` is always under 20 GiB. Mounts under `/run/media` and `/media`
+  are left out, since a full removable backup drive is normal.
+- Kernels without PSI use the memory rule's second condition alone.
+- SMART rules need the helper. Without it only the btrfs part runs, and
+  Settings says so.
+
+**Left out on purpose:**
+
+- *CPU and GPU temperature.* CPUs under full load run at their limit by design,
+  many laptop GPUs throttle in every game, and `k10temp` may report no limit.
+  A custom rule covers them.
+- *Other chips' limits.* DDR5 modules report a `max` of 55 °C, and Super I/O
+  chips report register defaults for inputs that aren't connected.
+- *Crashes and failed units.* The development machine recorded 293 crash and
+  348 failed-unit rows in three months, some folding hundreds of repeats. Logs
+  and Recent events show them.
+- *Battery low.* Most desktops already warn. A custom rule covers the rest.
+
+### Custom rules
+
+One threshold on one series, named by its path as Explorer shows it:
+
+```toml
+[alerts]
+enabled = true
+disk_space = true     # one switch per rule; thresholds are fixed
+memory = true
+oom = true
+drive_health = true
+drive_temp = true
+mute = ["/mnt/archive"]            # mount points or block devices
+
+[alerts.custom.cpu-hot]
+series = "/cpu/temp_c"
+above = 92                         # or `below`, never both
+for = 60                           # seconds held
+```
+
+It clears once the condition has not held for `for` seconds. An invalid rule
+stops the daemon at start, like any other bad key. A series that never appears
+is printed to stderr and shown in Settings, since devices can be absent.
+
+### Evaluation
+
+- `Alerts::observe(&record)` runs on the scheduler thread, after the record is
+  in the crash log. It reads a handful of fields, does no I/O and never walks
+  `processes.table`. Limits come from the meta record.
+- State is kept per (rule, entity): ok, pending, firing. A gap of more than
+  three of the module's intervals (suspend, a stalled module) resets a pending
+  alert, so a hold never spans a sleep. A missing value changes nothing; an
+  unmounted filesystem or removed device closes its alert silently.
+- Counters compare with the last value stored in `events_state`, so errors that
+  appeared while the daemon was stopped are still reported. The first value
+  ever seen is only the baseline, and a lower value is a new baseline.
+- Drives are identified by the serial number in the storage meta, never by
+  block device name alone: `nvme0n1` and `nvme1n1` can swap between boots,
+  which would read one drive's counter as the other's. A drive without a serial
+  keeps its state only until the daemon stops.
+- OOM kills older than 2 min are not notified, so catching up on the journal
+  at start is silent.
+
+### Recording
+
+Each alert is an `events` row of kind `alert`: `t` is when it fired, `key` is
+rule, entity and start, and `data` holds the rule, entity, severity, value,
+threshold and `ended` (null while active; equal to `t` for a risen counter).
+Chart markers and Recent events take it as they take other kinds. An OOM kill
+already has its own row, so it is notified without a second one.
+
+Alerts still open are loaded at start, so a disk that is already full is not
+announced again on every boot. There are no reminders. An alert that clears and
+fires again within an hour is recorded but not notified, unless it is now
+critical.
+
+### Delivery
+
+- An `alerts` thread owns the D-Bus connection and writes the rows. The
+  scheduler hands it work with `try_send` and retries on the next tick when the
+  queue is full, so a slow notification server never delays the crash log.
+- `org.freedesktop.Notifications.Notify` through `zbus`, already in the
+  workspace. The connection opens on the first alert, so a machine without one
+  pays nothing. `desktop-entry` is `sysman`; escalation replaces the earlier
+  notification. Text is escaped when the server supports `body-markup`.
+- The user service can start before the desktop does. Nothing is sent in the
+  first 60 s; a failed send is retried every minute while the alert is active,
+  then dropped. The last failure is listed in `errors` as `alerts`.
+- One button, **Show**, also the action for clicking the notification. It opens
+  the app on the screen for the rule: Disk for disk and drive rules, Processes
+  for `memory`, Logs for `oom`, Explorer for a custom rule. There is no Mute
+  button, since an alert notifies once; muting is in Settings. When the server
+  has no `actions` capability the button is not sent, so the text always
+  stands alone: "/ is almost full. 4.2 GiB left (97% used)."
+- Show runs `sysman --open <screen>` through `systemd-run --user --collect`.
+  The app then is not in `sysmand`'s cgroup, so restarting the collector does
+  not close it, and it gets the session's display variables, which `sysmand`
+  may have started too early to have. The `ActivationToken` signal's token is
+  passed on as `XDG_ACTIVATION_TOKEN` so the window can take focus. The binary
+  is the one beside `sysmand`, else `sysman` from `PATH`. An app that is
+  already open gets a second window.
+
+### In the app
+
+- Settings → Alerts: the main switch, one per rule with its condition in
+  words, the mute list, custom rules, and **Send a test**. The test is a new
+  socket request, `{"cmd":"test_alert"}`, so it proves the daemon can notify,
+  and it shows the error when it can't.
+- Dashboard: active alerts lead Recent events. Explorer: "Alert me…" on a
+  series starts a custom rule.
+
+### Order of work
+
+1. Config and evaluation, custom rules included, tested on synthetic records.
+2. Recording, delivery, Show and `test_alert`, tested against a fake server on
+   a private bus.
+3. `sysman --open`, Settings → Alerts and the Dashboard.
+4. "Alert me…" in Explorer.
+
+Done when each rule has tests for firing, clearing, not flapping and not firing
+across a gap; a replay of the development machine's raw history raises no false
+alarm; delivery is checked on GNOME, KDE and a standalone server; and CPU and
+RSS are measured before and after.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and
@@ -503,7 +645,7 @@ daemon at startup with a message naming them.
 1. ~~Collector: core, modules, SQLite, socket, per-process history.~~ Done.
 2. ~~The app (`docs/APP-DESIGN.md`): every screen, Logs and event markers.~~
    Done, released as 0.2.0.
-3. Alerts in `sysmand`.
+3. Alerts in `sysmand`: designed in "Alerts", being built.
 4. Sensor labels and scaling in Settings. `[modules.hwmon] sensors` is only
    editable in `config.toml` today; the form leaves it out because it renders
    every table option as prefix → seconds. Settings should list each chip's
