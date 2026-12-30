@@ -7,6 +7,7 @@ mod fetch;
 mod index;
 mod query;
 mod scan;
+pub mod time;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ pub use index::{
     BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,
     end_note,
 };
-pub use query::{BootRef, Conditions, Moment, Near, Pattern, Problem, Query, SearchSpec};
+pub use query::{BootRef, Conditions, Moment, Near, Pattern, Problem, Query, SearchSpec, without_times};
 #[cfg(test)]
 pub use scan::fake;
 pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, now_us};

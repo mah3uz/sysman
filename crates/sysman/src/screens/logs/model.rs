@@ -16,13 +16,18 @@ pub const SAVED_KEY: &str = "logs.saved";
 pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
 
-/// What the scan covers, as the range control and the boot list pick it.
+/// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span {
     Last(Range),
     ThisBoot,
     /// A finished boot by its id; the running one is [`Span::ThisBoot`].
     Boot(String),
+    /// What `since:`, `until:` and `around:` ask for; `from_us` of 0 is the journal's start.
+    Exact {
+        from_us: u64,
+        to_us: Option<u64>,
+    },
 }
 
 impl Span {
@@ -31,13 +36,38 @@ impl Span {
             Span::Last(r) => Scope::since(now.saturating_sub(r.span_s() as u64 * 1_000_000)),
             Span::ThisBoot => Scope::this_boot(),
             Span::Boot(id) => Scope::boot(id),
+            Span::Exact { from_us, to_us: None } => Scope::since(*from_us),
+            Span::Exact {
+                from_us,
+                to_us: Some(to),
+            } => Scope::range(*from_us, *to),
         }
     }
 
     /// Following only means something for a scope that runs to the present.
     pub fn reaches_now(&self) -> bool {
-        !matches!(self, Span::Boot(_))
+        !matches!(self, Span::Boot(_) | Span::Exact { to_us: Some(_), .. })
     }
+}
+
+/// The span a query's times ask for, else the one picked, which `before` holds while times override it.
+pub fn span_for(q: &Query, picked: &Span, before: &Span, now: u64) -> Span {
+    match q.window() {
+        Some((from_us, to)) => Span::Exact {
+            from_us,
+            // a range ending later than now is still being written to
+            to_us: to.filter(|t| *t < now),
+        },
+        None if matches!(picked, Span::Exact { .. }) => before.clone(),
+        None => picked.clone(),
+    }
+}
+
+/// How far the row a jump landed on is from the time asked for, when that is worth saying.
+pub fn nearest_note(asked_us: u64, got_us: u64) -> Option<String> {
+    let off = got_us.abs_diff(asked_us);
+    let side = if got_us < asked_us { "earlier" } else { "later" };
+    (off > 2_000_000).then(|| format!("Nearest entry: {} {side}", span(off)))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

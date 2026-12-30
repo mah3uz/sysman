@@ -110,9 +110,9 @@ impl Logs {
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.controls = Default::default();
-        self.parsed = Default::default();
         self.text.clear();
-        self.clear_input = true;
+        self.fill_input = true;
+        self.apply_text(cx);
         self.refilter(cx);
     }
 

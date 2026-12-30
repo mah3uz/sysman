@@ -156,7 +156,7 @@ impl Logs {
         let selected = match &self.span {
             Span::ThisBoot => b.current,
             Span::Boot(id) => *id == b.id,
-            Span::Last(_) => false,
+            Span::Last(_) | Span::Exact { .. } => false,
         };
         let abrupt = b.end == BootEnd::Abrupt;
         let colour = match b.end {
@@ -178,6 +178,7 @@ impl Logs {
             Span::Boot(id) => *id == b.id,
             Span::ThisBoot => b.current,
             Span::Last(_) => b.last_us >= self.view.range.0,
+            Span::Exact { .. } => b.last_us >= self.view.range.0 && b.first_us <= self.view.range.1,
         };
         let (state, state_colour) = match b.end {
             _ if !in_scope => (None, t.text_secondary),

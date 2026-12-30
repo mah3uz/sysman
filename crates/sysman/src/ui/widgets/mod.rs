@@ -7,6 +7,7 @@ pub mod inspector;
 pub mod legend;
 pub mod mark;
 pub mod panel;
+pub mod popover;
 pub mod range;
 pub mod rows;
 pub mod segmented;

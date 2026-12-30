@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::Selectable;
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -27,6 +28,40 @@ pub fn segmented_full<T: Clone + PartialEq + 'static>(
     cx: &App,
 ) -> Stateful<Div> {
     build(id.into(), options, current, Rc::new(on_select), true, cx)
+}
+
+/// A lone segment that a popover opens from, filled while its choice is the one in force.
+#[derive(IntoElement)]
+pub struct Segment {
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+}
+
+pub fn segment(id: &'static str, label: &'static str, active: bool) -> Segment {
+    Segment { id, label, active }
+}
+
+impl Selectable for Segment {
+    fn selected(mut self, selected: bool) -> Self {
+        self.active = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.active
+    }
+
+    // an open popover is not a chosen range
+    fn open(self, _: bool) -> Self {
+        self
+    }
+}
+
+impl RenderOnce for Segment {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        segmented(self.id, [(true, self.label)], &self.active, |_, _, _| {}, cx)
+    }
 }
 
 type OnSelect<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;

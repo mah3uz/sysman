@@ -20,6 +20,7 @@ impl Logs {
             Span::Last(r) => format!("the last {}", r.label()),
             Span::ThisBoot => "this boot".into(),
             Span::Boot(id) => self.boot_name(id).to_lowercase(),
+            Span::Exact { .. } => "the chosen range".into(),
         }
     }
 
@@ -73,6 +74,7 @@ impl Logs {
                 },
                 cx,
             ))
+            .child(self.picker_button(cx))
             .children(progress.map(|_| spinner(cx)))
             .child(
                 div()
@@ -110,6 +112,7 @@ impl Logs {
                 .iter()
                 .find(|b| &b.id == id)
                 .map_or((0, now), |b| (b.first_us, b.last_us + 1)),
+            Span::Exact { from_us, to_us } => (*from_us, to_us.unwrap_or(now)),
         }
     }
 

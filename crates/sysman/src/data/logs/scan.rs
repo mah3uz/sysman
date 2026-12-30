@@ -1111,7 +1111,8 @@ pub mod fake {
         let entries = with(|f| f.entries.clone());
         let mut b = Builder::default();
         let mut detector = Detector::new();
-        for e in entries.iter().filter(|e| e.t_us >= from) {
+        let to = scan.upper_bound().unwrap_or(u64::MAX);
+        for e in entries.iter().filter(|e| (from..=to).contains(&e.t_us)) {
             detector.push(b.next_id(), e);
             b.add_entry(e);
         }
