@@ -1,0 +1,584 @@
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use jiff::civil::Date;
+use serde::de::IgnoredAny;
+use serde_json::Value;
+
+const RING: &str = "samples.ring";
+const BLOCK: u64 = 4096;
+const DAY_BYTES: u64 = 32 << 20;
+const MAX_BYTES: u64 = 256 << 20;
+const FULL_DISK_BYTES: u64 = 4 << 20;
+const MAGIC: [u8; 4] = *b"SML1";
+const HEAD: usize = 24;
+const BATCH_MAX: usize = 512 << 10;
+
+/// Several minutes of samples, on a machine with many devices too.
+const TAIL: u64 = 4 << 20;
+
+pub struct CrashLog {
+    dir: PathBuf,
+    keep_days: u32,
+    day: Option<Date>,
+    ring: Ring,
+}
+
+impl CrashLog {
+    pub fn open(dir: PathBuf, keep_days: u32) -> Result<Self> {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        // the samples name every process and its command line; other users have no business reading them
+        if std::fs::metadata(&dir)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("restricting {}", dir.display()))?;
+        }
+        let bytes = (u64::from(keep_days.max(1)) * DAY_BYTES).min(MAX_BYTES);
+        let ring = Ring::new(open_ring(&dir, bytes)?)?;
+        Ok(Self {
+            dir,
+            keep_days,
+            day: None,
+            ring,
+        })
+    }
+
+    pub fn day(&self) -> Option<Date> {
+        self.day
+    }
+
+    pub fn start_day(&mut self, day: Date) {
+        self.day = Some(day);
+        self.prune(day);
+    }
+
+    pub fn write(&mut self, record: &Value, sync: bool) -> Result<()> {
+        self.ring.write(record, sync)
+    }
+
+    /// Deletes the daily files older versions wrote, `keep_days` days counting today.
+    fn prune(&self, today: Date) {
+        let Ok(oldest) = today.checked_sub(jiff::Span::new().days(i64::from(self.keep_days) - 1)) else {
+            return;
+        };
+        for (_, path) in daily(&self.dir).into_iter().filter(|(date, _)| *date < oldest) {
+            if let Err(e) = std::fs::remove_file(&path) {
+                eprintln!("could not delete old log {}: {e}", path.display());
+            }
+        }
+    }
+}
+
+struct Ring {
+    file: File,
+    blocks: u64,
+    at: u64,
+    seq: u64,
+    /// The lines of the record at `at`, which grows until it is forced to disk and is never touched after.
+    batch: Vec<u8>,
+    used: u64,
+    zip: zstd::bulk::Compressor<'static>,
+}
+
+impl Ring {
+    fn new(file: File) -> Result<Self> {
+        let newest = index(&file)?.pop();
+        Ok(Self {
+            blocks: file.metadata()?.len() / BLOCK,
+            at: newest.as_ref().map_or(0, |r| r.at + r.blocks()),
+            seq: newest.map_or(1, |r| r.seq + 1),
+            batch: Vec::new(),
+            used: 0,
+            zip: zstd::bulk::Compressor::new(1)?,
+            file,
+        })
+    }
+
+    fn write(&mut self, record: &Value, sync: bool) -> Result<()> {
+        let before = self.batch.len();
+        serde_json::to_writer(&mut self.batch, record)?;
+        self.batch.push(b'\n');
+        let mut packed = self.pack()?;
+        if before > 0 && !self.fits(&packed) {
+            let line = self.batch.split_off(before);
+            self.close();
+            self.batch = line;
+            packed = self.pack()?;
+        }
+        if !self.fits(&packed) {
+            self.at = 0;
+            ensure!(self.fits(&packed), "a sample is larger than the crash log");
+        }
+        self.file.write_all_at(&packed, self.at * BLOCK)?;
+        self.used = packed.len() as u64 / BLOCK;
+        if sync {
+            self.file.sync_data()?;
+        }
+        if sync || self.batch.len() > BATCH_MAX {
+            self.close();
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.at += self.used;
+        self.seq += 1;
+        self.batch.clear();
+    }
+
+    fn fits(&self, packed: &[u8]) -> bool {
+        self.at + packed.len() as u64 / BLOCK <= self.blocks
+    }
+
+    fn pack(&mut self) -> Result<Vec<u8>> {
+        let data = self.zip.compress(&self.batch)?;
+        let mut out = Vec::with_capacity((HEAD + data.len()).next_multiple_of(BLOCK as usize));
+        out.extend(MAGIC);
+        out.extend([0; 4]);
+        out.extend(self.seq.to_le_bytes());
+        out.extend(u32::try_from(data.len())?.to_le_bytes());
+        out.extend(u32::try_from(self.batch.len())?.to_le_bytes());
+        out.extend(data);
+        let sum = crc32fast::hash(&out[8..]);
+        out[4..8].copy_from_slice(&sum.to_le_bytes());
+        out.resize(out.capacity(), 0);
+        Ok(out)
+    }
+}
+
+struct Record {
+    seq: u64,
+    at: u64,
+    len: u32,
+    raw: u32,
+}
+
+impl Record {
+    fn blocks(&self) -> u64 {
+        (HEAD as u64 + u64::from(self.len)).div_ceil(BLOCK)
+    }
+
+    fn lines(&self, file: &File) -> Option<Vec<u8>> {
+        let mut data = vec![0; self.len as usize];
+        file.read_exact_at(&mut data, self.at * BLOCK + HEAD as u64).ok()?;
+        zstd::bulk::decompress(&data, self.raw as usize).ok()
+    }
+}
+
+/// The record that begins at a block, unless it is torn, overwritten or unreadable.
+fn record(file: &File, at: u64, blocks: u64) -> Option<Record> {
+    let mut head = [0; HEAD];
+    file.read_exact_at(&mut head, at * BLOCK).ok()?;
+    let word = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().expect("four bytes"));
+    let record = Record {
+        seq: u64::from(word(8)) | u64::from(word(12)) << 32,
+        at,
+        len: word(16),
+        raw: word(20),
+    };
+    if head[..4] != MAGIC || at + record.blocks() > blocks {
+        return None;
+    }
+    let mut body = vec![0; HEAD - 8 + record.len as usize];
+    file.read_exact_at(&mut body, at * BLOCK + 8).ok()?;
+    (crc32fast::hash(&body) == word(4)).then_some(record)
+}
+
+/// The sound records, oldest first. The order is the sequence number's, as a clock can be set back.
+fn index(file: &File) -> io::Result<Vec<Record>> {
+    let blocks = file.metadata()?.len() / BLOCK;
+    let (mut all, mut at) = (Vec::new(), 0);
+    while at < blocks {
+        let found = record(file, at, blocks);
+        at += found.as_ref().map_or(1, Record::blocks);
+        all.extend(found);
+    }
+    all.sort_by_key(|r| r.seq);
+    Ok(all)
+}
+
+fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
+    let path = dir.join(RING);
+    let old = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => Some(file),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    };
+    if let Some(old) = &old {
+        lock(old, &path)?;
+        if old.metadata()?.len() == bytes {
+            return Ok(old.try_clone()?);
+        }
+    }
+    let failed = match build(dir, old.as_ref(), bytes) {
+        Ok(new) => return Ok(new),
+        Err(e) => e,
+    };
+    eprintln!("crash log: {failed:#}; keeping a smaller one");
+    match old {
+        Some(old) if old.metadata()?.len() >= FULL_DISK_BYTES => Ok(old),
+        old => build(dir, old.as_ref(), FULL_DISK_BYTES),
+    }
+}
+
+/// Two writers would overwrite each other's samples.
+fn lock(file: &File, path: &Path) -> Result<()> {
+    match file.try_lock() {
+        Err(TryLockError::WouldBlock) => bail!("{} is in use; is another sysmand running?", path.display()),
+        // some network filesystems have no locks
+        _ => Ok(()),
+    }
+}
+
+/// Writes every block once, as a write that allocates none is far cheaper to force; keeps the old ring's newest.
+fn build(dir: &Path, old: Option<&File>, bytes: u64) -> Result<File> {
+    let (path, new) = (dir.join(RING), dir.join(format!("{RING}.new")));
+    let fill = || -> Result<File> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&new)?;
+        lock(&file, &new)?;
+        let mut left = bytes;
+        if let Some(old) = old {
+            let mut kept = index(old)?;
+            let mut room = bytes / BLOCK;
+            let fits = |r: &&Record| room.checked_sub(r.blocks()).map(|left| room = left).is_some();
+            let kept = kept.split_off(kept.len() - kept.iter().rev().take_while(fits).count());
+            for r in kept {
+                let mut data = vec![0; (r.blocks() * BLOCK) as usize];
+                old.read_exact_at(&mut data, r.at * BLOCK)?;
+                file.write_all(&data)?;
+                left -= data.len() as u64;
+            }
+        }
+        io::copy(&mut io::repeat(0).take(left), &mut file)?;
+        file.sync_all()?;
+        std::fs::rename(&new, &path)?;
+        File::open(dir)?.sync_all()?;
+        Ok(file)
+    };
+    fill().map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        e.context(format!("creating {}", path.display()))
+    })
+}
+
+/// The `YYYY-MM-DD.jsonl` files older versions wrote, oldest first.
+fn daily(dir: &Path) -> Vec<(Date, PathBuf)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let date = e.file_name().to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
+            Some((date, e.path()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The end of the log, and of the file an older version wrote on `day`.
+pub fn tail(dir: &Path, day: Date) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    if let Some(mut file) = existing(&dir.join(format!("{day}.jsonl")))? {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+        file.read_to_end(&mut out)?;
+        out.push(b'\n');
+    }
+    if let Some(file) = existing(&dir.join(RING))? {
+        let mut room = TAIL;
+        let fits = |r: &&Record| room.checked_sub(r.raw.into()).map(|left| room = left).is_some();
+        let all = index(&file)?;
+        let newest = all.iter().rev().take_while(fits).count();
+        for r in &all[all.len() - newest..] {
+            out.extend(r.lines(&file).unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
+
+/// Everything in the log as JSON Lines, oldest first.
+pub fn print(dir: &Path, out: &mut impl Write) -> io::Result<()> {
+    for (_, path) in daily(dir) {
+        for line in io::BufRead::split(io::BufReader::new(File::open(path)?), b'\n') {
+            let line = line?;
+            // a power cut leaves half a line, at which jq stops
+            if serde_json::from_slice::<IgnoredAny>(&line).is_ok() {
+                out.write_all(&line)?;
+                out.write_all(b"\n")?;
+            }
+        }
+    }
+    if let Some(file) = existing(&dir.join(RING))? {
+        for r in index(&file)? {
+            out.write_all(&r.lines(&file).unwrap_or_default())?;
+        }
+    }
+    Ok(())
+}
+
+fn existing(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        file => file.map(Some),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+    use serde_json::json;
+
+    use super::*;
+
+    fn small(dir: &Path, blocks: u64) -> File {
+        build(dir, None, blocks * BLOCK).unwrap()
+    }
+
+    fn found(file: &File) -> Vec<u64> {
+        let lines: Vec<u8> = index(file)
+            .unwrap()
+            .iter()
+            .flat_map(|r| r.lines(file).unwrap())
+            .collect();
+        let lines = lines.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+        lines
+            .map(|l| serde_json::from_slice::<Value>(l).unwrap()["n"].as_u64().unwrap())
+            .collect()
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % n
+        }
+
+        fn sample(&mut self, n: u64) -> Value {
+            let noise: Vec<u64> = (0..self.below(1200)).map(|_| self.below(1 << 30)).collect();
+            json!({"type": "sample", "n": n, "noise": noise})
+        }
+    }
+
+    #[test]
+    fn whatever_a_power_cut_leaves_of_the_unforced_writes_every_forced_sample_is_read_back() {
+        const SECTOR: usize = 512;
+        let mut random = Random(7);
+        let (mut torn, mut wraps) = (0, 0);
+        for _ in 0..60 {
+            let dir = tempfile::tempdir().unwrap();
+            let file = small(dir.path(), 64);
+            let mut ring = Ring::new(file.try_clone().unwrap()).unwrap();
+            let read = || std::fs::read(dir.path().join(RING)).unwrap();
+            // each sector on the disk may hold any version written since the last forced write
+            let mut versions = vec![read()];
+            let (mut n, mut forced) = (0, Vec::new());
+            for _cut in 0..4 {
+                for _ in 0..20 + random.below(60) {
+                    n += 1;
+                    let sync = random.below(5) == 0;
+                    let at = ring.at;
+                    ring.write(&random.sample(n), sync).unwrap();
+                    wraps += u32::from(ring.at < at);
+                    if sync {
+                        versions.clear();
+                        forced.push(n);
+                    }
+                    versions.push(read());
+                }
+                let mut disk = versions[0].clone();
+                for (i, sector) in disk.chunks_mut(SECTOR).enumerate() {
+                    let version = &versions[random.below(versions.len() as u64) as usize];
+                    sector.copy_from_slice(&version[i * SECTOR..(i + 1) * SECTOR]);
+                }
+                torn += u32::from(disk != *versions.last().unwrap());
+                file.write_all_at(&disk, 0).unwrap();
+                let kept = found(&file);
+                assert!(kept.is_sorted_by(|a, b| a < b), "in order and none twice: {kept:?}");
+                assert!(kept.iter().all(|k| *k <= n), "nothing that was never written");
+                for f in forced.iter().filter(|f| **f + 12 > n) {
+                    assert!(kept.contains(f), "{f} was forced to disk and is gone; kept {kept:?}");
+                }
+                ring = Ring::new(file.try_clone().unwrap()).unwrap();
+                forced.retain(|f| kept.contains(f));
+                versions = vec![disk];
+            }
+        }
+        assert!(
+            torn > 100 && wraps > 100,
+            "the cuts must hit something: {torn} torn, {wraps} wraps"
+        );
+    }
+
+    #[test]
+    fn a_damaged_record_is_left_out_and_the_others_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = small(dir.path(), 16);
+        let mut ring = Ring::new(file.try_clone().unwrap()).unwrap();
+        for n in 1..=5 {
+            ring.write(&json!({"n": n}), true).unwrap();
+        }
+        let good = std::fs::read(dir.path().join(RING)).unwrap();
+        for byte in (0..64).chain([4095]) {
+            let at = 2 * BLOCK + byte;
+            file.write_all_at(&[good[at as usize] ^ 1], at).unwrap();
+            let kept = found(&file);
+            let used = u64::from(u32::from_le_bytes(good[8208..8212].try_into().unwrap())) + HEAD as u64;
+            let expected: &[u64] = if byte < used { &[1, 2, 4, 5] } else { &[1, 2, 3, 4, 5] };
+            assert_eq!(
+                kept, expected,
+                "a flipped bit at {byte} must not be read as a measurement"
+            );
+            file.write_all_at(&good[at as usize..=at as usize], at).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_calm_stretch_shares_one_record_and_a_forced_sample_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = small(dir.path(), 16);
+        let mut ring = Ring::new(file.try_clone().unwrap()).unwrap();
+        for n in 1..=14 {
+            ring.write(&json!({"n": n}), false).unwrap();
+        }
+        assert_eq!(
+            found(&file),
+            (1..=14).collect::<Vec<_>>(),
+            "a killed collector loses none of them"
+        );
+        ring.write(&json!({"n": 15}), true).unwrap();
+        assert_eq!(
+            index(&file).unwrap().len(),
+            1,
+            "one block for 30 s, not one for each sample"
+        );
+        let forced = std::fs::read(dir.path().join(RING)).unwrap()[..BLOCK as usize].to_vec();
+        ring.write(&json!({"n": 16}), false).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(RING)).unwrap()[..BLOCK as usize],
+            forced,
+            "a cut during a rewrite would take what was already safe"
+        );
+    }
+
+    #[test]
+    fn a_restart_goes_on_after_the_newest_sample_even_when_the_clock_was_set_back() {
+        let dir = tempfile::tempdir().unwrap();
+        for (n, t) in [(1, 50_000), (2, 20_000), (3, 20_002)] {
+            let mut log = CrashLog::open(dir.path().into(), 1).unwrap();
+            log.write(&json!({"n": n, "t": t}), true).unwrap();
+        }
+        let mut out = Vec::new();
+        print(dir.path(), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"n\":1,\"t\":50000}\n{\"n\":2,\"t\":20000}\n{\"n\":3,\"t\":20002}\n"
+        );
+    }
+
+    #[test]
+    fn another_size_keeps_the_newest_samples_that_fit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ring = Ring::new(small(dir.path(), 8)).unwrap();
+        for n in 1..=11 {
+            ring.write(&json!({"n": n}), true).unwrap();
+        }
+        assert_eq!(found(&ring.file), (4..=11).collect::<Vec<_>>());
+        let bigger = build(dir.path(), Some(&ring.file), 20 * BLOCK).unwrap();
+        assert_eq!(found(&bigger), (4..=11).collect::<Vec<_>>());
+        let smaller = build(dir.path(), Some(&bigger), 3 * BLOCK).unwrap();
+        assert_eq!(
+            found(&smaller),
+            [9, 10, 11],
+            "the last ones are the ones that explain a crash"
+        );
+        let mut ring = Ring::new(smaller).unwrap();
+        ring.write(&json!({"n": 12}), true).unwrap();
+        assert_eq!(found(&ring.file), [10, 11, 12]);
+        assert_eq!(ring.file.metadata().unwrap().len(), 3 * BLOCK);
+        assert!(!dir.path().join("samples.ring.new").exists());
+    }
+
+    #[test]
+    fn a_second_collector_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = CrashLog::open(dir.path().into(), 1).unwrap();
+        for keep_days in [1, 2] {
+            let second = CrashLog::open(dir.path().into(), keep_days);
+            assert!(second.is_err(), "it would write over the first one's samples");
+        }
+        drop(first);
+        CrashLog::open(dir.path().into(), 1).unwrap();
+    }
+
+    #[test]
+    fn printing_shows_an_older_version_s_files_first_and_leaves_out_half_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        CrashLog::open(dir.path().into(), 1)
+            .unwrap()
+            .write(&json!({"n": 4}), true)
+            .unwrap();
+        std::fs::write(dir.path().join("2026-10-15.jsonl"), "{\"n\":2}\n{\"n\":3}\n{\"n\"").unwrap();
+        std::fs::write(dir.path().join("2026-10-14.jsonl"), "{\"n\":1}\n\0\0\0\n").unwrap();
+        let mut out = Vec::new();
+        print(dir.path(), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n",
+            "jq stops at a line it cannot read"
+        );
+    }
+
+    #[test]
+    fn the_log_is_the_owners_alone() {
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("log");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        CrashLog::open(dir.clone(), 1).unwrap();
+        assert_eq!(
+            mode(&dir),
+            0o700,
+            "an older daemon's directory let every user list and read the samples"
+        );
+        assert_eq!(mode(&dir.join(RING)), 0o600);
+    }
+
+    #[test]
+    fn an_older_version_s_files_go_after_their_days_and_foreign_files_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "2026-10-12.jsonl",
+            "2026-10-13.jsonl",
+            "2026-10-14.jsonl",
+            "notes.txt",
+            "2026-10-01.jsonl.gz",
+        ] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let mut log = CrashLog::open(dir.path().into(), 2).unwrap();
+        log.start_day(date(2026, 10, 15));
+        let mut left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["2026-10-01.jsonl.gz", "2026-10-14.jsonl", "notes.txt", "samples.ring"]
+        );
+    }
+}

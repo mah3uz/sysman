@@ -29,6 +29,7 @@ struct File {
 pub struct General {
     pub interval: u64,
     pub fsync: bool,
+    pub fsync_every_sample: bool,
 }
 
 impl Default for General {
@@ -36,6 +37,7 @@ impl Default for General {
         Self {
             interval: 2,
             fsync: true,
+            fsync_every_sample: false,
         }
     }
 }
@@ -320,6 +322,10 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.general.interval, 2);
         assert!(c.general.fsync, "crash evidence depends on fsync being on by default");
+        assert!(
+            !c.general.fsync_every_sample,
+            "forcing calm samples wears the disk for nothing"
+        );
         assert!(c.modules.is_empty());
     }
 
