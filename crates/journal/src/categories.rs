@@ -107,10 +107,19 @@ pub const INDEX_FIELDS: &[&str] = &[
     "_EXE",
     "_PID",
     "_UID",
+    "_GID",
+    "_AUDIT_LOGINUID",
+    "_AUDIT_SESSION",
+    "_SYSTEMD_INVOCATION_ID",
+    "INVOCATION_ID",
+    "USER_INVOCATION_ID",
+    "OBJECT_SYSTEMD_INVOCATION_ID",
+    "OBJECT_PID",
     "COREDUMP_PID",
     "COREDUMP_COMM",
     "COREDUMP_SIGNAL_NAME",
     "COREDUMP_UNIT",
+    "COREDUMP_USER_UNIT",
 ];
 
 pub mod ids {
@@ -234,6 +243,29 @@ pub fn source(e: &Entry) -> &str {
         .or(unit)
         .unwrap_or("unknown");
     s.strip_suffix(".service").unwrap_or(s)
+}
+
+/// The unit an entry is about and that unit's invocation id. A manager's line names the unit it manages and a core
+/// dump the unit that crashed; any other line is about the unit that wrote it. `UNIT` and its like are believed only
+/// from those writers, judged from the fields journald sets itself, as any program can send them.
+pub fn unit_and_run(e: &Entry) -> (Option<&str>, Option<&str>) {
+    let own_unit = e.get("_SYSTEMD_USER_UNIT").or_else(|| e.get("_SYSTEMD_UNIT"));
+    let object_run = e.get("OBJECT_SYSTEMD_INVOCATION_ID");
+    if e.get("_PID") == Some("1") && e.get("_UID") == Some("0") {
+        if let Some(unit) = e.get("UNIT") {
+            return (Some(unit), e.get("INVOCATION_ID"));
+        }
+    } else if e.get("_SYSTEMD_USER_UNIT") == Some("init.scope") {
+        if let Some(unit) = e.get("USER_UNIT") {
+            return (Some(unit), e.get("USER_INVOCATION_ID"));
+        }
+    } else if e.get("MESSAGE_ID") == Some(ids::COREDUMP)
+        && e.get("_SYSTEMD_UNIT").is_some_and(|u| u.starts_with("systemd-coredump@"))
+        && let Some(unit) = e.get("COREDUMP_USER_UNIT").or_else(|| e.get("COREDUMP_UNIT"))
+    {
+        return (Some(unit), object_run);
+    }
+    (own_unit, e.get("_SYSTEMD_INVOCATION_ID").or(object_run))
 }
 
 #[cfg(test)]
@@ -374,5 +406,94 @@ mod tests {
             "session-2.scope"
         );
         assert_eq!(source(&entry(&[])), "unknown");
+    }
+
+    fn about(fields: &[(&str, &str)]) -> (Option<String>, Option<String>) {
+        let e = entry(fields);
+        let (unit, run) = unit_and_run(&e);
+        (unit.map(str::to_string), run.map(str::to_string))
+    }
+
+    fn some(unit: &str, run: &str) -> (Option<String>, Option<String>) {
+        (Some(unit.into()), Some(run.into()))
+    }
+
+    #[test]
+    fn a_managers_line_is_about_the_unit_it_manages_and_that_units_run() {
+        let system = [
+            ("_PID", "1"),
+            ("_UID", "0"),
+            ("_SYSTEMD_UNIT", "init.scope"),
+            ("UNIT", "a.service"),
+            ("INVOCATION_ID", "aa"),
+        ];
+        assert_eq!(about(&system), some("a.service", "aa"));
+        let user = [
+            ("_PID", "900"),
+            ("_UID", "1000"),
+            ("_SYSTEMD_UNIT", "user@1000.service"),
+            ("_SYSTEMD_USER_UNIT", "init.scope"),
+            ("_SYSTEMD_INVOCATION_ID", "manager"),
+            ("USER_UNIT", "app.service"),
+            ("USER_INVOCATION_ID", "bb"),
+        ];
+        assert_eq!(
+            about(&user),
+            some("app.service", "bb"),
+            "the manager's own invocation is not the run it reports on"
+        );
+    }
+
+    #[test]
+    fn a_program_cannot_put_its_lines_under_another_unit() {
+        let forged = [
+            ("_PID", "4242"),
+            ("_UID", "1000"),
+            ("_SYSTEMD_UNIT", "session-2.scope"),
+            ("_SYSTEMD_INVOCATION_ID", "own"),
+            ("UNIT", "sshd.service"),
+            ("USER_UNIT", "sshd.service"),
+            ("INVOCATION_ID", "theirs"),
+            ("MESSAGE_ID", ids::COREDUMP),
+            ("COREDUMP_UNIT", "sshd.service"),
+        ];
+        assert_eq!(about(&forged), some("session-2.scope", "own"));
+    }
+
+    #[test]
+    fn a_core_dump_is_about_the_unit_that_crashed() {
+        let fields = [
+            ("MESSAGE_ID", ids::COREDUMP),
+            ("_SYSTEMD_UNIT", "systemd-coredump@3-48300-0.service"),
+            ("_SYSTEMD_INVOCATION_ID", "dumper"),
+            ("COREDUMP_UNIT", "user@1000.service"),
+            ("COREDUMP_USER_UNIT", "app-firefox.scope"),
+            ("OBJECT_SYSTEMD_INVOCATION_ID", "crashed"),
+        ];
+        assert_eq!(about(&fields), some("app-firefox.scope", "crashed"));
+        assert_eq!(
+            about(&fields[..4]),
+            (Some("user@1000.service".into()), None),
+            "an unknown run is not the dumper's"
+        );
+    }
+
+    #[test]
+    fn the_index_reads_every_field_it_decides_from() {
+        for f in [
+            "_GID",
+            "_AUDIT_LOGINUID",
+            "_AUDIT_SESSION",
+            "_EXE",
+            "USER_UNIT",
+            "COREDUMP_USER_UNIT",
+            "OBJECT_PID",
+            "_SYSTEMD_INVOCATION_ID",
+            "INVOCATION_ID",
+            "USER_INVOCATION_ID",
+            "OBJECT_SYSTEMD_INVOCATION_ID",
+        ] {
+            assert!(INDEX_FIELDS.contains(&f), "{f} left out reads as an entry without it");
+        }
     }
 }
