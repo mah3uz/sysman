@@ -20,9 +20,12 @@ mod sys;
 #[cfg(test)]
 mod testutil;
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -46,6 +49,45 @@ fn main() {
     }
 }
 
+static HISTORY: OnceLock<db::Shared> = OnceLock::new();
+
+static STOP_FD: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_stop(signal: libc::c_int) {
+    let byte = signal as u8;
+    // SAFETY: write is async-signal-safe, and the byte outlives the call.
+    unsafe { libc::write(STOP_FD.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
+}
+
+/// Writes the history still in memory before a stop ends the process as it otherwise would.
+fn flush_on_stop() -> Result<()> {
+    let (mut stopped, fd) = UnixStream::pair()?;
+    STOP_FD.store(fd.into_raw_fd(), Ordering::Relaxed);
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only calls write; a signal the parent had ignored stays ignored.
+        unsafe {
+            if libc::signal(signal, on_stop as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+    thread::Builder::new().name("stop".into()).spawn(move || {
+        let mut signal = [0];
+        if stopped.read_exact(&mut signal).is_err() {
+            return;
+        }
+        if let Some(Err(e)) = HISTORY.get().map(db::Shared::flush) {
+            eprintln!("db: {e:#}");
+        }
+        // SAFETY: both calls take plain numbers.
+        unsafe {
+            libc::signal(signal[0].into(), libc::SIG_DFL);
+            libc::raise(signal[0].into());
+        }
+    })?;
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mut config_path = config::config_path();
     let mut once = false;
@@ -65,6 +107,7 @@ fn run() -> Result<()> {
         }
     }
 
+    flush_on_stop()?;
     let config = Config::load(&config_path)?;
     let (fsync, retention) = (config.general.fsync, config.retention.clone());
     let mut daemon = Daemon::new(config, Sys::host(), MODULES)?;
@@ -96,7 +139,10 @@ fn run() -> Result<()> {
         .map(|s| s.name.to_string())
         .collect();
     let events_days = retention.events_days;
-    let db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    let mut db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    if let Err(e) = db.refill(&data.join("log")) {
+        eprintln!("db: reading the last samples back from the log: {e:#}");
+    }
     let saved = db.events_state()?;
     let events_state = events::State::from_rows(&saved);
     let counters = saved
@@ -115,6 +161,8 @@ fn run() -> Result<()> {
     let notifier = notify::spawn(history.sender(), open, kills, notify::Options::default());
     let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
+    let _ = hub.history.set(history.shared());
+    let _ = HISTORY.set(history.shared());
     match config::socket_path() {
         // two daemons would interleave writes to the same log and database
         Some(path) if socket::in_use(&path) => bail!("{} is in use; is another sysmand running?", path.display()),

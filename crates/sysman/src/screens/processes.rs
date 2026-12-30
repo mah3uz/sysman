@@ -1349,7 +1349,7 @@ fn earlier_runs(
 }
 
 fn load_cards(range: Range, to: i64) -> Result<StoredCards> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let from = to - range.span_s();
     let mut cards = HashMap::new();
     for card in Card::ALL {
@@ -1358,8 +1358,9 @@ fn load_cards(range: Range, to: i64) -> Result<StoredCards> {
     Ok(StoredCards { range, cards })
 }
 
-fn load(range: Range, to: i64, selected: Key, name: (String, String)) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+/// `live_from` is where the live trail takes over.
+fn load(range: Range, to: i64, live_from: i64, selected: Key, name: (String, String)) -> Result<Stored> {
+    let history = History::complete_to(&db_path(), live_from)?;
     let from = to - range.span_s();
     let (pid, start) = selected;
     let proc_id = history.proc_id(pid, start)?;
@@ -2061,9 +2062,10 @@ impl Processes {
         self.loading = true;
         self.attempt = Some((self.proc_range, selected, now));
         let range = self.proc_range;
+        let live_from = self.trail.first().map_or(now, |(t, _)| *t) as i64;
         let task = cx
             .background_executor()
-            .spawn(async move { load(range, now as i64, selected, name) });
+            .spawn(async move { load(range, now as i64, live_from, selected, name) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {

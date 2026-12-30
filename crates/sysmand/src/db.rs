@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use anyhow::{Context, Result};
@@ -119,6 +120,27 @@ impl ProcAcc {
     }
 }
 
+/// Readings not yet in the database.
+#[derive(Default)]
+struct Held {
+    points: Vec<(i64, i64, f64)>,
+    proc_points: Vec<(i64, i64, ProcPoint)>,
+    /// Newest time, parent and cgroup by proc id.
+    seen: BTreeMap<i64, (i64, u32, Option<String>)>,
+    snapshots: Vec<(String, i64, String)>,
+    errors: Vec<(i64, String, String)>,
+}
+
+impl Held {
+    fn bytes(&self) -> usize {
+        size_of_val(&self.points[..])
+            + size_of_val(&self.proc_points[..])
+            + self.seen.len() * size_of::<(i64, (i64, u32, Option<String>))>()
+            + self.snapshots.iter().map(|(_, _, data)| data.len()).sum::<usize>()
+            + self.errors.iter().map(|(_, _, message)| message.len()).sum::<usize>()
+    }
+}
+
 pub struct Db {
     conn: Connection,
     retention: Retention,
@@ -131,10 +153,16 @@ pub struct Db {
     procs: HashMap<(i64, i64), (i64, i64)>,
     /// Open 1-minute process buckets by (proc id, bucket start).
     proc_minute: HashMap<(i64, i64), ProcAcc>,
+    held: Held,
+    /// The minute of the newest sample.
+    current: i64,
     last_prune: i64,
 }
 
 const WAL_LIMIT: i64 = 64 * 1024 * 1024;
+// a page changed every minute is copied to the database once a checkpoint; leaves room for a minute below WAL_LIMIT
+const WAL_PAGES: i64 = 12_000;
+const HELD_MAX: usize = 8 * 1024 * 1024;
 
 impl Db {
     pub fn open(path: &Path, retention: Retention, snapshot_modules: HashSet<String>) -> Result<Self> {
@@ -154,6 +182,7 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // the hourly prune can fill hundreds of MB of WAL, which SQLite otherwise never gives back
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
+        conn.pragma_update(None, "wal_autocheckpoint", WAL_PAGES)?;
         migrate(&mut conn).context("updating the database schema")?;
         let series = conn
             .prepare("SELECT path, id FROM series")?
@@ -180,6 +209,8 @@ impl Db {
             minute,
             procs,
             proc_minute,
+            held: Held::default(),
+            current: i64::MIN,
             last_prune: 0,
         })
     }
@@ -217,8 +248,35 @@ impl Db {
         Ok(rows)
     }
 
+    /// Adds the samples a kill or a power cut kept from the database, less the process table, which is not logged.
+    pub fn refill(&mut self, log_dir: &Path) -> Result<()> {
+        let newest: Option<i64> = self.conn.query_row(
+            "SELECT max((SELECT max(t) FROM points WHERE series_id = series.id)) FROM series",
+            [],
+            |r| r.get(0),
+        )?;
+        let Some(newest) = newest else {
+            return Ok(());
+        };
+        let tail = crate::jsonl::tail(log_dir, crate::daemon::local_date(newest as f64))?;
+        for line in tail.split(|b| *b == b'\n') {
+            // the first line is cut where the tail begins, and a power cut can leave the last one unfinished
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if record["type"] == "sample" && record["t"].as_f64().is_some_and(|t| t.round() as i64 > newest) {
+                self.write(&record)?;
+            }
+        }
+        self.flush()
+    }
+
     pub fn write(&mut self, record: &Value) -> Result<()> {
         let t = record["t"].as_f64().context("record has no t")?.round() as i64;
+        if record["type"] == "sample" {
+            self.hold(t, record)?;
+            return self.prune_if_due(t);
+        }
         let tx = self.conn.transaction()?;
         match record["type"].as_str() {
             Some("meta") => {
@@ -227,90 +285,187 @@ impl Db {
                     params![t, record.to_string()],
                 )?;
             }
-            Some("sample") => {
-                close_minutes(&tx, &mut self.minute, t - t.rem_euclid(60))?;
-                close_proc_minutes(&tx, &mut self.proc_minute, t - t.rem_euclid(60))?;
-                write_sample(
-                    &tx,
-                    &mut self.series,
-                    &mut self.minute,
-                    &self.snapshot_modules,
-                    t,
-                    record,
-                )?;
-                if let Some(table) = record["processes"].get("table") {
-                    write_procs(
-                        &tx,
-                        &mut self.procs,
-                        &mut self.proc_minute,
-                        t,
-                        Vec::<Process>::deserialize(table)?,
-                    )?;
-                }
-            }
             Some("events") => write_events(&tx, t, record)?,
             other => anyhow::bail!("unknown record type {other:?}"),
         }
-        if t - self.last_prune >= 3600 {
-            prune(&tx, &self.retention, t)?;
-            let raw = t - i64::from(self.retention.raw_hours) * 3600;
-            self.procs.retain(|_, (_, last)| *last >= raw);
-            self.last_prune = t;
+        tx.commit()?;
+        if record["events"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|e| e["kind"] == "suspend"))
+        {
+            self.flush()?;
         }
+        self.prune_if_due(t)
+    }
+
+    fn prune_if_due(&mut self, t: i64) -> Result<()> {
+        if t - self.last_prune < 3600 {
+            return Ok(());
+        }
+        // a held reading of a process pruned here would be left without its process
+        self.flush()?;
+        let tx = self.conn.transaction()?;
+        prune(&tx, &self.retention, t)?;
+        tx.commit()?;
+        let raw = t - i64::from(self.retention.raw_hours) * 3600;
+        self.procs.retain(|_, (_, last)| *last >= raw);
+        self.last_prune = t;
+        Ok(())
+    }
+
+    /// Takes a sample into memory, and writes all that is held when its minute is a new one.
+    fn hold(&mut self, t: i64, record: &Value) -> Result<()> {
+        let Some(fields) = record.as_object() else {
+            return Ok(());
+        };
+        let mut points = Vec::new();
+        for (name, value) in fields.iter().filter(|(k, _)| !ENVELOPE.contains(&k.as_str())) {
+            flatten(value, &mut format!("/{}", escape(name)), &mut points);
+        }
+        let table = match record["processes"].get("table") {
+            Some(table) => Vec::<Process>::deserialize(table)?,
+            None => Vec::new(),
+        };
+        self.add_series(&points)?;
+        self.add_procs(t, &table)?;
+
+        for (path, v) in points {
+            let id = self.series[&path];
+            self.held.points.push((id, t, v));
+            add_point(&mut self.minute, id, t, v);
+        }
+        for r in table {
+            let (id, last) = self.procs.get_mut(&proc_key(&r)).expect("added above");
+            *last = t;
+            let p = ProcPoint {
+                cpu_pct: r.cpu_pct,
+                rss_bytes: r.rss_bytes as i64,
+                threads: r.threads as i64,
+                fds: r.fds.map(|f| f as i64),
+                read_bps: r.read_bps.map(|v| v as f64),
+                write_bps: r.write_bps.map(|v| v as f64),
+            };
+            self.held.proc_points.push((*id, t, p));
+            add_proc_point(&mut self.proc_minute, *id, t, p);
+            let seen = self.held.seen.entry(*id).or_insert((t, r.ppid, None));
+            seen.0 = t;
+            seen.2 = seen.2.take().or(r.cgroup);
+        }
+        for (name, value) in fields.iter().filter(|(k, _)| self.snapshot_modules.contains(*k)) {
+            self.held.snapshots.push((name.clone(), t, snapshot_json(name, value)));
+        }
+        for (module, message) in errors_of(record) {
+            self.held.errors.push((t, module.into(), message.into()));
+        }
+
+        let minute = t - t.rem_euclid(60);
+        if std::mem::replace(&mut self.current, minute) != minute || self.held.bytes() > HELD_MAX {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn add_series(&mut self, points: &[(String, f64)]) -> Result<()> {
+        let new: Vec<&String> = points
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|p| !self.series.contains_key(*p))
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let mut added = Vec::new();
+        for path in new {
+            tx.execute("INSERT INTO series (path) VALUES (?1)", params![path])?;
+            added.push((path.clone(), tx.last_insert_rowid()));
+        }
+        tx.commit()?;
+        self.series.extend(added);
+        Ok(())
+    }
+
+    /// At once rather than with their readings, so the app finds a process as soon as it is recorded.
+    fn add_procs(&mut self, t: i64, table: &[Process]) -> Result<()> {
+        let new: Vec<&Process> = table
+            .iter()
+            .filter(|r| !self.procs.contains_key(&proc_key(r)))
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let added = insert_procs(&tx, t, &new)?;
+        tx.commit()?;
+        self.procs.extend(added);
+        Ok(())
+    }
+
+    /// Writes what is held in one transaction; what cannot be written is kept for the next try, up to `HELD_MAX`.
+    pub fn flush(&mut self) -> Result<()> {
+        let written = self.write_held();
+        let full = self.held.bytes() > HELD_MAX;
+        if written.is_ok() || full {
+            self.held = Held::default();
+            self.minute.retain(|(_, t), _| *t >= self.current);
+            self.proc_minute.retain(|(_, t), _| *t >= self.current);
+        }
+        if full {
+            written.context("readings dropped")
+        } else {
+            written
+        }
+    }
+
+    fn write_held(&mut self) -> Result<()> {
+        if self.held.points.is_empty() && self.held.snapshots.is_empty() && self.held.errors.is_empty() {
+            return Ok(());
+        }
+        // in key order each page is written once, however small SQLite's page cache
+        self.held.points.sort_unstable_by_key(|(id, t, _)| (*id, *t));
+        self.held.proc_points.sort_unstable_by_key(|(id, t, _)| (*id, *t));
+        let tx = self.conn.transaction()?;
+        write_points(&tx, &self.held)?;
+        write_procs(&tx, &self.held)?;
+        for (module, t, data) in &self.held.snapshots {
+            tx.prepare_cached("INSERT OR REPLACE INTO snapshots (module, t, data) VALUES (?1, ?2, ?3)")?
+                .execute(params![module, t, data])?;
+        }
+        for (t, module, message) in &self.held.errors {
+            write_error(&tx, *t, module, message)?;
+        }
+        close_minutes(&tx, &self.minute, self.current)?;
+        close_proc_minutes(&tx, &self.proc_minute, self.current)?;
         tx.commit()?;
         Ok(())
     }
 }
 
-fn write_sample(
-    tx: &Transaction,
-    series: &mut HashMap<String, i64>,
-    minute: &mut HashMap<(i64, i64), Acc>,
-    snapshot_modules: &HashSet<String>,
-    t: i64,
-    record: &Value,
-) -> Result<()> {
-    let Some(fields) = record.as_object() else {
-        return Ok(());
-    };
-    let mut points = Vec::new();
-    for (name, value) in fields.iter().filter(|(k, _)| !ENVELOPE.contains(&k.as_str())) {
-        flatten(value, &mut format!("/{}", escape(name)), &mut points);
-        if snapshot_modules.contains(name) {
-            tx.execute(
-                "INSERT OR REPLACE INTO snapshots (module, t, data) VALUES (?1, ?2, ?3)",
-                params![name, t, snapshot_json(name, value)],
-            )?;
-        }
-    }
-    write_errors(tx, t, record)?;
+fn proc_key(r: &Process) -> (i64, i64) {
+    (i64::from(r.pid), r.start_time as i64)
+}
 
+fn write_points(tx: &Transaction, held: &Held) -> Result<()> {
     let mut insert = tx.prepare_cached("INSERT OR REPLACE INTO points (series_id, t, value) VALUES (?1, ?2, ?3)")?;
-    for (path, v) in points {
-        let id = match series.get(&path) {
-            Some(id) => *id,
-            None => {
-                tx.execute("INSERT INTO series (path) VALUES (?1)", params![path])?;
-                let id = tx.last_insert_rowid();
-                series.insert(path, id);
-                id
-            }
-        };
+    for (id, t, v) in &held.points {
         insert.execute(params![id, t, v])?;
-        add_point(minute, id, t, v);
     }
     Ok(())
 }
 
-fn write_errors(tx: &Transaction, t: i64, record: &Value) -> Result<()> {
-    if let Some(errors) = record.get("errors").and_then(Value::as_object) {
-        for (module, message) in errors {
-            tx.execute(
-                "INSERT OR REPLACE INTO errors (t, module, message) VALUES (?1, ?2, ?3)",
-                params![t, module, message.as_str().unwrap_or_default()],
-            )?;
-        }
-    }
+fn errors_of(record: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let errors = record.get("errors").and_then(Value::as_object);
+    errors
+        .into_iter()
+        .flatten()
+        .map(|(module, message)| (module.as_str(), message.as_str().unwrap_or_default()))
+}
+
+fn write_error(tx: &Transaction, t: i64, module: &str, message: &str) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO errors (t, module, message) VALUES (?1, ?2, ?3)",
+        params![t, module, message],
+    )?;
     Ok(())
 }
 
@@ -341,7 +496,10 @@ fn write_events(tx: &Transaction, t: i64, record: &Value) -> Result<()> {
             };
         }
     }
-    write_errors(tx, t, record)
+    for (module, message) in errors_of(record) {
+        write_error(tx, t, module, message)?;
+    }
+    Ok(())
 }
 
 /// `table` feeds the process history; left in, every snapshot row would carry the whole process list.
@@ -421,17 +579,9 @@ fn snapshot_json(module: &str, value: &Value) -> String {
     }
 }
 
-fn write_procs(
-    tx: &Transaction,
-    procs: &mut HashMap<(i64, i64), (i64, i64)>,
-    minute: &mut HashMap<(i64, i64), ProcAcc>,
-    t: i64,
-    rows: Vec<Process>,
-) -> Result<()> {
-    // a row recorded before ppid and cgroup were gets them once, from the first sample after the upgrade that has them
-    let mut touch = tx.prepare_cached(
-        "UPDATE procs SET last_t = ?2, ppid = coalesce(ppid, ?3), cgroup_id = coalesce(cgroup_id, ?4) WHERE id = ?1",
-    )?;
+type Known = ((i64, i64), (i64, i64));
+
+fn insert_procs(tx: &Transaction, t: i64, new: &[&Process]) -> Result<Vec<Known>> {
     // the conflict branch covers an instance whose id was not loaded into the map at open
     let mut insert = tx.prepare_cached(
         "INSERT INTO procs (pid, start_time, comm, cmdline, user, first_t, last_t, ppid, cgroup_id)
@@ -440,37 +590,34 @@ fn write_procs(
            ppid = coalesce(ppid, excluded.ppid), cgroup_id = coalesce(cgroup_id, excluded.cgroup_id)
          RETURNING id",
     )?;
+    let mut added = Vec::new();
+    for r in new {
+        let key = proc_key(r);
+        let cgroup = r.cgroup.as_deref().map(|p| intern_cgroup(tx, p)).transpose()?;
+        let cmdline = Some(r.cmdline.as_str()).filter(|c| !c.is_empty());
+        let id = insert.query_row(
+            params![key.0, key.1, r.comm, cmdline, r.user, t, r.ppid, cgroup],
+            |row| row.get(0),
+        )?;
+        added.push((key, (id, t)));
+    }
+    Ok(added)
+}
+
+fn write_procs(tx: &Transaction, held: &Held) -> Result<()> {
+    // a row recorded before ppid and cgroup were gets them once, from the first sample after the upgrade that has them
+    let mut touch = tx.prepare_cached(
+        "UPDATE procs SET last_t = ?2, ppid = coalesce(ppid, ?3), cgroup_id = coalesce(cgroup_id, ?4) WHERE id = ?1",
+    )?;
+    for (id, (t, ppid, cgroup)) in &held.seen {
+        let cgroup = cgroup.as_deref().map(|p| intern_cgroup(tx, p)).transpose()?;
+        touch.execute(params![id, t, ppid, cgroup])?;
+    }
     let mut point = tx.prepare_cached(
         "INSERT OR REPLACE INTO proc_points (proc_id, t, cpu_pct, rss_bytes, threads, fds, read_bps, write_bps)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
-    for r in rows {
-        let key = (i64::from(r.pid), r.start_time as i64);
-        let cgroup = r.cgroup.as_deref().map(|p| intern_cgroup(tx, p)).transpose()?;
-        let id = match procs.get_mut(&key) {
-            Some((id, last)) => {
-                touch.execute(params![*id, t, r.ppid, cgroup])?;
-                *last = t;
-                *id
-            }
-            None => {
-                let cmdline = Some(r.cmdline.as_str()).filter(|c| !c.is_empty());
-                let id = insert.query_row(
-                    params![key.0, key.1, r.comm, cmdline, r.user, t, r.ppid, cgroup],
-                    |row| row.get(0),
-                )?;
-                procs.insert(key, (id, t));
-                id
-            }
-        };
-        let p = ProcPoint {
-            cpu_pct: r.cpu_pct,
-            rss_bytes: r.rss_bytes as i64,
-            threads: r.threads as i64,
-            fds: r.fds.map(|f| f as i64),
-            read_bps: r.read_bps.map(|v| v as f64),
-            write_bps: r.write_bps.map(|v| v as f64),
-        };
+    for (id, t, p) in &held.proc_points {
         point.execute(params![
             id,
             t,
@@ -481,7 +628,6 @@ fn write_procs(
             p.read_bps,
             p.write_bps
         ])?;
-        add_proc_point(minute, id, t, p);
     }
     Ok(())
 }
@@ -563,19 +709,19 @@ fn reopen_proc_minutes(
 }
 
 /// Writes every 1-minute process bucket older than `current`.
-fn close_proc_minutes(tx: &Transaction, minute: &mut HashMap<(i64, i64), ProcAcc>, current: i64) -> Result<()> {
-    let closed: Vec<(i64, i64)> = minute.keys().filter(|(_, t)| *t < current).copied().collect();
+fn close_proc_minutes(tx: &Transaction, minute: &HashMap<(i64, i64), ProcAcc>, current: i64) -> Result<()> {
+    let mut closed: Vec<_> = minute.iter().filter(|((_, t), _)| *t < current).collect();
     if closed.is_empty() {
         return Ok(());
     }
+    closed.sort_unstable_by_key(|(key, _)| **key);
     // a minute is rebuilt whole from its points on restart, so a replace never loses a half
     let mut insert = tx.prepare_cached(
         "INSERT OR REPLACE INTO proc_rollup_1m (proc_id, t, cpu_avg, cpu_max, rss_avg, rss_max, threads_max,
                                                fds_max, read_bps_avg, write_bps_avg, count)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
-    for (id, t) in closed {
-        let a = minute.remove(&(id, t)).expect("listed above");
+    for ((id, t), a) in closed {
         let n = a.count as f64;
         let read = (a.read_n > 0).then(|| a.read_sum / a.read_n as f64);
         let write = (a.write_n > 0).then(|| a.write_sum / a.write_n as f64);
@@ -597,15 +743,15 @@ fn close_proc_minutes(tx: &Transaction, minute: &mut HashMap<(i64, i64), ProcAcc
 }
 
 /// Writes every 1-minute bucket older than `current` and merges it into its 15-minute bucket.
-fn close_minutes(tx: &Transaction, minute: &mut HashMap<(i64, i64), Acc>, current: i64) -> Result<()> {
-    let closed: Vec<(i64, i64)> = minute.keys().filter(|(_, t)| *t < current).copied().collect();
+fn close_minutes(tx: &Transaction, minute: &HashMap<(i64, i64), Acc>, current: i64) -> Result<()> {
+    let mut closed: Vec<_> = minute.iter().filter(|((_, t), _)| *t < current).collect();
     if closed.is_empty() {
         return Ok(());
     }
+    closed.sort_unstable_by_key(|(key, _)| **key);
     let mut m1 = tx.prepare_cached(&upsert_rollup("rollup_1m"))?;
     let mut m15 = tx.prepare_cached(&upsert_rollup("rollup_15m"))?;
-    for (id, t) in closed {
-        let a = minute.remove(&(id, t)).expect("listed above");
+    for ((id, t), a) in closed {
         let avg = a.sum / a.count as f64;
         m1.execute(params![id, t, a.min, avg, a.max, a.count])?;
         m15.execute(params![id, t - t.rem_euclid(900), a.min, avg, a.max, a.count])?;
@@ -682,17 +828,47 @@ fn prune_procs(tx: &Transaction, r: &Retention, now: i64) -> Result<()> {
 /// or a long prune never delays the crash log.
 pub struct Writer {
     tx: SyncSender<Value>,
+    db: Shared,
     dropped: u64,
+}
+
+#[derive(Clone)]
+pub struct Shared(Arc<Mutex<Db>>);
+
+impl Shared {
+    fn with<T>(&self, f: impl FnOnce(&mut Db) -> T) -> T {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn flush(&self) -> Result<()> {
+        self.with(Db::flush)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if let Err(e) = self.db.flush() {
+            eprintln!("db: {e:#}");
+        }
+    }
 }
 
 impl Writer {
     pub fn spawn(db: Db) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
+        let db = Shared(Arc::new(Mutex::new(db)));
         thread::Builder::new()
             .name("db".into())
-            .spawn(move || serve(db, rx))
+            .spawn({
+                let db = db.clone();
+                move || serve(db, rx)
+            })
             .expect("spawning the db thread");
-        Self { tx, dropped: 0 }
+        Self { tx, db, dropped: 0 }
+    }
+
+    pub fn shared(&self) -> Shared {
+        self.db.clone()
     }
 
     /// For a producer that may wait for room in the queue rather than drop.
@@ -723,10 +899,10 @@ impl Writer {
     }
 }
 
-fn serve(mut db: Db, rx: Receiver<Value>) {
+fn serve(db: Shared, rx: Receiver<Value>) {
     let mut last_error = None;
     for record in rx {
-        if let Err(e) = db.write(&record) {
+        if let Err(e) = db.with(|db| db.write(&record)) {
             let msg = format!("{e:#}");
             if last_error.as_ref() != Some(&msg) {
                 eprintln!("db: {msg}");
@@ -818,6 +994,194 @@ mod tests {
         db.write(&sample(180, 70.0)).unwrap();
         assert_eq!(rollup(&db, "rollup_1m"), [(120, 40.0, 50.0, 60.0, 3)]);
         assert_eq!(rollup(&db, "rollup_15m"), [(0, 40.0, 50.0, 60.0, 3)]);
+    }
+
+    /// The database as the app finds it, without what the daemon holds.
+    fn times(dir: &tempfile::TempDir, table: &str) -> Vec<i64> {
+        Connection::open(dir.path().join("h.db"))
+            .unwrap()
+            .prepare(&format!("SELECT t FROM {table} ORDER BY t"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn samples_wait_for_the_end_of_their_minute_and_events_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&sample(120, 1.0)).unwrap();
+        assert_eq!(
+            times(&dir, "points"),
+            [120],
+            "a new daemon shows its first sample at once"
+        );
+        db.write(&sample(122, 1.0)).unwrap();
+        db.write(&sample(178, 1.0)).unwrap();
+        let event = |t: i64, kind: &str| {
+            json!({"type": "events", "t": t, "events": [
+                {"t": t, "kind": kind, "key": kind, "boot_id": null, "summary": "x", "data": {}}]})
+        };
+        db.write(&event(178, "alert")).unwrap();
+        assert_eq!(
+            times(&dir, "events"),
+            [178],
+            "an alert is on record as soon as it fires"
+        );
+        assert_eq!(
+            times(&dir, "points"),
+            [120],
+            "each write costs a page per series and process, so samples share one"
+        );
+        db.write(&sample(180, 1.0)).unwrap();
+        assert_eq!(times(&dir, "points"), [120, 122, 178, 180]);
+        assert_eq!(times(&dir, "rollup_1m"), [120], "with the minute's rollup, as before");
+        db.write(&sample(182, 1.0)).unwrap();
+        db.write(&event(183, "suspend")).unwrap();
+        assert_eq!(
+            times(&dir, "points").last(),
+            Some(&182),
+            "the machine may not come back from a suspend"
+        );
+    }
+
+    fn logged(dir: &tempfile::TempDir, records: &[Value], unfinished: &str) -> std::path::PathBuf {
+        let log = dir.path().join("log");
+        std::fs::create_dir_all(&log).unwrap();
+        let day = crate::daemon::local_date(records[0]["t"].as_f64().unwrap());
+        // more than is read back, so the reading starts within a line
+        let mut text = format!(
+            "{}\n",
+            json!({"type": "sample", "t": 1, "cpu": {"x": "y".repeat(1000)}})
+        )
+        .repeat(5000);
+        records.iter().for_each(|r| text.push_str(&format!("{r}\n")));
+        std::fs::write(log.join(format!("{day}.jsonl")), text + unfinished).unwrap();
+        log
+    }
+
+    #[test]
+    fn a_killed_daemon_loses_nothing_the_crash_log_has() {
+        let base = 1_760_000_040;
+        let at = |s: i64| sample(base + s, s as f64);
+        let samples: Vec<Value> = [0, 2, 58, 60, 62, 64].map(at).to_vec();
+        let whole = tempfile::tempdir().unwrap();
+        let mut never_killed = open(&whole);
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        for s in &samples {
+            never_killed.write(s).unwrap();
+            db.write(s).unwrap();
+        }
+        drop(db);
+        assert_eq!(times(&dir, "points").len(), 4, "a kill leaves the open minute out");
+        let log = logged(&dir, &samples, r#"{"type":"sample","t":17600001"#);
+        for _ in 0..2 {
+            let mut db = open(&dir);
+            let sound: String = db.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(sound, "ok");
+            db.refill(&log).unwrap();
+            assert_eq!(times(&dir, "points").len(), 6, "and a second start adds nothing twice");
+        }
+        let mut db = open(&dir);
+        for db in [&mut db, &mut never_killed] {
+            db.write(&at(118)).unwrap();
+            db.write(&at(120)).unwrap();
+        }
+        for table in ["rollup_1m", "rollup_15m"] {
+            assert_eq!(rollup(&db, table), rollup(&never_killed, table), "{table}");
+        }
+    }
+
+    #[test]
+    fn every_reading_reaches_the_rollups_once_when_the_clock_jumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        // back by five minutes, forward by a day, back again
+        let times_read = [600, 602, 300, 302, 360, 86_400, 86_402, 662, 664, 720, 86_460, 86_520];
+        for t in times_read {
+            db.write(&sample(t, 1.0)).unwrap();
+        }
+        assert_eq!(times(&dir, "points").len(), times_read.len());
+        let counted: i64 = rollup(&db, "rollup_1m").iter().map(|r| r.4).sum();
+        assert_eq!(counted, times_read.len() as i64 - 1, "all but the minute still open");
+    }
+
+    #[test]
+    fn what_could_not_be_written_is_kept_and_written_later_but_not_without_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&proc_sample(120, vec![proc_row(7, 50, 1.0)])).unwrap();
+        db.write(&proc_sample(130, vec![proc_row(7, 50, 1.0)])).unwrap();
+        db.conn.pragma_update(None, "query_only", true).unwrap();
+        assert!(db.write(&proc_sample(180, vec![proc_row(7, 50, 1.0)])).is_err());
+        assert!(db.write(&proc_sample(240, vec![proc_row(7, 50, 1.0)])).is_err());
+        db.conn.pragma_update(None, "query_only", false).unwrap();
+        db.write(&proc_sample(300, vec![proc_row(7, 50, 1.0)])).unwrap();
+        assert_eq!(times(&dir, "proc_points"), [120, 130, 180, 240, 300]);
+        assert_eq!(times(&dir, "proc_rollup_1m"), [120, 180, 240]);
+
+        db.write(&proc_sample(302, (0..1000).map(|pid| proc_row(pid, 50, 1.0)).collect()))
+            .unwrap();
+        db.conn.pragma_update(None, "query_only", true).unwrap();
+        let rows: Vec<Value> = (0..1000).map(|pid| proc_row(pid, 50, 1.0)).collect();
+        let mut largest = 0;
+        for i in 6..150 {
+            let _ = db.write(&proc_sample(i * 60, rows.clone()));
+            largest = largest.max(db.held.bytes());
+        }
+        assert!(largest > HELD_MAX / 2 && largest <= HELD_MAX, "{largest} bytes held");
+        assert!(db.proc_minute.len() < 100_000, "{} minutes open", db.proc_minute.len());
+        db.conn.pragma_update(None, "query_only", false).unwrap();
+        db.write(&proc_sample(150 * 60, rows)).unwrap();
+        assert_eq!(times(&dir, "proc_points").last(), Some(&(150 * 60)));
+    }
+
+    #[test]
+    fn a_minute_of_thousands_of_processes_fits_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        for t in (120..180).step_by(10) {
+            db.write(&proc_sample(t, (0..5000).map(|pid| proc_row(pid, 50, 1.0)).collect()))
+                .unwrap();
+        }
+        assert_eq!(
+            count(&db, "proc_points"),
+            5000,
+            "only the first sample, so no early write"
+        );
+        assert!(db.held.bytes() < HELD_MAX / 2, "{} bytes", db.held.bytes());
+        for t in 170..180 {
+            let mut big = sample(t, 1.0);
+            big["processes"] = json!({"count": 1, "note": "x".repeat(HELD_MAX / 8)});
+            db.write(&big).unwrap();
+        }
+        assert!(
+            count(&db, "proc_points") > 5000,
+            "written early rather than held past the limit"
+        );
+        assert!(db.held.bytes() < HELD_MAX, "{} bytes", db.held.bytes());
+    }
+
+    #[test]
+    fn a_process_pruned_while_its_readings_wait_leaves_none_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&proc_sample(120, vec![proc_row(7, 50, 1.0)])).unwrap();
+        db.write(&proc_sample(130, vec![proc_row(7, 50, 1.0)])).unwrap();
+        // the first record after eight days of suspend is an event, and it prunes
+        let resumed = 130 + 8 * 86400;
+        db.write(&json!({"type": "events", "t": resumed, "events": []}))
+            .unwrap();
+        db.write(&proc_sample(resumed + 60, vec![proc_row(8, 60, 1.0)]))
+            .unwrap();
+        assert_eq!(
+            times(&dir, "proc_points"),
+            [resumed + 60],
+            "retention finds readings by their process, so one without it would stay for ever"
+        );
     }
 
     #[test]
@@ -928,6 +1292,7 @@ mod tests {
         db.write(&proc_sample(120, vec![proc_row(7, 50, 10.0)])).unwrap();
         db.write(&proc_sample(130, vec![proc_row(7, 50, 30.0)])).unwrap();
         assert_eq!(count(&db, "proc_rollup_1m"), 0, "the minute is still open");
+        db.flush().unwrap();
         drop(db);
         // the minute open at shutdown must be rebuilt from its points, not dropped
         let mut db = open(&dir);
@@ -1023,6 +1388,7 @@ mod tests {
         let mut reparented = proc_row(7, 50, 1.0);
         reparented["ppid"] = 1.into();
         db.write(&proc_sample(110, vec![reparented])).unwrap();
+        db.flush().unwrap();
         assert_eq!(
             origin(&db, 7, 50),
             (Some(300), Some("/system.slice/a.service".into())),
@@ -1157,6 +1523,7 @@ mod tests {
         assert_eq!(origin(&db, 7, 50), (Some(1), Some("/system.slice/old.service".into())));
         db.write(&proc_sample(310, vec![first_seen(7, 50, 99, "/elsewhere")]))
             .unwrap();
+        db.flush().unwrap();
         assert_eq!(
             origin(&db, 7, 50),
             (Some(1), Some("/system.slice/old.service".into())),

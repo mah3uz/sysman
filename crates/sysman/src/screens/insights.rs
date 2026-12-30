@@ -283,7 +283,7 @@ fn pressure_source() -> Source {
 }
 
 fn load_recent(now: f64, mounts: Vec<String>) -> Result<Recent> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let to = now as i64 + 1;
     let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
         Ok(history

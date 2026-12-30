@@ -245,7 +245,7 @@ struct Stored {
 }
 
 fn load(key: Key, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let from = to - key.0.span_s();
     let mut buckets = HashMap::new();
     for metric in Metric::ALL {

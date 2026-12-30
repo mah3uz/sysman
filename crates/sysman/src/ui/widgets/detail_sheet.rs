@@ -114,7 +114,7 @@ struct Stored {
 }
 
 fn load(sources: Vec<Source>, range: Range, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+    let history = History::joined(&db_path())?;
     let from = to - range.span_s();
     let mut buckets = Vec::new();
     let mut samples = Vec::new();

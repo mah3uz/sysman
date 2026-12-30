@@ -85,6 +85,8 @@ struct Request {
     to: i64,
     charts: Vec<&'static str>,
     procs: Vec<(i64, String, Hue)>,
+    /// Every line is continued by the live rings.
+    joined: bool,
 }
 
 /// A line named after an hwmon sensor's own key takes the label the user gave that sensor.
@@ -114,7 +116,11 @@ struct Read {
 }
 
 fn read(req: &Request) -> Result<Read> {
-    let history = History::open(&db_path())?;
+    let history = if req.joined {
+        History::joined(&db_path())?
+    } else {
+        History::complete_to(&db_path(), req.to)?
+    };
     let known = history.paths("/")?;
     let oldest: Option<i64> = history.conn().query_row(
         "SELECT min(t) FROM (SELECT min(t) AS t FROM rollup_15m UNION ALL SELECT min(t) FROM meta)",
@@ -399,6 +405,7 @@ impl Explorer {
             from: to - self.view.span,
             to,
             charts: self.enabled.clone(),
+            joined: self.view.live && self.selected.is_empty(),
             procs: self
                 .selected
                 .iter()
@@ -548,8 +555,23 @@ impl Explorer {
             return;
         }
         self.top_loading = true;
+        let live = self.live.read(cx);
+        let scan = (live
+            .latest
+            .as_ref()
+            .filter(|_| self.view.live && self.pin.get().is_none()))
+        .and_then(|s| {
+            Some((
+                live.series("/processes/count")?.back()?.0,
+                s.processes.as_ref()?.table.clone(),
+            ))
+        })
+        .filter(|(_, table)| !table.is_empty());
         let task = cx.background_executor().spawn(async move {
-            History::open(&db_path()).and_then(|h| h.procs_at(t, 3 * PROCESS_INTERVAL_S as i64, TOP_LIMIT))
+            match scan {
+                Some((t, table)) => History::open(&db_path())?.procs_in(&table, t.round() as i64, TOP_LIMIT as usize),
+                None => History::complete_to(&db_path(), t)?.procs_at(t, 3 * PROCESS_INTERVAL_S as i64, TOP_LIMIT),
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
