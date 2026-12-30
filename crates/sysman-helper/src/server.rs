@@ -84,7 +84,12 @@ impl Sources {
     pub fn sockets(&self) -> Result<Sockets, String> {
         Ok(Sockets {
             processes: procs::sockets(&self.root)?,
+            total: None,
         })
+    }
+
+    pub fn connections(&self) -> Result<Sockets, String> {
+        procs::connections(&self.root)
     }
 }
 
@@ -144,15 +149,19 @@ fn client(stream: UnixStream, sources: &Sources) -> std::io::Result<()> {
 }
 
 fn answer(line: &str, sources: &Sources) -> String {
+    let inodes = |found: Result<Sockets, String>| match found {
+        Ok(s) => serde_json::to_value(s),
+        Err(e) => Ok(json!({ "error": e })),
+    };
     let reply = match serde_json::from_str::<Request>(line) {
         Ok(Request::Status) => serde_json::to_value(sources.status()),
         Ok(Request::Read) => serde_json::to_value(sources.read()),
-        Ok(Request::Sockets) => match sources.sockets() {
-            Ok(s) => serde_json::to_value(s),
-            Err(e) => Ok(json!({ "error": e })),
-        },
-        Ok(Request::Connections | Request::Flows | Request::Startup) => Ok(json!({"error": "not collected yet"})),
-        Err(_) => Ok(json!({"error": r#"expected {"cmd":"status"}, {"cmd":"read"} or {"cmd":"sockets"}"#})),
+        Ok(Request::Sockets) => inodes(sources.sockets()),
+        Ok(Request::Connections) => inodes(sources.connections()),
+        Ok(Request::Flows | Request::Startup) => Ok(json!({"error": "not collected yet"})),
+        Err(_) => Ok(json!({
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"} or {"cmd":"connections"}"#
+        })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
 }
@@ -208,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn sockets_answer_carries_pid_start_and_inodes_and_nothing_else() {
+    fn socket_answers_carry_pid_start_and_inodes_and_nothing_else() {
         // the socket's group may read this; any extra field widens what the helper reveals as root
         let root = tempfile::tempdir().unwrap();
         let p = root.path().join("proc/9");
@@ -220,22 +229,29 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink("socket:[31337]", p.join("fd/3")).unwrap();
         std::os::unix::fs::symlink("/etc/shadow", p.join("fd/4")).unwrap();
-        let ask =
-            || -> Value { serde_json::from_str(&answer("{\"cmd\":\"sockets\"}\n", &sources(root.path()))).unwrap() };
-        assert!(
-            ask()["error"].as_str().unwrap().contains("proc/1/net"),
-            "without the host's tables to filter by there is no answer"
-        );
+        std::os::unix::fs::symlink("socket:[4242]", p.join("fd/5")).unwrap();
+        let ask = |cmd: &str| -> Value {
+            serde_json::from_str(&answer(&format!("{{\"cmd\":\"{cmd}\"}}\n"), &sources(root.path()))).unwrap()
+        };
+        for cmd in ["sockets", "connections"] {
+            assert!(
+                ask(cmd)["error"].as_str().unwrap().contains("proc/1/net"),
+                "without the host's tables to filter by {cmd} has no answer"
+            );
+        }
         let net = root.path().join("proc/1/net");
         std::fs::create_dir_all(&net).unwrap();
         std::fs::write(
             net.join("tcp"),
-            "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A 0:0 0:0 0 0 0 31337 1\n",
+            "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A 0:0 0:0 0 0 0 31337 1\n   1: 0F02000A:D2F0 2A01A8C0:01BB 01 0:0 0:0 0 0 0 4242 1\n",
         )
         .unwrap();
-        assert_eq!(
-            ask(),
-            serde_json::json!({"processes": [{"pid": 9, "start_ticks": 555, "inodes": [31337]}]})
-        );
+        for (cmd, inode) in [("sockets", 31337), ("connections", 4242)] {
+            assert_eq!(
+                ask(cmd),
+                json!({"processes": [{"pid": 9, "start_ticks": 555, "inodes": [inode]}]}),
+                "{cmd}"
+            );
+        }
     }
 }

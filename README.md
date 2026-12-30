@@ -245,7 +245,7 @@ and `crates/schema`.
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'
 processes, per-process network traffic, and which of another user's processes
-holds a listening port. The app shows them as "not permitted" rather than as
+holds a listening port or a connection. The app shows them as "not permitted" rather than as
 zero.
 
 The optional privileged helper, `sysman-helper`, reads exactly these and

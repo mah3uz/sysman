@@ -317,13 +317,22 @@ these and nothing else.
   `/proc/1/net/{tcp,tcp6,udp,udp6}`, and no other fd target, so `sysmand` can
   name the holder of another user's listening socket, e.g.
   `{"processes":[{"pid":812,"start_ticks":2250,"inodes":[23817,23819]}]}`.
-  Connections and unix sockets are left out: joined with the world-readable
-  `/proc/net/tcp`, their inodes would tie every user's remote peers to
-  processes. The tables are PID 1's because `PrivateNetwork` gives the helper
-  an empty namespace of its own; when they cannot be read the answer is an
-  error, never the unfiltered list. It needs the same access to other users'
-  `/proc/<pid>/fd` as `fds`, so `proc_io` covers it and there is no feature
-  key of its own. A field whose source is off is absent. The types are
+  `sockets` leaves connections out, so naming a listener reveals no peers;
+  `{"cmd":"connections"}` → the same shape for connected sockets only: TCP with
+  a remote peer in any state from connecting to closing, and connected UDP, so
+  `sysmand` can name the process behind another user's connection. Joined with
+  the world-readable `/proc/net/tcp`, these inodes tie every user's remote
+  peers to processes. That is intended: administrators of the machine may see
+  which process holds which connection, and only they can open the socket. An
+  answer carries at most 20,000 inodes, a shared one counted for each holder;
+  beyond that the processes holding the most lose theirs first and `total`,
+  absent otherwise, says how many there were. Neither request ever returns the
+  other's sockets, a unix socket or another fd target. Both use PID 1's tables
+  because `PrivateNetwork` gives the helper an empty namespace of its own; when
+  they cannot be read the answer is an error, never the unfiltered list. Both
+  need the same access to other users' `/proc/<pid>/fd` as `fds`, so `proc_io`
+  covers them and they have no feature key of their own. A field whose source
+  is off is absent. The types are
   `schema::helper::{Request, Status, Reading, Sockets}`. Rates are computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
