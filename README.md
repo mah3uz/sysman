@@ -141,7 +141,8 @@ silently switch something off. Apply changes with
 ```toml
 [general]
 interval = 2            # base tick in whole seconds; no module runs more often
-fsync = true            # force each crash-log line to disk
+fsync = true            # force the crash log to disk: at once in danger, else every 30 s
+fsync_every_sample = false  # true: force every sample, to hunt a crash; more disk wear
 
 [retention]
 log_days = 2            # crash log: today and yesterday

@@ -5,6 +5,7 @@ mod config;
 mod conn_history;
 mod connections;
 mod daemon;
+mod danger;
 mod db;
 mod deltas;
 mod events;
@@ -25,7 +26,7 @@ use std::io::{Read, Write};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -35,6 +36,7 @@ use anyhow::{Result, bail};
 use crate::collector::{MODULES, loggable};
 use crate::config::Config;
 use crate::daemon::{Daemon, local_date, unix_now};
+use crate::danger::Danger;
 use crate::jsonl::Jsonl;
 use crate::sys::Sys;
 
@@ -110,7 +112,7 @@ fn run() -> Result<()> {
 
     flush_on_stop()?;
     let config = Config::load(&config_path)?;
-    let (fsync, retention) = (config.general.fsync, config.retention.clone());
+    let (general, retention) = (config.general.clone(), config.retention.clone());
     let mut daemon = Daemon::new(config, Sys::host(), MODULES)?;
     let base = daemon.base();
 
@@ -133,7 +135,7 @@ fn run() -> Result<()> {
     }
 
     let data = config::data_dir();
-    let mut log = Jsonl::new(data.join("log"), fsync, retention.log_days)?;
+    let mut log = Jsonl::new(data.join("log"), retention.log_days)?;
     let snapshots = MODULES
         .iter()
         .filter(|s| s.snapshot)
@@ -175,17 +177,20 @@ fn run() -> Result<()> {
         }
         None => eprintln!("XDG_RUNTIME_DIR is not set; running without the socket"),
     }
+    let kernel_error = Arc::new(AtomicBool::new(false));
     events::spawn(
         history.sender(),
         events_state,
         events_days,
         announce_kills.then_some(notifier),
+        kernel_error.clone(),
     );
     if daemon.config().connections.enabled {
         conn_history::spawn(history.sender(), Sys::host());
     }
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
+    let mut danger = Danger::default();
     loop {
         let now = unix_now();
         thread::sleep(Duration::from_secs_f64(base as f64 - now % base as f64));
@@ -194,7 +199,8 @@ fn run() -> Result<()> {
         if log.day() != Some(today) {
             log.open(today)?;
             let meta = daemon.meta_record();
-            log.write(&meta)?;
+            log.write(&meta, general.fsync)?;
+            danger.set_meta(&meta);
             hub.publish(&meta);
             alerts.set_meta(&meta);
             history.send(meta);
@@ -203,7 +209,11 @@ fn run() -> Result<()> {
         let due = if first { None } else { Some(tick) };
         first = false;
         if let Some(record) = daemon.sample_record(due) {
-            log.write(&loggable(&record, MODULES))?;
+            let sync = danger.must_sync(&record, kernel_error.swap(false, Ordering::Relaxed));
+            log.write(
+                &loggable(&record, MODULES),
+                general.fsync && (sync || general.fsync_every_sample),
+            )?;
             hub.publish(&record);
             feed.send(alerts.observe(&record));
             for (rule, series) in alerts.never_seen(&record) {

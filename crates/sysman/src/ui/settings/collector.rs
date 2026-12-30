@@ -441,7 +441,13 @@ impl CollectorForm {
                 window,
                 cx,
             ),
-            self.toggle("Sync each write to disk", p("general", "fsync"), g.fsync, cx),
+            self.toggle("Force the crash log to disk", p("general", "fsync"), g.fsync, cx),
+            self.toggle(
+                "Force every sample (to hunt a crash)",
+                p("general", "fsync_every_sample"),
+                g.fsync_every_sample,
+                cx,
+            ),
         ];
         let retention = vec![
             self.number(

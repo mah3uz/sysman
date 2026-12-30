@@ -23,8 +23,10 @@ GPUI app (`sysman`) that shows them live and as history.
 
 ## Non-negotiables
 
-1. **The last reading before a crash is on disk.** Every JSONL line is written
-   and `fdatasync`'d before the next tick.
+1. **The last readings before a crash are on disk.** A sample that shows danger,
+   and every one for two minutes after it, is on disk before the next tick. A
+   calm machine loses at most 30 s in a power cut, nothing when only `sysmand`
+   dies. See "When the crash log is forced".
 2. **One failing source does not stop the others.** Every collector runs on its
    own thread; a tick never waits on a collector past its deadline.
 
@@ -148,7 +150,8 @@ a day (≈1.3 per 10 s tick).
 
 ### Writers
 
-1. **JSONL** (scheduler thread): compact JSON, `write` + `fdatasync` per line.
+1. **JSONL** (scheduler thread): compact JSON, one `write` per line,
+   `fdatasync` as described below.
    A meta line at startup and at local midnight. Files older than
    `retention.log_days` are deleted at rollover. ~290 KB/minute.
 2. **SQLite** (own thread, bounded queue; when full, records are dropped and
@@ -157,6 +160,32 @@ a day (≈1.3 per 10 s tick).
    each record in its own transaction. Samples are held in memory and written
    in one transaction by the first sample of the next minute, with the rollups
    that minute closes.
+
+#### When the crash log is forced
+
+A forced write costs several times the sample itself in filesystem metadata, so
+`danger.rs` decides from each sample whether it is worth one. It is when 30 s
+have passed since the last one, and while any of these holds and for 120 s after:
+
+| Reading | Danger |
+| --- | --- |
+| processor | 80% busy, a rise of 50 points in one tick, or 85 °C. Without a temperature, 50% busy |
+| graphics card | 85 °C, 60% of its power limit, or slowed for heat or a power brake. With neither temperature nor limit, 90% busy |
+| board and drive sensors | a temperature at its `max` or within 10 °C of `crit`; a voltage outside its limits |
+| memory | under 10% available with under 25% of swap free; a kill for memory; all tasks stalled 10% of the time |
+| disk | all tasks stalled 60% of the time |
+| drives | a new media, btrfs or SMART error, a dead controller, a drive that is gone |
+| battery | 10% or less and discharging |
+| failures | a module or GPU that stops answering, a kernel message of priority `err` or worse |
+| time | a start, a wake-up, a clock set back |
+
+- **Limits a board never set** are common, so a sensor counts only once it has
+  been read inside its limits.
+- **No processor readings** (the module off or failing) means every sample is
+  forced: nothing else tells calm from danger on every machine.
+- **Errors count when they are new**: a GPU that never answers does not force
+  for ever.
+- `fsync_every_sample = true` forces every sample, `fsync = false` none.
 
 Samples are held because `points`, `proc_points` and the rollups are ordered by
 series or process, then time: a transaction changes about one 4 KB page per
@@ -906,6 +935,7 @@ collector's output is tested to round-trip through them.
 [general]
 interval = 2          # whole seconds
 fsync = true
+fsync_every_sample = false
 
 [retention]
 log_days = 2

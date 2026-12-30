@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -305,6 +307,7 @@ struct Recorder {
     read_us: u64,
     /// The cursor seeked to; its entry was read before the restart.
     skip: Option<String>,
+    kernel_error: Arc<AtomicBool>,
 }
 
 impl Recorder {
@@ -316,6 +319,7 @@ impl Recorder {
             index: 0,
             read_us: 0,
             skip: None,
+            kernel_error: Arc::default(),
         }
     }
 
@@ -357,6 +361,9 @@ impl Recorder {
                 continue;
             }
             out.extend(sleep_event(&e));
+            if e.get("_TRANSPORT") == Some("kernel") && e.priority() <= 3 {
+                self.kernel_error.store(true, Ordering::Relaxed);
+            }
             self.detector.push(self.index, &e);
             self.index += 1;
             last_us = Some(e.t_us);
@@ -596,6 +603,7 @@ struct Out {
     said_own_only: bool,
     /// Where new OOM kills are announced.
     kills: Option<Handle>,
+    kernel_error: Arc<AtomicBool>,
 }
 
 impl Out {
@@ -615,20 +623,27 @@ impl Out {
     }
 }
 
-pub fn spawn(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
-    thread::Builder::new()
-        .name("events".into())
-        .spawn(move || serve(tx, state, events_days, kills))
-        .expect("spawning the events thread");
-}
-
-fn serve(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
-    let mut out = Out {
+pub fn spawn(
+    tx: SyncSender<Value>,
+    state: State,
+    events_days: u32,
+    kills: Option<Handle>,
+    kernel_error: Arc<AtomicBool>,
+) {
+    let out = Out {
         tx,
         saved: state,
         said_own_only: false,
         kills,
+        kernel_error,
     };
+    thread::Builder::new()
+        .name("events".into())
+        .spawn(move || serve(out, events_days))
+        .expect("spawning the events thread");
+}
+
+fn serve(mut out: Out, events_days: u32) {
     let mut backoff = Duration::from_secs(1);
     let mut last_error = None;
     loop {
@@ -667,6 +682,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     let from_us = now_us().saturating_sub(u64::from(events_days) * DAY_US);
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut rec = Recorder::new(out.saved.clone(), unsafe { libc::geteuid() });
+    rec.kernel_error = out.kernel_error.clone();
     // without boot records the other events still matter; a later start tries the boots again
     let mut state = rec.state.clone();
     match boot_events(&mut src, &mut state, from_us, access == Access::Full) {
@@ -1143,6 +1159,24 @@ mod tests {
         run(&mut db, &mut src, 10_000);
         let kinds: Vec<_> = rows(&db).into_iter().map(|r| r.1).collect();
         assert_eq!(kinds, ["unit_failed"], "the owner's own user manager is believed");
+    }
+
+    #[test]
+    fn a_kernel_error_is_passed_on_to_the_crash_log_and_a_program_s_is_not() {
+        let flag_after = |fields: &[(&str, &str)]| {
+            let mut fake = Fake::default();
+            fake.add(100, fields);
+            let mut rec = Recorder::new(State::default(), OWNER);
+            rec.read(&mut fake, 200 * S).unwrap();
+            rec.kernel_error.load(Ordering::Relaxed)
+        };
+        let kernel = [("_TRANSPORT", "kernel"), ("MESSAGE", "nvme nvme0: controller is down")];
+        assert!(flag_after(&[kernel.as_slice(), &[("PRIORITY", "3")]].concat()));
+        assert!(!flag_after(&[kernel.as_slice(), &[("PRIORITY", "4")]].concat()));
+        assert!(
+            !flag_after(&[("_TRANSPORT", "syslog"), ("PRIORITY", "2")]),
+            "any user can log one"
+        );
     }
 
     #[test]

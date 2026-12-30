@@ -7,18 +7,16 @@ use anyhow::{Context, Result};
 use jiff::civil::Date;
 use serde_json::Value;
 
-/// Daily `YYYY-MM-DD.jsonl` files, each line forced to disk so the last
-/// reading before a crash survives.
+/// Daily `YYYY-MM-DD.jsonl` files.
 pub struct Jsonl {
     dir: PathBuf,
-    fsync: bool,
     keep_days: u32,
     day: Option<Date>,
     file: Option<File>,
 }
 
 impl Jsonl {
-    pub fn new(dir: PathBuf, fsync: bool, keep_days: u32) -> Result<Self> {
+    pub fn new(dir: PathBuf, keep_days: u32) -> Result<Self> {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         // the samples name every process and its command line; other users have no business reading them
         if std::fs::metadata(&dir)?.permissions().mode() & 0o077 != 0 {
@@ -27,7 +25,6 @@ impl Jsonl {
         }
         Ok(Self {
             dir,
-            fsync,
             keep_days,
             day: None,
             file: None,
@@ -47,18 +44,20 @@ impl Jsonl {
             .mode(0o600)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        self.file = Some(file);
+        if let Some(ended) = self.file.replace(file) {
+            ended.sync_data()?;
+        }
         self.day = Some(day);
         self.prune(day);
         Ok(())
     }
 
-    pub fn write(&mut self, record: &Value) -> Result<()> {
+    pub fn write(&mut self, record: &Value, sync: bool) -> Result<()> {
         let file = self.file.as_mut().context("no log file open")?;
         let mut line = serde_json::to_vec(record)?;
         line.push(b'\n');
         file.write_all(&line)?;
-        if self.fsync {
+        if sync {
             file.sync_data()?;
         }
         Ok(())
@@ -113,13 +112,13 @@ mod tests {
     #[test]
     fn appends_one_line_per_record_across_reopens() {
         let dir = tempfile::tempdir().unwrap();
-        let mut log = Jsonl::new(dir.path().into(), true, 2).unwrap();
+        let mut log = Jsonl::new(dir.path().into(), 2).unwrap();
         log.open(date(2026, 10, 15)).unwrap();
-        log.write(&json!({"a": 1})).unwrap();
+        log.write(&json!({"a": 1}), true).unwrap();
         // a restart on the same day appends instead of truncating the evidence
-        let mut log = Jsonl::new(dir.path().into(), true, 2).unwrap();
+        let mut log = Jsonl::new(dir.path().into(), 2).unwrap();
         log.open(date(2026, 10, 15)).unwrap();
-        log.write(&json!({"a": 2})).unwrap();
+        log.write(&json!({"a": 2}), true).unwrap();
         let text = std::fs::read_to_string(dir.path().join("2026-10-15.jsonl")).unwrap();
         assert_eq!(text, "{\"a\":1}\n{\"a\":2}\n");
     }
@@ -131,7 +130,7 @@ mod tests {
         let dir = parent.path().join("log");
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut log = Jsonl::new(dir.clone(), false, 2).unwrap();
+        let mut log = Jsonl::new(dir.clone(), 2).unwrap();
         log.open(date(2026, 10, 15)).unwrap();
         assert_eq!(
             mode(&dir),
@@ -153,7 +152,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(name), "").unwrap();
         }
-        let mut log = Jsonl::new(dir.path().into(), false, 2).unwrap();
+        let mut log = Jsonl::new(dir.path().into(), 2).unwrap();
         log.open(date(2026, 10, 15)).unwrap();
         let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
