@@ -257,7 +257,7 @@ impl Settings {
             }
         })
         .detach();
-        let form = cx.new(|_| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone()));
+        let form = cx.new(|cx| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone(), cx));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         #[cfg(debug_assertions)]
         let tab = std::env::var("SYSMAN_DEV_SETTINGS")

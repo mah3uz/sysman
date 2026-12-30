@@ -14,10 +14,12 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use sysman_config::edit::{Draft, Polled, Watched};
 use sysman_config::modules::{MODULES, Module};
-use sysman_config::{General, Retention};
+use sysman_config::{Connections, General, Retention};
 use toml_edit::{Item, Value};
 
-use super::{error_row, footnote, group, group_title, row};
+use super::{ROW_LABEL, error_row, footnote, group, group_title, row};
+use crate::charts::format::bytes;
+use crate::data::history::{History, db_path};
 use crate::data::live::Live;
 use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
@@ -42,6 +44,13 @@ enum Chips {
     Muted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stored {
+    Reading,
+    Bytes(i64),
+    Unknown,
+}
+
 type Entries = Vec<(String, Option<i64>)>;
 
 /// The collector's `config.toml`, edited in place: comments and order kept, checked by the daemon's own parser
@@ -58,6 +67,7 @@ pub struct CollectorForm {
     /// A save happened since Settings opened, so the running collector may be out of date.
     saved: bool,
     restart: Restart,
+    connections_stored: Stored,
     rule: Option<RuleEditor>,
     test: Test,
     /// The Alerts tab's position, so an editor opened below the fold is brought into view.
@@ -65,7 +75,19 @@ pub struct CollectorForm {
 }
 
 impl CollectorForm {
-    pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>) -> Self {
+    pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>, cx: &mut Context<Self>) -> Self {
+        let stored = cx
+            .background_executor()
+            .spawn(async { History::open(&db_path())?.connections_stored() });
+        cx.spawn(async move |this, cx| {
+            let stored = stored.await;
+            this.update(cx, |this, cx| {
+                this.connections_stored = stored.map_or(Stored::Unknown, Stored::Bytes);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         Self {
             file: Watched::open(path),
             live,
@@ -76,6 +98,7 @@ impl CollectorForm {
             save_error: None,
             saved: false,
             restart: Restart::Idle,
+            connections_stored: Stored::Reading,
             rule: None,
             test: Test::Idle,
             scroll: ScrollHandle::new(),
@@ -407,7 +430,7 @@ impl CollectorForm {
         if let Some(broken) = self.broken(cx) {
             return broken;
         }
-        let (g, r) = (General::default(), Retention::default());
+        let (g, r, c) = (General::default(), Retention::default(), Connections::default());
         let p = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
         let sampling = vec![
             self.number(
@@ -470,6 +493,26 @@ impl CollectorForm {
                 cx,
             ),
         ];
+        let limit = self
+            .explicit(&p("connections", "max_mb"))
+            .and_then(Item::as_integer)
+            .unwrap_or(c.max_mb.into());
+        let stored = div()
+            .text_size(rem_px(ROW_LABEL))
+            .text_color(theme(cx).text_secondary)
+            .child(stored_label(self.connections_stored, limit));
+        let connections = vec![
+            self.toggle("Record connections", p("connections", "enabled"), c.enabled, cx),
+            self.number(
+                "Keep for (days)",
+                p("connections", "days"),
+                c.days.into(),
+                1,
+                window,
+                cx,
+            ),
+            row("Stored", stored, cx),
+        ];
         vec![
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
@@ -484,6 +527,15 @@ impl CollectorForm {
             footnote(
                 "How long each resolution, and the events (crashes, OOM kills, failed units, boots), is kept before it is \
                  pruned. Longer keeps more history on disk.",
+                cx,
+            )
+            .into_any_element(),
+            group_title("Connection history", cx).into_any_element(),
+            group(connections, cx).into_any_element(),
+            footnote(
+                "Records which addresses each program on this machine connected to, when, and how much it sent and \
+                 received. It never holds what was sent, and it stays on this machine. The oldest is removed first \
+                 when the size limit is reached. Turned off, nothing new is recorded, and what is stored still expires.",
                 cx,
             )
             .into_any_element(),
@@ -690,6 +742,14 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
     .child(Input::new(state).small().appearance(false).disabled(disabled))
 }
 
+fn stored_label(stored: Stored, limit_mb: i64) -> String {
+    match stored {
+        Stored::Reading => "Reading…".into(),
+        Stored::Bytes(n) => format!("{} of at most {limit_mb} MB", bytes(n as f64)),
+        Stored::Unknown => "Unknown".into(),
+    }
+}
+
 fn tilde(path: &std::path::Path) -> String {
     match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(|p| p.display().to_string())) {
         Some(rest) => format!("~/{rest}"),
@@ -810,6 +870,12 @@ mod tests {
         assert!(parse_number("1.5", 1).is_err());
         assert!(parse_number("-3", 0).is_err());
         assert_eq!(parse_number("0", 0), Ok(Some(0)), "a count may be zero");
+    }
+
+    #[test]
+    fn stored_size_is_never_shown_as_zero_when_it_could_not_be_read() {
+        assert_eq!(stored_label(Stored::Bytes(3 << 20), 100), "3.0 MB of at most 100 MB");
+        assert_eq!(stored_label(Stored::Unknown, 100), "Unknown");
     }
 
     #[test]

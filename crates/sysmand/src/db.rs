@@ -312,8 +312,6 @@ impl Db {
         Ok(())
     }
 
-    /// From `from` until just before `to`. An hour cut in two keeps what its remaining minutes say, and nothing once
-    /// they have expired: better too much deleted than an address left behind.
     #[cfg_attr(not(test), expect(dead_code, reason = "for the storage page"))]
     pub fn delete_connections(&mut self, from: Option<i64>, to: Option<i64>) -> Result<()> {
         // otherwise the addresses stay readable in the file's free pages

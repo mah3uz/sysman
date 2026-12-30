@@ -156,6 +156,10 @@ impl History {
         &self.conn
     }
 
+    pub fn connections_stored(&self) -> Result<i64> {
+        Ok(self.conn.query_row(schema::db::CONNECTIONS_STORED, [], |r| r.get(0))?)
+    }
+
     /// Buckets over `[from, to)` for a series named by JSON pointer; empty when the series is unknown.
     pub fn series(&self, path: &str, from: i64, to: i64, buckets: u32) -> Result<Vec<Bucket>> {
         let id: Option<i64> = self
@@ -534,6 +538,25 @@ mod tests {
 
     fn history(dir: &tempfile::TempDir) -> History {
         History::open(&dir.path().join("history.db")).unwrap()
+    }
+
+    #[test]
+    fn connections_stored_grows_with_connections_and_not_with_other_history() {
+        let (dir, conn) = db();
+        let stored = || history(&dir).connections_stored().unwrap();
+        let empty = stored();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO points SELECT 1, i, 0.5 FROM n;",
+        )
+        .unwrap();
+        assert_eq!(stored(), empty);
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO conn_1m SELECT i, 1, 'out', 'tcp', 1, 443, 1, 0, 10, 10, 0, NULL FROM n;",
+        )
+        .unwrap();
+        assert!(stored() > empty + 100_000);
     }
 
     #[test]
