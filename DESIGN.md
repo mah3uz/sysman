@@ -1066,20 +1066,42 @@ Client Protocol, version 1, spoken directly as JSON lines. sysman holds no
 account and no keys, and sends an agent nothing but what `Talk::say` is given.
 
 - **Only agents that ask are offered.** `find` knows how to start each so that
-  it asks before it acts. The mode is set and confirmed before the first
-  message; if it is missing or changes, the talk ends. An agent without a known
-  way is listed as found, not as hosted.
-- **Every yes is for once.** Only an option of the kind `allow_once` with an id
-  of its own is ever chosen; lasting ones and a change of mode are refused.
+  it asks before it acts. Where the agent has modes, the asking one is set
+  before the first message, and the talk ends if it is refused, missing or
+  reported to have changed. OpenCode has no modes: it is given a settings file
+  and nothing confirms that it follows it. An agent without a known way is
+  listed as found, not as hosted. Programs that another user could replace are
+  passed over, and none is run just to be listed.
+- **Every yes is for once and for what was shown.** The one option of the kind
+  `allow_once` is chosen; with none, two, or an id used twice the request is
+  refused, as is a change of mode. A question is about a snapshot of its step:
+  if the agent changes the step before the answer, or asks again under the same
+  request id, the question is refused and closed. `Step::input` holds all that
+  the tool was given unless every part of it is in the other fields, and
+  `Step::unshown` says when something can't be shown.
 - **A keeper stands between.** sysman starts itself again with
   `--agent-keeper`; that process is the subreaper of the agent and ends all it
   started when the control pipe closes, which the kernel also does when sysman
-  dies. `Event::Ended` comes after the last of them is gone.
-- **Held by Landlock** where the kernel has it: writing only below the talk's
-  own folder, the agent's own folders and the temporary ones. `Held` says what
-  is stopped. Requests to running services and the mode, owner and times of
-  files never are. The agent's own settings stay writable to it. The limit
-  can't be lifted from a running agent, also not by a yes.
+  dies. Where it may make a control group, the agent runs in one and the kernel
+  ends that as a whole; sysman does it if the keeper was killed. Elsewhere an
+  agent that forks fast enough gets away, and `Event::Ended` has `gone: false`.
+  What the agent asked another program to start does not count.
+- **Held by Landlock.** From ABI 9 writing is held to the talk's
+  own folder and the agent's own ones, and signals and sockets to the agent's
+  own programs. Of the others only the system bus and the resolver can be
+  reached, for the state of services and names; so services of the user can't
+  be looked at. Below ABI 9 the kernel refuses what an agent does directly, but
+  any program with a socket can be asked to do it, so `Held` says that nothing
+  is stopped, and Codex, which counts on being held, is not offered. Never held:
+  reading, the network with what listens there on this computer, the system bus,
+  the mode, owner, times and resource limits, and other terminals. The agent's
+  own settings stay writable to it. The limit can't be lifted from a running
+  agent, also not by a yes. `sudo` and other setuid programs give it nothing on
+  any kernel.
+- **Little is passed on.** Of the environment an agent gets a short list and the
+  names of its own keys (`find.rs`), not the way to the user's session; so it
+  can't open a browser, and signing in is done in a terminal. Temporary files go
+  to the talk's folder and are deleted with the talk.
 - **Quoted text** goes in through `Quote`: masked by `crates/redact`, each line
   marked, said to be data.
 

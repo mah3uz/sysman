@@ -920,11 +920,17 @@ fn an_agent_that_forks_without_end_is_ended_or_said_to_be_left() {
         scene.turn();
         let beats = scene.work().join("beats");
         assert!(grows(&beats));
+        let end = Instant::now();
         scene.talk = None;
         let (_, gone) = scene.last();
+        let took = end.elapsed();
         assert_eq!(gone, !grows(&beats), "what is said must be so");
         if grouped && super::group::Group::make().is_some() {
             assert!(gone, "the kernel ends the group as a whole");
+            assert!(
+                took < FORKS_TAKE / 2,
+                "{took:?}: it was ended and did not end by itself"
+            );
         }
         let start = Instant::now();
         while grows(&beats) {
