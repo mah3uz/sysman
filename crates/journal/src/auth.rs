@@ -34,6 +34,8 @@ const LOCK_SCREENS: &[&str] = &[
 ];
 /// PAM services, besides the display managers', whose sessions are a person signing in.
 const SIGN_IN_SERVICES: &[&str] = &["login", "remote", "cockpit", "xrdp", "plasmalogin"];
+/// They open a PAM session, often `login`'s, for a unit that asks for one: a program's terminal, not a person.
+const SERVICE_MANAGERS: &[&str] = &["systemd", "systemd-executor"];
 const SUDO_REFUSALS: &[&str] = &[
     "user NOT in sudoers",
     "user NOT authorized on host",
@@ -72,8 +74,8 @@ pub enum From {
     Local,
 }
 
-/// What one line says. Text has no control characters and a bounded length. One sign-in is also told by logind, as
-/// `service` "systemd-logind": count those or the others, not both.
+/// What one line says. Text has no control characters and a bounded length. logind tells of the same sign-ins again,
+/// as `service` "systemd-logind", and of sessions programs open for themselves: count sign-ins without those.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthEvent {
     pub kind: Kind,
@@ -399,7 +401,8 @@ fn pam(line: &str, program: Option<&str>) -> Option<AuthEvent> {
         "auth" if text.starts_with("check pass; user unknown") => Some(AuthEvent::new(Kind::UserUnknown, service)),
         "auth" => wrong_password(service, text),
         "session" => {
-            let sign_in = sign_in_service(service);
+            let manager = program.is_some_and(|p| SERVICE_MANAGERS.contains(&p));
+            let sign_in = sign_in_service(service) && !manager;
             if let Some(rest) = text.strip_prefix("session opened for user ") {
                 let user = rest.rsplit_once(" by ").map_or(rest, |(u, _)| u);
                 let user = user.rsplit_once("(uid=").map_or(user, |(u, _)| u);
@@ -505,7 +508,8 @@ fn polkit(line: &str) -> Option<AuthEvent> {
     event.detail = name(action);
     event.command = subject
         .split_once(" [")
-        .and_then(|(_, c)| clean(c.strip_suffix(']')?, COMMAND_CHARS));
+        .and_then(|(_, c)| clean(c.strip_suffix(']')?, COMMAND_CHARS))
+        .filter(|c| c != "<unknown>");
     Some(event)
 }
 
@@ -632,6 +636,7 @@ mod tests {
     const RUNUSER: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/runuser")];
     const LOGIN: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/login")];
     const DESKTOP: Writer = &[("_UID", "0"), ("_EXE", "/usr/lib/gdm-session-worker")];
+    const EXECUTOR: Writer = &[("_UID", "0"), ("_EXE", "/usr/lib/systemd/systemd-executor")];
     const PASSWD: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/passwd")];
     const LOCKER: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/swaylock")];
     const POLKIT: Writer = &[("_UID", "102"), ("_SYSTEMD_UNIT", "polkit.service")];
@@ -851,6 +856,9 @@ mod tests {
             &[("_UID", "1000"), ("_EXE", "/usr/bin/logger"), ("_TRANSPORT", "syslog")],
             &[("_UID", "1000"), ("_EXE", "/home/alice/bin/sudo"), ("_COMM", "sudo")],
             &[("_UID", "1000"), ("_EXE", "/home/alice/bin/sshd"), ("_COMM", "sshd")],
+            // the real programs, run by a user for their own ends
+            &[("_UID", "1000"), ("_EXE", "/usr/bin/sshd")],
+            &[("_UID", "1000"), ("_EXE", "/usr/sbin/useradd")],
             // the program had ended before journald looked, and its name is its own choice
             &[("_UID", "1000"), ("_COMM", "sudo")],
             &[("_UID", "1000"), ("_PID", "1"), ("_COMM", "systemd")],
@@ -1087,6 +1095,10 @@ mod tests {
             ),
             (LOGIND, "New session 5 of user alice."),
             (LOGIND, "Removed session 5."),
+            (
+                EXECUTOR,
+                "pam_unix(login:session): session opened for user alice(uid=1000) by alice(uid=1000)",
+            ),
             (
                 DESKTOP,
                 "pam_unix(gdm-launch-environment:session): session opened for user alice by (uid=0)",
