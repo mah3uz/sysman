@@ -1,6 +1,7 @@
 pub mod boot;
 pub mod cause;
 pub mod changes;
+pub mod connections;
 pub mod cron;
 pub mod desktop;
 pub mod diskmap;

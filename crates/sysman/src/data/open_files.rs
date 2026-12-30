@@ -70,11 +70,10 @@ fn start_ticks(pid: u32, start_time: u64) -> Option<u64> {
     // comm may contain spaces and parentheses, so fields are counted from the last ")"
     let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
     // the kernel works the boot time out again from a clock that is being corrected, so it can move by a second
-    (seconds_since_epoch(ticks)?.abs_diff(start_time) <= 1).then_some(ticks)
+    (started_at(ticks)?.abs_diff(start_time) <= 1).then_some(ticks)
 }
 
-/// The Unix second a process started, from its start time in clock ticks since boot.
-pub(super) fn seconds_since_epoch(ticks: u64) -> Option<u64> {
+pub fn started_at(start_ticks: u64) -> Option<u64> {
     let system = std::fs::read_to_string("/proc/stat").ok()?;
     let boot: u64 = system
         .lines()
@@ -86,7 +85,7 @@ pub(super) fn seconds_since_epoch(ticks: u64) -> Option<u64> {
     let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
         .ok()
         .filter(|&n| n > 0)?;
-    Some(boot + ticks / per_second)
+    Some(boot + start_ticks / per_second)
 }
 
 pub fn users_of(target: Target, cancel: &Cancel) -> Result<Users, String> {

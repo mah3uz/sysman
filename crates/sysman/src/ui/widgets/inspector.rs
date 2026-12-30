@@ -35,6 +35,24 @@ pub fn section(icon: IconName, title: &'static str, cx: &App) -> Div {
     div().flex().flex_col().gap(rem_px(8.)).child(heading(icon, title, cx))
 }
 
+pub fn chart_section(
+    icon: IconName,
+    title: &'static str,
+    chart: TrendChart,
+    legend: Option<AnyElement>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let head = heading(icon, title, cx).child(div().flex_1()).children(legend);
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem_px(6.))
+        .child(head)
+        .child(chart)
+        .child(caption(note, cx))
+}
+
 pub fn title(
     icon: impl IntoElement,
     name: impl Into<SharedString>,
@@ -256,21 +274,4 @@ pub fn outcome(outcome: Outcome, cx: &App) -> Div {
                     .children(state::command(command, cx)),
             ),
     }
-}
-
-pub fn chart(
-    icon: IconName,
-    title: &'static str,
-    chart: TrendChart,
-    legend: Option<AnyElement>,
-    note: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(rem_px(6.))
-        .child(heading(icon, title, cx).child(div().flex_1()).children(legend))
-        .child(chart)
-        .child(caption(note, cx))
 }

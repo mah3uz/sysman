@@ -16,6 +16,7 @@ pub mod permission;
 pub mod popover;
 pub mod range;
 pub mod rows;
+pub mod save;
 pub mod segmented;
 pub mod sidebar;
 pub mod sidebar_list;

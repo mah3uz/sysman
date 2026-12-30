@@ -1,4 +1,3 @@
-#[cfg(debug_assertions)]
 pub mod connections;
 pub mod dashboard;
 pub mod disk;

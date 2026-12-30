@@ -111,6 +111,7 @@ gpui_kit_assets::icon_assets!(
         LifeBuoy,
         Hand,
         Router,
+        User,
     ]
 );
 

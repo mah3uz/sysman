@@ -21,7 +21,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
-    Outcome, action, actions, chart, fact, facts_card, outcome, section, sections, state_line, title,
+    Outcome, action, actions, chart_section, fact, facts_card, outcome, section, sections, state_line, title,
 };
 use crate::ui::widgets::listening::{in_order, socket, sockets};
 use crate::ui::widgets::mark::{Tone, row_mark};
@@ -638,7 +638,7 @@ impl Services {
                 .flex_col()
                 .gap(rem_px(16.))
                 .child(picker)
-                .child(chart(
+                .child(chart_section(
                     IconName::Cpu,
                     "CPU",
                     trend(0)
@@ -648,7 +648,7 @@ impl Services {
                     "Percent of one core, all its processes together.",
                     cx,
                 ))
-                .child(chart(
+                .child(chart_section(
                     IconName::MemoryStick,
                     "Memory",
                     trend(1)

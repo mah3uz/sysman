@@ -15,6 +15,8 @@ const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
 const LEAD_PAD: f32 = 12.;
 const TEXT: f32 = 14.;
+const INDENT: f32 = 14.;
+const GONE: f32 = 0.4;
 
 pub trait Col: Copy + PartialEq + 'static {
     fn key(self) -> &'static str;
@@ -36,6 +38,14 @@ pub trait Col: Copy + PartialEq + 'static {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Age {
+    New,
+    #[default]
+    Steady,
+    Gone,
+}
+
 pub trait Rows: Sized + 'static {
     type Col: Col;
     /// Outlives a refresh and a new sort, so the selection stays with its subject and not with a line number.
@@ -54,6 +64,11 @@ pub trait Rows: Sized + 'static {
     fn set_sort(&mut self, sort: (Self::Col, bool));
 
     fn cell(&self, row: usize, col: Self::Col, cx: &mut Context<State<Self>>) -> AnyElement;
+
+    /// A new row stands out and one that has ended stays dimmed for as long as the screen says so.
+    fn age(&self, _row: usize) -> Age {
+        Age::Steady
+    }
 
     fn menu(&self, _row: usize, menu: PopupMenu) -> PopupMenu {
         menu
@@ -176,12 +191,49 @@ pub fn absent(col: impl Col, cx: &App) -> Div {
         .child("–")
 }
 
-/// A dash with its reason, since a value that may not be read is not a zero.
 pub fn not_permitted(row: usize, col: impl Col, cx: &App) -> AnyElement {
+    absent_because(row, col, "not permitted", cx)
+}
+
+/// A dash with its reason, since a value that was not read is not a zero.
+pub fn absent_because(row: usize, col: impl Col, why: &'static str, cx: &App) -> AnyElement {
     absent(col, cx)
         .id((col.key(), row))
-        .tooltip(|window, cx| Tooltip::new("not permitted").build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
         .into_any_element()
+}
+
+/// The room a tree's first cell starts with: its depth, then the arrow of a row that opens.
+pub fn disclosure<R: Rows>(
+    row: usize,
+    depth: u16,
+    open: Option<bool>,
+    toggle: impl Fn(&mut R) + 'static,
+    cx: &mut Context<State<R>>,
+) -> Div {
+    let t = theme(cx);
+    let arrow = div().w(rem_px(12.)).flex_shrink_0();
+    let arrow = match open {
+        None => arrow.into_any_element(),
+        Some(open) => arrow
+            .id(("disclose", row))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(rem_px(12.))
+                .text_color(t.text_secondary),
+            )
+            .on_click(cx.listener(move |state, _, _, cx| {
+                cx.stop_propagation();
+                toggle(&mut state.delegate_mut().rows);
+                cx.notify();
+            }))
+            .into_any_element(),
+    };
+    div().flex_shrink_0().pl(rem_px(f32::from(depth) * INDENT)).child(arrow)
 }
 
 impl<R: Rows> TableDelegate for Table<R> {
@@ -246,11 +298,15 @@ impl<R: Rows> TableDelegate for Table<R> {
     }
 
     fn render_tr(&mut self, row: usize, _: &mut Window, cx: &mut Context<State<R>>) -> Stateful<Div> {
-        let tint = theme(cx).row_selected;
+        let t = theme(cx);
+        let (tint, new) = (t.row_selected, t.green.opacity(0.14));
+        let age = self.rows.age(row);
         let key = self.rows.key(row);
         let selected = key.is_some() && key == self.rows.selected();
         div()
             .id(("row", row))
+            .when(age == Age::New, |d| d.bg(new))
+            .when(age == Age::Gone, |d| d.opacity(GONE))
             .when(selected, |d| d.bg(tint))
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().rows.select(key.clone().filter(|_| !selected));

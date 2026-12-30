@@ -52,7 +52,7 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
-    Outcome, action, actions, chart, copyable, fact, facts_card, inspector, outcome, section, sections, title,
+    Outcome, action, actions, chart_section, copyable, fact, facts_card, inspector, outcome, section, sections, title,
 };
 use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
@@ -77,7 +77,6 @@ const QUICK_AFTER: Duration = Duration::from_millis(150);
 const PORT_DEBOUNCE: Duration = Duration::from_millis(300);
 const TOOLBAR_HEIGHT: f32 = 46.;
 const CHART_HEIGHT: f32 = 110.;
-const INDENT: f32 = 14.;
 const TRAIL_S: f64 = 30. * 60.;
 /// The daemon records processes every 10 s.
 const RECORD_INTERVAL_S: f64 = 10.;
@@ -979,42 +978,27 @@ impl table::Rows for ProcessRows {
         match col {
             Col::Process => {
                 let row_key = key(p);
-                let open = !self.model.collapsed.contains(&row_key);
-                let disclosure = if line.children {
-                    div()
-                        .id(("disclose", row_ix))
-                        .flex_shrink_0()
-                        .child(
-                            Icon::new(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(rem_px(12.))
-                            .text_color(t.text_secondary),
-                        )
-                        .on_click(cx.listener(move |state, _, _, cx| {
-                            cx.stop_propagation();
-                            let model = &mut state.delegate_mut().rows.model;
-                            if !model.collapsed.remove(&row_key) {
-                                model.collapsed.insert(row_key);
-                            }
-                            model.rebuild();
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                } else {
-                    div().w(rem_px(12.)).flex_shrink_0().into_any_element()
+                let open = line.children.then(|| !self.model.collapsed.contains(&row_key));
+                let toggle = move |rows: &mut Self| {
+                    let model = &mut rows.model;
+                    if !model.collapsed.remove(&row_key) {
+                        model.collapsed.insert(row_key);
+                    }
+                    model.rebuild();
                 };
+                let icon = app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx);
+                let disclosure = self
+                    .model
+                    .hierarchy
+                    .then(|| table::disclosure(row_ix, line.depth, open, toggle, cx));
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
                     .min_w_0()
-                    .pl(rem_px(f32::from(line.depth) * INDENT))
-                    .when(self.model.hierarchy, |d| d.child(disclosure))
-                    .child(app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx))
+                    .children(disclosure)
+                    .child(icon)
                     .child(
                         div()
                             .min_w_0()
@@ -2564,7 +2548,7 @@ impl Processes {
                 cx,
             ))
         })
-        .child(chart(
+        .child(chart_section(
             IconName::MemoryStick,
             "Memory (RSS)",
             self.chart(0)
@@ -2575,7 +2559,7 @@ impl Processes {
             "Resident set size: pages in RAM, shared pages counted in full.",
             cx,
         ))
-        .child(chart(
+        .child(chart_section(
             IconName::Cpu,
             "CPU",
             self.chart(1)
@@ -2586,7 +2570,7 @@ impl Processes {
             "Percent of one core, from the CPU-time delta between scans; can exceed 100%.",
             cx,
         ))
-        .child(chart(
+        .child(chart_section(
             IconName::FileText,
             "File descriptors",
             self.chart(2)
@@ -2597,7 +2581,7 @@ impl Processes {
             fds_note,
             cx,
         ))
-        .child(chart(
+        .child(chart_section(
             IconName::HardDrive,
             "Disk I/O",
             self.chart(3)

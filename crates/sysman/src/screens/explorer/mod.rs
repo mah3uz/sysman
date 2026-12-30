@@ -26,7 +26,7 @@ use schema::cpu::CpuMeta;
 use schema::hwmon::HwmonMeta;
 use schema::system::SystemMeta;
 
-use crate::charts::format::bytes;
+use crate::charts::format::{bytes, thousands};
 use crate::charts::trend::{ChartState, GUTTER, TrendChart, clock};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_path};
@@ -808,18 +808,6 @@ impl Explorer {
             }
         }
     }
-}
-
-fn thousands(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if n < 0 { format!("-{out}") } else { out }
 }
 
 /// `15 Oct 2026 at 13:45:10 to 14:45:10`, with the second date only when the day changes.

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::bus::finished_starting;
 use super::{Id, Manager, ReadError, connect, get};
-use crate::data::open_files::seconds_since_epoch;
+use crate::data::open_files::started_at;
 use crate::data::why::Props;
 
 const FILE_LIMIT: usize = 1 << 20;
@@ -133,7 +133,7 @@ fn main_process(pid: u32) -> Option<Main> {
     let ticks = rest.split_whitespace().nth(19)?.parse().ok()?;
     Some(Main {
         pid,
-        start_time: seconds_since_epoch(ticks)?,
+        start_time: started_at(ticks)?,
         comm: head.split_once('(')?.1.to_owned(),
     })
 }
