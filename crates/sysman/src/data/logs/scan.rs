@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::iter::Peekable;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::vec;
 
 use anyhow::Result;
 use journal::Entry;
@@ -12,12 +14,14 @@ use journal::findings::{Detector, FindingKind};
 use journal::packages::{self, Manager, Transaction};
 use journal::reader::{Access, Backend, Boot, Change, Fields, Filter, Journal, Seek};
 
+use super::files::{self, FileRead, Files, HELD_MAX, Held};
 use super::index::{Batch, Coverage, Index, Origin, Row};
 use super::query::{Query, SearchSpec, Streamed};
 
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const CHECK_EVERY: u64 = 512;
 const FOLLOW_WAIT: Duration = Duration::from_millis(250);
+const FILES_WAIT: Duration = Duration::from_millis(500);
 // Each round seeks through every journal file.
 const SEARCH_FOLLOW_WAIT: Duration = Duration::from_secs(1);
 /// The index keeps at most this many rows: the first pass keeps the newest, and following stops on reaching it, so
@@ -50,6 +54,7 @@ const IDENTITY_FIELDS: &[&str] = &[
 pub struct Scope {
     pub span: Span,
     pub narrow: Narrow,
+    pub files: Files,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +112,7 @@ impl Scope {
         Scope {
             span: Span::Range { from_us, to_us: None },
             narrow: Narrow::default(),
+            files: Files::default(),
         }
     }
 
@@ -117,6 +123,7 @@ impl Scope {
                 to_us: Some(to_us),
             },
             narrow: Narrow::default(),
+            files: Files::default(),
         }
     }
 
@@ -124,6 +131,7 @@ impl Scope {
         Scope {
             span: Span::Boot(id.to_string()),
             narrow: Narrow::default(),
+            files: Files::default(),
         }
     }
 
@@ -134,6 +142,11 @@ impl Scope {
 
     pub fn narrowed(mut self, narrow: Narrow) -> Scope {
         self.narrow = narrow;
+        self
+    }
+
+    pub fn with_files(mut self, files: Files) -> Scope {
+        self.files = files;
         self
     }
 
@@ -201,6 +214,20 @@ pub fn entry_hash(e: &Entry) -> u64 {
 
 fn pid(e: &Entry) -> u32 {
     e.get("_PID").and_then(|p| p.parse().ok()).unwrap_or(0)
+}
+
+fn boot_at(t_us: u64, boots: &[Boot]) -> &str {
+    let boot = boots.iter().rev().find(|b| b.first_us <= t_us).or(boots.first());
+    boot.map_or("", |b| b.id.as_str())
+}
+
+/// When the kernel started, for a computer whose journal lists no boots.
+fn booted_us() -> u64 {
+    let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let secs = stat
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ")?.trim().parse::<u64>().ok());
+    secs.unwrap_or(0) * 1_000_000
 }
 
 type Identity = (u64, u64, u32);
@@ -284,6 +311,7 @@ pub(super) struct Builder {
     out: Batch,
     published: usize,
     transactions: usize,
+    held: usize,
 }
 
 impl Default for Builder {
@@ -299,6 +327,7 @@ impl Default for Builder {
             },
             published: 0,
             transactions: 0,
+            held: 0,
         }
     }
 }
@@ -312,6 +341,7 @@ impl Builder {
             out: Batch::default(),
             published: index.dropped() + index.len(),
             transactions: index.transactions().len(),
+            held: index.all_held().len(),
         }
     }
 
@@ -367,18 +397,51 @@ impl Builder {
             boot: self.boot(e.get("_BOOT_ID").unwrap_or_default()),
             priority: e.priority(),
             package: false,
+            file: false,
         };
         self.out.rows.push(row);
     }
 
+    fn add_beside(
+        &mut self,
+        to_us: u64,
+        held: &mut Peekable<vec::IntoIter<Held>>,
+        packages: &mut Peekable<vec::IntoIter<Transaction>>,
+        boots: &[Boot],
+    ) {
+        loop {
+            let next = held.peek().map_or(u64::MAX, Held::t_us);
+            if let Some(t) = packages.next_if(|t| t.start_us <= to_us.min(next)) {
+                self.add_package(t, boots);
+            } else if let Some(h) = held.next_if(|_| next <= to_us) {
+                self.add_held(h, boots);
+            } else {
+                return;
+            }
+        }
+    }
+
+    fn add_held(&mut self, held: Held, boots: &[Boot]) {
+        let e = held.entry();
+        let row = Row {
+            t_us: e.t_us,
+            hash: entry_hash(&e),
+            source: self.intern(source(&e)),
+            extra: self.held as u32,
+            origin: self.origin(&e),
+            pid: pid(&e),
+            categories: categorize(&e),
+            boot: self.boot(boot_at(e.t_us, boots)),
+            priority: e.priority(),
+            package: false,
+            file: true,
+        };
+        self.held += 1;
+        self.out.rows.push(row);
+        self.out.held.push(held);
+    }
+
     fn add_package(&mut self, t: Transaction, boots: &[Boot]) {
-        let boot_id = boots
-            .iter()
-            .rev()
-            .find(|b| b.first_us <= t.start_us)
-            .or(boots.first())
-            .map_or("", |b| b.id.as_str())
-            .to_string();
         let mut categories = Categories::default();
         categories.insert(Category::Packages);
         let manager = match t.manager {
@@ -394,9 +457,10 @@ impl Builder {
             origin: 0,
             pid: 0,
             categories,
-            boot: self.boot(&boot_id),
+            boot: self.boot(boot_at(t.start_us, boots)),
             priority: 6,
             package: true,
+            file: false,
         };
         self.transactions += 1;
         self.out.rows.push(row);
@@ -420,6 +484,8 @@ pub struct Scan {
     state: Mutex<ScanState>,
     backend: Mutex<Option<Backend>>,
     follow: AtomicBool,
+    hidden: AtomicBool,
+    files: Mutex<Vec<FileRead>>,
     started: Instant,
     elapsed_ms: AtomicU64,
     cap: usize,
@@ -437,6 +503,8 @@ impl Scan {
             state: Mutex::new(ScanState::Running),
             backend: Mutex::new(None),
             follow: AtomicBool::new(true),
+            hidden: AtomicBool::new(false),
+            files: Mutex::default(),
             started: Instant::now(),
             elapsed_ms: AtomicU64::new(0),
             cap: row_cap(),
@@ -516,6 +584,14 @@ impl Scan {
         self.follow.store(on, Ordering::Relaxed);
     }
 
+    pub fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Relaxed);
+    }
+
+    pub fn files(&self) -> Vec<FileRead> {
+        self.files.lock().unwrap().clone()
+    }
+
     /// The most rows the index keeps; [`ROW_CAP`] unless `SYSMAN_DEV_LOGS_CAP` lowers it.
     pub fn row_cap(&self) -> usize {
         self.cap
@@ -532,8 +608,17 @@ impl Scan {
         }
     }
 
-    fn follow_loop(&self, mut j: Journal, mut b: Builder, mut resume: Resume, mut n: u64) -> Result<ScanState> {
+    fn follow_loop(
+        &self,
+        mut j: Option<Journal>,
+        mut readers: Vec<files::Reader>,
+        boots: &[Boot],
+        mut b: Builder,
+        mut resume: Resume,
+        mut n: u64,
+    ) -> Result<ScanState> {
         let mut last = Instant::now();
+        let mut looked = Instant::now();
         loop {
             if self.cancelled() {
                 return Ok(ScanState::Cancelled);
@@ -542,10 +627,24 @@ impl Scan {
                 thread::sleep(FOLLOW_WAIT);
                 continue;
             }
-            if j.wait(FOLLOW_WAIT)? == Change::FilesChanged {
-                j.seek(Seek::Realtime(resume.reseek_point()))?;
+            match &mut j {
+                Some(j) => {
+                    if j.wait(FOLLOW_WAIT)? == Change::FilesChanged {
+                        j.seek(Seek::Realtime(resume.reseek_point()))?;
+                    }
+                }
+                None => thread::sleep(FOLLOW_WAIT),
             }
-            while let Some(e) = j.next(Fields::Only(INDEX_FIELDS))? {
+            if !readers.is_empty() && looked.elapsed() >= FILES_WAIT && !self.hidden.load(Ordering::Relaxed) {
+                for held in files::newer(&mut readers, &mut self.files.lock().unwrap()) {
+                    self.at_us.fetch_max(held.t_us(), Ordering::Relaxed);
+                    b.add_held(held, boots);
+                }
+                looked = Instant::now();
+            }
+            while let Some(j) = &mut j
+                && let Some(e) = j.next(Fields::Only(INDEX_FIELDS))?
+            {
                 let hash = entry_hash(&e);
                 if resume.is_new(&e, hash) {
                     resume.note(&e, hash);
@@ -566,7 +665,8 @@ impl Scan {
             self.at_us.fetch_max(resume.t_us, Ordering::Relaxed);
             self.publish(&mut b);
             last = Instant::now();
-            if self.index().len() >= self.cap {
+            let index = self.index();
+            if index.len() >= self.cap || index.held_bytes() >= HELD_MAX {
                 return Ok(ScanState::FollowCapped);
             }
         }
@@ -603,10 +703,15 @@ impl Scan {
     }
 
     fn run(&self) -> Result<ScanState> {
-        let mut j = self.open(&self.scope.filter(), FIELD_LIMIT)?;
-        *self.backend.lock().unwrap() = Some(j.backend());
+        let journal = self.scope.files.journal;
+        let mut j = match self.open(&self.scope.filter(), FIELD_LIMIT) {
+            Err(e) if journal => return Err(e),
+            j => j.ok(),
+        };
         // A journalctl too old to list boots costs the boot timeline, not the whole scan.
-        let boots = j.boots().unwrap_or_default();
+        let boots = j.as_mut().and_then(|j| j.boots().ok()).unwrap_or_default();
+        j.take_if(|_| !journal);
+        *self.backend.lock().unwrap() = j.as_ref().map(Journal::backend);
         let current = current_boot_id();
         let own_only = super::access() == Access::OwnOnly;
         let (pkg_from, pkg_to, mut coverage) = self.bounds(&boots, &current);
@@ -616,7 +721,10 @@ impl Scan {
             index.begin(boots.clone(), current.clone(), coverage);
             index.set_cap(Some(self.cap));
         }
-        let mut packages = if self.scope.narrow.is_empty() {
+        let (held, readers, reads) = files::read(&self.scope.files, (pkg_from, pkg_to), || self.cancelled());
+        *self.files.lock().unwrap() = reads;
+        let mut held = held.into_iter().peekable();
+        let mut packages = if self.scope.narrow.is_empty() && journal {
             let mut t = package_history(pkg_from).unwrap_or_default();
             t.retain(|t| t.start_us >= pkg_from && t.start_us <= pkg_to);
             t
@@ -626,20 +734,22 @@ impl Scan {
         .into_iter()
         .peekable();
 
-        j.seek(self.start_point())?;
+        if let Some(j) = &mut j {
+            j.seek(self.start_point())?;
+        }
         let to = self.upper_bound();
         let mut b = Builder::default();
         let mut detector = Detector::new();
         let mut resume = Resume::default();
         let mut last = Instant::now();
         let mut n = 0u64;
-        while let Some(e) = j.next(Fields::Only(INDEX_FIELDS))? {
+        while let Some(j) = &mut j
+            && let Some(e) = j.next(Fields::Only(INDEX_FIELDS))?
+        {
             if self.cancelled() || to.is_some_and(|t| e.t_us > t) {
                 break;
             }
-            while let Some(t) = packages.next_if(|t| t.start_us <= e.t_us) {
-                b.add_package(t, &boots);
-            }
+            b.add_beside(e.t_us, &mut held, &mut packages, &boots);
             detector.push(b.next_id(), &e);
             let hash = entry_hash(&e);
             resume.note(&e, hash);
@@ -658,9 +768,7 @@ impl Scan {
         if self.cancelled() {
             return Ok(ScanState::Cancelled);
         }
-        for t in packages {
-            b.add_package(t, &boots);
-        }
+        b.add_beside(u64::MAX, &mut held, &mut packages, &boots);
         self.publish(&mut b);
         let dropped = {
             let mut index = self.index.write().unwrap();
@@ -693,18 +801,19 @@ impl Scan {
             self.elapsed_ms
                 .store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
             *self.state.lock().unwrap() = ScanState::Following;
-            return self.follow_loop(j, b, resume, n);
+            return self.follow_loop(j, readers, &boots, b, resume, n);
         }
         Ok(ScanState::Done)
     }
 
     fn bounds(&self, boots: &[Boot], current: &str) -> (u64, u64, Coverage) {
-        let unfiltered = self.scope.narrow.is_empty();
+        let unfiltered = self.scope.narrow.is_empty() && self.scope.files.journal;
         let (from_us, to_us) = match &self.scope.span {
             Span::Range { from_us, to_us } => (*from_us, to_us.unwrap_or(u64::MAX)),
             Span::Boot(id) => match boots.iter().find(|b| b.id == *id) {
                 Some(b) if b.id == current => (b.first_us, u64::MAX),
                 Some(b) => (b.first_us, b.last_us),
+                None if id == current => (booted_us(), u64::MAX),
                 None => (0, 0),
             },
         };
@@ -731,7 +840,7 @@ enum Locate {
 fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     let mut seen = 0;
     for (i, r) in rows.iter().enumerate().skip(from) {
-        if r.package {
+        if !r.in_journal() {
             continue;
         }
         if (r.t_us, r.hash, r.pid) == entry {
@@ -799,7 +908,11 @@ impl Search {
     }
 
     fn run(&self, scan: &Scan, spec: &SearchSpec) -> Result<ScanState> {
-        let mut j = scan.open(&spec.add_to(scan.scope.filter()), SEARCH_LIMIT)?;
+        let filter = spec.add_to(scan.scope.filter());
+        let mut j = match scan.scope.files.journal {
+            true => Some(scan.open(&filter, SEARCH_LIMIT)?),
+            false => None,
+        };
         let fields = spec.reads();
         let window = spec.window();
         let mut c = Cursor {
@@ -807,11 +920,15 @@ impl Search {
             ..Cursor::default()
         };
         let first = scan.index().rows().first().filter(|_| c.base > 0).map(|r| r.t_us);
-        j.seek(first.map_or_else(|| scan.start_point(), Seek::Realtime))?;
+        if let Some(j) = &mut j {
+            j.seek(first.map_or_else(|| scan.start_point(), Seek::Realtime))?;
+        }
         let to = scan.upper_bound();
         let mut last = Instant::now();
         let mut n = 0u64;
-        while let Some(e) = j.next(Fields::Only(&fields))? {
+        while let Some(j) = &mut j
+            && let Some(e) = j.next(Fields::Only(&fields))?
+        {
             if self.cancelled() || to.is_some_and(|t| e.t_us > t) {
                 break;
             }
@@ -860,7 +977,7 @@ impl Search {
         if self.cancelled() {
             return Ok(ScanState::Cancelled);
         }
-        {
+        let in_files_to = {
             let index = scan.index();
             self.keep_up(&index, &mut c);
             let packages = (0..).zip(index.rows()).filter(|(_, r)| r.package);
@@ -869,30 +986,41 @@ impl Search {
                     .filter(|(_, r)| index.transaction(r).is_some_and(|t| spec.matches_package(t)))
                     .map(|(i, _)| i),
             );
-        }
+            c.pending.extend(spec.in_files(&index, 0..index.len()));
+            index.len()
+        };
         self.flush(&mut c.pending, c.at);
         self.hits.write().unwrap().sort_unstable();
         if !scan.state().is_following() {
             self.rows_done.store(scan.index().len() as u64, Ordering::Relaxed);
             return Ok(ScanState::Done);
         }
-        self.follow(scan, spec, j, &fields, c.at)
+        self.follow(scan, spec, j, &fields, c.at, in_files_to)
     }
 
     fn follow(
         &self,
         scan: &Scan,
         spec: &SearchSpec,
-        mut j: Journal,
+        mut j: Option<Journal>,
         fields: &[&str],
         mut done: usize,
+        mut in_files_to: usize,
     ) -> Result<ScanState> {
         loop {
             // asked before the index is read, so rows published before following ended are not left out
             let live = scan.state().is_following();
             let target = scan.index().len();
             if target > done {
-                self.catch_up(scan, spec, &mut j, fields, done..target)?;
+                let mut in_files = spec.in_files(&scan.index(), in_files_to..target);
+                in_files_to = target;
+                if !in_files.is_empty() {
+                    self.hits.write().unwrap().append(&mut in_files);
+                }
+                match &mut j {
+                    Some(j) => self.catch_up(scan, spec, j, fields, done..target)?,
+                    None => self.rows_done.store(target as u64, Ordering::Relaxed),
+                }
                 done = target;
             }
             if self.cancelled() {
@@ -917,7 +1045,7 @@ impl Search {
         let (t_us, mut at) = {
             let index = scan.index();
             let rows = index.rows();
-            let Some(first) = new.clone().find(|&i| !rows[i].package) else {
+            let Some(first) = new.clone().find(|&i| rows[i].in_journal()) else {
                 return Ok(());
             };
             let t_us = rows[first].t_us;
@@ -1018,6 +1146,21 @@ impl SearchSpec {
             && !self.not.fields.iter().any(|(f, v)| e.get(f) == Some(v))
     }
 
+    fn in_files(&self, index: &Index, rows: Range<usize>) -> Vec<u32> {
+        let held = |i: &usize| index.held(&index.rows()[*i]).is_some_and(|h| self.matches_held(h));
+        rows.filter(held).map(|i| i as u32).collect()
+    }
+
+    fn matches_held(&self, h: &Held) -> bool {
+        let same = |name: &str, value: &str| h.get(name) == Some(value);
+        // values of one field are alternatives, as in the journal's filter
+        let has = |name: &str| self.only.fields.iter().any(|(n, v)| n == name && same(n, v));
+        self.only.all_in(h.message())
+            && !self.not.any_in(h.message())
+            && self.only.fields.iter().all(|(n, _)| has(n))
+            && !self.not.fields.iter().any(|(n, v)| same(n, v))
+    }
+
     fn matches_package(&self, t: &Transaction) -> bool {
         let names: Vec<&str> = t.changes.iter().map(|c| c.name.as_str()).collect();
         let names = names.join(" ");
@@ -1112,10 +1255,16 @@ pub mod fake {
         let mut b = Builder::default();
         let mut detector = Detector::new();
         let to = scan.upper_bound().unwrap_or(u64::MAX);
-        for e in entries.iter().filter(|e| (from..=to).contains(&e.t_us)) {
+        let (held, _, reads) = files::read(&scan.scope.files, (from, to), || false);
+        *scan.files.lock().unwrap() = reads;
+        let (mut held, mut packages) = (held.into_iter().peekable(), vec![].into_iter().peekable());
+        let journal = scan.scope.files.journal;
+        for e in entries.iter().filter(|e| journal && (from..=to).contains(&e.t_us)) {
+            b.add_beside(e.t_us, &mut held, &mut packages, &[]);
             detector.push(b.next_id(), e);
             b.add_entry(e);
         }
+        b.add_beside(u64::MAX, &mut held, &mut packages, &[]);
         scan.publish(&mut b);
         scan.index.write().unwrap().set_findings(detector.finish(None));
         let follows = scan.follows(&current_boot_id());
@@ -1422,6 +1571,8 @@ mod tests {
             state: Mutex::new(ScanState::Following),
             backend: Mutex::new(None),
             follow: AtomicBool::new(true),
+            hidden: AtomicBool::new(false),
+            files: Mutex::default(),
             started: Instant::now(),
             elapsed_ms: AtomicU64::new(0),
             cap: ROW_CAP,

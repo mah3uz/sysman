@@ -4,6 +4,7 @@ mod chips;
 mod command;
 mod explain;
 mod facets;
+mod files;
 mod findings;
 mod gaps;
 mod inspector;
@@ -44,6 +45,7 @@ use crate::data::logs::{
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
+use crate::ui::shell::paused;
 use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -53,8 +55,8 @@ use facets::Facets;
 use gaps::Text;
 use kept::{Back, Kept};
 use model::{
-    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref,
-    SAVED_KEY, Saved, SavedFilter, Span,
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LOG_FILES_KEY,
+    LanesPref, LogFilesPref, SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
 use suggest::Suggest;
@@ -134,6 +136,7 @@ struct View {
     people: HashMap<u32, String>,
     /// Where the journal starts, when that is after the range does.
     starts_us: Option<u64>,
+    files: Vec<data::files::FileRead>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
     scanned: bool,
 }
@@ -257,6 +260,7 @@ pub struct Logs {
     typed: u64,
     people: Arc<People>,
     facets: Facets,
+    files: files::LogFiles,
     suggest: Suggest,
     list: UniformListScrollHandle,
     /// Scroll to the newest row once the next results are in.
@@ -298,7 +302,7 @@ impl Logs {
             }
         })
         .detach();
-        let (saved, findings, lanes, facets, gaps) = {
+        let (saved, findings, lanes, facets, gaps, files) = {
             let p = prefs().lock().unwrap_or_else(PoisonError::into_inner);
             (
                 p.get::<Saved>(SAVED_KEY).unwrap_or_default().filters,
@@ -306,6 +310,7 @@ impl Logs {
                 p.get::<LanesPref>(LANES_KEY).unwrap_or_default(),
                 p.get::<FacetsPref>(FACETS_KEY).unwrap_or_default(),
                 p.get::<GapsPref>(GAPS_KEY).unwrap_or_default(),
+                p.get::<LogFilesPref>(LOG_FILES_KEY).unwrap_or_default(),
             )
         };
         let status = cx.background_executor().spawn(async { data::status() });
@@ -334,7 +339,7 @@ impl Logs {
             ref s => s.clone(),
         };
         let span = model::span_for(&parsed, &kept.span, &before, now);
-        let scope = span.scope(now);
+        let scope = span.scope(now).with_files(files::asked(&parsed, 1));
         let controls = kept.controls(&scope);
         let from_us = start(&scope, now);
         let scan = logs.scan(scope);
@@ -395,6 +400,7 @@ impl Logs {
             typed: 0,
             people: Arc::default(),
             facets: Facets::load(&facets),
+            files: files::LogFiles::load(files),
             suggest: Suggest::default(),
             list: UniformListScrollHandle::new(),
             stick: true,
@@ -421,6 +427,9 @@ impl Logs {
             this.dev_setup(cx);
         }
         this.refilter(cx);
+        if kept.files_open {
+            this.open_files(cx);
+        }
         if let Some(t_us) = kept.at_us {
             this.open_at(t_us, cx);
         } else {
@@ -438,6 +447,7 @@ impl Logs {
     /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
     /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
+    /// `_FILES` opens the list of log files and this program in it, `_ROOT` is where they are looked for in place of `/`.
     /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
@@ -467,6 +477,9 @@ impl Logs {
         if let Some(text) = var("QUERY") {
             self.text = text;
             self.apply_text(cx);
+        }
+        if let Some(program) = var("FILES") {
+            self.dev_files(program, cx);
         }
         self.dev.select = var("SELECT");
         self.dev.finding = var("FINDING").and_then(|f| f.parse().ok());
@@ -658,9 +671,16 @@ impl Logs {
             return;
         }
         let times = parsed.time_text(&self.tz);
+        let files = parsed.only.files != self.parsed.only.files;
         self.parsed = parsed;
+        if files {
+            self.files.reach = 1;
+        }
         if times == self.times {
-            self.refilter(cx);
+            match files {
+                true => self.rescan(cx),
+                false => self.refilter(cx),
+            }
             return;
         }
         self.times = times;
@@ -906,7 +926,8 @@ impl Logs {
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
         let now = now_us();
-        let scope = self.span.scope(now);
+        let files = files::asked(&self.parsed, self.files.reach);
+        let scope = self.span.scope(now).with_files(files);
         self.from_us = start(&scope, now);
         let scan = self.logs.scan(scope);
         scan.set_follow(self.follow);
@@ -1173,6 +1194,7 @@ impl Logs {
             self.forget_rows(cx);
         }
         let key = self.key();
+        self.target().0.set_hidden(paused(cx));
         let state = self.target().0.state();
         if key != self.latest() {
             self.recompute(cx);
@@ -1491,6 +1513,7 @@ fn compute(
         unknown: q.unknown_names(),
         people: people.of(index.uids()),
         starts_us,
+        files: scan.files(),
         scanned,
     }
 }
@@ -1547,7 +1570,7 @@ fn with_fetcher<T>(
 ) -> anyhow::Result<T> {
     let mut slot = fetcher.lock().unwrap_or_else(PoisonError::into_inner);
     if slot.is_none() {
-        *slot = Some(Fetcher::new(scan)?);
+        *slot = Some(Fetcher::new(scan));
     }
     Ok(f(slot.as_mut().expect("set above")))
 }

@@ -69,18 +69,25 @@ impl Stop {
 /// then, the one with the row's hash that is the same number of identical ones in as the row is in the index
 /// ([`Index::occurrence`](super::Index::occurrence)).
 pub struct Fetcher {
-    journal: Journal,
+    journal: Option<Journal>,
     scan: Arc<Scan>,
     cache: VecDeque<(u32, Arc<Entry>)>,
 }
 
 impl Fetcher {
-    pub fn new(scan: Arc<Scan>) -> Result<Fetcher> {
-        Ok(Fetcher {
-            journal: super::open_journal()?,
+    pub fn new(scan: Arc<Scan>) -> Fetcher {
+        Fetcher {
+            journal: None,
             scan,
             cache: VecDeque::new(),
-        })
+        }
+    }
+
+    fn journal(&mut self) -> Result<&mut Journal> {
+        if self.journal.is_none() {
+            self.journal = Some(super::open_journal()?);
+        }
+        Ok(self.journal.as_mut().expect("set above"))
     }
 
     /// The entry behind `row`, from a cache of the last 256 rows. `None` for a package row (use
@@ -96,11 +103,15 @@ impl Fetcher {
             let Some(r) = index.row(row).filter(|r| !r.package) else {
                 return Ok(None);
             };
+            if let Some(held) = index.held(r) {
+                return Ok(Some(Arc::new(held.entry())));
+            }
             (r.t_us, r.hash, index.occurrence(row))
         };
-        self.journal.set_filter(&Default::default())?;
-        self.journal.seek(Seek::Realtime(t_us))?;
-        let found = pick(|| self.journal.next(Fields::All), t_us, hash, nth)?;
+        let journal = self.journal()?;
+        journal.set_filter(&Default::default())?;
+        journal.seek(Seek::Realtime(t_us))?;
+        let found = pick(|| journal.next(Fields::All), t_us, hash, nth)?;
         let Some(entry) = found.map(Arc::new) else {
             return Ok(None);
         };
@@ -109,15 +120,15 @@ impl Fetcher {
         Ok(Some(entry))
     }
 
-    /// The journal around `row`, or around the time of a package row. `None` when the entry has left the journal.
+    /// The journal around `row`, or around the time of a row that is not in it. `None` when the entry has left the journal.
     pub fn around(&mut self, row: u32, reach: Reach, stop: &Stop) -> Result<Option<Around>> {
-        let package = {
+        let outside = {
             let index = self.scan.index();
-            index.row(row).filter(|r| r.package).map(|r| r.t_us)
+            index.row(row).filter(|r| !r.in_journal()).map(|r| r.t_us)
         };
         let entry = self.entry(row)?;
         let cursor = entry.as_ref().and_then(|e| e.get("__CURSOR"));
-        let (seek, of) = match (&entry, cursor, package) {
+        let (seek, of) = match (&entry, cursor, outside) {
             (Some(e), Some(c), _) => (Seek::Cursor(c.to_string()), Stamp::of(e)),
             (_, _, Some(t_us)) => (Seek::Realtime(t_us), Stamp { t_us, boot: None }),
             _ => return Ok(None),
@@ -125,11 +136,19 @@ impl Fetcher {
         let fields: Vec<&str> = INDEX_FIELDS.iter().copied().chain(["__CURSOR", MONOTONIC]).collect();
         let started = Instant::now();
         let late = || stop.is_set() || started.elapsed() > NEAR_TIME;
-        self.journal.set_filter(&Default::default())?;
-        self.journal.seek(seek.clone())?;
-        let after = side(|| self.journal.next(Fields::Only(&fields)), of, cursor, reach, late)?;
-        self.journal.seek(seek)?;
-        let before = side(|| self.journal.previous(Fields::Only(&fields)), of, cursor, reach, late)?;
+        let journal = match self.journal() {
+            // a log file's line can be read where there is no journal at all
+            Err(_) if outside.is_some() => {
+                let (before, after) = Default::default();
+                return Ok(Some(Around { of, before, after }));
+            }
+            journal => journal?,
+        };
+        journal.set_filter(&Default::default())?;
+        journal.seek(seek.clone())?;
+        let after = side(|| journal.next(Fields::Only(&fields)), of, cursor, reach, late)?;
+        journal.seek(seek)?;
+        let before = side(|| journal.previous(Fields::Only(&fields)), of, cursor, reach, late)?;
         Ok(Some(Around { of, before, after }))
     }
 
@@ -139,9 +158,10 @@ impl Fetcher {
         let Some(cursor) = entry.as_ref().and_then(|e| e.get("__CURSOR")) else {
             return Ok(None);
         };
-        self.journal.seek(Seek::Cursor(cursor.to_string()))?;
-        match self.journal.next(Fields::Only(&["__CURSOR"]))? {
-            Some(e) if e.get("__CURSOR") == Some(cursor) => self.journal.catalog(),
+        let journal = self.journal()?;
+        journal.seek(Seek::Cursor(cursor.to_string()))?;
+        match journal.next(Fields::Only(&["__CURSOR"]))? {
+            Some(e) if e.get("__CURSOR") == Some(cursor) => journal.catalog(),
             _ => Ok(None),
         }
     }

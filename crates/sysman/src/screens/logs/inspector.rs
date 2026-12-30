@@ -129,6 +129,7 @@ impl Logs {
         let around = inspected.and_then(|i| self.around_section(i, cx));
         let run = inspected.and_then(|i| self.run_section(i, cx));
         let session = inspected.and_then(|i| self.session_section(i, cx));
+        let file = entry.and_then(|e| self.file_section(e, cx));
         let fields = entry.map(|e| self.fields(row, e, cx).into_any_element());
         frame
             .child(
@@ -146,6 +147,7 @@ impl Logs {
                             .children(now)
                             .children(actions),
                     )
+                    .children(file)
                     .children(around)
                     .children(explanation)
                     .children(run)
@@ -296,7 +298,10 @@ impl Logs {
                     .into_any_element(),
             }
         };
-        let rows = e.fields.iter().filter(|(k, _)| k.as_str() != "MESSAGE");
+        let rows = e
+            .fields
+            .iter()
+            .filter(|(k, _)| k.as_str() != "MESSAGE" && !k.starts_with("SYSMAN_"));
         let rows: Vec<AnyElement> = rows.enumerate().map(line).collect();
         section(IconName::List, "Fields", cx).gap(rem_px(4.)).children(rows)
     }

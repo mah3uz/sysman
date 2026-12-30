@@ -73,7 +73,10 @@ impl Logs {
         let items = self.view.items.clone();
         if items.is_empty() || self.first {
             if !self.view.key.settled || self.first {
-                return reading("Reading the journal…", cx).into_any_element();
+                return reading(format!("Reading {}…", self.sources_name()), cx).into_any_element();
+            }
+            if let Some(why) = self.empty_files(cx) {
+                return why;
             }
             if !self.query.is_empty() {
                 return state(

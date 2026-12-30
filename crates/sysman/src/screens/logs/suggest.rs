@@ -13,7 +13,7 @@ use super::chips::joined;
 use super::facets::{COUNTING, Value, Values, count};
 use super::list::priority_label;
 use super::model::{self, thousands};
-use crate::data::logs::{Field, Part, Query, level_name, now_us, time, tokens, written};
+use crate::data::logs::{Field, JOURNAL, Part, Query, level_name, now_us, time, tokens, written};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
@@ -23,7 +23,7 @@ const NAME_WIDTH: f32 = 64.;
 /// The keys a plain word is looked for in.
 const LOOKED_IN: [Field; 3] = [Field::App, Field::Unit, Field::User];
 
-const KEYS: [(&str, &str, &str); 15] = [
+const KEYS: [(&str, &str, &str); 16] = [
     ("app", "Entries of one program", "app:firefox"),
     ("unit", "A service or other unit", "unit:sshd"),
     ("user", "Who it ran as, or who signed in", "user:root"),
@@ -31,6 +31,7 @@ const KEYS: [(&str, &str, &str); 15] = [
     ("cat", "A kind of source", "cat:kernel"),
     ("since", "From a time on", "since:2h"),
     ("around", "Close to a moment", "around:03:00~5m"),
+    ("file", "A log file, in place of the journal", "file:/var/log/boot.log"),
     ("boot", "One start of the computer", "boot:-1"),
     ("exe", "A program by its file", "exe:/usr/bin/sudo"),
     ("group", "Members of a group", "group:wheel"),
@@ -77,6 +78,8 @@ struct Known<'a> {
     categories: Vec<(Category, u64)>,
     /// Newest first: how far back, and when it was.
     boots: Vec<(usize, String)>,
+    /// Every log file found, with its program.
+    files: Vec<(String, String)>,
     tz: &'a TimeZone,
 }
 
@@ -166,6 +169,14 @@ fn offers(word: &str, known: &Known) -> Vec<Offer> {
             .filter(|(v, ..)| v.starts_with(&find))
             .map(|(v, name, when)| value("boot", &v, name, when.clone(), None))
             .collect(),
+        Some("file") if !not => known
+            .files
+            .iter()
+            .map(|(path, program)| (path.as_str(), super::files::name(path), program.clone()))
+            .chain([(JOURNAL, JOURNAL.to_string(), "together with the files".to_string())])
+            .filter(|(path, _, program)| path.to_lowercase().contains(&find) || program.to_lowercase().contains(&find))
+            .map(|(path, name, program)| value("file", path, name, program, None))
+            .collect(),
         Some(key @ ("since" | "until" | "around")) if !not => TIMES
             .into_iter()
             .filter(|v| v.starts_with(&find))
@@ -249,6 +260,7 @@ impl Logs {
                 .rev()
                 .map(|i| (newest - i, when(i)))
                 .collect(),
+            files: self.files.known(),
             tz: &self.tz,
         };
         offers(&self.draft[self.word(cx)], &known)
@@ -458,6 +470,10 @@ mod tests {
             rough,
             categories: vec![(Category::Kernel, 5)],
             boots: vec![(0, "today".into()), (1, "yesterday".into())],
+            files: vec![
+                ("/var/log/nginx/access.log".into(), "nginx".into()),
+                ("/var/log/pacman.log".into(), "pacman".into()),
+            ],
             tz: &tz,
         };
         offers(word, &known)
@@ -489,6 +505,13 @@ mod tests {
             inserts("pid:").is_empty(),
             "nothing is made up for a key without a list"
         );
+    }
+
+    #[test]
+    fn a_log_file_is_found_by_its_program_and_never_offered_for_hiding() {
+        assert_eq!(inserts("file:ngi"), ["file:/var/log/nginx/access.log"]);
+        assert_eq!(inserts("file:jour"), ["file:journal"], "to have the journal beside it");
+        assert!(inserts("-file:").is_empty());
     }
 
     #[test]

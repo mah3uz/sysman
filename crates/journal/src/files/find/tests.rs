@@ -74,6 +74,23 @@ fn names(s: &Source) -> Vec<String> {
 }
 
 #[test]
+fn one_file_is_looked_up_with_its_program_and_older_parts_and_without_the_rest() {
+    let m = Machine::new();
+    let log = m.file("var/log/nginx/shop.access.log", LINE);
+    m.file("var/log/nginx/shop.access.log.1", LINE);
+    m.file("var/log/pacman.log", LINE);
+    let found = one(&log, &m.options()).unwrap();
+    assert_eq!((found.program.as_str(), found.closed), ("nginx", None));
+    assert_eq!(names(&found), ["shop.access.log", "shop.access.log.1"]);
+    let gone = one(&m.at("var/log/gone.log"), &m.options()).unwrap();
+    assert_eq!(
+        gone.closed,
+        Some(Why::Missing),
+        "it says why instead of finding nothing"
+    );
+}
+
+#[test]
 fn known_programs_are_found_where_the_xdg_variables_point() {
     let m = Machine::new();
     m.file("home/conf/Code/logs/20261229T101112/main.log", LINE);

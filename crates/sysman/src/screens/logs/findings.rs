@@ -39,7 +39,7 @@ impl Logs {
     /// for. The rules need the whole stream, so until the scan has ended it holds the cards it had, dimmed, or a
     /// row of empty ones on the first read.
     pub(super) fn findings(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        if super::scan_failed(&self.scan.state()).is_some() {
+        if super::scan_failed(&self.scan.state()).is_some() || !self.has_journal() {
             return None;
         }
         let t = theme(cx);

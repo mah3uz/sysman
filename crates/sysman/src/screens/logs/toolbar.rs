@@ -203,7 +203,7 @@ impl Logs {
     /// What was not understood, and what was taken or is missing where the answer differs from what was asked.
     pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
-        let starts = self.view.starts_us.map(|us| {
+        let starts = self.view.starts_us.filter(|_| self.has_journal()).map(|us| {
             let at = model::clock(us, "%-d %b %Y %H:%M:%S", &self.tz);
             format!("The journal starts at {at}, after this range begins")
         });
@@ -218,6 +218,7 @@ impl Logs {
                     .map(|n| n.clone().into()),
             )
             .chain(self.nearest.clone())
+            .chain(self.file_notes().into_iter().map(Into::into))
             .chain(starts.map(Into::into))
             .collect();
         let line = div()
@@ -236,7 +237,9 @@ impl Logs {
     pub(super) fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let capped = self.scan.index().dropped() > 0;
         let cap = capped.then(|| self.cap_banner(cx));
-        let status = self.status;
+        let further = self.further_banner(cx);
+        let below = (cap.is_some() || further.is_some()).then(|| div().children(cap).children(further));
+        let status = self.status.filter(|_| self.has_journal());
         let own_only = status.is_some_and(|s| s.access == Access::OwnOnly);
         let (icon, text) = match status.map(|s| (s.backend, own_only)) {
             Some((None, _)) => (
@@ -248,10 +251,10 @@ impl Logs {
                 "Showing only your own entries; how boots ended needs the system journal. To read it, join the \
                  systemd-journal group and sign in again:",
             ),
-            _ => return cap.map(IntoElement::into_any_element),
+            _ => return below.map(IntoElement::into_any_element),
         };
         let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP, cx)));
-        Some(div().flex().flex_col().child(access).children(cap).into_any_element())
+        Some(div().flex().flex_col().child(access).children(below).into_any_element())
     }
 
     fn cap_banner(&self, cx: &Context<Self>) -> Div {
@@ -282,7 +285,7 @@ impl Logs {
         let t = theme(cx);
         let state = self.scan.state();
         let (tone, summary) = if self.reading().state().is_running() || self.stale() {
-            (Tone::Notice, "Reading the journal".to_string())
+            (Tone::Notice, format!("Reading {}", self.sources_name()))
         } else if let Some(e) = super::scan_failed(&state) {
             (Tone::Bad, format!("Could not read the journal: {e}"))
         } else if self.following() && state.is_following() {
@@ -311,10 +314,13 @@ impl Logs {
             (Some(Backend::Journalctl), _) | (None, Some(Backend::Journalctl)) => "Journal through journalctl",
             _ => "Journal",
         };
-        let mut source = match self.view.packages {
-            Some(p) => format!("{backend} and {p}"),
-            None => backend.to_string(),
-        };
+        let beside = self.view.packages.map(str::to_string).into_iter();
+        let named = self
+            .has_journal()
+            .then(|| backend.to_string())
+            .into_iter()
+            .chain(beside);
+        let mut source = named.chain(self.files_name()).collect::<Vec<_>>().join(" and ");
         let took = self.scan.elapsed();
         if !took.is_zero() {
             source.push_str(&format!(" · read {:.2} s", took.as_secs_f64()));

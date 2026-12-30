@@ -13,7 +13,7 @@ use super::model::{self, SavedFilter, SavedRange, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, sidebar_list};
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, remove, sidebar_list};
 
 const RECENT_BOOTS: usize = 5;
 const RAIL: f32 = 16.;
@@ -59,7 +59,7 @@ impl Logs {
                 icon,
                 label,
                 match c {
-                    None => self.parsed.only.categories.is_empty(),
+                    None => self.parsed.only.categories.is_empty() && self.parsed.only.files.is_empty(),
                     Some(c) => self.parsed.only.categories.contains(&c),
                 },
                 cx,
@@ -75,6 +75,7 @@ impl Logs {
         sidebar_list("logs-sources", cx)
             .child(group("Sources", cx))
             .children(categories)
+            .child(self.log_files(cx))
             .children(self.facets(cx))
             .child(group("Boots", cx))
             .child(boots)
@@ -285,20 +286,12 @@ impl Logs {
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.use_filter(&chosen, cx)))
                     .child(
-                        div()
-                            .id(("logs-saved-delete", i))
-                            .flex_shrink_0()
-                            .p(rem_px(2.))
-                            .rounded(rem_px(3.))
-                            .text_color(t.text_tertiary)
-                            .opacity(0.)
-                            .group_hover("logs-saved", |d| d.opacity(1.))
-                            .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                            .child(Icon::new(IconName::X).xsmall())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        remove(("logs-saved-delete", i), "logs-saved", "Delete this filter", cx).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.delete_filter(i, cx);
-                            })),
+                            },
+                        )),
                     )
                     .context_menu(move |m, _, _| {
                         let menu = menu.clone();

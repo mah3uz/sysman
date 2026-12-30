@@ -15,6 +15,7 @@ pub struct Kept {
     pub(super) controls: Controls,
     pub(super) follow: bool,
     pub(super) folded: bool,
+    pub(super) files_open: bool,
     pub(super) at_us: Option<u64>,
     pub(super) back: Back,
 }
@@ -41,6 +42,7 @@ impl Default for Kept {
             controls: Controls::default(),
             follow: true,
             folded: false,
+            files_open: false,
             at_us: None,
             back: Back::default(),
         }
@@ -66,6 +68,7 @@ impl Kept {
                 self.span
             },
             follow: self.follow,
+            files_open: self.files_open,
             ..Self::default()
         }
     }
@@ -95,6 +98,7 @@ impl Keep for Logs {
             },
             follow: self.follow,
             folded: self.folded,
+            files_open: self.files.is_open(),
             at_us: self.pending.map(|(Pending::Scope(t) | Pending::Row(t))| t),
             back: self.back.clone().unwrap_or_else(|| self.place()),
         }

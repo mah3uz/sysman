@@ -7,6 +7,7 @@ use journal::packages::Transaction;
 use journal::reader::Boot;
 
 use super::accounts::Accounts;
+use super::files::Held;
 use super::query::{BootRef, Conditions, Part, Query, level_name};
 
 /// In journal order, which clock jumps make differ from time order, so time ranges are tested row by row.
@@ -17,7 +18,7 @@ pub struct Row {
     pub hash: u64,
     /// Interned display source, see [`Index::name`].
     pub source: u32,
-    /// Journal rows: interned syslog identifier. Package rows: index into [`Index::transactions`].
+    /// Interned syslog identifier; for a package the index of its transaction, for a log file's line that of its [`Held`].
     pub extra: u32,
     pub origin: u32,
     pub pid: u32,
@@ -27,6 +28,21 @@ pub struct Row {
     /// Syslog priority 0..=7.
     pub priority: u8,
     pub package: bool,
+    pub file: bool,
+}
+
+impl Row {
+    pub fn in_journal(&self) -> bool {
+        !self.package && !self.file
+    }
+
+    fn identifier(&self) -> Option<u32> {
+        match (self.package, self.file) {
+            (true, _) => None,
+            (_, true) => Some(self.source),
+            _ => Some(self.extra),
+        }
+    }
 }
 
 const _: () = assert!(std::mem::size_of::<Row>() <= 40);
@@ -114,6 +130,7 @@ pub(super) struct Batch {
     pub origins: Vec<Origin>,
     pub boot_ids: Vec<String>,
     pub transactions: Vec<Transaction>,
+    pub held: Vec<Held>,
 }
 
 /// The entries of one run of a unit, or of one session, that are in the index.
@@ -163,6 +180,8 @@ pub struct Index {
     boots: Vec<Boot>,
     current_boot: String,
     transactions: Vec<Transaction>,
+    held: Vec<Held>,
+    held_bytes: usize,
     findings: Vec<Finding>,
     findings_ready: bool,
     coverage: Coverage,
@@ -343,7 +362,7 @@ impl Side<'_> {
                 && says(c.categories.iter().any(|c| r.categories.contains(*c))))
             || (!c.boots.is_empty() && says(self.boots.contains(&r.boot)))
             || (!c.units.is_empty() && says(self.units.contains(&r.source) || self.units.contains(&origin().unit)))
-            || (!c.sources.is_empty() && says(!r.package && self.identifiers.contains(&r.extra)))
+            || (!c.sources.is_empty() && says(r.identifier().is_some_and(|id| self.identifiers.contains(&id))))
             || (!c.pids.is_empty() && says(c.pids.contains(&r.pid) || c.pids.contains(&origin().about_pid)))
             || self.origins.as_ref().is_some_and(|o| o[r.origin as usize])
     }
@@ -391,6 +410,8 @@ impl Index {
         extend(&mut self.origins, b.origins);
         self.boot_ids.extend(b.boot_ids);
         self.transactions.extend(b.transactions);
+        self.held_bytes += b.held.iter().map(Held::bytes).sum::<usize>();
+        self.held.extend(b.held);
         extend(&mut self.rows, b.rows);
         self.dropped > dropped
     }
@@ -401,7 +422,7 @@ impl Index {
         for r in &self.rows {
             origins[r.origin as usize] = 1;
             names[r.source as usize] = 1;
-            if !r.package {
+            if r.in_journal() {
                 names[r.extra as usize] = 1;
             }
         }
@@ -420,7 +441,7 @@ impl Index {
         for r in &mut self.rows {
             r.origin = origins[r.origin as usize];
             r.source = names[r.source as usize];
-            if !r.package {
+            if r.in_journal() {
                 r.extra = names[r.extra as usize];
             }
         }
@@ -507,9 +528,9 @@ impl Index {
         self.origins.iter().flat_map(both).collect()
     }
 
-    /// The syslog identifier of a journal row; empty for packages.
+    /// The syslog identifier of a journal row, or the program of a log file's; empty for packages.
     pub fn identifier(&self, r: &Row) -> &str {
-        if r.package { "" } else { self.name(r.extra) }
+        r.identifier().map_or("", |id| self.name(id))
     }
 
     /// `_BOOT_ID` of a row's boot.
@@ -520,6 +541,18 @@ impl Index {
     /// The transaction behind a package row, with every change kept.
     pub fn transaction(&self, r: &Row) -> Option<&Transaction> {
         r.package.then(|| self.transactions.get(r.extra as usize)).flatten()
+    }
+
+    pub fn held(&self, r: &Row) -> Option<&Held> {
+        r.file.then(|| self.held.get(r.extra as usize)).flatten()
+    }
+
+    pub(super) fn all_held(&self) -> &[Held] {
+        &self.held
+    }
+
+    pub(super) fn held_bytes(&self) -> usize {
+        self.held_bytes
     }
 
     pub fn transactions(&self) -> &[Transaction] {
@@ -543,6 +576,7 @@ impl Index {
             + self.names.iter().map(|n| n.len()).sum::<usize>()
             + self.origins.capacity() * std::mem::size_of::<Origin>()
             + self.findings.len() * 512
+            + self.held_bytes
     }
 
     /// Boots for the sidebar, oldest first. A boot's end and tallies are known only when the scan finished
@@ -775,8 +809,7 @@ impl Index {
         self.for_each(&self.plan(q, hits, Skip::NONE), |_, r| {
             let [a, b] = match field {
                 Field::Priority => [u32::from(r.priority), NONE],
-                Field::Source if r.package || self.name(r.extra).is_empty() => [NONE; 2],
-                Field::Source => [r.extra, NONE],
+                Field::Source => [r.identifier().filter(|id| *id != 0).unwrap_or(NONE), NONE],
                 Field::Unit => [by_origin[r.origin as usize][0], by_name[r.source as usize]],
                 Field::User | Field::Group | Field::App | Field::Exe => by_origin[r.origin as usize],
             };
@@ -1010,6 +1043,7 @@ pub fn same_value(part: &Part, a: &str, b: &str) -> bool {
         Part::Key("unit") => bare(a) == bare(b),
         Part::Key("app") => is_app(a, b) || is_app(b, a),
         Part::Key("exe") => is_exe(a, b) || is_exe(b, a),
+        Part::Key("file") => a == b,
         Part::Key(_) => a.eq_ignore_ascii_case(b),
         _ => a == b,
     }
@@ -1126,6 +1160,7 @@ pub(super) mod tests {
             boot: 0,
             priority: 6,
             package: false,
+            file: false,
         };
         let mut idx = Index::default();
         idx.set_cap(Some(CAP));
