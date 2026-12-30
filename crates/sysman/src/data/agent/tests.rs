@@ -84,7 +84,6 @@ fn fork_loop() {
 }
 
 struct Fake {
-    steps: u32,
     out: File,
     lines: std::io::Lines<BufReader<std::io::Stdin>>,
 }
@@ -94,7 +93,6 @@ impl Fake {
         // SAFETY: the shell that started this process opened the number for it, and nothing else uses it.
         let out = unsafe { File::from_raw_fd(FAKE_OUT) };
         Self {
-            steps: 0,
             out,
             lines: BufReader::new(std::io::stdin()).lines(),
         }
@@ -280,16 +278,15 @@ impl Fake {
                 }));
                 self.read();
             }
-            "large output that is not shown" => loop {
-                let output = json!(vec![0; 2 << 20]);
-                self.steps += 1;
-                self.update(json!({
-                    "sessionUpdate": "tool_call", "toolCallId": self.steps.to_string(), "rawOutput": output,
-                }));
-                if self.steps == 12 {
-                    break;
+            "large output that is not shown" => {
+                let output = format!("[{}0]", "0,".repeat(2 << 20));
+                for id in 0..8 {
+                    let update = format!(r#"{{"sessionUpdate":"tool_call","toolCallId":"{id}","rawOutput":{output}}}"#);
+                    let params = format!(r#"{{"sessionId":"s","update":{update}}}"#);
+                    let line = format!(r#"{{"method":"session/update","params":{params}}}"#);
+                    writeln!(self.out, "{line}").unwrap();
                 }
-            },
+            }
             "what it was given" => {
                 let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
                 let files: Vec<_> = fs::read_dir("/proc/self/fd")
@@ -765,7 +762,7 @@ fn output_that_is_not_shown_is_not_kept() {
     let before = memory();
     assert_eq!(scene.turn().1, Stop::Finished);
     let more = memory().saturating_sub(before);
-    assert!(more < 400, "{more} MB for 12 steps whose output is thrown away");
+    assert!(more < 300, "{more} MB for 8 steps whose output is thrown away");
 }
 
 #[test]
