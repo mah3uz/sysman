@@ -617,7 +617,7 @@ impl Hardware {
             row("hw-overview".into(), self.selected == Selection::Overview)
                 .child(div().w(rem_px(14.)))
                 .child(Icon::new(IconName::LayoutDashboard).small().text_color(t.text))
-                .child(div().text_size(rem_px(13.)).child("Overview"))
+                .child(div().text_size(t.panel_title).child("Overview"))
                 .on_click(cx.listener(|this, _, _, cx| this.select(Selection::Overview, cx))),
         );
         let visible = filter(&self.sections, &self.query);
@@ -664,7 +664,7 @@ impl Hardware {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(rem_px(13.))
+                            .text_size(t.panel_title)
                             .font_weight(t.weight_semibold)
                             .child(c.title()),
                     )

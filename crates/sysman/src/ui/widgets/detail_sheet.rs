@@ -379,7 +379,7 @@ impl Render for Sheet {
                     .child(Icon::new(d.icon).small().text_color(t.text_secondary))
                     .child(
                         div()
-                            .text_size(rem_px(15.))
+                            .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .child(d.title.clone()),
                     )
