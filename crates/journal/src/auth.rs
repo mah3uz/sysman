@@ -16,6 +16,8 @@ const PASSWORD_PROGRAMS: &[&str] = &["sudo", "sudo.ws", "sudo-rs", "su", "su-rs"
 const ACCOUNT_TOOLS: &[&str] = &[
     "useradd", "usermod", "userdel", "groupadd", "groupdel", "gpasswd", "passwd", "chage",
 ];
+/// Set-user-ID, so a person changing their own account is logged under their own user ID.
+const OWN_ACCOUNT_TOOLS: &[&str] = &["chsh", "chfn", "unix_update"];
 const LOCK_SCREENS: &[&str] = &[
     "hyprlock",
     "swaylock",
@@ -151,7 +153,7 @@ pub fn auth_event(e: &Entry) -> Option<AuthEvent> {
         sudo(line)?
     } else if known(&["su", "runuser"]) {
         su(line, program?)?
-    } else if root && known(ACCOUNT_TOOLS) {
+    } else if root && known(ACCOUNT_TOOLS) || known(OWN_ACCOUNT_TOOLS) {
         account(line, program?)?
     } else {
         return None;
@@ -432,7 +434,9 @@ fn wrong_password(service: &str, text: &str) -> Option<AuthEvent> {
     };
     let mut event = AuthEvent::new(Kind::Failed, service);
     event.user = user.and_then(name);
-    event.by = field("ruser=").or(field("logname=")).and_then(name);
+    // a getty has no login name yet and says "LOGIN"
+    let logname = field("logname=").filter(|v| *v != "LOGIN");
+    event.by = field("ruser=").or(logname).and_then(name);
     event.from = match field("rhost=") {
         Some(host) => origin(host),
         None => Some(From::Local),
@@ -508,6 +512,20 @@ fn account(line: &str, tool: &str) -> Option<AuthEvent> {
     let quoted = |prefix: &str| line.strip_prefix(prefix)?.split_once('\'');
     let last = |rest: &'_ str, prefix: &str| Some(rest.strip_prefix(prefix)?.strip_suffix('\'')?.to_string());
 
+    if tool == "unix_update" {
+        let user = line.strip_prefix("password changed for ")?;
+        return make(Kind::PasswordChanged, Some(user), None, None, "");
+    }
+    if matches!(tool, "chsh" | "chfn") {
+        let (user, rest) = quoted("changed user '")?;
+        return make(Kind::AccountChanged, Some(user), None, None, rest);
+    }
+    if let Some(rest) = line.strip_prefix("members of group ") {
+        let (group, rest) = rest.split_once(" set by ")?;
+        let (by, members) = rest.split_once(" to")?;
+        let detail = format!("members set to {}", members.trim());
+        return make(Kind::GroupChanged, None, Some(group), Some(by), &detail);
+    }
     if let Some(rest) = line.strip_prefix("new user: name=") {
         return make(Kind::AccountAdded, Some(rest.split_once(", UID=")?.0), None, None, "");
     }
@@ -619,6 +637,9 @@ mod tests {
     const USERDEL: Writer = &[("_UID", "0"), ("_EXE", "/usr/sbin/userdel")];
     const GPASSWD: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/gpasswd")];
     const CHAGE: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/chage")];
+    const CHSH: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/chsh")];
+    const CHFN: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/chfn")];
+    const UNIX_UPDATE: Writer = &[("_UID", "0"), ("_EXE", "/usr/sbin/unix_update")];
 
     const LINES: &[(Writer, &str, Kind)] = &[
         (
@@ -792,6 +813,14 @@ mod tests {
             Kind::GroupChanged,
         ),
         (CHAGE, "changed password expiry for dave", Kind::AccountChanged),
+        (UNIX_UPDATE, "password changed for dave", Kind::PasswordChanged),
+        (CHSH, "changed user 'dave' shell to '/bin/bash'", Kind::AccountChanged),
+        (CHFN, "changed user 'dave' information", Kind::AccountChanged),
+        (
+            GPASSWD,
+            "members of group audio set by root to dave",
+            Kind::GroupChanged,
+        ),
     ];
 
     fn entry(writer: &[(&str, &str)], message: &str) -> Entry {
@@ -1115,6 +1144,51 @@ mod tests {
             auth_event(&entry(MANAGER, "Started other.service - [run0] /usr/bin/ls.")),
             None
         );
+    }
+
+    #[test]
+    fn the_account_changes_other_distributions_log_are_read_with_their_subject() {
+        let members = read(GPASSWD, "members of group audio set by root to dave");
+        assert_eq!(members.group.as_deref(), Some("audio"));
+        assert_eq!(members.by.as_deref(), Some("root"));
+        assert_eq!(members.detail.as_deref(), Some("members set to dave"));
+        let emptied = read(GPASSWD, "members of group audio set by root to ");
+        assert_eq!(emptied.detail.as_deref(), Some("members set to"));
+        let shell = read(CHSH, "changed user 'erin' shell to '/bin/bash'");
+        assert_eq!(shell.user.as_deref(), Some("erin"));
+        assert_eq!(shell.detail.as_deref(), Some("shell to '/bin/bash'"));
+        assert_eq!(
+            read(UNIX_UPDATE, "password changed for erin").user.as_deref(),
+            Some("erin")
+        );
+    }
+
+    #[test]
+    fn a_person_changing_their_own_account_is_read_only_with_the_programs_own_path() {
+        for (exe, line) in [
+            ("/usr/sbin/unix_update", "password changed for erin"),
+            ("/usr/bin/chsh", "changed user 'erin' shell to '/bin/bash'"),
+            ("/usr/bin/chfn", "changed user 'erin' information"),
+        ] {
+            let e = entry(&[("_UID", "1001"), ("_EXE", exe)], line);
+            assert_eq!(auth_event(&e).and_then(|a| a.uid), Some(1001), "{line}");
+            let comm = exe.rsplit('/').next().unwrap();
+            let forged = [("_UID", "1001"), ("_COMM", comm), ("SYSLOG_IDENTIFIER", comm)];
+            assert_eq!(
+                auth_event(&entry(&forged, line)),
+                None,
+                "a user's line without _EXE is anyone's text: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gettys_placeholder_login_name_is_not_a_person() {
+        let failed = read(
+            LOGIN,
+            "pam_unix(login:auth): authentication failure; logname=LOGIN uid=0 euid=0 tty=/dev/ttyS0 ruser= rhost=  user=dave",
+        );
+        assert_eq!((failed.by, failed.user.as_deref()), (None, Some("dave")));
     }
 
     #[test]

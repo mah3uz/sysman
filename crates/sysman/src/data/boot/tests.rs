@@ -161,6 +161,20 @@ fn the_critical_chain_follows_the_latest_of_what_each_unit_is_ordered_after() {
 }
 
 #[test]
+fn a_unit_started_just_after_what_it_follows_waited_for_it_on_a_slow_machine_too() {
+    for (gap_us, expected) in [(53_000, true), (100_000, true), (100_001, false)] {
+        let mut fake = machine();
+        fake.units = vec![
+            ("first.service", S, 2 * S, 0, vec![]),
+            ("next.service", 2 * S + gap_us, 3 * S, 0, vec!["first.service"]),
+        ];
+        let boot = read_from(&fake).unwrap();
+        let next = boot.units.iter().find(|u| u.name == "next.service").unwrap();
+        assert_eq!(next.waited_for.is_some(), expected, "{gap_us} us after");
+    }
+}
+
+#[test]
 fn a_cycle_ends_the_chain() {
     let mut fake = machine();
     fake.units = vec![

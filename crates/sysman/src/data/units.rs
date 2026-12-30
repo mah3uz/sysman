@@ -531,7 +531,6 @@ fn merge_listed(
     user: bool,
 ) -> BTreeMap<String, Unit> {
     let kept = |name: &str| old.get(name).cloned().unwrap_or_else(|| Unit::new(name, user));
-    let state_of = |name: &str| files.get(name).or_else(|| files.get(&template_of(name)?)).cloned();
     let mut units = BTreeMap::new();
     for row in listed {
         let mut unit = kept(&row.name);
@@ -539,7 +538,10 @@ fn merge_listed(
         unit.load = row.load;
         unit.active = row.active;
         unit.sub = row.sub;
-        unit.file_state = state_of(&row.name).or(unit.file_state);
+        // an instance is not among the unit files, so its own state comes from reading it
+        let own = unit.file_state.take().filter(|_| unit.details == Details::Read);
+        let template = || files.get(&template_of(&row.name)?).cloned();
+        unit.file_state = files.get(&row.name).cloned().or(own).or_else(template);
         units.insert(row.name, unit);
     }
     for (name, state) in files {

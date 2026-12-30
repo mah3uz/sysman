@@ -145,16 +145,8 @@ impl Manager for Bus {
     fn properties(&self, name: &str) -> Result<Props, ReadError> {
         let path = unit_path(name);
         let mut props = self.get_all(&path, UNIT)?;
-        let interface = match kind(name) {
-            "service" => "Service",
-            "socket" => "Socket",
-            "mount" => "Mount",
-            "swap" => "Swap",
-            "slice" => "Slice",
-            "scope" => "Scope",
-            "timer" => "Timer",
-            "path" => "Path",
-            _ => return Ok(props),
+        let Some(interface) = interface(kind(name)) else {
+            return Ok(props);
         };
         props.extend(self.get_all(&path, &format!("{SYSTEMD}.{interface}"))?);
         Ok(props)
@@ -176,6 +168,21 @@ impl Manager for Bus {
             .collect();
         Ok(holds_session(&stopped_with, |n| binds_to(&self.conn, n)))
     }
+}
+
+fn interface(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "service" => "Service",
+        "socket" => "Socket",
+        "mount" => "Mount",
+        "automount" => "Automount",
+        "swap" => "Swap",
+        "slice" => "Slice",
+        "scope" => "Scope",
+        "timer" => "Timer",
+        "path" => "Path",
+        _ => return None,
+    })
 }
 
 fn forward(conn: &Connection, messages: MessageIterator, sink: &(dyn Fn(Signal) -> bool + Send + Sync)) {
@@ -255,4 +262,15 @@ pub(super) fn unit_name(path: &str) -> Option<String> {
         out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automounts_result_is_read_like_a_mounts() {
+        assert_eq!(interface(kind("proc-sys-fs-binfmt_misc.automount")), Some("Automount"));
+        assert_eq!(interface(kind("sysinit.target")), None);
+    }
 }
