@@ -491,7 +491,7 @@ impl Connections {
         toolbar(cx)
             .children(views::switch(Tab::Network, cx))
             .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.input.as_ref(), [], cx))
+            .child(search_field(self.input.as_ref(), Vec::new(), None, cx))
             .child(
                 segmented(
                     "connections-show",

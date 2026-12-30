@@ -1,9 +1,10 @@
 use gpui::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_component::Sizable;
 use gpui_component::input::Textarea;
+use gpui_component::menu::ContextMenuExt;
 use journal::Entry;
 use journal::categories::source;
 
@@ -11,6 +12,7 @@ use gpui_component::Icon;
 
 use super::findings::kind_icon;
 use super::list::{priority_label, priority_tone};
+use super::menu::choice_menu;
 use super::toolbar::severity_colour;
 use super::{Inspected, Logs, actions, model};
 use crate::ui::theme::{rem_px, theme};
@@ -102,7 +104,7 @@ impl Logs {
             .map(IntoElement::into_any_element);
         let fields = inspected
             .and_then(|i| i.entry.as_deref())
-            .map(|e| fields(e, cx).into_any_element());
+            .map(|e| self.fields(row, e, cx).into_any_element());
         frame
             .child(
                 sections()
@@ -268,20 +270,21 @@ impl Logs {
                     .map(|(n, e)| line(("after", n).into(), e, false)),
             )
     }
-}
 
-fn fields(e: &Entry, cx: &App) -> impl IntoElement + use<> {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_col()
-        .gap(rem_px(4.))
-        .child(div().pb(rem_px(2.)).child(caption_label("Fields", cx)))
-        .children(e.fields.iter().filter(|(k, _)| k.as_str() != "MESSAGE").map(|(k, v)| {
-            div()
+    fn fields(&self, row: u32, e: &Entry, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let line = |(i, (k, v)): (usize, (&String, &String))| {
+            let choice = (!k.starts_with("__")).then(|| self.field_choice(row, k, v));
+            let logs = cx.entity().downgrade();
+            let line = div()
+                .id(("logs-field", i))
+                .group("logs-field")
+                .relative()
                 .flex()
                 .flex_row()
                 .gap(rem_px(10.))
+                .rounded(rem_px(4.))
+                .hover(|d| d.bg(t.card))
                 .text_size(t.small_caption)
                 .child(
                     mono(k.clone(), cx)
@@ -297,6 +300,35 @@ fn fields(e: &Entry, cx: &App) -> impl IntoElement + use<> {
                         .flex_1()
                         .min_w_0()
                         .truncate(),
-                )
-        }))
+                );
+            match choice {
+                None => line.into_any_element(),
+                Some(c) => line
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .rounded(rem_px(4.))
+                            .bg(t.tooltip)
+                            .opacity(0.)
+                            .group_hover("logs-field", |d| d.opacity(1.))
+                            .child(self.choice_buttons(i, &c, cx)),
+                    )
+                    .context_menu(move |menu, window, cx| choice_menu(menu, &logs, |_| vec![c.clone()], window, cx))
+                    .into_any_element(),
+            }
+        };
+        let rows = e.fields.iter().filter(|(k, _)| k.as_str() != "MESSAGE");
+        let rows: Vec<AnyElement> = rows.enumerate().map(line).collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(4.))
+            .child(div().pb(rem_px(2.)).child(caption_label("Fields", cx)))
+            .children(rows)
+    }
 }

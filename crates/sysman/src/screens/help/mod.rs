@@ -581,7 +581,7 @@ impl Help {
         } else {
             IconName::Search
         };
-        field(icon, self.input.as_ref(), [], cx)
+        field(icon, self.input.as_ref(), Vec::new(), None, cx)
             .h(rem_px(40.))
             .max_w_full()
             .pr(rem_px(6.))

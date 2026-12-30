@@ -578,7 +578,7 @@ impl Services {
         toolbar(cx)
             .children(views::switch(Tab::Services, cx))
             .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.search.as_ref(), [], cx))
+            .child(search_field(self.search.as_ref(), Vec::new(), None, cx))
             .child(
                 inspector_button(Button::new("services-inspector").small(), "unit", selected, open)
                     .ml_auto()

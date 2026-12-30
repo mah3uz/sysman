@@ -6,9 +6,11 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::menu::choice_menu;
 use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
 use crate::data::logs::{BootEnd, BootSummary};
@@ -108,11 +110,9 @@ impl Logs {
         .into_any_element()
     }
 
-    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.controls = Default::default();
-        self.text.clear();
-        self.fill_input = true;
-        self.apply_text(cx);
+        self.edit(String::new(), cx);
         self.refilter(cx);
     }
 
@@ -209,6 +209,10 @@ impl Logs {
                         .px(rem_px(5.))
                         .font_weight(t.weight_medium),
                 )
+            })
+            .context_menu({
+                let logs = cx.entity().downgrade();
+                move |menu, window, cx| choice_menu(menu, &logs, |l| l.row_choices(entry), window, cx)
             })
             .into_any_element()
     }

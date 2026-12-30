@@ -1,0 +1,58 @@
+use gpui::{
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div,
+};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
+
+use crate::ui::theme::{rem_px, theme};
+
+pub const HEIGHT: f32 = 20.;
+const MAX_WIDTH: f32 = 220.;
+
+/// One condition in a field, ending in the button that takes it out.
+pub fn chip(
+    id: impl Into<ElementId>,
+    fill: Hsla,
+    content: Div,
+    remove: &'static str,
+    on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .max_w(rem_px(MAX_WIDTH))
+        .h(rem_px(HEIGHT))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(4.))
+        .pl(rem_px(6.))
+        .pr(rem_px(3.))
+        .rounded(rem_px(5.))
+        .bg(fill)
+        .text_size(t.small_caption)
+        .child(content.min_w_0())
+        .child(remove_button("remove", remove, cx).on_click(move |e, window, cx| {
+            cx.stop_propagation();
+            on_remove(e, window, cx);
+        }))
+}
+
+pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    let tooltip = tooltip.into();
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .p(rem_px(2.))
+        .rounded(rem_px(3.))
+        .text_color(t.text_secondary)
+        .hover(|d| d.bg(t.card_hover).text_color(t.text))
+        .cursor_pointer()
+        .child(Icon::new(IconName::X).xsmall())
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+}

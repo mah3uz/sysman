@@ -105,6 +105,7 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
     .child(div().min_w_0().child(text.into()))
 }
 
+/// A command to run in a terminal, with a button that copies it.
 pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
     let t = theme(cx);
     let text = text.into();
@@ -120,7 +121,7 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
             .text_size(t.small_caption)
             .child(text.clone())
             .into_any_element(),
-        Button::new(text)
+        Button::new(text.clone())
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Copy))

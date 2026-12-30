@@ -9,11 +9,11 @@ use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
 use super::Logs;
-use super::model::{self, SavedFilter, Span, thousands};
+use super::model::{self, SavedFilter, SavedRange, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, sidebar_list};
 
 const RECENT_BOOTS: usize = 5;
 const RAIL: f32 = 16.;
@@ -58,11 +58,14 @@ impl Logs {
                 format!("logs-cat-{label}"),
                 icon,
                 label,
-                self.controls.category == c,
+                match c {
+                    None => self.parsed.only.categories.is_empty(),
+                    Some(c) => self.parsed.only.categories.contains(&c),
+                },
                 cx,
             )
             .child(item_count(thousands(n), cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_controls(|ctl| ctl.category = c, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.set_category(c, cx)));
             div()
                 .flex()
                 .flex_col()
@@ -72,6 +75,7 @@ impl Logs {
         sidebar_list("logs-sources", cx)
             .child(group("Sources", cx))
             .children(categories)
+            .children(self.facets(cx))
             .child(group("Boots", cx))
             .child(boots)
             .child(group("Saved filters", cx))
@@ -120,22 +124,15 @@ impl Logs {
             .children(rows);
         let hidden = boots.len() - shown;
         let toggle = (boots.len() > RECENT_BOOTS).then(|| {
-            div()
-                .id("logs-boots-more")
-                .px(rem_px(8.))
+            let text = if self.boots_all {
+                "Show recent boots only".to_string()
+            } else if hidden == 1 {
+                "Show 1 earlier boot".to_string()
+            } else {
+                format!("Show {hidden} earlier boots")
+            };
+            more("logs-boots-more", text, cx)
                 .pl(rem_px(8. + RAIL + 8.))
-                .py(rem_px(4.))
-                .text_size(t.small_caption)
-                .text_color(t.blue)
-                .cursor_pointer()
-                .hover(|d| d.underline())
-                .child(if self.boots_all {
-                    "Show recent boots only".to_string()
-                } else if hidden == 1 {
-                    "Show 1 earlier boot".to_string()
-                } else {
-                    format!("Show {hidden} earlier boots")
-                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.boots_all = !this.boots_all;
                     cx.notify();
@@ -275,13 +272,18 @@ impl Logs {
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let SavedFilter { name, query } = f.clone();
-                let active = self.text.trim() == query.trim();
-                let (menu, chosen) = (this.clone(), query.clone());
+                let SavedFilter { name, query, range } = f.clone();
+                let span = range.as_ref().and_then(SavedRange::span);
+                let active = self.text.trim() == query.trim() && span.as_ref().is_none_or(|s| *s == self.span);
+                let (menu, chosen) = (this.clone(), f.clone());
+                let query = match &span {
+                    Some(span) => format!("{query} · {}", self.span_name(span)),
+                    None => query,
+                };
                 item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx)
                     .group("logs-saved")
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.use_filter(chosen.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.use_filter(&chosen, cx)))
                     .child(
                         div()
                             .id(("logs-saved-delete", i))
@@ -329,7 +331,7 @@ impl Logs {
                         .when(!can, |d| d.cursor_default().opacity(0.6))
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(if can {
-                                "Keep what the search field holds, under a name"
+                                "Keep the search and its range, under a name"
                             } else {
                                 "Type a search first"
                             })
@@ -347,6 +349,13 @@ impl Logs {
         out
     }
 
+    pub(super) fn use_filter(&mut self, filter: &SavedFilter, cx: &mut Context<Self>) {
+        if let Some(span) = filter.range.as_ref().and_then(SavedRange::span) {
+            self.set_span(span, cx);
+        }
+        self.edit(filter.query.clone(), cx);
+    }
+
     fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text.trim().to_string();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name").default_value(text));
@@ -357,6 +366,7 @@ impl Logs {
                     this.saved.push(SavedFilter {
                         name,
                         query: this.text.trim().to_string(),
+                        range: SavedRange::of(&this.span),
                     });
                     this.save_filters();
                 }

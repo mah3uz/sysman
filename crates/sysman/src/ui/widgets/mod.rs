@@ -3,6 +3,7 @@ pub mod button;
 pub mod callout;
 pub mod card;
 pub mod chain;
+pub mod chip;
 pub mod confirm;
 pub mod detail_sheet;
 pub mod fold;

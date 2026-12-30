@@ -90,11 +90,14 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
             Field::App,
             Field::Exe,
             Field::User,
+            Field::Group,
             Field::Source,
             Field::Priority,
         ] {
             let index = scan.index();
-            let top = timed(&format!("top 10 by {field:?}"), || index.top(field, &empty, None, 10));
+            let top = timed(&format!("top by {field:?}"), || {
+                index.top(field, &empty, None, usize::MAX)
+            });
             println!("    {} different", top.distinct);
         }
 
@@ -115,6 +118,59 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
         let shown = timed("matching with hits", || scan.index().matching(&q, Some(&hits)));
         println!("    {} visible", shown.rows.len());
     }
+}
+
+#[test]
+#[ignore = "runs journalctl on this machine's journal"]
+fn an_exact_journalctl_command_finds_the_same_entries() {
+    let tz = jiff::tz::TimeZone::system();
+    let now = now_us();
+    // set times, as relative ones would move between the two readings
+    let [from, to] = [86_400, 120].map(|ago| time::write(&Moment::at(now - ago * 1_000_000), &tz));
+    let mut exact = 0;
+    for text in [
+        "source:sudo",
+        "app:systemd prio:notice",
+        "user:0 app:systemd",
+        "user:0 app:sudo prio:notice",
+        "exe:sudo",
+        "session:2",
+        "pid:1",
+        "started",
+        "started service",
+        "started -service",
+        "-started",
+        "_TRANSPORT=kernel usb",
+        "user:0 pid:1 started",
+    ] {
+        let text =
+            format!("{text} since:{from} until:{to} source:sudo source:systemd source:kernel source:systemd-logind");
+        let q = Query::parse(&text, now, &tz);
+        assert_eq!(q.problems, [], "{text}");
+        let (from, to) = q.window().unwrap();
+        let mut logs = Logs::default();
+        let scan = logs.scan(Scope::range(from, to.unwrap()));
+        while scan.state().is_running() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let search = logs.search(&q);
+        while search.as_ref().is_some_and(|s| s.state().is_running()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let hits = search.map(|s| s.hits().clone());
+        let ours = scan.index().matching(&q, hits.as_deref()).entries as usize;
+        let asked = journalctl(&q, &text, (None, None), &scan.index(), &tz);
+        let line = format!("{} -q -o json --output-fields=_PID | wc -l", asked.line);
+        let out = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+        let theirs: usize = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        println!("{ours} {theirs} exact={} {}", asked.is_exact(), asked.line);
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        if asked.is_exact() {
+            exact += 1;
+            assert_eq!(ours, theirs, "{}", asked.line);
+        }
+    }
+    assert!(exact > 8, "most of these need no note");
 }
 
 #[test]
