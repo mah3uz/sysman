@@ -10,7 +10,7 @@ pub struct Helper {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// `rapl`, `proc_io`, `smart`, `net` → whether that source works on this machine. `proc_io` also covers
-    /// `sockets`, which reads the same `/proc/<pid>/fd` under the same permission.
+    /// `sockets` and `connections`, which read the same `/proc/<pid>/fd` under the same permission.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,13 +53,16 @@ pub struct Reading {
     pub smart: BTreeMap<String, crate::storage::Smart>,
 }
 
-/// The helper's answer to `sockets`: inodes of listening sockets and nothing else, so no other open file and no
-/// connection is revealed.
+/// The helper's answer to `sockets`, inodes of listening sockets, and to `connections`, inodes of connected ones;
+/// never the other kind, a unix socket or another open file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sockets {
-    /// Only processes holding at least one listening socket.
+    /// Only processes holding at least one such socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<ProcSockets>,
+    /// How many inodes there were, a shared one counted for each holder; only when `connections` was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -67,8 +70,8 @@ pub struct ProcSockets {
     pub pid: u32,
     /// As in [`ProcCounters::start_ticks`].
     pub start_ticks: u64,
-    /// The `N` of each `socket:[N]` link in `/proc/<pid>/fd` whose socket is listening TCP or bound, unconnected UDP
-    /// in PID 1's network namespace, sorted, each once.
+    /// The `N` of each `socket:[N]` link in `/proc/<pid>/fd` whose socket is, in PID 1's network namespace, listening
+    /// TCP or bound, unconnected UDP (`sockets`) or TCP or UDP with a remote peer (`connections`); sorted, each once.
     pub inodes: Vec<u64>,
 }
 
