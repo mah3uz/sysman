@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS conn_hourly (
 CREATE TABLE IF NOT EXISTS conn_owners (
     id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, unit_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
     UNIQUE (uid, unit_id, program_id));
-CREATE INDEX IF NOT EXISTS procs_comm ON procs (comm);
 CREATE INDEX IF NOT EXISTS procs_last ON procs (last_t);
 ";
 

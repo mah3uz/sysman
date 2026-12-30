@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::pack::{Age, GROUPS_A_STEP, put};
+use crate::pack::{Age, put};
 use crate::read::{Ids, Plain, kept_name, plain_bounds, plain_ids, plain_rows};
 use crate::{GROUP, KINDS, Kind, Readings, VERSION, block_key, check_version, group, split_key};
 
@@ -13,7 +13,8 @@ const ORDER: [Kind; 5] = [
     Kind::ProcPoints,
     Kind::Minute,
 ];
-const ROWS_A_STEP: i64 = 20_000;
+const GROUPS_A_STEP: usize = 4;
+const CLEARED_A_STEP: i64 = 20_000;
 const LOOKS_A_STEP: usize = 64;
 
 pub fn set_aside(tx: &Transaction) -> Result<()> {
@@ -34,6 +35,8 @@ pub fn set_aside(tx: &Transaction) -> Result<()> {
             kept_name(*kind)
         ))?;
     }
+    // a search looks inside names, and each new process cost a page here
+    tx.execute_batch("DROP INDEX IF EXISTS procs_comm")?;
     tx.execute_batch(crate::TABLES)?;
     for kind in old {
         tx.execute(
@@ -121,7 +124,7 @@ fn clear_some(tx: &Transaction, kind: Kind) -> Result<()> {
         .prepare_cached(&format!(
             "SELECT {key}, t FROM {table} ORDER BY {key}, t LIMIT 1 OFFSET ?1"
         ))?
-        .query_row([ROWS_A_STEP], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row([CLEARED_A_STEP], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if let Some((id, t)) = end {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE ({key}, t) < (?1, ?2)"))?

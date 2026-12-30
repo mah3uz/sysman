@@ -281,25 +281,39 @@ pub fn encode(rows: &Readings) -> Result<Vec<u8>> {
     pack(&out)
 }
 
-pub fn decode(kind: Kind, block: &[u8]) -> Result<Readings> {
-    let payload = unpack(block)?;
-    let mut bytes = Bytes(&payload);
-    ensure!(bytes.byte()? == kind.number(), "block of another kind");
+fn spans(bytes: &mut Bytes, most: usize) -> Result<(Vec<(i64, usize, usize)>, usize)> {
     let ids = bytes.number()? as usize;
     // each id and each row takes at least a byte, which bounds what is set aside for them
-    ensure!(ids <= payload.len(), "block with too many ids");
+    ensure!(ids <= most, "block with too many ids");
     let mut spans = Vec::with_capacity(ids);
     let (mut last, mut total) = (0i64, 0usize);
     for i in 0..ids {
         let id = last.wrapping_add(bytes.signed()?);
         ensure!(i == 0 || id > last, "ids out of order in a block");
         let len = bytes.number()? as usize;
-        ensure!(len > 0 && len <= payload.len(), "block with too many rows");
+        ensure!(len > 0 && len <= most, "block with too many rows");
         spans.push((id, total, len));
         total += len;
-        ensure!(total <= payload.len(), "block with too many rows");
+        ensure!(total <= most, "block with too many rows");
         last = id;
     }
+    Ok((spans, total))
+}
+
+/// The ids in a block and how many rows each has, without unpacking those.
+pub(crate) fn ids(kind: Kind, block: &[u8]) -> Result<Vec<(i64, usize)>> {
+    let payload = unpack(block)?;
+    let mut bytes = Bytes(&payload);
+    ensure!(bytes.byte()? == kind.number(), "block of another kind");
+    let (spans, _) = spans(&mut bytes, payload.len())?;
+    Ok(spans.into_iter().map(|(id, _, rows)| (id, rows)).collect())
+}
+
+pub fn decode(kind: Kind, block: &[u8]) -> Result<Readings> {
+    let payload = unpack(block)?;
+    let mut bytes = Bytes(&payload);
+    ensure!(bytes.byte()? == kind.number(), "block of another kind");
+    let (spans, total) = spans(&mut bytes, payload.len())?;
     let width = kind.shape().columns.len();
     let mut keys = Vec::with_capacity(total);
     for (id, _, len) in &spans {

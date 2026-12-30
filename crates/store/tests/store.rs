@@ -38,6 +38,9 @@ fn table(kind: Kind) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// Few enough that an hour takes several steps.
+const ROWS: usize = 1500;
+
 fn old_database(path: &Path) -> Connection {
     let conn = Connection::open(path).unwrap();
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -247,7 +250,7 @@ fn packed_unpacked_and_half_packed_history_reads_as_the_single_rows_did() {
         rows.iter().for_each(|r| write_plain(&reference, r));
         write_packed(&mut conn, rows);
         for _ in 0..dice.below(3) {
-            pack_step(&mut conn, at).unwrap();
+            pack_step(&mut conn, at, ROWS).unwrap();
         }
         if round % 40 == 39 {
             assert_same(&reference, &conn, &format!("in round {round}"));
@@ -259,7 +262,7 @@ fn packed_unpacked_and_half_packed_history_reads_as_the_single_rows_did() {
             _ => 60,
         };
     }
-    while pack_step(&mut conn, at + 86400).unwrap() {}
+    while pack_step(&mut conn, at + 86400, ROWS).unwrap() {}
     let left: i64 = conn.query_row("SELECT count(*) FROM recent", [], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
     assert_same(&reference, &conn, "all packed");
@@ -360,19 +363,14 @@ fn a_crash_at_any_point_of_packing_leaves_every_reading_once() {
         }
     };
     write(&mut conn, &mut dice, 0, 60);
-    while pack_step(&mut conn, START + 2 * 3600).unwrap() {}
+    while pack_step(&mut conn, START + 2 * 3600, ROWS).unwrap() {}
     write(&mut conn, &mut dice, 50, 40);
     log_from_here(&conn);
     let now = START + 5 * 3600;
-    while pack_step(&mut conn, now).unwrap() {}
-    assert_same_wherever_cut(
-        dir.path(),
-        &path,
-        &reference,
-        |conn| {
-            while pack_step(conn, now).unwrap() {}
-        },
-    );
+    while pack_step(&mut conn, now, ROWS).unwrap() {}
+    assert_same_wherever_cut(dir.path(), &path, &reference, |conn| {
+        while pack_step(conn, now, ROWS).unwrap() {}
+    });
 }
 
 fn converting(dir: &Path) -> (Connection, Connection, i64) {
@@ -432,7 +430,7 @@ fn readings_that_arrive_while_an_old_history_is_converted_join_it() {
             let rows = a_minute(&mut dice, at + m * 60);
             rows.iter().for_each(|r| write_plain(&reference, r));
             write_packed(&mut conn, rows);
-            pack_step(&mut conn, at + (m + 90) * 60).unwrap();
+            pack_step(&mut conn, at + (m + 90) * 60, ROWS).unwrap();
         }
         m += 1;
         if m % 5 == 0 {
@@ -464,7 +462,7 @@ fn a_full_disk_stops_packing_and_converting_without_harm_and_they_go_on_later() 
     let mut stops = 0;
     loop {
         limit(&conn, 1);
-        let (packed, converted) = (pack_step(&mut conn, now), convert_step(&mut conn, |_| 0));
+        let (packed, converted) = (pack_step(&mut conn, now, ROWS), convert_step(&mut conn, |_| 0));
         stops += usize::from(packed.is_err()) + usize::from(converted.is_err());
         let more = [&packed, &converted].iter().any(|r| !matches!(r, Ok(false)));
         packed.map_or_else(full, |_| ());
@@ -474,7 +472,7 @@ fn a_full_disk_stops_packing_and_converting_without_harm_and_they_go_on_later() 
             break;
         }
         limit(&conn, 1 << 30);
-        pack_step(&mut conn, now).unwrap();
+        pack_step(&mut conn, now, ROWS).unwrap();
         convert_step(&mut conn, |_| 0).unwrap();
     }
     assert!(stops > 3, "the disk was never full");
@@ -499,7 +497,7 @@ fn a_reader_sees_one_moment_while_rows_move_under_it() {
     let reader = Reader::default();
     let count = |kind| reader.read(&tx, kind, Ids::All, 0, START * 2).unwrap().len();
     let before = KINDS.map(count);
-    while pack_step(&mut conn, START + 86400).unwrap() {}
+    while pack_step(&mut conn, START + 86400, ROWS).unwrap() {}
     let again = Reader::default();
     let after = KINDS.map(|k| again.read(&tx, k, Ids::All, 0, START * 2).unwrap().len());
     assert_eq!(before, after);
@@ -513,7 +511,7 @@ fn a_damaged_block_leaves_the_rest_readable() {
     for m in 0..50 {
         write_packed(&mut conn, a_minute(&mut dice, START + m * 60));
     }
-    while pack_step(&mut conn, START + 86400).unwrap() {}
+    while pack_step(&mut conn, START + 86400, ROWS).unwrap() {}
     let all = stored(&conn, Kind::Points, Ids::All, 0, START * 2);
     conn.execute(
         "UPDATE packed_points SET data = substr(data, 1, length(data) / 2)
@@ -578,7 +576,7 @@ fn retention_drops_whole_blocks_and_nothing_younger() {
     for m in 0..150 {
         write_packed(&mut conn, a_minute(&mut dice, START + m * 60));
     }
-    while pack_step(&mut conn, START + 86400).unwrap() {}
+    while pack_step(&mut conn, START + 86400, ROWS).unwrap() {}
     let before = START + 5400;
     let tx = conn.transaction().unwrap();
     assert_eq!(prune(&tx, Kind::Points, before).unwrap(), START + 3600);

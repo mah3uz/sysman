@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -8,7 +8,7 @@ use crate::{Kind, Readings, block_key, codec, group, merge};
 
 const HOUR: i64 = 3600;
 const LATE_S: i64 = 600;
-pub(crate) const GROUPS_A_STEP: usize = 4;
+pub const ROWS_A_STEP: usize = 16_000;
 
 pub fn append(tx: &Transaction, rows: Readings) -> Result<()> {
     let rows = merge(rows);
@@ -89,7 +89,7 @@ fn quarters(minutes: &Readings) -> Readings {
     out
 }
 
-pub fn pack_step(conn: &mut Connection, now: i64) -> Result<bool> {
+pub fn pack_step(conn: &mut Connection, now: i64, rows_a_step: usize) -> Result<bool> {
     let before = (now - LATE_S).div_euclid(HOUR) * HOUR;
     let due = "SELECT kind FROM packing UNION ALL SELECT kind FROM recent WHERE last_t < ?1 LIMIT 1";
     let number: Option<u8> = conn.prepare_cached(due)?.query_row([before], |r| r.get(0)).optional()?;
@@ -120,24 +120,33 @@ pub fn pack_step(conn: &mut Connection, now: i64) -> Result<bool> {
         .prepare_cached("SELECT n, data FROM recent WHERE kind = ?1 AND n <= ?2 AND last_t < ?3 ORDER BY n")?
         .query_map(chosen, |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    // one at a time, as an hour of a busy machine unpacked at once takes tens of megabytes
-    let mut waiting = BTreeSet::new();
+    let mut waiting: BTreeMap<i64, usize> = BTreeMap::new();
     for (n, data) in &blocks {
-        if let Some(rows) = readable(kind, "recent", *n, data) {
-            waiting.extend(
-                rows.keys()
-                    .chunk_by(|a, b| a.0 == b.0)
-                    .map(|k| group(k[0].0))
-                    .filter(|g| *g >= batch.next_group),
-            );
+        match codec::ids(kind, data) {
+            Ok(ids) => ids
+                .into_iter()
+                .filter(|(id, _)| group(*id) >= batch.next_group)
+                .for_each(|(id, rows)| *waiting.entry(group(id)).or_default() += rows),
+            Err(e) => eprintln!("history: block {n} of recent is damaged and left out: {e:#}"),
         }
     }
-    let groups: Vec<i64> = waiting.iter().copied().take(GROUPS_A_STEP).collect();
+    // an hour joins the hours its block already has, which are packed again with it
+    let enough = rows_a_step / (kind.shape().span / HOUR) as usize;
+    let mut groups = BTreeSet::new();
+    let mut sum = 0;
+    for (group, rows) in &waiting {
+        if sum >= enough {
+            break;
+        }
+        groups.insert(*group);
+        sum += rows;
+    }
     let mut rows = Readings::new(kind);
+    // one at a time, as an hour of a busy machine unpacked at once takes tens of megabytes
     for (_, data) in &blocks {
         let Ok(all) = codec::decode(kind, data) else { continue };
         for (i, (id, _)) in all.keys().iter().enumerate() {
-            if groups.binary_search(&group(*id)).is_ok() {
+            if groups.contains(&group(*id)) {
                 rows.push_row(&all, i);
             }
         }

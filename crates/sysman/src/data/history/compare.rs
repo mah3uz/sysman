@@ -383,7 +383,7 @@ fn every_query_answers_as_it_did_on_single_rows_while_a_history_is_converted_and
 
     let mut step = 0;
     loop {
-        let more = [pack_step(&mut conn, NOW + 7200), convert_step(&mut conn, |_| 0)];
+        let more = [pack_step(&mut conn, NOW + 7200, 500), convert_step(&mut conn, |_| 0)];
         if step % 40 == 0 {
             compare(&before, &path, &mut dice, &format!("after {step} steps"));
         }

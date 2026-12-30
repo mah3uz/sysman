@@ -388,7 +388,7 @@ impl History {
     }
 
     /// `procs` with the time each was last seen, which the daemon writes there only once a process is gone.
-    fn seen(&self) -> Result<&'static str> {
+    pub(crate) fn seen(&self) -> Result<&'static str> {
         if self.has_seen.get().is_none() {
             self.conn.execute_batch(
                 "CREATE TEMP TABLE running (id INTEGER PRIMARY KEY, t INTEGER NOT NULL);

@@ -120,6 +120,8 @@ struct Held {
     seen: BTreeMap<i64, i64>,
     scan: Option<Vec<(i64, i64)>>,
     origins: Vec<(i64, u32, Option<String>)>,
+    /// By id, with the time each was first seen.
+    new_procs: Vec<(i64, i64, Process)>,
     snapshots: Vec<(String, i64, String)>,
     errors: Vec<(i64, String, String)>,
 }
@@ -131,6 +133,8 @@ impl Held {
             + self.seen.len() * size_of::<(i64, i64)>() * 2
             + self.snapshots.iter().map(|(_, _, data)| data.len()).sum::<usize>()
             + self.errors.iter().map(|(_, _, message)| message.len()).sum::<usize>()
+            + size_of_val(&self.new_procs[..])
+            + self.new_procs.iter().map(|(_, _, p)| p.cmdline.len()).sum::<usize>()
     }
 }
 
@@ -143,6 +147,7 @@ pub struct Db {
     minute: HashMap<(i64, i64), Acc>,
     /// (pid, start time) to (id, last_t); only processes seen within raw retention are kept.
     procs: HashMap<(i64, i64), (i64, i64)>,
+    next_proc: i64,
     /// Processes from before this start, whose parent may not be recorded yet.
     without_origin: HashSet<i64>,
     /// The processes of the last scan written; `procs.last_t` waits until one is gone, as it is a page a process.
@@ -196,8 +201,8 @@ impl Trouble {
 }
 
 const WAL_LIMIT: i64 = 64 * 1024 * 1024;
-// a page changed every minute is copied to the database once a checkpoint; leaves room for a minute below WAL_LIMIT
-const WAL_PAGES: i64 = 12_000;
+// four times SQLite's own, which writes a seventh less; more saves little and leaves a larger file
+const WAL_PAGES: i64 = 4_000;
 const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
@@ -246,6 +251,7 @@ impl Db {
             None => HashMap::new(),
         };
         let (minute, proc_minute) = reopen_minutes(&conn)?;
+        let next_proc = conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM procs", [], |r| r.get(0))?;
         Ok(Self {
             conn,
             retention,
@@ -254,6 +260,7 @@ impl Db {
             minute,
             without_origin: procs.values().map(|(id, _)| *id).collect(),
             procs,
+            next_proc,
             alive: Vec::new(),
             proc_minute,
             held: Held::default(),
@@ -459,19 +466,28 @@ impl Db {
         Ok(())
     }
 
-    /// At once rather than with their readings, so the app finds a process as soon as it is recorded.
+    /// Gives each new process its id; the row waits for the readings, as it changes a page in each index.
     fn add_procs(&mut self, t: i64, table: &[Process]) -> Result<()> {
-        let new: Vec<&Process> = table
-            .iter()
-            .filter(|r| !self.procs.contains_key(&proc_key(r)))
-            .collect();
-        if new.is_empty() {
-            return Ok(());
+        for r in table {
+            let key = proc_key(r);
+            if self.procs.contains_key(&key) {
+                continue;
+            }
+            // one last seen too long ago to be in the map
+            let known = self
+                .conn
+                .prepare_cached("SELECT id FROM procs WHERE pid = ?1 AND start_time = ?2")?
+                .query_row([key.0, key.1], |row| row.get(0))
+                .optional()?;
+            let id = known.unwrap_or(self.next_proc);
+            if known.is_some() {
+                self.without_origin.insert(id);
+            } else {
+                self.next_proc += 1;
+                self.held.new_procs.push((id, t, r.clone()));
+            }
+            self.procs.insert(key, (id, t));
         }
-        let tx = self.conn.transaction()?;
-        let added = insert_procs(&tx, t, &new)?;
-        tx.commit()?;
-        self.procs.extend(added);
         Ok(())
     }
 
@@ -483,6 +499,11 @@ impl Db {
             let held = std::mem::take(&mut self.held);
             if written.is_ok() {
                 self.alive = held.scan.unwrap_or(std::mem::take(&mut self.alive));
+            } else {
+                // a process that got no row is new again at the next scan, and leaves nothing under the id it had
+                let lost: HashSet<i64> = held.new_procs.iter().map(|(id, _, _)| *id).collect();
+                self.procs.retain(|_, (id, _)| !lost.contains(id));
+                self.proc_minute.retain(|(id, _), _| !lost.contains(id));
             }
             self.minute.retain(|(_, t), _| *t >= self.current);
             self.proc_minute.retain(|(_, t), _| *t >= self.current);
@@ -500,6 +521,7 @@ impl Db {
         }
         let tx = self.conn.transaction()?;
         write_points(&tx, &self.held)?;
+        insert_procs(&tx, &self.held.new_procs)?;
         write_procs(&tx, &self.held, &self.alive)?;
         for (module, t, data) in &self.held.snapshots {
             tx.prepare_cached("INSERT OR REPLACE INTO snapshots (module, t, data) VALUES (?1, ?2, ?3)")?
@@ -534,7 +556,7 @@ impl Db {
     }
 
     fn pack_some(&mut self) -> Result<Option<Duration>> {
-        let more = self.current != i64::MIN && store::pack_step(&mut self.conn, self.current)?;
+        let more = self.current != i64::MIN && store::pack_step(&mut self.conn, self.current, store::ROWS_A_STEP)?;
         Ok(more.then_some(PACK_EVERY))
     }
 
@@ -945,35 +967,25 @@ fn snapshot_json(module: &str, value: &Value) -> String {
     }
 }
 
-type Known = ((i64, i64), (i64, i64));
-
-fn insert_procs(tx: &Transaction, t: i64, new: &[&Process]) -> Result<Vec<Known>> {
-    // the conflict branch covers an instance whose id was not loaded into the map at open
+fn insert_procs(tx: &Transaction, new: &[(i64, i64, Process)]) -> Result<()> {
     let mut insert = tx.prepare_cached(
-        "INSERT INTO procs (pid, start_time, comm, cmdline, user, first_t, last_t, ppid, cgroup_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)
-         ON CONFLICT (pid, start_time) DO UPDATE SET last_t = excluded.last_t,
-           ppid = coalesce(ppid, excluded.ppid), cgroup_id = coalesce(cgroup_id, excluded.cgroup_id)
-         RETURNING id",
+        "INSERT INTO procs (id, pid, start_time, comm, cmdline, user, first_t, last_t, ppid, cgroup_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
     )?;
-    let mut added = Vec::new();
-    for r in new {
-        let key = proc_key(r);
+    for (id, t, r) in new {
+        let (pid, start) = proc_key(r);
         let cgroup = r.cgroup.as_deref().map(|p| intern_cgroup(tx, p)).transpose()?;
         let cmdline = Some(r.cmdline.as_str()).filter(|c| !c.is_empty());
-        let id = insert.query_row(
-            params![key.0, key.1, r.comm, cmdline, r.user, t, r.ppid, cgroup],
-            |row| row.get(0),
-        )?;
-        added.push((key, (id, t)));
+        insert.execute(params![id, pid, start, r.comm, cmdline, r.user, t, r.ppid, cgroup])?;
     }
-    Ok(added)
+    Ok(())
 }
 
 fn write_procs(tx: &Transaction, held: &Held, alive: &[(i64, i64)]) -> Result<()> {
     // a row recorded before ppid and cgroup were gets them once, from the first sample after the upgrade that has them
     let mut origin = tx.prepare_cached(
-        "UPDATE procs SET ppid = coalesce(ppid, ?2), cgroup_id = coalesce(cgroup_id, ?3) WHERE id = ?1",
+        "UPDATE procs SET ppid = coalesce(ppid, ?2), cgroup_id = coalesce(cgroup_id, ?3)
+         WHERE id = ?1 AND (ppid IS NULL AND ?2 IS NOT NULL OR cgroup_id IS NULL AND ?3 IS NOT NULL)",
     )?;
     for (id, ppid, cgroup) in &held.origins {
         let cgroup = cgroup.as_deref().map(|p| intern_cgroup(tx, p)).transpose()?;
@@ -1559,9 +1571,25 @@ mod tests {
         }
         assert!(largest > HELD_MAX / 2 && largest <= HELD_MAX, "{largest} bytes held");
         assert!(db.proc_minute.len() < 100_000, "{} minutes open", db.proc_minute.len());
+        let mut rows = rows;
+        rows.push(proc_row(5000, 50, 1.0));
+        for i in 150..240 {
+            let _ = db.write(&proc_sample(i * 60, rows.clone()));
+        }
         db.conn.pragma_update(None, "query_only", false).unwrap();
-        db.write(&proc_sample(150 * 60, rows)).unwrap();
-        assert_eq!(times_of(&dir, Kind::ProcPoints).last(), Some(&(150 * 60)));
+        db.write(&proc_sample(240 * 60, rows)).unwrap();
+        assert_eq!(times_of(&dir, Kind::ProcPoints).last(), Some(&(240 * 60)));
+        let known: HashSet<i64> = (db.conn.prepare("SELECT id FROM procs").unwrap())
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for kind in [Kind::ProcPoints, Kind::ProcMinute] {
+            assert!(
+                readings(&db.conn, kind).keys().iter().all(|k| known.contains(&k.0)),
+                "a process first seen in what was dropped must still get its row, or its readings are nobody's"
+            );
+        }
     }
 
     #[test]
@@ -1822,6 +1850,7 @@ mod tests {
         ))
         .unwrap();
         db.write(&proc_sample(110, vec![first_seen(9, 52, 7, unit)])).unwrap();
+        db.flush().unwrap();
         assert_eq!(
             count(&db, "cgroups"),
             1,
