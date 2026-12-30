@@ -13,7 +13,6 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use rusqlite::{Connection, params};
 use schema::processes::Process;
-use schema::series::escape;
 
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
@@ -21,10 +20,11 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::insights::{
-    self, DISK_WINDOW_S, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, OOM_WINDOW_S, PRESSURE_WINDOW_S,
-    ProcHistory, Severity, Target, band_label, short_duration,
+    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, OOM_WINDOW_S, PRESSURE_WINDOW_S, ProcHistory, Target,
+    band_label, short_duration,
 };
 use crate::data::live::Live;
+use crate::data::now::{Now, Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
@@ -37,7 +37,8 @@ use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, badge};
-use crate::ui::widgets::panel::{heading, section_with};
+use crate::ui::widgets::now::{self, verdict};
+use crate::ui::widgets::panel::{frame, heading, section_with};
 use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{footnote, proportion};
@@ -274,7 +275,6 @@ struct Recent {
     swap: Vec<(f64, f64)>,
     oom: Vec<(f64, f64)>,
     pressure: Vec<Bucket>,
-    fs: Vec<(String, Vec<(f64, f64)>)>,
     procs: Vec<ProcHistory>,
 }
 
@@ -285,7 +285,7 @@ fn pressure_source() -> Source {
     )
 }
 
-fn load_recent(now: f64, mounts: Vec<String>) -> Result<Recent> {
+fn load_recent(now: f64) -> Result<Recent> {
     let history = History::joined(&db_path())?;
     let to = now as i64 + 1;
     let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
@@ -295,18 +295,10 @@ fn load_recent(now: f64, mounts: Vec<String>) -> Result<Recent> {
             .map(|b| (b.t as f64, f(b)))
             .collect())
     };
-    let fs = mounts
-        .into_iter()
-        .map(|m| {
-            let path = format!("/fs/{}/used_pct", escape(&m));
-            Ok((m, points(&path, DISK_WINDOW_S as i64, 60, |b| b.avg)?))
-        })
-        .collect::<Result<_>>()?;
     Ok(Recent {
         swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
         oom: points("/memory/oom_kills_total", OOM_WINDOW_S as i64 + 600, 140, |b| b.max)?,
         pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
-        fs,
         procs: proc_histories(history.conn(), to - insights::GROWTH_WINDOW_S as i64)?,
     })
 }
@@ -326,6 +318,7 @@ fn wall_clock() -> f64 {
 pub struct Insights {
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
+    watch: Entity<Watch>,
     icons: Arc<IconIndex>,
     window: Range,
     metric: Metric,
@@ -383,6 +376,7 @@ impl Insights {
         let mut this = Self {
             live,
             feed,
+            watch: follow(cx),
             icons,
             window,
             metric,
@@ -487,15 +481,7 @@ impl Insights {
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
         self.attempt = Some(now);
-        let mounts: Vec<String> = self
-            .live
-            .read(cx)
-            .latest
-            .as_ref()
-            .and_then(|s| s.fs.as_ref())
-            .map(|fs| fs.keys().cloned().collect())
-            .unwrap_or_default();
-        let task = cx.background_executor().spawn(async move { load_recent(now, mounts) });
+        let task = cx.background_executor().spawn(async move { load_recent(now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -572,7 +558,6 @@ impl Insights {
             self.board = insights::growth(&r.procs, now);
             all.extend(insights::oom(&r.oom, now));
             all.extend(insights::swap(&r.swap, ram, now));
-            all.extend(insights::disk_full(&r.fs, now));
             all.extend(insights::growth_insight(&self.board, ram));
             let running: Option<HashSet<(u32, u64)>> =
                 (self.feed.read(cx).table()).map(|t| t.rows.iter().map(|p| (p.pid, p.start_time)).collect());
@@ -584,18 +569,9 @@ impl Insights {
     }
 }
 
-fn severity_colour(s: Severity, t: &Theme) -> Hsla {
-    match s {
-        Severity::Critical => Tone::Bad,
-        Severity::Warning => Tone::Warning,
-        Severity::Advisory => Tone::Notice,
-    }
-    .colour(t)
-}
-
 fn kind_icon(kind: Kind) -> IconName {
     match kind {
-        Kind::Swap | Kind::DiskFull => IconName::HardDrive,
+        Kind::Swap => IconName::HardDrive,
         Kind::Cpu => IconName::Gauge,
         Kind::Growth => IconName::TrendingUp,
         Kind::Pressure => IconName::Activity,
@@ -612,7 +588,7 @@ fn band_colour(band: Band, t: &Theme) -> Hsla {
     }
 }
 
-/// Where a callout leads: the process or disk it names, else the tab that charts its evidence.
+/// Where a callout leads: the process it names, else the tab that charts its evidence.
 fn destination(i: &Insight) -> (Tab, Link) {
     match &i.target {
         Target::Process { comm, pid, start_time } => (
@@ -623,7 +599,6 @@ fn destination(i: &Insight) -> (Tab, Link) {
             }
             .into(),
         ),
-        Target::Mount(mount) => (Tab::Disk, Subject::Mount(mount.clone()).into()),
         Target::Gpu => (Tab::Gpu, Link::default()),
         Target::None => (Tab::Dashboard, Link::default()),
     }
@@ -632,7 +607,7 @@ fn destination(i: &Insight) -> (Tab, Link) {
 impl Insights {
     fn callout(&self, i: usize, insight: &Insight, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let tint = severity_colour(insight.severity, t);
+        let tint = insight.severity.tone().colour(t);
         let (tab, link) = destination(insight);
         callout(
             kind_icon(insight.kind),
@@ -657,35 +632,46 @@ impl Insights {
         .into_any_element()
     }
 
-    fn all_clear(&self, cx: &App) -> AnyElement {
-        callout(
-            IconName::CircleCheck,
-            Tone::Good.colour(theme(cx)),
-            "Nothing needs attention",
-            "Swap, CPU, memory growth, pressure, OOM kills, GPU throttling and disk space all look normal over recent \
-             history.",
-            cx,
-        )
-        .into_any_element()
+    fn all_clear(&self, now: &Now, cx: &App) -> AnyElement {
+        let (icon, tone, title) = verdict(now.verdict());
+        let (tone, detail) = if self.recent.is_some() {
+            (
+                tone,
+                "Swap, CPU, memory growth, pressure, OOM kills and GPU throttling look normal over recent history.",
+            )
+        } else {
+            (
+                Tone::Quiet,
+                "Recent history could not be read, so memory, CPU and GPU were not judged.",
+            )
+        };
+        callout(icon, tone.colour(theme(cx)), title, detail, cx).into_any_element()
     }
 
     fn happening(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards: Vec<AnyElement> = if self.callouts.is_empty() {
-            vec![self.all_clear(cx)]
-        } else {
-            let callouts = self.callouts.clone();
-            callouts
-                .iter()
-                .enumerate()
-                .map(|(i, insight)| self.callout(i, insight, cx))
-                .collect()
-        };
+        let callouts = self.callouts.clone();
+        let mut cards: Vec<AnyElement> = callouts
+            .iter()
+            .enumerate()
+            .map(|(i, insight)| self.callout(i, insight, cx))
+            .collect();
+        let now = self.watch.read(cx).now();
+        if let Some(now) = now.filter(|now| now.items.is_empty() && cards.is_empty()) {
+            cards.push(self.all_clear(now, cx));
+        }
         div()
             .flex()
             .flex_col()
             .gap(rem_px(10.))
             .child(heading(IconName::Sparkles, "What's happening", cx))
-            .child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
+            .when(now.is_none(), |d| d.child(now::reading(cx)))
+            .when_some(now.filter(|now| !now.items.is_empty()), |d, now| {
+                d.child(frame(cx).child(now::lines("insights-now", now, cx)))
+            })
+            .when(!cards.is_empty(), |d| {
+                d.child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
+            })
+            .children(now.map(|now| now::checks(now, cx)))
     }
 
     fn pressure_section(&self, cx: &App) -> impl IntoElement {
@@ -1290,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn callouts_lead_to_the_process_or_disk_they_name() {
+    fn callouts_lead_to_the_process_they_name() {
         let mk = |target| Insight {
             kind: Kind::Cpu,
             severity: Severity::Advisory,
@@ -1311,10 +1297,6 @@ mod tests {
                 comm: "x".into(),
                 instance: Some((4, 9))
             })
-        );
-        assert_eq!(
-            destination(&mk(Target::Mount("/".into()))),
-            (Tab::Disk, Subject::Mount("/".into()).into())
         );
         assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, Link::default()));
     }

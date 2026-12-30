@@ -1,0 +1,134 @@
+use gpui::{
+    Anchor, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
+};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
+
+use crate::data::now::{Now, Verdict};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::button;
+use crate::ui::widgets::hairline;
+use crate::ui::widgets::now::{checks, line, lines, reading, verdict};
+use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::text::footnote;
+
+const HEIGHT: f32 = 36.;
+const LINE: f32 = 24.;
+/// Lines text up with that of a link, inside its padding and border.
+const INSET: f32 = 7.;
+
+/// The same height in every state, so what is under it never moves.
+pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let strip = hairline(
+        div()
+            .id("now")
+            .debug_selector(|| "now".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(rem_px(HEIGHT))
+            .gap(rem_px(8.))
+            .px(rem_px(8.))
+            .rounded(t.card_radius)
+            .bg(t.card)
+            .border_color(t.hairline),
+        t.hairline_width,
+    );
+    let Some(now) = now else {
+        return strip.child(reading(cx).pl(rem_px(INSET)));
+    };
+    let about = now.clone();
+    let strip = strip.tooltip(move |window, cx| {
+        let about = about.clone();
+        Tooltip::element(move |_, cx| {
+            checks(&about, cx)
+                .max_w(rem_px(380.))
+                .py(rem_px(4.))
+                .child(footnote("Insights follows memory, CPU and GPU over time.", cx))
+        })
+        .build(window, cx)
+    });
+    let state = now.verdict();
+    if state == Verdict::Attention {
+        return strip
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(rem_px(LINE))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .overflow_hidden()
+                    .gap_x(rem_px(6.))
+                    // a line that does not fit wraps out of sight, so only the first may take the focus
+                    .children(now.items.iter().enumerate().map(|(i, item)| {
+                        line(("now-item", i), item, cx)
+                            .h(rem_px(LINE))
+                            .max_w_full()
+                            .truncate()
+                            .when(i > 0, |d| d.tab_stop(false))
+                    })),
+            )
+            .when(now.items.len() > 1, |d| d.child(all(now, cx)));
+    }
+    let (icon, tone, title) = verdict(state);
+    let unread = now.unread().len();
+    strip
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem_px(8.))
+                .pl(rem_px(INSET))
+                .text_size(t.caption)
+                .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(tone.colour(t)))
+                .child(div().min_w_0().truncate().child(title)),
+        )
+        .when(state == Verdict::Partly, |d| {
+            let text = format!("{unread} of {} checks incomplete", now.checked.len());
+            d.child(footnote(text, cx).flex_shrink_0().pr(rem_px(INSET)))
+        })
+}
+
+fn all(now: &Now, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let count = now.items.len();
+    let now = now.clone();
+    popover("now-all", t)
+        .anchor(Anchor::TopRight)
+        .map(|p| {
+            #[cfg(debug_assertions)]
+            let p = p.default_open(std::env::var_os("SYSMAN_DEV_NOW_OPEN").is_some());
+            p
+        })
+        .trigger(
+            button("now-all-button", format!("All {count}"), cx)
+                .xsmall()
+                .text_size(t.caption)
+                .icon(Icon::new(IconName::ChevronDown)),
+        )
+        .content(move |_, _, cx| {
+            div()
+                .w(rem_px(420.))
+                .flex()
+                .flex_col()
+                .gap(rem_px(10.))
+                .child(
+                    div()
+                        .id("now-list")
+                        .max_h(rem_px(260.))
+                        .px(rem_px(6.))
+                        .overflow_y_scroll()
+                        .child(lines("now-line", &now, cx)),
+                )
+                .child(checks(&now, cx))
+        })
+}
