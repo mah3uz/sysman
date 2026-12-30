@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, ensure};
 use journal::categories::ids;
 
-use super::accounts::{Group, User};
+use super::accounts::User;
 use super::now_us;
 use super::scan::row_hash;
 
@@ -54,17 +54,8 @@ pub(super) fn users() -> Vec<User> {
     vec![user("root", 0, 0), user("alex", 1000, 1000)]
 }
 
-pub(super) fn groups() -> Vec<(&'static str, Group)> {
-    let group = |name, gid, members: &[&str]| {
-        let members = members.iter().map(|m| m.to_string()).collect();
-        (name, Group { gid, members })
-    };
-    vec![
-        group("root", 0, &[]),
-        group("wheel", 998, &["alex"]),
-        group("alex", 1000, &[]),
-    ]
-}
+/// Name, gid and listed members.
+pub(super) const GROUPS: [(&str, u32, &[&str]); 3] = [("root", 0, &[]), ("wheel", 998, &["alex"]), ("alex", 1000, &[])];
 
 fn build() -> Result<Demo> {
     let dir = std::env::temp_dir().join(format!("sysman-logs-demo-{}", std::process::id()));

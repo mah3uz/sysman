@@ -34,12 +34,12 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
         assert!(matches!(scan.state(), ScanState::Done | ScanState::Following));
         let index = scan.index();
         println!(
-            "{name}: {} entries, {} rows in {:.2} s (first rows after {:?}), {:.1} MiB, {} findings, backend {:?}",
+            "{name}: {} entries, {} rows in {:.2} s (first rows after {:?}), {:.0} KiB, {} findings, backend {:?}",
             scan.entries_read(),
             index.len(),
             t.elapsed().as_secs_f64(),
             first_rows,
-            index.memory_bytes() as f64 / 1_048_576.0,
+            index.memory_bytes() as f64 / 1024.0,
             index.findings().len(),
             scan.backend()
         );
@@ -163,12 +163,12 @@ fn a_search_keeps_up_with_the_rows_added_while_following() {
         std::thread::sleep(Duration::from_millis(50));
     }
     scan.set_follow(false);
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(3));
     let (rows, hits) = (scan.index().len(), search.hits().len());
     println!("{first} rows at first, {rows} in the end, {hits} hits");
     assert!(rows > first, "nothing was logged meanwhile");
     assert_eq!(hits, rows);
     logs.cancel();
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(3));
     assert_eq!(search.state(), ScanState::Cancelled, "its thread ends with the scan");
 }

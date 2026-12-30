@@ -363,7 +363,7 @@ impl Query {
         (spec.only != none || spec.not != none).then_some(spec)
     }
 
-    /// The `user:` and `group:` values this machine has no account for, which therefore match nothing. Kept apart
+    /// The `user:` and `group:` names this machine has no account for or could not ask about, which therefore match nothing. Kept apart
     /// from [`Query::problems`] because looking them up can block: call it from a background task.
     pub fn unknown_names(&self) -> Vec<Problem> {
         let accounts = &self.names.accounts;
@@ -371,15 +371,19 @@ impl Query {
             .asked
             .iter()
             .filter_map(|(at, account)| {
-                let (kind, name) = match account {
-                    Account::User(n) if accounts.uid(n).is_none() => ("user", n),
-                    Account::Group(n) if accounts.group(n).is_none() => ("group", n),
-                    _ => return None,
+                let (kind, name, found) = match account {
+                    Account::User(n) => ("user", n, accounts.uid(n)),
+                    Account::Group(n) => ("group", n, accounts.gid(n)),
+                };
+                let why = match found {
+                    Ok(Some(_)) => return None,
+                    Ok(None) => format!("This computer knows no {kind} “{name}”. Its number works too."),
+                    Err(e) => format!("The {kind} “{name}” could not be looked up: {e}. Its number works too."),
                 };
                 Some(Problem {
                     at: at.clone(),
                     text: name.clone(),
-                    why: format!("This computer knows no {kind} “{name}”."),
+                    why,
                 })
             })
             .collect()
@@ -862,6 +866,18 @@ mod tests {
         let unknown = q.unknown_names();
         assert_eq!(unknown.len(), 1);
         assert_eq!(unknown[0].at, 10..30);
-        assert_eq!(unknown[0].why, "This computer knows no group “no-such-group”.");
+        assert!(
+            unknown[0]
+                .why
+                .starts_with("This computer knows no group “no-such-group”.")
+        );
+
+        let mut q = parse("user:alice");
+        q.names.accounts = Accounts::failing("alice");
+        let why = &q.unknown_names()[0].why;
+        assert!(
+            why.contains("could not be looked up: timed out"),
+            "a server that is down is not an unknown name: {why}"
+        );
     }
 }

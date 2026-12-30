@@ -6,7 +6,7 @@ use journal::findings::{Finding, FindingKind};
 use journal::packages::Transaction;
 use journal::reader::Boot;
 
-use super::accounts::{Accounts, Group};
+use super::accounts::Accounts;
 use super::query::{BootRef, Conditions, Query, level_name};
 
 /// One journal entry or package transaction, 40 bytes. Rows stay in scan order (journal order), which is time
@@ -117,7 +117,7 @@ impl Origin {
 #[derive(Default)]
 pub(super) struct Batch {
     pub rows: Vec<Row>,
-    pub names: Vec<String>,
+    pub names: Vec<Box<str>>,
     pub origins: Vec<Origin>,
     pub boot_ids: Vec<String>,
     pub transactions: Vec<Transaction>,
@@ -136,7 +136,7 @@ pub(super) struct Coverage {
 #[derive(Default)]
 pub struct Index {
     rows: Vec<Row>,
-    names: Vec<String>,
+    names: Vec<Box<str>>,
     origins: Vec<Origin>,
     boot_ids: Vec<String>,
     boots: Vec<Boot>,
@@ -326,8 +326,9 @@ struct Plan<'a> {
     q: &'a Query,
     hits: Option<&'a [u32]>,
     skip: Skip,
-    only: Side<'a>,
-    not: Side<'a>,
+    /// `None` when that side of the query asks nothing.
+    only: Option<Side<'a>>,
+    not: Option<Side<'a>>,
 }
 
 impl Plan<'_> {
@@ -340,14 +341,18 @@ impl Plan<'_> {
         {
             return false;
         }
-        !self.only.settles(index, r, self.skip.category)
-            && !self.not.settles(index, r, false)
+        self.only
+            .as_ref()
+            .is_none_or(|s| !s.settles(index, r, self.skip.category))
+            && self.not.as_ref().is_none_or(|s| !s.settles(index, r, false))
             && self.hits.is_none_or(|h| h.binary_search(&(id as u32)).is_ok())
     }
 }
 
 impl Index {
-    pub(super) fn append(&mut self, b: Batch) {
+    /// Whether it dropped rows to make room.
+    pub(super) fn append(&mut self, b: Batch) -> bool {
+        let dropped = self.dropped;
         if let Some(cap) = self.cap {
             let full = cap + cap / 4;
             let need = self.rows.len() + b.rows.len();
@@ -357,11 +362,55 @@ impl Index {
                 self.rows.reserve_exact(full - self.rows.len());
             }
         }
-        self.names.extend(b.names);
-        self.origins.extend(b.origins);
+        extend(&mut self.names, b.names);
+        extend(&mut self.origins, b.origins);
         self.boot_ids.extend(b.boot_ids);
         self.transactions.extend(b.transactions);
-        self.rows.extend(b.rows);
+        extend(&mut self.rows, b.rows);
+        self.dropped > dropped
+    }
+
+    /// Drops the names and origins only dropped rows had, which a long journal has many of. Ids change, so whoever adds rows after this has to start from [`Index::names`] and [`Index::origins`].
+    pub(super) fn forget_unused(&mut self) {
+        let (mut names, mut origins) = (vec![0; self.names.len()], vec![0; self.origins.len()]);
+        for r in &self.rows {
+            origins[r.origin as usize] = 1;
+            names[r.source as usize] = 1;
+            if !r.package {
+                names[r.extra as usize] = 1;
+            }
+        }
+        keep_used(&mut self.origins, &mut origins);
+        for o in &self.origins {
+            for name in [o.exe, o.comm, o.unit] {
+                names[name as usize] = 1;
+            }
+        }
+        keep_used(&mut self.names, &mut names);
+        for o in &mut self.origins {
+            for name in [&mut o.exe, &mut o.comm, &mut o.unit] {
+                *name = names[*name as usize];
+            }
+        }
+        for r in &mut self.rows {
+            r.origin = origins[r.origin as usize];
+            r.source = names[r.source as usize];
+            if !r.package {
+                r.extra = names[r.extra as usize];
+            }
+        }
+    }
+
+    pub(super) fn names(&self) -> &[Box<str>] {
+        &self.names
+    }
+
+    pub(super) fn origins(&self) -> &[Origin] {
+        &self.origins
+    }
+
+    pub(super) fn boot_ids(&self) -> &[String] {
+        &self.boot_ids
     }
 
     pub(super) fn begin(&mut self, boots: Vec<Boot>, current_boot: String, coverage: Coverage) {
@@ -421,7 +470,7 @@ impl Index {
 
     /// An interned string: a display source (`row.source`) or syslog identifier.
     pub fn name(&self, id: u32) -> &str {
-        self.names.get(id as usize).map_or("", String::as_str)
+        self.names.get(id as usize).map_or("", |n| &**n)
     }
 
     /// Who logged a row; every part of it is "none" for kernel lines and packages.
@@ -461,8 +510,8 @@ impl Index {
     /// Approximate heap bytes held.
     pub fn memory_bytes(&self) -> usize {
         self.rows.capacity() * std::mem::size_of::<Row>()
-            + self.names.capacity() * std::mem::size_of::<String>()
-            + self.names.iter().map(String::capacity).sum::<usize>()
+            + self.names.capacity() * std::mem::size_of::<Box<str>>()
+            + self.names.iter().map(|n| n.len()).sum::<usize>()
             + self.origins.capacity() * std::mem::size_of::<Origin>()
             + self.findings.len() * 512
     }
@@ -539,20 +588,23 @@ impl Index {
             .collect()
     }
 
-    fn side<'a>(&self, c: &'a Conditions, accounts: &Accounts, settling: bool) -> Side<'a> {
+    fn side<'a>(&self, c: &'a Conditions, accounts: &Accounts, settling: bool) -> Option<Side<'a>> {
+        if *c == Conditions::default() {
+            return None;
+        }
         let wanted: Vec<&str> = c.units.iter().map(|u| bare(u)).collect();
         let named = |values: &[String], f: &dyn Fn(&str) -> bool| match values {
             [] => vec![],
             _ => self.names_where(f),
         };
-        Side {
+        Some(Side {
             c,
             settling,
             units: named(&c.units, &|n| wanted.contains(&bare(n))),
             identifiers: named(&c.sources, &|n| c.sources.iter().any(|s| s == n)),
             boots: self.boot_ordinals(&c.boots),
             origins: self.settling_origins(c, accounts, settling),
-        }
+        })
     }
 
     fn settling_origins(&self, c: &Conditions, accounts: &Accounts, settling: bool) -> Option<Vec<bool>> {
@@ -563,8 +615,8 @@ impl Index {
         if !asked {
             return None;
         }
-        let users: Vec<u32> = c.users.iter().filter_map(|u| accounts.uid(u)).collect();
-        let groups: Vec<Group> = c.groups.iter().filter_map(|g| accounts.group(g)).collect();
+        let users: Vec<u32> = c.users.iter().filter_map(|u| accounts.uid(u).ok()?).collect();
+        let groups: Vec<u32> = c.groups.iter().filter_map(|g| accounts.gid(g).ok()?).collect();
         let exes = self.names_where(|n| c.exes.iter().any(|e| is_exe(n, e)));
         let apps = self.names_where(|n| c.apps.iter().any(|a| is_app(n, a)));
         let runs: Vec<(u128, usize)> = c
@@ -573,13 +625,8 @@ impl Index {
             .filter_map(|r| Some((u128::from_str_radix(r, 16).ok()?, 128 - 4 * r.len().min(32))))
             .collect();
         let in_groups = |o: &Origin| {
-            groups.iter().any(|g| {
-                o.gid == g.gid
-                    || [o.uid(), o.login_uid()]
-                        .into_iter()
-                        .flatten()
-                        .any(|uid| accounts.is_member(uid, g))
-            })
+            let users = [o.uid(), o.login_uid()].into_iter().flatten();
+            o.gid().is_some_and(|g| groups.contains(&g)) || users.into_iter().any(|u| accounts.is_member(u, &groups))
         };
         let says = |answer: bool| answer == settling;
         let settles = |o: &Origin| {
@@ -702,7 +749,7 @@ impl Index {
             }
         });
         let label = |i: usize| match field {
-            Field::Source => self.names[i].as_str(),
+            Field::Source => self.name(i as u32),
             _ => labels[i].as_str(),
         };
         let mut found: Vec<usize> = (0..len).filter(|&i| counts[i].total() > 0).collect();
@@ -831,6 +878,29 @@ pub fn end_note(f: &Finding) -> Option<String> {
         .map(|r| format!("reset reason: {r}"));
     let parts: Vec<String> = certainty.into_iter().chain(reason).collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Adds to a vector that lives as long as the page, with room for an eighth more where `Vec` would double.
+fn extend<T>(to: &mut Vec<T>, more: Vec<T>) {
+    if to.capacity() - to.len() < more.len() {
+        to.reserve_exact(more.len() + to.len() / 8);
+    }
+    to.extend(more);
+}
+
+/// Keeps the items whose place in `ids` is not 0, and the first, and turns `ids` into where each went.
+fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
+    let (mut at, mut kept) = (0, 0);
+    items.retain(|_| {
+        let keep = at == 0 || ids[at] != 0;
+        if keep {
+            ids[at] = kept;
+            kept += 1;
+        }
+        at += 1;
+        keep
+    });
+    items.shrink_to_fit();
 }
 
 /// A unit's name as `unit:` compares it.
@@ -1319,8 +1389,8 @@ pub(super) mod tests {
         let idx = origins();
         let mut query = q("group:wheel");
         let accounts = Accounts::known(
-            &[("alice", 1000, 1000), ("bob", 1001, 1001), ("root", 0, 0)],
-            &[("wheel", 998, &["alice"]), ("bob", 1001, &[])],
+            &[("alice", 1000, &[1000, 998]), ("bob", 1001, &[1001]), ("root", 0, &[0])],
+            &[("wheel", 998), ("bob", 1001)],
         );
         query.names.accounts = accounts.clone();
         assert_eq!(ids(&idx, &query), [1, 2], "alice is a listed member, through sudo too");
@@ -1331,6 +1401,68 @@ pub(super) mod tests {
         query.names.accounts = accounts;
         assert_eq!(ids(&idx, &query), [1, 2]);
         assert!(ids(&idx, &q("user:no-such-user")).is_empty(), "nobody, not everybody");
+    }
+
+    #[test]
+    fn an_empty_index_answers_every_question() {
+        let idx = Index::default();
+        let query = q("user:1000 -group:5 unit:a app:b -run:01234567 pid:1 source:x");
+        assert_eq!(idx.matching(&query, None), Matches::default());
+        for field in [
+            Field::Unit,
+            Field::App,
+            Field::Exe,
+            Field::User,
+            Field::Source,
+            Field::Priority,
+        ] {
+            assert_eq!(idx.top(field, &q(""), None, 10), Top::default());
+        }
+    }
+
+    /// As systemd 249 writes them on a kernel without audit: no login user, session, `OBJECT_` fields or run.
+    #[test]
+    fn entries_of_an_older_system_answer_with_what_they_have() {
+        let idx = build(&[
+            entry(
+                1,
+                6,
+                "sudo",
+                "m",
+                &[
+                    ("_UID", "0"),
+                    ("_PID", "9"),
+                    ("_COMM", "sudo"),
+                    ("_SYSTEMD_UNIT", "session-2.scope"),
+                ],
+            ),
+            entry(
+                2,
+                3,
+                "systemd",
+                "m",
+                &[("_UID", "0"), ("_PID", "1"), ("UNIT", "a.service")],
+            ),
+            entry(
+                3,
+                2,
+                "systemd-coredump",
+                "m",
+                &[
+                    ("MESSAGE_ID", journal::categories::ids::COREDUMP),
+                    ("_SYSTEMD_UNIT", "systemd-coredump@0-9-0.service"),
+                    ("COREDUMP_PID", "77"),
+                    ("COREDUMP_UNIT", "a.service"),
+                ],
+            ),
+        ]);
+        assert_eq!(ids(&idx, &q("unit:a")), [1, 2]);
+        assert_eq!(ids(&idx, &q("pid:77")), [2]);
+        assert_eq!(ids(&idx, &q("user:0")), [0, 1]);
+        for missing in ["session:2", "run:00000000", "user:1000"] {
+            assert!(ids(&idx, &q(missing)).is_empty(), "{missing}");
+            assert_eq!(ids(&idx, &q(&format!("-{missing}"))), [0, 1, 2], "-{missing}");
+        }
     }
 
     #[test]

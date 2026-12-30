@@ -18,6 +18,8 @@ use super::query::{Query, SearchSpec, Streamed};
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const CHECK_EVERY: u64 = 512;
 const FOLLOW_WAIT: Duration = Duration::from_millis(250);
+/// Each time costs a seek through every journal file, so the search follows more slowly than the scan.
+const SEARCH_FOLLOW_WAIT: Duration = Duration::from_secs(1);
 /// The index keeps at most this many rows: the first pass keeps the newest, and following stops on reaching it, so
 /// a huge journal or one followed for days cannot grow memory without bound.
 pub const ROW_CAP: usize = 2_000_000;
@@ -296,7 +298,7 @@ impl Default for Builder {
             origins: HashMap::from([(Origin::NONE, 0)]),
             boots: HashMap::new(),
             out: Batch {
-                names: vec![String::new()],
+                names: vec![Box::default()],
                 origins: vec![Origin::NONE],
                 ..Batch::default()
             },
@@ -307,13 +309,25 @@ impl Default for Builder {
 }
 
 impl Builder {
+    /// Goes on adding to `index` under the ids it has.
+    fn resume(index: &Index) -> Builder {
+        Builder {
+            names: index.names().iter().map(|n| n.to_string()).zip(0..).collect(),
+            origins: index.origins().iter().copied().zip(0..).collect(),
+            boots: index.boot_ids().iter().cloned().zip(0..).collect(),
+            out: Batch::default(),
+            published: index.dropped() + index.len(),
+            transactions: index.transactions().len(),
+        }
+    }
+
     fn intern(&mut self, s: &str) -> u32 {
         if let Some(id) = self.names.get(s) {
             return *id;
         }
         let id = self.names.len() as u32;
         self.names.insert(s.to_string(), id);
-        self.out.names.push(s.to_string());
+        self.out.names.push(s.into());
         id
     }
 
@@ -342,12 +356,17 @@ impl Builder {
         self.published + self.out.rows.len()
     }
 
+    #[cfg(test)]
     pub(super) fn add_entry(&mut self, e: &Entry) {
-        let src = source(e);
+        self.add_hashed(e, entry_hash(e));
+    }
+
+    /// `hash` is the entry's [`entry_hash`], which its reader has at hand.
+    fn add_hashed(&mut self, e: &Entry, hash: u64) {
         let row = Row {
             t_us: e.t_us,
-            hash: row_hash(src, e.message()),
-            source: self.intern(src),
+            hash,
+            source: self.intern(source(e)),
             extra: self.intern(e.get("SYSLOG_IDENTIFIER").unwrap_or_default()),
             origin: self.origin(e),
             pid: pid(e),
@@ -533,7 +552,7 @@ impl Scan {
                 let hash = entry_hash(&e);
                 if resume.is_new(&e, hash) {
                     resume.note(&e, hash);
-                    b.add_entry(&e);
+                    b.add_hashed(&e, hash);
                     n += 1;
                 }
                 if n.is_multiple_of(CHECK_EVERY) && last.elapsed() >= PUBLISH_EVERY {
@@ -558,7 +577,11 @@ impl Scan {
 
     fn publish(&self, b: &mut Builder) {
         let batch = b.take();
-        self.index.write().unwrap().append(batch);
+        let mut index = self.index.write().unwrap();
+        if index.append(batch) {
+            index.forget_unused();
+            *b = Builder::resume(&index);
+        }
     }
 
     fn open(&self, filter: &Filter, field_limit: usize) -> Result<Journal> {
@@ -621,8 +644,9 @@ impl Scan {
                 b.add_package(t, &boots);
             }
             detector.push(b.next_id(), &e);
-            resume.note(&e, entry_hash(&e));
-            b.add_entry(&e);
+            let hash = entry_hash(&e);
+            resume.note(&e, hash);
+            b.add_hashed(&e, hash);
             n += 1;
             if n.is_multiple_of(CHECK_EVERY) {
                 self.entries.store(n, Ordering::Relaxed);
@@ -644,6 +668,10 @@ impl Scan {
         let dropped = {
             let mut index = self.index.write().unwrap();
             index.set_cap(None);
+            if index.dropped() > 0 {
+                index.forget_unused();
+                b = Builder::resume(&index);
+            }
             index.dropped()
         };
         let mut findings = detector.finish(Some(&current));
@@ -704,7 +732,8 @@ enum Locate {
 
 /// Finds the row for an entry read in index order: from `from`, the first journal row with the same identity.
 /// Looking only `window` rows ahead, and in order, is what keeps entries with equal timestamps matched to their own
-/// rows: the n-th identical entry read is the n-th such row.
+/// rows: the n-th identical entry read is the n-th such row. Rows older than the entry are passed over for free, as
+/// the journal may have deleted any number of theirs since the scan.
 fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     let mut seen = 0;
     for (i, r) in rows.iter().enumerate().skip(from) {
@@ -714,7 +743,7 @@ fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
         if (r.t_us, r.hash, r.pid) == entry {
             return Locate::Found(i);
         }
-        seen += 1;
+        seen += usize::from(r.t_us >= entry.0);
         if seen >= window {
             return Locate::Missing;
         }
@@ -891,7 +920,7 @@ impl Search {
                 return Ok(ScanState::Done);
             }
             *self.state.lock().unwrap() = ScanState::Following;
-            thread::sleep(FOLLOW_WAIT);
+            thread::sleep(SEARCH_FOLLOW_WAIT);
         }
     }
 
@@ -1142,6 +1171,53 @@ mod tests {
     }
 
     #[test]
+    fn entries_are_found_after_the_journal_deleted_the_oldest_ones() {
+        let all: Vec<Entry> = (0..500).map(|t| entry(t, 6, "a", "x", &[])).collect();
+        let rows = rows_of(&all);
+        let first_left = identity(&all[300]);
+        assert!(
+            matches!(locate(&rows, 0, LOCATE_WINDOW, first_left), Locate::Found(300)),
+            "a small journal rotates its start away while the page is open"
+        );
+        let never_indexed = identity(&entry(100, 6, "a", "new", &[]));
+        assert!(matches!(
+            locate(&rows, 0, LOCATE_WINDOW, never_indexed),
+            Locate::Missing
+        ));
+    }
+
+    #[test]
+    fn a_journal_far_larger_than_the_cap_does_not_grow_the_index() {
+        const CAP: usize = 400;
+        let mut scan = following(&[]);
+        scan.cap = CAP;
+        scan.index.write().unwrap().set_cap(Some(CAP));
+        let (mut b, mut names, mut bytes) = (Builder::resume(&scan.index()), 0, 0);
+        for t in 0..40_000 {
+            let run = format!("{:032x}", t + 1);
+            let unit = format!("job-{t}.service");
+            let from = [("_SYSTEMD_UNIT", unit.as_str()), ("_SYSTEMD_INVOCATION_ID", &run)];
+            b.add_entry(&entry(t, 6, "job", "m", &from));
+            if t % 50 == 49 {
+                scan.publish(&mut b);
+                names = names.max(b.names.len());
+                bytes = bytes.max(scan.index().memory_bytes());
+            }
+        }
+        // each row has a source, a unit and an origin of its own
+        assert!(names <= 3 * CAP, "{names} names held for {CAP} rows");
+        assert!(bytes < 200_000, "{bytes} bytes after 100 times the cap");
+        let index = scan.index();
+        let last = index.rows().last().unwrap();
+        assert_eq!(index.name(index.origin(last).unit), "job-39999.service");
+        assert_eq!(
+            index.dropped() + index.len(),
+            40_000,
+            "row ids still count from the first entry read"
+        );
+    }
+
+    #[test]
     fn an_entry_missing_from_the_index_is_skipped_without_losing_the_cursor() {
         let rows = rows_of(&[entry(1, 6, "a", "x", &[]), entry(3, 6, "a", "z", &[])]);
         let ghost = entry(2, 6, "a", "new", &[]);
@@ -1251,7 +1327,6 @@ mod tests {
     }
 
     /// A scan that has read `entries` and follows.
-    #[cfg(debug_assertions)]
     fn following(entries: &[Entry]) -> Scan {
         let mut b = Builder::default();
         entries.iter().for_each(|e| b.add_entry(e));
@@ -1270,6 +1345,67 @@ mod tests {
         };
         scan.publish(&mut b);
         scan
+    }
+
+    #[test]
+    fn a_capped_index_forgets_the_names_of_dropped_rows_and_goes_on_growing() {
+        let by = |t: u64, unit: &str, uid: &str| {
+            entry(
+                t,
+                6,
+                &format!("ident-{unit}"),
+                "m",
+                &[("_SYSTEMD_UNIT", unit), ("_UID", uid), ("_EXE", "/usr/bin/x")],
+            )
+        };
+        let mut b = Builder::default();
+        let mut index = Index::default();
+        for (t, unit) in [(1, "gone.service"), (2, "gone-too.service"), (3, "kept.service")] {
+            b.add_entry(&by(t, unit, "7"));
+        }
+        b.add_entry(&kernel(4, 6, "k"));
+        index.append(b.take());
+        index.set_cap(Some(2));
+        index.set_cap(None);
+        let full = index.names().len();
+        index.forget_unused();
+        assert!(index.names().len() < full && !index.names().iter().any(|n| n.contains("gone")));
+
+        let mut b = Builder::resume(&index);
+        b.add_entry(&by(5, "kept.service", "7"));
+        b.add_entry(&by(6, "new.service", "8"));
+        b.add_entry(&by(7, "gone.service", "7"));
+        index.append(b.take());
+        let shown: Vec<_> = index
+            .rows()
+            .iter()
+            .map(|r| {
+                let o = index.origin(r);
+                (
+                    index.name(r.source),
+                    index.identifier(r),
+                    index.name(o.unit),
+                    o.uid(),
+                    index.name(o.exe),
+                )
+            })
+            .collect();
+        let of = |name, ident, unit, uid| (name, ident, unit, Some(uid), "/usr/bin/x");
+        assert_eq!(
+            shown,
+            [
+                of("kept", "ident-kept.service", "kept.service", 7),
+                ("kernel", "kernel", "", None, ""),
+                of("kept", "ident-kept.service", "kept.service", 7),
+                of("new", "ident-new.service", "new.service", 8),
+                of("gone", "ident-gone.service", "gone.service", 7),
+            ]
+        );
+        assert_eq!(
+            index.rows()[0].origin,
+            index.rows()[2].origin,
+            "the same origin is still one"
+        );
     }
 
     // only debug builds can write a journal file
