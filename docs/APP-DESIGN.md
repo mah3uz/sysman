@@ -400,8 +400,12 @@ lines, counted; AMD CPUs log none), hardware errors (warning or worse: MCE,
 PCIe AER, EDAC, GPU faults such as NVIDIA Xid, amdgpu ring timeouts and
 i915/xe hangs, NVMe, ATA and block I/O errors, USB disconnect storms;
 corrected errors rank below uncorrected ones), crashes also from kernel
-segfault lines where systemd-coredump isn't installed, repeated
-failed sign-ins, package changes (a transaction's upgraded packages; flagged
+segfault lines where systemd-coredump isn't installed, failed sign-ins (3
+wrong passwords within 10 min for one account from one address, or typed on
+this machine; names that are no account here count together per address; past
+256 sources the rest share one finding; cards fold those over the network into
+one), a sign-in from an address after 3 or more wrong passwords with no gap
+over an hour (a refused key is not a wrong password), package changes (a transaction's upgraded packages; flagged
 when a finding follows within the same boot).
 
 **Scale.** A scan builds a compact index of the scope (time, priority,

@@ -163,9 +163,10 @@ fn rank(kind: FindingKind) -> u8 {
         FindingKind::Crash => 3,
         FindingKind::RestartLoop => 4,
         FindingKind::FailedUnit => 5,
-        FindingKind::FailedSignIns => 6,
-        FindingKind::ThermalThrottle => 7,
-        FindingKind::PackageChange => 8,
+        FindingKind::SignInAfterFailures => 6,
+        FindingKind::FailedSignIns => 7,
+        FindingKind::ThermalThrottle => 8,
+        FindingKind::PackageChange => 9,
     }
 }
 
@@ -186,6 +187,8 @@ fn subject(f: &Finding) -> Option<String> {
         FindingKind::Crash => Some(format!("{}\0{}", get("comm")?, get("signal").unwrap_or_default())),
         FindingKind::FailedUnit | FindingKind::RestartLoop => get("unit"),
         FindingKind::OomKill => get("comm"),
+        // every machine reachable from the internet has these, from many addresses
+        FindingKind::FailedSignIns => get("from").map(|_| String::new()),
         _ => None,
     }
 }
@@ -249,6 +252,7 @@ pub fn folded_title(f: &Finding, members: usize, events: usize) -> String {
         FindingKind::OomKill => format!("{} was killed by the OOM killer {events} times", get("comm")),
         FindingKind::FailedUnit => format!("{} failed {events} times ({})", get("unit"), get("result")),
         FindingKind::RestartLoop => format!("{} kept restarting, {members} times ({events} restarts)", get("unit")),
+        FindingKind::FailedSignIns => format!("{events} failed sign-ins over the network, in {members} bursts"),
         _ => f.title.clone(),
     }
 }
@@ -296,6 +300,7 @@ pub fn tally_label(kind: FindingKind, n: usize, units: usize) -> String {
         FindingKind::ThermalThrottle => ("throttling report", "throttling reports"),
         FindingKind::HardwareError => ("hardware error report", "hardware error reports"),
         FindingKind::FailedSignIns => ("failed sign-in report", "failed sign-in reports"),
+        FindingKind::SignInAfterFailures => ("sign-in after failures", "sign-ins after failures"),
         FindingKind::PackageChange => ("package change", "package changes"),
     };
     format!("{n} {}", if n == 1 { one } else { many })
@@ -641,6 +646,22 @@ mod tests {
             "kills with no victim named are not taken for one process"
         );
         assert_eq!(folded_title(&f[2], 2, 2), "a.service failed 2 times (exit-code)");
+    }
+
+    #[test]
+    fn failed_sign_ins_over_the_network_are_one_card_apart_from_this_machines_own() {
+        let failed = |last_us, data: &[(&str, &str)]| about(FindingKind::FailedSignIns, last_us, data);
+        let f = [
+            failed(100, &[("user", "root"), ("from", "203.0.113.5")]),
+            failed(200, &[("user", "alice")]),
+            failed(300, &[("user", "root"), ("from", "198.51.100.4")]),
+            about(FindingKind::SignInAfterFailures, 50, &[("from", "203.0.113.5")]),
+        ];
+        assert_eq!(grouped(&f), vec![vec![3], vec![2, 0], vec![1]]);
+        assert_eq!(
+            folded_title(&f[2], 2, 40),
+            "40 failed sign-ins over the network, in 2 bursts"
+        );
     }
 
     #[test]
