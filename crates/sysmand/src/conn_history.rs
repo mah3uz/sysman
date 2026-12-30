@@ -33,7 +33,7 @@ const NOTICES_AT_ONCE: usize = 4096;
 const MAX_ROWS_PER_OWNER: usize = 200;
 const MAX_ROWS: usize = 2000;
 const MAX_UNSENT: usize = 10;
-const MAX_OPEN: usize = 20_000;
+const MAX_OPEN: usize = 10_000;
 // a connection reset while its process keeps it open leaves the table long before its notice comes
 const MAX_GONE: usize = 4096;
 
@@ -217,6 +217,10 @@ fn run(mut history: History, sys: Sys) {
             let period = sockets.map_or(SLOW_PERIOD, |n| period(n, cost));
             told.slow(sockets.unwrap_or(0), cost, period);
             next = Instant::now() + period;
+            if sockets > Some(MANY) {
+                // SAFETY: malloc_trim has no preconditions.
+                unsafe { libc::malloc_trim(0) };
+            }
         }
         let before = cpu_time();
         // after the table, so that a socket in it that has closed since is known when its notice is read
@@ -388,24 +392,25 @@ impl Tracker {
     }
 
     fn table(&mut self, socks: Vec<Sock>, udp: bool, found: &mut Vec<(Key, Sum)>) {
-        let (listening, rows) = connections::split(socks);
+        let (listening, mut new) = connections::split(socks);
         self.listening = listening;
         self.dumps += 1;
-        let mut new = Vec::new();
-        for s in rows.into_iter().filter(|s| !s.same_host()) {
-            match self.open.get_mut(&s.cookie) {
-                Some(o) if o.is(&s) => {
-                    o.seen = self.dumps;
-                    o.established |= s.state != SYN_SENT;
-                    let (mut sum, restarted) = o.advance(&s.info);
-                    sum.count = restarted.into();
-                    if !sum.says_nothing() {
-                        found.push((o.key.clone(), sum));
-                    }
-                }
-                _ => new.push(s),
+        new.retain(|s| {
+            if s.same_host() {
+                return false;
             }
-        }
+            let Some(o) = self.open.get_mut(&s.cookie).filter(|o| o.is(s)) else {
+                return true;
+            };
+            o.seen = self.dumps;
+            o.established |= s.state != SYN_SENT;
+            let (mut sum, restarted) = o.advance(&s.info);
+            sum.count = restarted.into();
+            if !sum.says_nothing() {
+                found.push((o.key.clone(), sum));
+            }
+            false
+        });
         let first = self.baseline.is_none();
         let room = MAX_OPEN.saturating_sub(self.open.len());
         self.crowded = new.len() > room;

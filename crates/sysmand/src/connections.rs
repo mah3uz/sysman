@@ -68,19 +68,18 @@ pub struct Connections {
 
 pub type Listening = HashMap<(Proto, u16), Vec<IpAddr>>;
 
-pub fn split(socks: Vec<Sock>) -> (Listening, Vec<Sock>) {
+pub fn split(mut socks: Vec<Sock>) -> (Listening, Vec<Sock>) {
     let mut listening = Listening::new();
-    let mut rows = Vec::new();
     let mut seen = HashSet::new();
-    for s in socks {
+    socks.retain(|s| {
         if s.listens() {
             listening.entry((s.proto, s.local.port)).or_default().push(s.local.addr);
-        // the table can change between two messages of a dump, which repeats a row
-        } else if seen.insert(s.cookie) {
-            rows.push(s);
+            return false;
         }
-    }
-    (listening, rows)
+        // the table can change between two messages of a dump, which repeats a row
+        seen.insert(s.cookie)
+    });
+    (listening, socks)
 }
 
 impl Connections {
