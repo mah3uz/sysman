@@ -446,3 +446,28 @@ fn without_a_polkit_agent_the_action_says_what_to_run_and_other_errors_are_syste
         Err(ActError::Failed("Failed to reload a.service: Access denied".into()))
     );
 }
+
+#[test]
+fn nothing_that_switches_the_machine_off_can_be_started() {
+    // a list of every unit puts these one click from an ordinary service
+    for name in [
+        "poweroff.target",
+        "graphical.target",
+        "systemd-poweroff.service",
+        "systemd-soft-reboot.service",
+        "systemd-suspend-then-hibernate.service",
+        "systemd-hybrid-sleep.service",
+        "systemd-factory-reset-reboot.service",
+        "systemd-sysupdate-reboot.timer",
+        "rescue.service",
+    ] {
+        assert!(!offered(Verb::Start, name) && !offered(Verb::Restart, name), "{name}");
+    }
+    for name in ["sshd.service", "man-db.timer", "cups.socket", "getty@tty2.service"] {
+        assert!(offered(Verb::Start, name), "{name}");
+    }
+    assert!(
+        offered(Verb::Enable, "nvidia-suspend.service"),
+        "enabling does not start it"
+    );
+}

@@ -698,6 +698,9 @@ pub enum ActError {
 /// Whether the name alone rules the action out, so it need not be offered. `act` also asks the manager whether the
 /// unit holds the session.
 pub fn offered(verb: Verb, name: &str) -> bool {
+    if matches!(verb, Verb::Start | Verb::Restart) && (!startable_kind(name) || changes_machine_state(name)) {
+        return false;
+    }
     if !verb.takes_away() {
         return true;
     }
@@ -707,6 +710,31 @@ pub fn offered(verb: Verb, name: &str) -> bool {
         _ => name.to_owned(),
     };
     restartable_unit(&name)
+}
+
+/// Starting a target can switch the machine off or leave the desktop; the kinds here run one thing.
+fn startable_kind(name: &str) -> bool {
+    let kind = name.rsplit_once('.').map_or("", |(_, k)| k);
+    ["service", "socket", "timer", "path", "mount", "automount", "swap"].contains(&kind)
+}
+
+/// Units that power off, restart, suspend or reset the machine when started, or leave the desktop for a console.
+fn changes_machine_state(name: &str) -> bool {
+    const STATES: [&str; 11] = [
+        "poweroff",
+        "reboot",
+        "halt",
+        "kexec",
+        "suspend",
+        "hibernate",
+        "sleep",
+        "rescue",
+        "emergency",
+        "exit",
+        "factory",
+    ];
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    stem.split(['-', '@']).any(|word| STATES.contains(&word))
 }
 
 /// Blocking, for as long as polkit's dialog is open; call it off the UI thread.
