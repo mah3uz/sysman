@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
 use crate::daemon::unix_now;
+use crate::notify::Handle;
 use crate::sys::Sys;
 
 /// Lines a subscriber may fall behind before it is disconnected.
@@ -67,7 +68,7 @@ pub fn in_use(path: &Path) -> bool {
 }
 
 /// Binds the socket and serves clients on background threads.
-pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys) -> Result<()> {
+pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()> {
     if in_use(path) {
         bail!("{} is in use; is another sysmand running?", path.display());
     }
@@ -77,16 +78,16 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys) -> Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     thread::Builder::new().name("socket".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (hub, sys) = (hub.clone(), sys.clone());
+            let (hub, sys, alerts) = (hub.clone(), sys.clone(), alerts.clone());
             let _ = thread::Builder::new().name("client".into()).spawn(move || {
-                let _ = client(stream, &hub, sys);
+                let _ = client(stream, &hub, sys, &alerts);
             });
         }
     })?;
     Ok(())
 }
 
-fn client(stream: UnixStream, hub: &Hub, sys: Sys) -> Result<()> {
+fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
     let mut out = stream.try_clone()?;
     let mut scanner: Option<ProcessScanner> = None;
     for line in BufReader::new(stream).lines() {
@@ -113,9 +114,13 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys) -> Result<()> {
             }
             Some("processes") => processes(&mut scanner, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("listeners") => listeners(&sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
+            Some("test_alert") => match alerts.test() {
+                Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
+                Err(e) => error(&e),
+            },
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, test_alert"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -177,12 +182,17 @@ mod tests {
     use std::io::Read;
 
     use super::*;
+    use crate::notify::{self, Options};
     use crate::testutil::Fixture;
+
+    fn no_alerts() -> Handle {
+        notify::spawn(mpsc::sync_channel(1).0, Vec::new(), Vec::new(), Options::no_bus())
+    }
 
     fn start(hub: &Arc<Hub>) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
-        serve(&path, hub.clone(), Sys::host()).unwrap();
+        serve(&path, hub.clone(), Sys::host(), no_alerts()).unwrap();
         (dir, path)
     }
 
@@ -344,11 +354,11 @@ mod tests {
     fn refuses_to_steal_a_live_socket_but_replaces_a_stale_one() {
         let hub = Arc::new(Hub::default());
         let (_dir, path) = start(&hub);
-        assert!(serve(&path, hub.clone(), Sys::host()).is_err());
+        assert!(serve(&path, hub.clone(), Sys::host(), no_alerts()).is_err());
 
         let dir = tempfile::tempdir().unwrap();
         let stale = dir.path().join("s.sock");
         drop(UnixListener::bind(&stale).unwrap());
-        assert!(serve(&stale, hub, Sys::host()).is_ok());
+        assert!(serve(&stale, hub, Sys::host(), no_alerts()).is_ok());
     }
 }

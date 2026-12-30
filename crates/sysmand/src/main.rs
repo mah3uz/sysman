@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 mod alerts;
 mod collector;
 mod collectors;
@@ -10,6 +9,7 @@ mod events;
 mod helper;
 mod jsonl;
 mod listeners;
+mod notify;
 mod pool;
 mod socket;
 mod sys;
@@ -93,20 +93,40 @@ fn run() -> Result<()> {
         .collect();
     let events_days = retention.events_days;
     let db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
-    let events_state = events::State::from_rows(&db.events_state()?);
+    let saved = db.events_state()?;
+    let events_state = events::State::from_rows(&saved);
+    let counters = saved
+        .iter()
+        .filter(|(name, _)| name.starts_with("alerts/"))
+        .filter_map(|(name, v)| Some((name.clone(), v.parse().ok()?)))
+        .collect();
+    let mut open = db.events("alert", 0)?;
+    open.retain(|e| notify::open_alert(e).is_some());
+    let kills = db.events("oom", unix_now() as i64 - notify::KILL_FRESH_S)?;
+    let open_alerts = open.iter().filter_map(notify::open_alert).collect();
+    let mut alerts = alerts::Alerts::new(daemon.config(), open_alerts, counters);
+    let rules = &daemon.config().alerts;
+    let announce_kills = rules.enabled && rules.oom;
     let mut history = db::Writer::spawn(db);
+    let notifier = notify::spawn(history.sender(), open, kills, notify::Options::default());
+    let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
     match config::socket_path() {
         // two daemons would interleave writes to the same log and database
         Some(path) if socket::in_use(&path) => bail!("{} is in use; is another sysmand running?", path.display()),
         Some(path) => {
-            if let Err(e) = socket::serve(&path, hub.clone(), Sys::host()) {
+            if let Err(e) = socket::serve(&path, hub.clone(), Sys::host(), notifier.clone()) {
                 eprintln!("socket: {e:#}; running without it");
             }
         }
         None => eprintln!("XDG_RUNTIME_DIR is not set; running without the socket"),
     }
-    events::spawn(history.sender(), events_state, events_days);
+    events::spawn(
+        history.sender(),
+        events_state,
+        events_days,
+        announce_kills.then_some(notifier),
+    );
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
     loop {
@@ -119,6 +139,7 @@ fn run() -> Result<()> {
             let meta = daemon.meta_record();
             log.write(&meta)?;
             hub.publish(&meta);
+            alerts.set_meta(&meta);
             history.send(meta);
         }
         let tick = (now / base as f64).round() as u64;
@@ -127,6 +148,10 @@ fn run() -> Result<()> {
         if let Some(record) = daemon.sample_record(due) {
             log.write(&loggable(&record, MODULES))?;
             hub.publish(&record);
+            feed.send(alerts.observe(&record));
+            for (rule, series) in alerts.never_seen(&record) {
+                eprintln!("alerts: custom rule {rule}: no readings of {series}; the rule cannot fire until it appears");
+            }
             history.send(record);
         }
     }

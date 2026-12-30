@@ -1,0 +1,1348 @@
+//! The `alerts` thread: records alerts in `history.db` and shows them as desktop notifications.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
+use std::fmt::Display;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+use zbus::blocking::{Connection, MessageIterator, connection};
+use zbus::{MatchRule, Message, message, zvariant};
+
+use crate::alerts::{Alert, Change, Notice, Severity};
+use crate::daemon::unix_now;
+use crate::events::Event;
+
+const SERVER: &str = "org.freedesktop.Notifications";
+const SERVER_PATH: &str = "/org/freedesktop/Notifications";
+const QUEUE: usize = 64;
+const TEST_WAIT: Duration = Duration::from_secs(30);
+/// An older OOM kill is not announced, so catching up on the journal is silent.
+pub const KILL_FRESH_S: i64 = 120;
+/// Notifications whose click is still answered.
+const SENT_KEPT: usize = 64;
+
+pub struct Options {
+    /// The user service can start before the desktop does.
+    quiet: Duration,
+    retry: Duration,
+    /// How long a notice with nothing left open behind it is retried.
+    one_shot: Duration,
+    method_timeout: Duration,
+    /// The bus; the session's when `None`.
+    address: Option<String>,
+    /// Where `sysman` is looked for first.
+    exe_dir: Option<PathBuf>,
+    launch: Box<dyn Fn(Command) + Send>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(60),
+            retry: Duration::from_secs(60),
+            one_shot: Duration::from_secs(600),
+            method_timeout: Duration::from_secs(10),
+            address: None,
+            exe_dir: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            launch: Box::new(launch),
+        }
+    }
+}
+
+enum Msg {
+    /// What one record changed, written in one transaction so a counter is never saved without its alert.
+    Changes(Vec<Change>),
+    Kill(Event),
+    Test(SyncSender<Result<(), String>>),
+    Signal(Message),
+}
+
+#[derive(Clone)]
+pub struct Handle {
+    tx: SyncSender<Msg>,
+    testing: Arc<AtomicBool>,
+}
+
+impl Handle {
+    /// Never waits, since a hung notification server must not hold up the events thread.
+    pub fn kill(&self, kill: &Event) {
+        if unix_now() as i64 - kill.t <= KILL_FRESH_S && self.tx.try_send(Msg::Kill(kill.clone())).is_err() {
+            eprintln!("alerts: busy; not announcing: {}", kill.summary);
+        }
+    }
+
+    /// Sends the test notification and waits for the outcome.
+    pub fn test(&self) -> Result<(), String> {
+        if self.testing.swap(true, Ordering::AcqRel) {
+            return Err("a test is already being sent".into());
+        }
+        let (reply, outcome) = mpsc::sync_channel(1);
+        if self.tx.try_send(Msg::Test(reply)).is_err() {
+            self.testing.store(false, Ordering::Release);
+            return Err("sysmand is busy with other alerts; try again in a minute".into());
+        }
+        outcome
+            .recv_timeout(TEST_WAIT)
+            .unwrap_or_else(|_| Err("sending it took too long".into()))
+    }
+
+    pub fn feed(&self) -> Feed {
+        Feed {
+            tx: self.tx.clone(),
+            waiting: VecDeque::new(),
+        }
+    }
+}
+
+/// The scheduler's end of the queue. It never blocks; what does not fit is kept, in order, for the next call.
+pub struct Feed {
+    tx: SyncSender<Msg>,
+    waiting: VecDeque<Vec<Change>>,
+}
+
+impl Feed {
+    pub fn send(&mut self, changes: Vec<Change>) {
+        if !changes.is_empty() {
+            self.waiting.push_back(changes);
+        }
+        while let Some(changes) = self.waiting.pop_front() {
+            match self.tx.try_send(Msg::Changes(changes)) {
+                Err(TrySendError::Full(Msg::Changes(changes))) => return self.waiting.push_front(changes),
+                Err(TrySendError::Disconnected(_)) => return self.waiting.clear(),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn row_key(alert: &Alert) -> String {
+    format!("{}:{}:{}", alert.rule, alert.entity, alert.start.round() as i64)
+}
+
+fn row(n: &Notice) -> Event {
+    let a = &n.alert;
+    Event {
+        t: a.start.round() as i64,
+        kind: "alert".into(),
+        key: row_key(a),
+        boot_id: None,
+        summary: n.title.clone(),
+        data: json!({
+            "rule": a.rule,
+            "entity": a.entity,
+            "severity": match a.severity { Severity::Normal => "normal", Severity::Critical => "critical" },
+            "value": a.value,
+            "threshold": a.threshold,
+            "ended": a.ended.map(|t| t.round() as i64),
+            "body": n.body,
+        }),
+    }
+}
+
+/// The alert in a row that is still open.
+pub fn open_alert(row: &Event) -> Option<Alert> {
+    let d = &row.data;
+    if !d["ended"].is_null() {
+        return None;
+    }
+    Some(Alert {
+        rule: d["rule"].as_str()?.into(),
+        entity: d["entity"].as_str()?.into(),
+        severity: match d["severity"].as_str()? {
+            "critical" => Severity::Critical,
+            _ => Severity::Normal,
+        },
+        value: d["value"].as_f64()?,
+        threshold: d["threshold"].as_f64()?,
+        start: row.t as f64,
+        ended: None,
+    })
+}
+
+fn screen(rule: &str) -> &'static str {
+    match rule {
+        "disk_space" | "drive_health" | "drive_temp" => "disk",
+        "memory" => "processes",
+        _ => "explorer",
+    }
+}
+
+struct Notification {
+    /// One per alert: a later notification with the same key takes the place of the earlier.
+    key: String,
+    title: String,
+    body: String,
+    urgency: u8,
+    /// What Show opens; without one there is no button.
+    screen: Option<&'static str>,
+    until: Option<Instant>,
+}
+
+struct Sent {
+    key: String,
+    id: u32,
+    /// The unique bus name of the server that gave the id; another server's ids mean other notifications.
+    server: String,
+    screen: Option<&'static str>,
+    token: Option<String>,
+}
+
+struct Failure {
+    why: String,
+    /// Whether only this notification was turned down, so the next may still go through.
+    refused: bool,
+}
+
+impl Failure {
+    fn new(why: impl Display) -> Self {
+        Self {
+            why: why.to_string(),
+            refused: false,
+        }
+    }
+}
+
+impl From<zbus::Error> for Failure {
+    fn from(e: zbus::Error) -> Self {
+        match &e {
+            zbus::Error::MethodError(name, ..)
+                if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                    || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" =>
+            {
+                Self::new("no notification server is running in this session")
+            }
+            zbus::Error::MethodError(..) => Self {
+                refused: true,
+                ..Self::new(format!("the notification server refused: {e}"))
+            },
+            zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+                Self::new("the notification server did not answer in time")
+            }
+            _ => Self::new(format!("sending a notification failed: {e}")),
+        }
+    }
+}
+
+struct Worker {
+    options: Options,
+    tx: SyncSender<Msg>,
+    testing: Arc<AtomicBool>,
+    history: SyncSender<Value>,
+    /// The rows of open alerts, by key.
+    rows: HashMap<String, Event>,
+    /// OOM kills already announced, by key, with their time.
+    kills: HashMap<String, i64>,
+    pending: Vec<Notification>,
+    next_try: Instant,
+    last_error: Option<String>,
+    bus: Option<Connection>,
+    sent: VecDeque<Sent>,
+}
+
+/// `open` are the rows of alerts still open and `kills` the OOM kills recorded lately; both were announced by the last
+/// run.
+pub fn spawn(history: SyncSender<Value>, open: Vec<Event>, kills: Vec<Event>, options: Options) -> Handle {
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
+    let handle = Handle {
+        tx: tx.clone(),
+        testing: Arc::default(),
+    };
+    let worker = Worker {
+        next_try: Instant::now() + options.quiet,
+        options,
+        tx,
+        testing: handle.testing.clone(),
+        history,
+        rows: open.into_iter().map(|e| (e.key.clone(), e)).collect(),
+        kills: kills.into_iter().map(|e| (e.key, e.t)).collect(),
+        pending: Vec::new(),
+        last_error: None,
+        bus: None,
+        sent: VecDeque::new(),
+    };
+    thread::Builder::new()
+        .name("alerts".into())
+        .spawn(move || worker.run(rx))
+        .expect("spawning the alerts thread");
+    handle
+}
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Msg>) {
+        loop {
+            let first = match self.pending.is_empty() {
+                true => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                false => rx.recv_timeout(self.next_try.saturating_duration_since(Instant::now())),
+            };
+            match first {
+                Ok(msg) => self.handle(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // an end already queued behind its alert must cancel the notification
+            while let Ok(msg) = rx.try_recv() {
+                self.handle(msg);
+            }
+            self.deliver();
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Changes(changes) => self.changes(changes),
+            Msg::Kill(kill) => self.kill(kill),
+            Msg::Test(reply) => {
+                let outcome = self.send(&Notification {
+                    key: "test".into(),
+                    title: "Test alert".into(),
+                    body: "sysman can send you notifications.".into(),
+                    urgency: 1,
+                    screen: None,
+                    until: None,
+                });
+                self.testing.store(false, Ordering::Release);
+                let _ = reply.try_send(outcome.map_err(|f| f.why));
+            }
+            Msg::Signal(signal) => {
+                self.signal(&signal);
+            }
+        }
+    }
+
+    fn changes(&mut self, changes: Vec<Change>) {
+        let (mut events, mut counters) = (Vec::new(), Map::new());
+        for change in changes {
+            match change {
+                Change::Counter { key, value } => {
+                    counters.insert(key, value.to_string().into());
+                }
+                Change::Fired(n) | Change::Escalated(n) => {
+                    let row = row(&n);
+                    let over = n.alert.ended.is_some();
+                    if n.notify {
+                        self.queue(Notification {
+                            key: row.key.clone(),
+                            title: n.title,
+                            body: n.body,
+                            urgency: match n.alert.severity {
+                                Severity::Normal => 1,
+                                Severity::Critical => 2,
+                            },
+                            screen: Some(screen(&n.alert.rule)),
+                            until: over.then(|| Instant::now() + self.options.one_shot),
+                        });
+                    }
+                    if !over {
+                        self.rows.insert(row.key.clone(), row.clone());
+                    }
+                    events.push(row);
+                }
+                Change::Ended(alert) => {
+                    let key = row_key(&alert);
+                    self.pending.retain(|n| n.key != key);
+                    if let Some(mut row) = self.rows.remove(&key) {
+                        row.data["ended"] = alert.ended.map(|t| t.round() as i64).into();
+                        events.push(row);
+                    }
+                }
+            }
+        }
+        self.record(&events, counters, None);
+    }
+
+    fn kill(&mut self, kill: Event) {
+        // the row is sent again as later journal lines add to it
+        let now = unix_now() as i64;
+        self.kills.retain(|_, t| now - *t <= 2 * KILL_FRESH_S);
+        if self.kills.insert(kill.key.clone(), kill.t).is_none() {
+            self.queue(Notification {
+                key: format!("oom:{}", kill.key),
+                title: kill.summary,
+                body: "There was not enough memory for it to keep running.".into(),
+                urgency: 1,
+                screen: Some("logs"),
+                until: Some(Instant::now() + self.options.one_shot),
+            });
+        }
+    }
+
+    fn queue(&mut self, n: Notification) {
+        self.pending.retain(|p| p.key != n.key);
+        self.pending.push(n);
+    }
+
+    fn record(&self, events: &[Event], counters: Map<String, Value>, error: Option<&str>) {
+        if events.is_empty() && counters.is_empty() && error.is_none() {
+            return;
+        }
+        let mut record = json!({"type": "events", "t": unix_now(), "events": events, "state": counters});
+        if let Some(e) = error {
+            record["errors"] = json!({ "alerts": e });
+        }
+        if self.history.send(record).is_err() {
+            eprintln!("alerts: the database writer has stopped; alerts are not being recorded");
+        }
+    }
+
+    fn deliver(&mut self) {
+        let now = Instant::now();
+        if self.pending.is_empty() || now < self.next_try {
+            return;
+        }
+        let mut failure: Option<Failure> = None;
+        for n in std::mem::take(&mut self.pending) {
+            if n.until.is_some_and(|until| now >= until) {
+                continue;
+            }
+            // a server that is hung or gone is not asked again for each of them
+            if failure.as_ref().is_none_or(|f| f.refused) {
+                match self.send(&n) {
+                    Ok(()) => continue,
+                    Err(f) => failure = Some(f),
+                }
+            }
+            self.pending.push(n);
+        }
+        let error = failure.map(|f| f.why);
+        if error.is_some() {
+            self.next_try = Instant::now() + self.options.retry;
+        }
+        if error != self.last_error
+            && let Some(e) = &error
+        {
+            eprintln!("alerts: {e}");
+            self.record(&[], Map::new(), Some(e));
+        }
+        self.last_error = error;
+    }
+
+    fn bus(&mut self) -> Result<Connection, Failure> {
+        if let Some(bus) = self.bus.as_ref().filter(|b| !b.is_closed()) {
+            return Ok(bus.clone());
+        }
+        let bus = match &self.options.address {
+            Some(address) => connection::Builder::address(address.as_str()),
+            None => connection::Builder::session(),
+        }
+        .and_then(|b| b.method_timeout(self.options.method_timeout).build())
+        .map_err(|e| Failure::new(format!("no session bus: {e}")))?;
+        let rule = MatchRule::builder()
+            .msg_type(message::Type::Signal)
+            .sender(SERVER)?
+            .interface(SERVER)?
+            .path(SERVER_PATH)?
+            .build();
+        let signals = MessageIterator::for_match_rule(rule, &bus, None)?;
+        let tx = self.tx.clone();
+        thread::Builder::new()
+            .name("alert-clicks".into())
+            .spawn(move || {
+                for signal in signals.map_while(Result::ok) {
+                    let member = signal.header().member().map(|m| m.to_string());
+                    // waiting here would stall the connection's reader, and with it the replies the alerts thread needs
+                    if matches!(member.as_deref(), Some("ActivationToken" | "ActionInvoked")) {
+                        let _ = tx.try_send(Msg::Signal(signal));
+                    }
+                }
+            })
+            .map_err(Failure::new)?;
+        Ok(self.bus.insert(bus).clone())
+    }
+
+    fn send(&mut self, n: &Notification) -> Result<(), Failure> {
+        let bus = self.bus()?;
+        let reply = bus.call_method(Some(SERVER), SERVER_PATH, Some(SERVER), "GetCapabilities", &())?;
+        let can: Vec<String> = reply.body().deserialize()?;
+        let can = |what: &str| can.iter().any(|c| c == what);
+        let header = reply.header();
+        let server = header.sender().ok_or_else(|| Failure::new("the bus named no sender"))?;
+        let body = match can("body-markup") {
+            true => escape(&n.body),
+            false => n.body.clone(),
+        };
+        let actions: &[&str] = match n.screen {
+            Some(_) if can("actions") => &["default", "Show", "show", "Show"],
+            _ => &[],
+        };
+        let hints = HashMap::from([
+            ("desktop-entry", zvariant::Value::from("sysman")),
+            ("urgency", zvariant::Value::from(n.urgency)),
+        ]);
+        let replaces = self
+            .sent
+            .iter()
+            .find(|s| s.key == n.key && s.server == server.as_str())
+            .map_or(0, |s| s.id);
+        // to the server that was asked, by its unique name: `replaces` is another's notification on any other
+        let id: u32 = bus
+            .call_method(
+                Some(server.as_str()),
+                SERVER_PATH,
+                Some(SERVER),
+                "Notify",
+                &(
+                    "sysman",
+                    replaces,
+                    "sysman",
+                    n.title.as_str(),
+                    body.as_str(),
+                    actions,
+                    hints,
+                    -1i32,
+                ),
+            )?
+            .body()
+            .deserialize()?;
+        self.sent.retain(|s| s.key != n.key);
+        self.sent.push_back(Sent {
+            key: n.key.clone(),
+            id,
+            server: server.to_string(),
+            screen: n.screen,
+            token: None,
+        });
+        if self.sent.len() > SENT_KEPT {
+            self.sent.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Opens the app for a click on a notification this daemon sent. Anyone on the bus can address such a signal to
+    /// this connection, whatever its match rule says, so the sender has to be the server that gave the id.
+    fn signal(&mut self, signal: &Message) -> Option<()> {
+        let header = signal.header();
+        let sender = header.sender()?.as_str();
+        let body = signal.body();
+        let (id, text): (u32, String) = body.deserialize().ok()?;
+        let sent = self.sent.iter_mut().find(|s| s.id == id && s.server == sender)?;
+        if header.member()?.as_str() == "ActivationToken" {
+            sent.token = Some(text);
+            return None;
+        }
+        let screen = sent.screen.filter(|_| matches!(text.as_str(), "default" | "show"))?;
+        let token = sent.token.take();
+        let owner = self.bus.as_ref()?.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &(SERVER,),
+        );
+        if owner.ok()?.body().deserialize::<String>().ok()? != sender {
+            return None;
+        }
+        match find_sysman(self.options.exe_dir.as_deref(), std::env::var_os("PATH").as_deref()) {
+            Some(sysman) => (self.options.launch)(show(&sysman, screen, token.as_deref())),
+            None => eprintln!("alerts: cannot open the app: no sysman beside sysmand or in PATH"),
+        }
+        Some(())
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn find_sysman(beside: Option<&Path>, path: Option<&OsStr>) -> Option<PathBuf> {
+    let in_path = path.map(|p| std::env::split_paths(p).collect::<Vec<_>>());
+    beside
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(in_path.into_iter().flatten().filter(|d| d.is_absolute()))
+        .map(|dir| dir.join("sysman"))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+fn show(sysman: &Path, screen: &str, token: Option<&str>) -> Command {
+    let mut command = Command::new("systemd-run");
+    command.args(["--user", "--collect", "--quiet"]);
+    command.args(token.map(|t| format!("--setenv=XDG_ACTIVATION_TOKEN={t}")));
+    command.arg("--").arg(sysman).args(["--open", screen]);
+    command.stdin(Stdio::null());
+    command
+}
+
+/// Waits for the command on a thread of its own, so it is reaped and a slow user manager delays no alert.
+fn launch(mut command: Command) {
+    let wait = move || match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("alerts: opening the app failed: systemd-run: {status}"),
+        Err(e) => eprintln!("alerts: opening the app failed: systemd-run: {e}"),
+    };
+    if let Err(e) = thread::Builder::new().name("alert-open".into()).spawn(wait) {
+        eprintln!("alerts: opening the app failed: {e}");
+    }
+}
+
+#[cfg(test)]
+impl Options {
+    /// Never the session's bus, for tests that need a `Handle` and no notifications.
+    pub fn no_bus() -> Self {
+        Self {
+            quiet: Duration::ZERO,
+            address: Some("unix:path=/nonexistent/bus".into()),
+            launch: Box::new(|_| {}),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::process::Child;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::alerts::Alerts;
+    use crate::config::{Config, Retention};
+    use crate::db::Db;
+
+    const SOON: Duration = Duration::from_secs(5);
+    /// Longer than several retries in `Rig::options`.
+    const A_WHILE: Duration = Duration::from_millis(600);
+
+    /// A bus of our own. Its configuration names no service directories, so it can never start a real notification
+    /// server on the desktop the tests run on.
+    struct PrivateBus {
+        daemon: Child,
+        address: String,
+        dir: tempfile::TempDir,
+    }
+
+    impl PrivateBus {
+        fn start() -> Option<Self> {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("bus");
+            let text = format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+                 "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+                <busconfig><type>session</type><listen>unix:path={}</listen><auth>EXTERNAL</auth>
+                <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>
+                <allow own="*"/></policy></busconfig>"#,
+                socket.display()
+            );
+            std::fs::write(dir.path().join("bus.conf"), text).unwrap();
+            Some(Self {
+                daemon: Self::run(dir.path())?,
+                address: format!("unix:path={}", socket.display()),
+                dir,
+            })
+        }
+
+        fn run(dir: &Path) -> Option<Child> {
+            let daemon = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", dir.join("bus.conf").display()))
+                .args(["--print-address", "--nofork"])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .stdout(Stdio::piped())
+                .spawn();
+            let mut daemon = match daemon {
+                Ok(d) => d,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("SKIPPED: dbus-daemon is not installed, so notifications were NOT tested");
+                    return None;
+                }
+                Err(e) => panic!("dbus-daemon: {e}"),
+            };
+            // it prints its address once it listens
+            BufReader::new(daemon.stdout.take().unwrap())
+                .read_line(&mut String::new())
+                .unwrap();
+            Some(daemon)
+        }
+
+        fn stop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+
+        fn connect(&self) -> Connection {
+            connection::Builder::address(self.address.as_str())
+                .unwrap()
+                .build()
+                .unwrap()
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Shown {
+        id: u32,
+        replaces: u32,
+        title: String,
+        body: String,
+        actions: Vec<String>,
+        desktop_entry: String,
+        urgency: u8,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mood {
+        Fine,
+        Refuses,
+        Hangs,
+    }
+
+    struct Server {
+        conn: Connection,
+        mood: Arc<Mutex<Mood>>,
+        asked: Arc<Mutex<u32>>,
+        shown: Receiver<Shown>,
+    }
+
+    impl Server {
+        fn start(bus: &PrivateBus, capabilities: &'static [&'static str], first_id: u32) -> Self {
+            let conn = bus.connect();
+            let calls = MessageIterator::from(conn.clone());
+            conn.request_name(SERVER).unwrap();
+            let mood = Arc::new(Mutex::new(Mood::Fine));
+            let asked = Arc::new(Mutex::new(0));
+            let (tx, shown) = mpsc::channel();
+            let (c, m, a) = (conn.clone(), mood.clone(), asked.clone());
+            thread::spawn(move || {
+                let mut next = first_id;
+                for call in calls.map_while(Result::ok) {
+                    let header = call.header();
+                    let Some(member) = header
+                        .member()
+                        .filter(|_| call.message_type() == message::Type::MethodCall)
+                    else {
+                        continue;
+                    };
+                    if member.as_str() == "GetCapabilities" {
+                        *a.lock().unwrap() += 1;
+                    }
+                    match *m.lock().unwrap() {
+                        Mood::Hangs => continue,
+                        Mood::Refuses => {
+                            c.reply_error(&header, "org.example.Error.No", &("not now",)).unwrap();
+                            continue;
+                        }
+                        Mood::Fine => {}
+                    }
+                    if member.as_str() == "GetCapabilities" {
+                        c.reply(&header, &capabilities).unwrap();
+                        continue;
+                    }
+                    type Args = (
+                        String,
+                        u32,
+                        String,
+                        String,
+                        String,
+                        Vec<String>,
+                        HashMap<String, zvariant::OwnedValue>,
+                        i32,
+                    );
+                    let (_, replaces, _, title, body, actions, mut hints, _): Args = call.body().deserialize().unwrap();
+                    let id = match replaces {
+                        0 => {
+                            next += 1;
+                            next
+                        }
+                        id => id,
+                    };
+                    let shown = Shown {
+                        id,
+                        replaces,
+                        title,
+                        body,
+                        actions,
+                        desktop_entry: hints.remove("desktop-entry").unwrap().try_into().unwrap(),
+                        urgency: hints.remove("urgency").unwrap().try_into().unwrap(),
+                    };
+                    c.reply(&header, &id).unwrap();
+                    let _ = tx.send(shown);
+                }
+            });
+            Self {
+                conn,
+                mood,
+                asked,
+                shown,
+            }
+        }
+
+        fn next(&self) -> Shown {
+            self.shown.recv_timeout(SOON).expect("a notification")
+        }
+
+        fn nothing_more(&self) {
+            assert_eq!(self.shown.recv_timeout(A_WHILE).ok(), None);
+        }
+
+        fn mood(&self, mood: Mood) {
+            *self.mood.lock().unwrap() = mood;
+        }
+
+        fn wait_until_asked(&self, times: u32) {
+            let from = Instant::now();
+            while *self.asked.lock().unwrap() < times {
+                assert!(from.elapsed() < SOON, "the server was not asked {times} times");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn emit(conn: &Connection, to: Option<&str>, member: &str, id: u32, text: &str) {
+        conn.emit_signal(to, SERVER_PATH, SERVER, member, &(id, text)).unwrap();
+    }
+
+    /// The alerts thread on a private bus, with every wait shortened.
+    struct Rig {
+        handle: Handle,
+        history: Receiver<Value>,
+        launched: Receiver<Vec<String>>,
+        bin: PathBuf,
+    }
+
+    impl Rig {
+        fn options(address: &str, exe_dir: PathBuf, launched: mpsc::Sender<Vec<String>>) -> Options {
+            Options {
+                quiet: Duration::ZERO,
+                retry: Duration::from_millis(100),
+                one_shot: Duration::from_secs(60),
+                method_timeout: Duration::from_millis(300),
+                address: Some(address.into()),
+                exe_dir: Some(exe_dir),
+                launch: Box::new(move |c| {
+                    let argv = std::iter::once(c.get_program()).chain(c.get_args());
+                    let _ = launched.send(argv.map(|a| a.to_str().unwrap().to_string()).collect());
+                }),
+            }
+        }
+
+        fn start(bus: &PrivateBus) -> Self {
+            Self::with(bus, Vec::new(), Vec::new(), |_| {})
+        }
+
+        fn with(bus: &PrivateBus, open: Vec<Event>, kills: Vec<Event>, change: impl FnOnce(&mut Options)) -> Self {
+            let bin = bus.dir.path().join("sysman");
+            std::fs::write(&bin, "").unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (tx, history) = mpsc::sync_channel(1024);
+            let (launched_tx, launched) = mpsc::channel();
+            let mut options = Self::options(&bus.address, bus.dir.path().to_path_buf(), launched_tx);
+            change(&mut options);
+            let handle = spawn(tx, open, kills, options);
+            Self {
+                handle,
+                history,
+                launched,
+                bin,
+            }
+        }
+
+        fn record(&self) -> Value {
+            self.history.recv_timeout(SOON).expect("a record for the database")
+        }
+    }
+
+    fn alert(rule: &str, severity: Severity, ended: Option<f64>) -> Notice {
+        Notice {
+            alert: Alert {
+                rule: rule.into(),
+                entity: "/".into(),
+                severity,
+                value: 91.0,
+                threshold: 90.0,
+                start: 1000.4,
+                ended,
+            },
+            notify: true,
+            title: format!("{rule} title"),
+            body: "a < b & c".into(),
+        }
+    }
+
+    fn fired(rule: &str) -> Vec<Change> {
+        vec![Change::Fired(alert(rule, Severity::Normal, None))]
+    }
+
+    fn ended(rule: &str) -> Vec<Change> {
+        vec![Change::Ended(alert(rule, Severity::Normal, Some(2000.0)).alert)]
+    }
+
+    fn kill(key: &str, age_s: i64, summary: &str) -> Event {
+        Event {
+            t: unix_now() as i64 - age_s,
+            kind: "oom".into(),
+            key: key.into(),
+            boot_id: None,
+            summary: summary.into(),
+            data: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_notification_says_only_what_the_server_can_show() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["body", "body-markup", "actions"], 10);
+        Rig::start(&bus).handle.feed().send(fired("disk_space"));
+        let shown = server.next();
+        assert_eq!(
+            shown,
+            Shown {
+                id: 11,
+                replaces: 0,
+                title: "disk_space title".into(),
+                body: "a &lt; b &amp; c".into(),
+                actions: ["default", "Show", "show", "Show"].map(String::from).to_vec(),
+                desktop_entry: "sysman".into(),
+                urgency: 1,
+            }
+        );
+        drop((server, bus));
+
+        let bus = PrivateBus::start().unwrap();
+        let plain = Server::start(&bus, &["body"], 0);
+        let critical = Change::Fired(alert("drive_health", Severity::Critical, None));
+        Rig::start(&bus).handle.feed().send(vec![critical]);
+        let shown = plain.next();
+        assert_eq!(shown.body, "a < b & c", "entities would be shown as they are");
+        assert_eq!((shown.actions, shown.urgency), (Vec::new(), 2));
+    }
+
+    #[test]
+    fn an_escalation_takes_the_place_of_the_first_notification_and_keeps_one_row() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        feed.send(fired("disk_space"));
+        assert_eq!(server.next().replaces, 0);
+        let mut worse = alert("disk_space", Severity::Critical, None);
+        worse.body = "nearly nothing left".into();
+        feed.send(vec![Change::Escalated(worse)]);
+        let shown = server.next();
+        assert_eq!((shown.replaces, shown.urgency), (11, 2));
+        feed.send(ended("disk_space"));
+
+        let rows: Vec<Value> = (0..3).map(|_| rig.record()["events"][0].clone()).collect();
+        assert_eq!(
+            rows[0],
+            json!({"t": 1000, "kind": "alert", "key": "disk_space:/:1000", "boot_id": null,
+                   "summary": "disk_space title",
+                   "data": {"rule": "disk_space", "entity": "/", "severity": "normal", "value": 91.0,
+                            "threshold": 90.0, "ended": null, "body": "a < b & c"}})
+        );
+        for row in &rows[1..] {
+            assert_eq!((&row["t"], &row["key"]), (&rows[0]["t"], &rows[0]["key"]), "one row");
+            assert_eq!(row["data"]["severity"], "critical");
+            assert_eq!(row["data"]["body"], "nearly nothing left");
+            assert_eq!(row["summary"], "disk_space title");
+        }
+        assert_eq!(
+            (&rows[1]["data"]["ended"], &rows[2]["data"]["ended"]),
+            (&Value::Null, &json!(2000))
+        );
+    }
+
+    #[test]
+    fn a_restarted_server_is_not_given_the_old_ones_ids() {
+        // on the new server that number is some other program's notification
+        let Some(bus) = PrivateBus::start() else { return };
+        let old = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        feed.send(fired("disk_space"));
+        old.next();
+        old.conn.release_name(SERVER).unwrap();
+        let new = Server::start(&bus, &["actions"], 10);
+        feed.send(vec![Change::Escalated(alert("disk_space", Severity::Critical, None))]);
+        assert_eq!(new.next().replaces, 0);
+        emit(&old.conn, None, "ActionInvoked", 11, "default");
+        assert!(
+            rig.launched.recv_timeout(A_WHILE).is_err(),
+            "it no longer owns the name"
+        );
+    }
+
+    #[test]
+    fn a_failed_send_is_retried_until_it_works_and_its_error_recorded_once() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        server.mood(Mood::Refuses);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        server.wait_until_asked(4);
+        server.mood(Mood::Fine);
+        assert_eq!(server.next().title, "disk_space title");
+        server.nothing_more();
+        let records: Vec<Value> = rig.history.try_iter().collect();
+        let errors: Vec<&Value> = records.iter().filter_map(|r| r.get("errors")).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0]["alerts"].as_str().unwrap().contains("refused"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_server_that_starts_late_gets_what_waited_for_it() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("memory"));
+        rig.record();
+        assert_eq!(
+            rig.record()["errors"]["alerts"],
+            "no notification server is running in this session"
+        );
+        let server = Server::start(&bus, &["actions"], 10);
+        assert_eq!(server.next().title, "memory title");
+    }
+
+    #[test]
+    fn an_alert_that_cleared_before_it_could_be_shown_is_dropped() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        server.mood(Mood::Refuses);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        feed.send([fired("disk_space"), fired("memory")].concat());
+        server.wait_until_asked(2);
+        feed.send(ended("disk_space"));
+        while rig.record()["events"][0]["data"]["ended"].is_null() {}
+        server.mood(Mood::Fine);
+        assert_eq!(server.next().title, "memory title");
+        server.nothing_more();
+    }
+
+    #[test]
+    fn a_risen_counter_is_retried_for_a_while_only() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        server.mood(Mood::Refuses);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| {
+            o.one_shot = Duration::from_millis(250)
+        });
+        let risen = Change::Fired(alert("drive_health", Severity::Critical, Some(1000.4)));
+        let counter = Change::Counter {
+            key: "alerts/media_errors/X".into(),
+            value: 7,
+        };
+        rig.handle.feed().send(vec![counter, risen]);
+        let record = rig.record();
+        assert_eq!(record["state"], json!({"alerts/media_errors/X": "7"}), "with its alert");
+        assert_eq!(record["events"][0]["data"]["ended"], record["events"][0]["t"]);
+        server.wait_until_asked(2);
+        thread::sleep(A_WHILE);
+        server.mood(Mood::Fine);
+        server.nothing_more();
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_desktop_has_had_time_to_start() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.quiet = Duration::from_millis(1500));
+        rig.handle.feed().send(fired("disk_space"));
+        server.nothing_more();
+        assert_eq!(rig.handle.test(), Ok(()), "a test does not wait");
+        assert_eq!(server.next().title, "Test alert");
+        assert_eq!(server.next().title, "disk_space title");
+    }
+
+    #[test]
+    fn a_hung_server_holds_up_nothing_but_its_own_thread_and_not_for_ever() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        server.mood(Mood::Hangs);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        feed.send(fired("disk_space"));
+        server.wait_until_asked(1);
+        let from = Instant::now();
+        for _ in 0..3 * QUEUE {
+            feed.send(fired("memory"));
+        }
+        rig.handle.kill(&kill("k", 0, "x"));
+        assert!(from.elapsed() < Duration::from_millis(100), "{:?}", from.elapsed());
+        assert_eq!(
+            rig.handle.test(),
+            Err("sysmand is busy with other alerts; try again in a minute".into())
+        );
+        server.mood(Mood::Fine);
+        while !feed.waiting.is_empty() {
+            assert!(from.elapsed() < SOON, "the thread is still stuck");
+            feed.send(Vec::new());
+            thread::sleep(Duration::from_millis(5));
+        }
+        let titles = [server.next().title, server.next().title];
+        assert!(titles.contains(&"disk_space title".to_string()), "{titles:?}");
+    }
+
+    #[test]
+    fn a_full_queue_keeps_the_order_and_never_blocks() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut feed = Feed {
+            tx,
+            waiting: VecDeque::new(),
+        };
+        let counter = |value| {
+            vec![Change::Counter {
+                key: "alerts/x".into(),
+                value,
+            }]
+        };
+        let mut got = Vec::new();
+        let mut take = |rx: &Receiver<Msg>, n| {
+            for msg in rx.try_iter().take(n) {
+                let Msg::Changes(c) = msg else { panic!() };
+                let [Change::Counter { value, .. }] = c[..] else {
+                    panic!()
+                };
+                got.push(value);
+            }
+        };
+        for v in 0..5 {
+            feed.send(counter(v));
+        }
+        take(&rx, 1);
+        feed.send(counter(5));
+        take(&rx, 2);
+        for _ in 0..3 {
+            feed.send(Vec::new());
+            take(&rx, 2);
+        }
+        assert_eq!(got, [0, 1, 2, 3, 4, 5]);
+        drop(rx);
+        feed.send(counter(6));
+        assert!(
+            feed.waiting.is_empty(),
+            "a dead thread must not grow the scheduler's memory"
+        );
+    }
+
+    #[test]
+    fn a_click_opens_the_app_on_the_rules_screen_with_the_activation_token() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        let argv = |token: Option<&str>, screen: &str| {
+            let mut v = ["systemd-run", "--user", "--collect", "--quiet"]
+                .map(String::from)
+                .to_vec();
+            v.extend(token.map(|t| format!("--setenv=XDG_ACTIVATION_TOKEN={t}")));
+            v.extend(["--", rig.bin.to_str().unwrap(), "--open", screen].map(String::from));
+            v
+        };
+        for (rule, screen) in [
+            ("disk_space", "disk"),
+            ("drive_health", "disk"),
+            ("drive_temp", "disk"),
+            ("memory", "processes"),
+            ("custom.cpu-hot", "explorer"),
+        ] {
+            feed.send(fired(rule));
+            let id = server.next().id;
+            emit(&server.conn, None, "ActivationToken", id, "tok; $(reboot)");
+            emit(&server.conn, None, "ActionInvoked", id, "show");
+            let got = rig.launched.recv_timeout(SOON).unwrap();
+            assert_eq!(got, argv(Some("tok; $(reboot)"), screen));
+        }
+        rig.handle.kill(&kill("k", 0, "x was killed"));
+        let id = server.next().id;
+        emit(&server.conn, None, "ActionInvoked", id, "snooze");
+        emit(&server.conn, None, "ActionInvoked", id + 100, "default");
+        emit(&server.conn, None, "ActionInvoked", id, "default");
+        assert_eq!(rig.launched.recv_timeout(SOON).unwrap(), argv(None, "logs"));
+        assert!(
+            rig.launched.recv_timeout(A_WHILE).is_err(),
+            "other actions and ids open nothing"
+        );
+    }
+
+    #[test]
+    fn a_click_forged_by_another_program_is_ignored() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let watcher = MessageIterator::from(server.conn.clone());
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        let id = server.next().id;
+        // the bus delivers a signal addressed to a connection whatever its match rules say
+        let target = watcher
+            .map_while(Result::ok)
+            .find(|m| m.header().member().is_some_and(|m| m.as_str() == "Notify"))
+            .unwrap()
+            .header()
+            .sender()
+            .unwrap()
+            .to_string();
+        let stranger = bus.connect();
+        for to in [None, Some(target.as_str())] {
+            emit(&stranger, to, "ActivationToken", id, "stolen");
+            emit(&stranger, to, "ActionInvoked", id, "default");
+        }
+        assert!(rig.launched.recv_timeout(A_WHILE).is_err());
+        emit(&server.conn, Some(&target), "ActionInvoked", id, "default");
+        let argv = rig.launched.recv_timeout(SOON).unwrap();
+        assert!(!argv.iter().any(|a| a.contains("stolen")), "{argv:?}");
+    }
+
+    #[test]
+    fn an_oom_kill_is_announced_once_and_only_while_it_is_news() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let told = kill("told", 30, "told before the restart");
+        let rig = Rig::with(&bus, Vec::new(), vec![told.clone()], |_| {});
+        rig.handle.kill(&kill("old", KILL_FRESH_S + 5, "an old one"));
+        rig.handle.kill(&told);
+        rig.handle.kill(&kill("k", 0, "firefox was killed by the OOM killer"));
+        rig.handle.kill(&kill("k", 0, "firefox was killed by the OOM killer"));
+        assert_eq!(server.next().title, "firefox was killed by the OOM killer");
+        server.nothing_more();
+        assert!(rig.history.try_recv().is_err(), "the events thread has its row");
+    }
+
+    fn ask(path: &Path) -> Value {
+        let mut s = UnixStream::connect(path).unwrap();
+        writeln!(s, r#"{{"cmd":"test_alert"}}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn test_alert_answers_what_happened() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let rig = Rig::start(&bus);
+        let path = bus.dir.path().join("s.sock");
+        let hub = Arc::new(crate::socket::Hub::default());
+        crate::socket::serve(&path, hub, crate::sys::Sys::host(), rig.handle.clone()).unwrap();
+        assert_eq!(
+            ask(&path),
+            json!({"error": "no notification server is running in this session"})
+        );
+        let server = Server::start(&bus, &["actions"], 10);
+        let sent = json!({"type": "test_alert", "sent": true});
+        assert_eq!(ask(&path), sent);
+        let shown = server.next();
+        assert_eq!(
+            (shown.title.as_str(), shown.body.as_str()),
+            ("Test alert", "sysman can send you notifications.")
+        );
+        assert_eq!(ask(&path), sent);
+        assert_eq!(
+            server.next().replaces,
+            shown.id,
+            "a client in a loop leaves one on the desktop"
+        );
+
+        server.mood(Mood::Hangs);
+        let asked = *server.asked.lock().unwrap();
+        let first = thread::spawn({
+            let path = path.clone();
+            move || ask(&path)
+        });
+        server.wait_until_asked(asked + 1);
+        assert_eq!(ask(&path), json!({"error": "a test is already being sent"}));
+        assert_eq!(
+            first.join().unwrap(),
+            json!({"error": "the notification server did not answer in time"})
+        );
+        assert!(
+            rig.history.try_recv().is_err(),
+            "the client was told; there is nothing to record"
+        );
+    }
+
+    #[test]
+    fn without_a_session_bus_the_test_says_so() {
+        let (tx, _history) = mpsc::sync_channel(8);
+        let e = spawn(tx, Vec::new(), Vec::new(), Options::no_bus()).test().unwrap_err();
+        assert!(e.starts_with("no session bus"), "{e}");
+    }
+
+    #[test]
+    fn a_lost_connection_is_opened_again() {
+        let Some(mut bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        assert_eq!(rig.handle.test(), Ok(()));
+        server.next();
+        bus.stop();
+        assert!(rig.handle.test().is_err());
+        let _ = std::fs::remove_file(bus.dir.path().join("bus"));
+        bus.daemon = PrivateBus::run(bus.dir.path()).unwrap();
+        let server = Server::start(&bus, &["actions"], 10);
+        assert_eq!(rig.handle.test(), Ok(()));
+        server.next();
+    }
+
+    #[test]
+    fn a_restart_neither_announces_an_open_alert_again_nor_adds_a_row() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let mut db = Db::open(&bus.dir.path().join("h.db"), Retention::default(), Default::default()).unwrap();
+        // another thread's resume point, which alerts must leave alone
+        db.write(&json!({"type": "events", "t": 1.0, "events": [], "state": {"cursor": "c"}}))
+            .unwrap();
+        let full = |t: f64, pct: f64| json!({"type": "sample", "t": t, "fs": {"/": {"used_pct": pct, "avail_bytes": 1u64 << 33}}});
+        let config = Config::parse("").unwrap();
+        let now = unix_now().floor();
+
+        // each run is a daemon's life, over the same database
+        let mut run = |t: f64, pct: f64, expect_rows: usize| {
+            let open = db.events("alert", 0).unwrap();
+            let known = open.iter().filter_map(open_alert).collect();
+            let mut alerts = Alerts::new(&config, known, HashMap::new());
+            let rig = Rig::with(&bus, open, Vec::new(), |_| {});
+            let changes = alerts.observe(&full(t, pct));
+            let changed = !changes.is_empty();
+            rig.handle.feed().send(changes);
+            if changed {
+                db.write(&rig.record()).unwrap();
+            }
+            assert_eq!(db.events("alert", 0).unwrap().len(), expect_rows);
+            changed
+        };
+        assert!(run(now + 0.4, 92.0, 1));
+        assert_eq!(server.next().title, "/ is almost full");
+        assert!(!run(now + 60.0, 92.0, 1), "still full after the restart");
+        assert!(run(now + 120.0, 50.0, 1), "the end goes into the same row");
+        server.nothing_more();
+        let row = &db.events("alert", 0).unwrap()[0];
+        assert_eq!(row.data["ended"], json!(now as i64 + 120));
+        assert_eq!(row.summary, "/ is almost full");
+        assert_eq!(row.data["body"], "8.0 GiB left (92% used).");
+        assert_eq!(db.events_state().unwrap()["cursor"], "c");
+    }
+
+    #[test]
+    fn the_app_beside_the_daemon_wins_and_a_relative_path_is_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = |name: &str, mode: u32| {
+            let d = dir.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("sysman"), "").unwrap();
+            std::fs::set_permissions(d.join("sysman"), std::fs::Permissions::from_mode(mode)).unwrap();
+            d
+        };
+        let (beside, plain, installed) = (place("a", 0o755), place("b", 0o644), place("c", 0o755));
+        let path = std::env::join_paths([Path::new("."), Path::new(""), &plain, &installed]).unwrap();
+        assert_eq!(find_sysman(Some(&beside), Some(&path)), Some(beside.join("sysman")));
+        assert_eq!(
+            find_sysman(Some(dir.path()), Some(&path)),
+            Some(installed.join("sysman"))
+        );
+        assert_eq!(find_sysman(None, None), None);
+    }
+}

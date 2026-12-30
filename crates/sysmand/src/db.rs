@@ -194,6 +194,25 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The recorded events of one kind from `from` on, oldest first.
+    pub fn events(&self, kind: &str, from: i64) -> Result<Vec<Event>> {
+        let rows = self
+            .conn
+            .prepare("SELECT t, kind, key, boot_id, summary, data FROM events WHERE t >= ?1 AND kind = ?2 ORDER BY t")?
+            .query_map(params![from, kind], |r| {
+                Ok(Event {
+                    t: r.get(0)?,
+                    kind: r.get(1)?,
+                    key: r.get(2)?,
+                    boot_id: r.get(3)?,
+                    summary: r.get(4)?,
+                    data: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub fn write(&mut self, record: &Value) -> Result<()> {
         let t = record["t"].as_f64().context("record has no t")?.round() as i64;
         let tx = self.conn.transaction()?;
@@ -617,7 +636,9 @@ fn prune(tx: &Transaction, r: &Retention, now: i64) -> Result<()> {
     }
     tx.execute("DELETE FROM errors WHERE t < ?1", params![raw])?;
     tx.execute(
-        "DELETE FROM events WHERE t < ?1",
+        // an alert still open is loaded at the next start, so that it is not announced again
+        "DELETE FROM events WHERE t < ?1
+         AND NOT (kind = 'alert' AND json_valid(data) AND json_extract(data, '$.ended') IS NULL)",
         params![now - i64::from(r.events_days) * 86400],
     )?;
     prune_procs(tx, r, now)
@@ -1154,6 +1175,23 @@ mod tests {
             .unwrap();
         assert_eq!(msg, "journal went away");
         assert_eq!(count(&db, "points"), 0, "an events record is not a sample");
+    }
+
+    #[test]
+    fn an_alert_still_open_outlives_the_retention_of_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let alert = |key: &str, ended: Value| {
+            json!({"t": 100, "kind": "alert", "key": key, "boot_id": null, "summary": "/ is almost full",
+                   "data": {"ended": ended}})
+        };
+        let events = [alert("open", Value::Null), alert("closed", 200.into())];
+        db.write(&json!({"type": "events", "t": 100.0, "events": events}))
+            .unwrap();
+        db.write(&json!({"type": "events", "t": 365.0 * 86400.0, "events": []}))
+            .unwrap();
+        let left = db.events("alert", 0).unwrap();
+        assert_eq!(left.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["open"]);
     }
 
     #[test]

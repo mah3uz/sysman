@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::daemon::unix_now;
+use crate::notify::Handle;
 
 const STREAM_IDS: &[&str] = &[
     ids::COREDUMP,
@@ -593,6 +594,8 @@ struct Out {
     /// What the database was last sent; a retry resumes from it.
     saved: State,
     said_own_only: bool,
+    /// Where new OOM kills are announced.
+    kills: Option<Handle>,
 }
 
 impl Out {
@@ -604,23 +607,27 @@ impl Out {
         self.tx
             .send(record(&events, state, error))
             .map_err(|_| anyhow!("the database writer has stopped"))?;
+        for kill in events.iter().filter(|e| e.kind == "oom") {
+            self.kills.iter().for_each(|h| h.kill(kill));
+        }
         self.saved = state.clone();
         Ok(())
     }
 }
 
-pub fn spawn(tx: SyncSender<Value>, state: State, events_days: u32) {
+pub fn spawn(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
     thread::Builder::new()
         .name("events".into())
-        .spawn(move || serve(tx, state, events_days))
+        .spawn(move || serve(tx, state, events_days, kills))
         .expect("spawning the events thread");
 }
 
-fn serve(tx: SyncSender<Value>, state: State, events_days: u32) {
+fn serve(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
     let mut out = Out {
         tx,
         saved: state,
         said_own_only: false,
+        kills,
     };
     let mut backoff = Duration::from_secs(1);
     let mut last_error = None;

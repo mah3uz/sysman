@@ -77,6 +77,10 @@ impl Daemon {
         self.base
     }
 
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     fn deadline(&self) -> Instant {
         Instant::now() + Duration::from_secs_f64(self.base as f64 * 0.75)
     }
