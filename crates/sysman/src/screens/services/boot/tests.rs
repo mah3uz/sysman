@@ -303,3 +303,13 @@ fn a_system_without_systemd_says_so_and_draws_no_times(cx: &mut TestAppContext) 
         assert_eq!(v.axis(), Axis::default());
     });
 }
+
+#[gpui::test]
+fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
+    let (view, cx) = open(Ok(machine()), Ok(Vec::new()), Link::default(), cx);
+    let selected = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.rows(cx).selected.clone());
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx).as_deref(), Some("later.service"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected(cx), None);
+}

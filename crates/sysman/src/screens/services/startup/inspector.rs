@@ -2,6 +2,7 @@ use gpui::{AnyElement, App, Context, Div, IntoElement, ParentElement, Styled, Wi
 use gpui_component::{Disableable, Icon};
 use gpui_kit_assets::IconName;
 
+use super::super::frame::Framed;
 use super::super::inspector::{FACT_LABEL, when};
 use super::list::{Row, Show, colour, icon, noun};
 use super::{Off, Startup};

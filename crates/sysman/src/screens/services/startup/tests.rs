@@ -1,4 +1,4 @@
-use gpui::{AssetSource, TestAppContext, VisualTestContext};
+use gpui::{AppContext, AssetSource, Entity, TestAppContext, VisualTestContext};
 
 use super::inspector::{came_of, can_turn_off, cause, explain, origin};
 use super::list::Row;
@@ -289,4 +289,26 @@ fn every_row_has_an_icon_the_app_carries_and_a_cause() {
     for kind in KINDS.into_iter().flatten() {
         assert!(cause(&thing("x:y", kind)).ends_with('.'));
     }
+}
+
+#[gpui::test]
+fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    set(vec![own_script()], no_helper(), &dir.path().join("marks"));
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| {
+        crate::ui::shell::navigate(
+            crate::ui::shell::Tab::Services,
+            crate::ui::views::View::Startup,
+            Default::default(),
+            cx,
+        )
+    });
+    settle(cx);
+    let view: Entity<Startup> = shell.read_with(cx, |shell, _| shell.screen().expect("Startup is open"));
+    let selected = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.rows(cx).selected.clone());
+    cx.simulate_keystrokes("down");
+    assert!(selected(cx).is_some());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected(cx), None);
 }

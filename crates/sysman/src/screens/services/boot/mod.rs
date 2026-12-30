@@ -4,43 +4,34 @@ mod said;
 #[cfg(test)]
 mod tests;
 
-use std::sync::PoisonError;
-
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, Context, Div, FocusHandle, Hsla, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{Disableable, Icon, Selectable, Sizable};
+use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use self::list::{Axis, Col, Filter, Show, UnitRows};
 use self::said::{changed, compared, headline, missing, parts, phase, slowest, tick, time, total, trend, usual};
+use super::frame::{Frame, Framed};
 use super::list::Kind;
-use super::{INSPECTOR, INSPECTOR_KEY, SIDEBAR};
 use crate::charts::trend::{clock, nice_ticks};
 use crate::data::boot::{self, PhaseKind, Recorded};
-use crate::data::prefs::prefs;
-use crate::screens::processes::InspectorPref;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::views::{self, View};
+use crate::ui::views::View;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::status;
-use crate::ui::widgets::rows::{ListKey, list_key, step};
 use crate::ui::widgets::segmented::segmented;
-use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, reading, state};
-use crate::ui::widgets::table::{self, Table};
+use crate::ui::widgets::table::{self};
 use crate::ui::widgets::text::{body, caption, footnote};
 use crate::ui::widgets::timeline::{self, COLUMN_MAX, Column, LANE, Span, columns, cut_above, lane_label, spans};
-use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
-use crate::ui::widgets::{hairline_bottom, hairline_top, inspector as panel};
+use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 /// More starts than this would be columns too thin to point at.
 const STARTS: usize = 60;
@@ -115,24 +106,20 @@ fn read_trend() -> ReadTrend {
 }
 
 pub struct Boot {
-    table: Option<Entity<table::State<UnitRows>>>,
-    /// The rows until the first render, which has the window the table and search field need.
-    pending: Option<UnitRows>,
-    search: Option<Entity<InputState>>,
-    left: Entity<Sidebar>,
-    right: Entity<Sidebar>,
-    folded: InspectorPref,
-    keys: FocusHandle,
+    frame: Frame<UnitRows>,
     boot: Option<ReadBoot>,
     trend: Option<ReadTrend>,
     whole: bool,
     /// Unset until it is opened or closed by hand: the height of the window decides.
     trend_open: Option<bool>,
-    reveal: bool,
 }
 
 impl Keep for Boot {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.frame.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let rows = self.rows(cx);
@@ -154,30 +141,8 @@ impl Boot {
         let mut kept = kept.unwrap_or_default().at(link);
         #[cfg(all(debug_assertions, not(test)))]
         dev::kept(&mut kept);
-        let left = cx.new(|_| Sidebar::new("services.left", Side::Left, SIDEBAR));
-        let right = cx.new(|_| Sidebar::on_demand("services.right", Side::Right, INSPECTOR));
-        cx.observe(&left, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {
-            let collapsed = sidebar.read(cx).collapsed();
-            if collapsed == this.inspector_open(cx) {
-                this.fold(collapsed, cx);
-            }
-        })
-        .detach();
-        cx.observe(&right, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
-            table: None,
-            reveal: kept.selected.is_some(),
-            pending: Some(UnitRows::new(kept.filter, kept.selected)),
-            search: None,
-            left,
-            right,
-            folded: prefs()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(INSPECTOR_KEY)
-                .unwrap_or_default(),
-            keys: cx.focus_handle(),
+            frame: Frame::new(UnitRows::new(kept.filter, kept.selected), cx),
             boot: None,
             trend: None,
             whole: kept.whole,
@@ -189,27 +154,7 @@ impl Boot {
     }
 
     fn rows<'a>(&'a self, cx: &'a App) -> &'a UnitRows {
-        match &self.table {
-            Some(table) => &table.read(cx).delegate().rows,
-            None => self
-                .pending
-                .as_ref()
-                .expect("the rows are pending until the table exists"),
-        }
-    }
-
-    fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut UnitRows) -> R) -> R {
-        match &self.table {
-            Some(table) => table.update(cx, |state, cx| {
-                let r = f(&mut state.delegate_mut().rows);
-                cx.notify();
-                r
-            }),
-            None => f(self
-                .pending
-                .as_mut()
-                .expect("the rows are pending until the table exists")),
-        }
+        self.frame.held.read(cx)
     }
 
     fn reading(&self) -> bool {
@@ -244,7 +189,7 @@ impl Boot {
             .map_or_else(|_| Default::default(), |b| (b.units.clone(), b.chain.clone()));
         self.boot = Some(boot);
         let axis = self.axis();
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             (rows.units, rows.chain, rows.axis) = (units, chain, axis);
             // a filter only a machine still starting has
             if rows.filter.show == Show::Unfinished && rows.units.iter().all(|u| u.length_us.is_some()) {
@@ -263,29 +208,15 @@ impl Boot {
     fn set_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
         self.whole = whole;
         let axis = self.axis();
-        self.with_rows(cx, |rows| rows.axis = axis);
+        self.frame.held.with(cx, |rows| rows.axis = axis);
         cx.notify();
     }
 
     fn set_filter(&mut self, f: impl FnOnce(&mut Filter), cx: &mut Context<Self>) {
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             f(&mut rows.filter);
             rows.rebuild();
         });
-        cx.notify();
-    }
-
-    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = self.search.clone() {
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        self.set_filter(|f| *f = Filter::default(), cx);
-    }
-
-    fn select(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.reveal = name.is_some();
-        self.with_rows(cx, |rows| rows.selected = name);
-        self.sync_inspector(cx);
         cx.notify();
     }
 
@@ -296,85 +227,8 @@ impl Boot {
         self.select(Some(name), cx);
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let at = rows.selected.as_ref().and_then(|name| rows.row_of(name));
-        let next = step(at, rows.shown.len(), by, |_| true).and_then(|row| rows.row(row).map(|u| u.name.clone()));
-        if next.is_some() {
-            self.select(next, cx);
-        }
-    }
-
-    fn inspector_open(&self, cx: &App) -> bool {
-        self.rows(cx).selected.is_some() && !self.folded.collapsed
-    }
-
-    fn sync_inspector(&mut self, cx: &mut Context<Self>) {
-        let open = self.inspector_open(cx);
-        self.right.update(cx, |s, cx| s.set_collapsed(!open, cx));
-    }
-
-    fn fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.folded.collapsed = collapsed;
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(INSPECTOR_KEY, &self.folded);
-        self.sync_inspector(cx);
-        cx.notify();
-    }
-
-    fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            let query = self.rows(cx).filter.query.clone();
-            let search = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Search by name")
-                    .default_value(query)
-            });
-            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = search.read(cx).value().to_string();
-                    this.set_filter(|f| f.query = query, cx);
-                }
-            })
-            .detach();
-            self.search = Some(search);
-        }
-        if let Some(rows) = self.pending.take() {
-            let table = table::state(Table::new(rows), None, window, cx);
-            cx.observe(&table, |this, _, cx| {
-                this.sync_inspector(cx);
-                cx.notify();
-            })
-            .detach();
-            self.table = Some(table);
-        }
-        let rows = self.rows(cx);
-        if self.reveal
-            && let Some(row) = rows.selected.as_ref().and_then(|name| rows.row_of(name))
-            && let Some(table) = &self.table
-        {
-            table
-                .read(cx)
-                .vertical_scroll_handle
-                .scroll_to_item(row, ScrollStrategy::Nearest);
-            self.reveal = false;
-        }
-    }
-
-    fn typing(&self, window: &Window, cx: &App) -> bool {
-        use gpui::Focusable;
-        let search = self.search.as_ref();
-        search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (selected, open) = (self.rows(cx).selected.is_some(), self.inspector_open(cx));
-        toolbar(cx)
-            .children(views::switch(Tab::Services, cx))
-            .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.search.as_ref(), Vec::new(), None, cx))
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        self.toolbar_start(cx)
             .child(
                 Button::new("boot-read")
                     .small()
@@ -384,11 +238,7 @@ impl Boot {
                     .ml_auto()
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
             )
-            .child(
-                inspector_button(Button::new("services-inspector").small(), "unit", selected, open)
-                    .selected(open)
-                    .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded.collapsed, cx))),
-            )
+            .child(self.inspector_toggle("unit", cx))
     }
 
     fn groups(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -628,17 +478,11 @@ impl Boot {
             );
             return state(State::Nothing, title, detail, cx)
                 .when(rows.filter != Filter::default(), |d| {
-                    d.child(
-                        Button::new("boot-clear")
-                            .small()
-                            .label("Clear the search and filters")
-                            .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
-                    )
+                    d.child(self.clear_button("boot-clear", cx))
                 })
                 .into_any_element();
         }
-        let table = self.table.as_ref().expect("built before the body");
-        table::table(table, &self.keys, cx).into_any_element()
+        self.frame.table(cx)
     }
 }
 
@@ -766,19 +610,53 @@ mod dev {
     }
 }
 
+impl Framed for Boot {
+    type Rows = UnitRows;
+
+    fn frame(&self) -> &Frame<UnitRows> {
+        &self.frame
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame<UnitRows> {
+        &mut self.frame
+    }
+
+    fn inspecting(&self, cx: &App) -> bool {
+        self.rows(cx).selected.is_some()
+    }
+
+    fn select(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.frame.put(key, cx);
+        self.sync_inspector(cx);
+        cx.notify();
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.sync_inspector(cx);
+        cx.notify();
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.set_filter(|f| f.query = query, cx);
+    }
+
+    fn unfilter(&mut self, cx: &mut Context<Self>) {
+        self.set_filter(|f| *f = Filter::default(), cx);
+    }
+}
+
 impl Render for Boot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_widgets(window, cx);
-        let toolbar = self.toolbar(cx).into_any_element();
-        let groups = sidebar::showing(&self.left, cx).then(|| self.groups(cx).into_any_element());
-        let groups = sidebar::sidebar(&self.left, groups, window, cx);
-        let inspector = sidebar::showing(&self.right, cx).then(|| {
-            panel::inspector("boot-inspector", cx)
-                .child(self.inspector(cx))
-                .into_any_element()
-        });
-        let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
-        let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let query = self.rows(cx).filter.query.clone();
+        self.ensure_widgets("Search by name", query, window, cx);
+        let panes = self.panes(
+            "boot-inspector",
+            |this, cx| this.groups(cx).into_any_element(),
+            Self::inspector,
+            window,
+            cx,
+        );
+        let room = panes.room;
         let scale = window.rem_size() / px(16.);
         let standard = f32::from(room) / scale;
         let cols = Col::fitting(standard - 16.);
@@ -786,51 +664,22 @@ impl Render for Boot {
             true => table::place(&cols, Col::When, f32::from(room), scale),
             false => (LABEL * scale, EDGE * scale),
         };
-        if let Some(table) = &self.table {
-            table::fit(table, cols, room, window, cx);
-        }
+        self.frame.fit(cols, room, window, cx);
         let height = f32::from(window.viewport_size().height) / scale;
         let strip = self.strip(standard, place, cx);
         let body = self.body(cx);
-        let trend = self.trend(self.trend_open.unwrap_or(height >= LOW), standard, cx);
-        let keys = self.keys.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .track_focus(&self.keys)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if this.typing(window, cx) {
-                    return;
-                }
-                match list_key(e) {
-                    Some(ListKey::Close) if this.rows(cx).selected.is_some() => this.select(None, cx),
-                    Some(ListKey::Step(by)) => this.step(by, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(toolbar)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(groups)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
-                            .children(strip)
-                            .child(body)
-                            .child(trend),
-                    )
-                    .child(inspector),
-            )
+        let trend = self
+            .trend(self.trend_open.unwrap_or(height >= LOW), standard, cx)
+            .into_any_element();
+        let toolbar = self.toolbar(cx);
+        self.page(
+            toolbar,
+            Vec::new(),
+            panes,
+            [strip.map(IntoElement::into_any_element), Some(body), Some(trend)]
+                .into_iter()
+                .flatten(),
+            cx,
+        )
     }
 }
