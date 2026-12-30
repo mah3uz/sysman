@@ -190,11 +190,7 @@ mod tests {
             let (head, tail) = good.split_at(at);
             assert_eq!(Key::parse(&format!("{head} {tail}")), None, "broken at {at}");
         }
-        assert_eq!(
-            Key::parse(&line(&[b"ssh-ed25519"])),
-            None,
-            "a type alone holds no key"
-        );
+        assert_eq!(Key::parse(&line(&[b"ssh-ed25519"])), None, "a type alone holds no key");
         assert_eq!(Key::parse(&line(&[b"ssh-rsa", &[7; 32]])), None, "the wrong type");
     }
 }

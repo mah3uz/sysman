@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use sysman_config::edit::write_atomic;
 
 pub use autostart::disable;
-pub use units::Session;
 pub(super) use schema::startup::clean;
+pub use units::Session;
 
 use super::systemd::Runner;
 

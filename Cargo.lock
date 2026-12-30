@@ -7125,8 +7125,10 @@ dependencies = [
  "libbpf-cargo",
  "libbpf-rs",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
+ "sysman-redact",
  "sysman-schema",
  "tempfile",
 ]

@@ -5,6 +5,7 @@ mod procs;
 mod rapl;
 mod server;
 mod smart;
+mod startup;
 
 use std::ffi::CString;
 use std::os::unix::fs::PermissionsExt;
@@ -68,6 +69,7 @@ fn run() -> Result<()> {
         flows: OnDemand::new(server::FLOWS_IDLE),
         smart: Arc::default(),
         open_files: Default::default(),
+        startup: Default::default(),
         root: root.clone(),
     };
     smart::spawn(root, sources.smart.clone()).context("starting the SMART thread")?;
