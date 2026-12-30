@@ -24,6 +24,8 @@
   filesystem until the next refresh.
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
+- **Connection history:** the collector records which programs and services connected where, how often and how much they
+  sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
 - **The collector writes about five times less to disk:** samples are saved once a minute instead of at every reading.
   After a crash, the last minute is read back from the crash log.
 - The history database's write-ahead file is cut back to 64 MB after a large write.
