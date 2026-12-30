@@ -206,7 +206,7 @@ fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
 
 /// The systemd unit a cgroup path belongs to, a user's own unit before the `user@` service that runs it. Whatever
 /// is below a unit was made by the unit itself and names nothing.
-fn unit_name(path: &str) -> Option<String> {
+pub fn unit_name(path: &str) -> Option<String> {
     let mut comps = path.split('/').filter(|c| !c.is_empty() && !c.ends_with(".slice"));
     let is_unit = |c: &&str| {
         [".service", ".scope", ".socket", ".mount", ".swap"]
@@ -523,15 +523,15 @@ fn address(b: &[u8], v6: bool) -> Option<IpAddr> {
     })
 }
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_ne_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+pub fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_ne_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 

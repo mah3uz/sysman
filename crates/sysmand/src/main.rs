@@ -7,6 +7,9 @@ mod daemon;
 mod db;
 mod deltas;
 mod events;
+// nothing starts the capture until its records have a writer
+#[allow(dead_code)]
+mod execs;
 mod helper;
 mod jsonl;
 mod listeners;
