@@ -863,7 +863,7 @@ events_state (name PRIMARY KEY, value)
 
 `sysmand` sends a desktop notification when something needs the user's
 attention, with the app open or closed. An alert must be rare, true, and about
-something the user can act on; whatever is only interesting stays in Insights
+something the user can act on; whatever is only interesting stays in Findings
 and Logs.
 
 ### Rules
