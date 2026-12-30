@@ -1,3 +1,4 @@
+mod checks;
 mod inspector;
 mod list;
 mod privileges;
@@ -19,10 +20,12 @@ use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 use journal::reader::Access;
 
+use self::checks::{Checks, Shown};
 use self::list::{Cond, Filters, Key, List, network_label, open_logs, outcome_label, tone, when};
 use self::signins::plural;
 use crate::charts::format::thousands;
 use crate::charts::trend::clock;
+use crate::data::checks::Kind;
 use crate::data::connections::Network;
 use crate::data::logs::{self as journal_data, Part as Word, Scope, Status, now_us, written};
 use crate::data::security::sessions::{Session, sessions};
@@ -108,10 +111,16 @@ pub struct Kept {
     selected: Option<Key>,
     open: bool,
     folded: bool,
+    on_checks: bool,
+    only: Option<Shown>,
+    check: Option<Kind>,
+    checks_sort: Option<(checks::Col, bool)>,
 }
 
 pub struct Security {
     list: Held<List>,
+    checks: Checks,
+    on_checks: bool,
     since: Since,
     text: String,
     filters: HashMap<Part, Filters>,
@@ -139,7 +148,7 @@ impl Keep for Security {
     type State = Kept;
 
     fn keep(&self, cx: &App) -> Kept {
-        let list = self.list.read(cx);
+        let (list, checks) = (self.list.read(cx), self.checks.list.read(cx));
         let (mut filters, mut sorts) = (self.filters.clone(), self.sorts.clone());
         filters.insert(list.part, list.filters.clone());
         sorts.extend(list.sort.map(|s| (list.part, s)));
@@ -152,6 +161,10 @@ impl Keep for Security {
             selected: list.selected.clone(),
             open: list.open,
             folded: self.folded,
+            on_checks: self.on_checks,
+            only: checks.only,
+            check: checks.selected,
+            checks_sort: checks.sort,
         }
     }
 }
@@ -170,6 +183,7 @@ impl Security {
             match var("PART").as_deref() {
                 Some("rights") => kept.part = Part::Rights,
                 Some("accounts") => kept.part = Part::Accounts,
+                Some("checks") => kept.on_checks = true,
                 _ => {}
             }
             kept.text = var("QUERY").unwrap_or(kept.text);
@@ -195,8 +209,11 @@ impl Security {
             }
         })
         .detach();
+        let words = search_words(&kept.text);
         let mut this = Self {
             list: Held::new(list),
+            checks: Checks::new(kept.only, kept.check, kept.checks_sort, words),
+            on_checks: kept.on_checks,
             since: kept.since,
             text: kept.text,
             filters: kept.filters,
@@ -220,6 +237,9 @@ impl Security {
         };
         this.sync(cx);
         this.read(cx);
+        if this.on_checks {
+            this.open_checks(cx);
+        }
         this
     }
 
@@ -310,7 +330,15 @@ impl Security {
         self.read(cx);
     }
 
+    fn show_checks(&mut self, cx: &mut Context<Self>) {
+        self.on_checks = true;
+        self.open_checks(cx);
+        self.sync(cx);
+        cx.notify();
+    }
+
     fn set_part(&mut self, part: Part, cx: &mut Context<Self>) {
+        self.on_checks = false;
         let (filters, sorts) = (&mut self.filters, &mut self.sorts);
         self.list.with(cx, |l| {
             if l.part == part {
@@ -342,6 +370,7 @@ impl Security {
             l.words = search_words(&text);
             l.rebuild();
         });
+        self.checks.search(search_words(&text), cx);
         self.text = text;
         cx.notify();
     }
@@ -351,7 +380,11 @@ impl Security {
     }
 
     fn select(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
-        self.list.with(cx, |l| l.selected = key);
+        if self.on_checks {
+            self.checks.list.with(cx, |l| l.selected = None);
+        } else {
+            self.list.with(cx, |l| l.selected = key);
+        }
         self.sync(cx);
         cx.notify();
     }
@@ -360,6 +393,7 @@ impl Security {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let list = self.list.read(cx);
         let key = match &list.selected {
+            _ if self.on_checks => self.checks.list.read(cx).chosen().map(|c| Key::Check(c.kind)),
             Some(key @ Key::Session(_)) => Some(key.clone()),
             _ => list.chosen().map(|l| l.key.clone()),
         };
@@ -385,12 +419,8 @@ impl Security {
 
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.input.is_none() {
-            let text = self.text.clone();
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Search users, addresses, commands")
-                    .default_value(text)
-            });
+            let (text, hint) = (self.text.clone(), self.hint());
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let text = input.read(cx).value().to_string();
@@ -407,26 +437,46 @@ impl Security {
         }
     }
 
+    fn hint(&self) -> &'static str {
+        if self.on_checks {
+            "Search the checks"
+        } else {
+            "Search users, addresses, commands"
+        }
+    }
+
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         let list = self.list.read(cx);
         let (selected, open) = (self.shown.is_some(), self.inspector_open());
         let parts = [
-            (Part::SignIns, "Sign-ins"),
-            (Part::Rights, "Administrator"),
-            (Part::Accounts, "Accounts"),
+            (Some(Part::SignIns), "Sign-ins"),
+            (Some(Part::Rights), "Administrator"),
+            (Some(Part::Accounts), "Accounts"),
+            (None, "Checks"),
         ];
+        let part = (!self.on_checks).then_some(list.part);
         let pick = {
             let this = this.clone();
-            move |part, _: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.set_part(part, cx)).ok();
+            move |part: Option<Part>, window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    match part {
+                        Some(part) => this.set_part(part, cx),
+                        None => this.show_checks(cx),
+                    }
+                    if let Some(input) = &this.input {
+                        let hint = this.hint();
+                        input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+                    }
+                })
+                .ok();
             }
         };
         toolbar(cx)
             .children(views::switch(Tab::Logs, cx))
             .child(sidebar_button(&self.left, cx))
             .child(self.search_box(cx))
-            .child(segmented("security-part", parts, &list.part, pick, cx).flex_shrink_0())
+            .child(segmented("security-part", parts, &part, pick, cx).flex_shrink_0())
             .child(export_button("security-export", this, Self::export))
             .child(
                 inspector_button(Button::new("security-inspector").small(), "line", selected, open)
@@ -441,6 +491,14 @@ impl Security {
     }
 
     fn search_box(&self, cx: &Context<Self>) -> Div {
+        if self.on_checks {
+            return search_field(
+                self.input.as_ref(),
+                self.checks_chip(cx).into_iter().collect(),
+                None,
+                cx,
+            );
+        }
         let t = theme(cx);
         let list = self.list.read(cx);
         let mut chips: Vec<AnyElement> = list
@@ -485,12 +543,18 @@ impl Security {
     fn export(&self, cx: &App) -> (String, Export) {
         let list = self.list.read(cx);
         let what = match list.part {
+            _ if self.on_checks => "checks",
             Part::SignIns => "sign-ins",
             Part::Rights => "administrator",
             Part::Accounts => "accounts",
         };
         let now = clock((now_us() / SECOND) as f64, "%Y%m%d-%H%M%S");
-        (format!("sysman-{what}-{now}.csv"), list.export())
+        let rows = if self.on_checks {
+            self.checks.list.read(cx).export()
+        } else {
+            list.export()
+        };
+        (format!("sysman-{what}-{now}.csv"), rows)
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
@@ -854,7 +918,7 @@ impl Security {
         state(State::Nothing, title, looked, cx).into_any_element()
     }
 
-    fn status(&self, cx: &App) -> impl IntoElement + use<> {
+    fn status(&self, cx: &App) -> Div {
         let t = theme(cx);
         let part = self.list.read(cx).part;
         let (tone, text) = match (&self.reading, &self.book, &self.error) {
@@ -918,9 +982,20 @@ impl Render for Security {
         }
         let rem = window.rem_size() / px(16.);
         let space = (f32::from(room) / rem, f32::from(window.viewport_size().height) / rem);
-        let ready = self.book.is_some() && !self.blind(cx);
-        let part = self.list.read(cx).part;
-        let filters = sidebar::showing(&self.left, cx).then(|| self.sidebar_items(cx));
+        self.fit_checks(room, window, cx);
+        let on_checks = self.on_checks;
+        let ready = if on_checks {
+            self.checks_ready()
+        } else {
+            self.book.is_some() && !self.blind(cx)
+        };
+        let filters = sidebar::showing(&self.left, cx).then(|| {
+            if on_checks {
+                self.checks_sidebar(cx)
+            } else {
+                self.sidebar_items(cx)
+            }
+        });
         let filters = sidebar::sidebar(&self.left, filters, window, cx);
         let inspector = sidebar::showing(&self.right, cx).then(|| {
             panel::inspector("security-details", cx)
@@ -928,6 +1003,22 @@ impl Render for Security {
                 .into_any_element()
         });
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
+        let main = div().flex().flex_col().flex_1().min_w_0().h_full();
+        let main = if on_checks {
+            main.child(self.checks_header(cx)).child(self.checks_body(cx))
+        } else {
+            let sign_ins = self.list.read(cx).part == Part::SignIns;
+            main.child(self.header(cx))
+                .children(self.banners(cx))
+                .when(sign_ins, |d| d.child(self.now(space, cx)))
+                .children(self.strip(cx))
+                .child(self.body(cx))
+        };
+        let foot = if on_checks {
+            self.checks_status(cx)
+        } else {
+            self.status(cx)
+        };
         div()
             .size_full()
             .flex()
@@ -939,6 +1030,7 @@ impl Render for Security {
                 }
                 match list_key(e) {
                     Some(ListKey::Close) if this.shown.is_some() => this.select(None, cx),
+                    Some(ListKey::Step(by)) if this.on_checks => this.checks.list.step(by, cx),
                     Some(ListKey::Step(by)) => this.list.step(by, cx),
                     _ => return,
                 }
@@ -952,22 +1044,10 @@ impl Render for Security {
                     .flex_1()
                     .min_h_0()
                     .when(ready, |d| d.child(filters))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(self.header(cx))
-                            .children(self.banners(cx))
-                            .when(part == Part::SignIns, |d| d.child(self.now(space, cx)))
-                            .children(self.strip(cx))
-                            .child(self.body(cx)),
-                    )
+                    .child(main)
                     .child(inspector),
             )
-            .child(self.status(cx))
+            .child(foot)
     }
 }
 

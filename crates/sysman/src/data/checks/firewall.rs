@@ -19,7 +19,7 @@ fn ufw(m: &Machine) -> Option<Wall> {
         line.map(|v| v.trim_matches(['"', '\'', ' ']).to_lowercase())
     };
     if set(&conf, "ENABLED").as_deref() != Some("yes") {
-        return Some(Wall::Nothing("ufw", "installed and switched off".into()));
+        return Some(Wall::Nothing("ufw", "switched off".into()));
     }
     let policy = m
         .text("etc/default/ufw")
@@ -82,7 +82,10 @@ fn from_file(
             name,
             format!("running; /{file} keeps out what no rule allows"),
         )),
-        Ok(Some(false)) => Some(Wall::Nothing(name, format!("running, but /{file} keeps nothing out"))),
+        Ok(Some(false)) => Some(Wall::Nothing(
+            name,
+            format!("running without a rule that keeps anything out, in /{file}"),
+        )),
         Ok(None) => unsure(format!("running; what /{file} keeps out depends on its rules")),
         Err(e) => unsure(format!("running; /{file}: {}", why(&e))),
     }
@@ -133,6 +136,10 @@ pub(super) fn check(m: &Machine) -> Check {
         Wall::Unsure(name, _) => Some(*name),
         _ => None,
     });
+    let idle = walls.iter().find_map(|w| match w {
+        Wall::Nothing(name, what) => Some(format!("{name} is {}", what.split(", in ").next().unwrap_or(what))),
+        _ => None,
+    });
     let look = |c: Check| match m.reachable() {
         _ if m.has("usr/bin/firewall-cmd") => c.run("sudo systemctl enable --now firewalld"),
         _ if m.has("etc/ufw/ufw.conf") => {
@@ -173,7 +180,7 @@ pub(super) fn check(m: &Machine) -> Check {
         }
         (_, _, Some(name), _) => by_hand(new(
             State::Unknown,
-            format!("{name} is set up, but not what it keeps out"),
+            format!("{name} is set up; what it keeps out is not known"),
         )),
         _ if m.services.is_err() => by_hand(new(State::Unknown, "Which services run could not be asked".into())),
         (.., Some(0)) => new(
@@ -182,7 +189,11 @@ pub(super) fn check(m: &Machine) -> Check {
         ),
         (.., Some(n)) => look(new(
             State::Look,
-            format!("None was found, and {} open", count(n, "port is", "ports are")),
+            format!(
+                "{}, and {} open",
+                idle.as_deref().unwrap_or("None was found"),
+                count(n, "port is", "ports are")
+            ),
         )),
         (.., None) => by_hand(new(
             State::Unknown,

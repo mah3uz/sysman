@@ -57,9 +57,7 @@ fn describe(sockets: &[&Listener]) -> String {
     };
     let since = sockets.iter().flat_map(|l| &l.holders).map(|h| h.start_time);
     let since = since.filter(|t| *t > 0).min();
-    let since = since.map_or(String::new(), |t| {
-        format!(" · since {}", clock(t as f64, "%-d %b %H:%M"))
-    });
+    let since = since.map_or(String::new(), |t| format!(" · since {}", clock(t as f64, "%-d %b")));
     format!("{who} · {on}{since}")
 }
 
@@ -140,7 +138,9 @@ pub(super) fn check(m: &Machine) -> Check {
              for you to say.",
         )
     };
-    for (port, sockets) in &open {
+    let named = |port: &u16| private.iter().any(|(p, _)| p == port);
+    let (first, rest): (Vec<_>, Vec<_>) = open.iter().partition(|(port, _)| named(port));
+    for (port, sockets) in first.into_iter().chain(rest) {
         check = check.fact(format!("Port {port}"), describe(sockets));
     }
     let local: BTreeSet<u16> = all
@@ -151,7 +151,7 @@ pub(super) fn check(m: &Machine) -> Check {
         .collect();
     if !local.is_empty() {
         let n = count(local.len(), "port", "ports");
-        check = check.fact("This computer only", n);
+        check = check.fact("Only here", format!("{n} for this computer alone"));
     }
     if !open.is_empty() {
         check = check.note("A firewall may still keep other computers away from these ports.");

@@ -172,24 +172,27 @@ impl Config {
     }
 }
 
-const NAMES: [(&str, &str, &str); 5] = [
-    (PASSWORD, "PasswordAuthentication", "yes"),
-    (ASKED, "KbdInteractiveAuthentication", "yes"),
-    (PAM, "UsePAM", "no"),
-    (METHODS, "AuthenticationMethods", "any"),
-    (ROOT, "PermitRootLogin", "prohibit-password"),
+const NAMES: [(&str, &str, &str, &str); 5] = [
+    (PASSWORD, "Password", "PasswordAuthentication", "yes"),
+    (ASKED, "Prompt", "KbdInteractiveAuthentication", "yes"),
+    (PAM, "PAM", "UsePAM", "no"),
+    (METHODS, "Needed", "AuthenticationMethods", "any"),
+    (ROOT, "Root", "PermitRootLogin", "prohibit-password"),
 ];
 
 fn told(mut check: Check, config: &Config, keys: &[&str]) -> Check {
-    for (key, name, default) in NAMES.iter().filter(|(k, ..)| keys.contains(k)) {
+    if let (Some(why), true) = (&config.blind, config.values.is_empty()) {
+        return check.fact("Settings", why.clone());
+    }
+    for (key, label, name, default) in NAMES.iter().filter(|(k, ..)| keys.contains(k)) {
         let text = match config.get(key, default) {
-            Ok(v) if v.file.is_empty() => format!("{}, by default", v.value),
-            Ok(v) => format!("{} · {}", v.value, v.file),
-            Err(why) => format!("not known · {why}"),
+            Ok(v) if v.file.is_empty() => format!("{name} {}, by default", v.value),
+            Ok(v) => format!("{name} {} · {}", v.value, v.file),
+            Err(why) => format!("{name} is not known · {why}"),
         };
-        check = check.fact(*name, text);
+        check = check.fact(*label, text);
         if let Some(value) = config.matched.get(*key) {
-            check = check.fact(format!("{name} for some"), format!("{value}, in a Match block"));
+            check = check.fact("For some", format!("{name} {value}, in a Match block"));
         }
     }
     check
@@ -256,17 +259,20 @@ pub(super) fn checks(m: &Machine, programs: &Programs) -> Vec<Check> {
     let root = match (config.get(ROOT, "prohibit-password"), &passwords) {
         (Ok(v), _) if v.value != "yes" && sometimes(ROOT, "yes") => find_out(new(
             State::Unknown,
-            "root is kept out, except for some users or addresses",
+            "Root is kept out, except for some users or addresses",
         )),
-        (Ok(v), _) if v.value == "no" => new(State::Fine, "root cannot sign in over SSH"),
-        (Ok(v), _) if v.value != "yes" => new(State::Fine, "root can sign in over SSH with a key only"),
-        (Ok(_), Ok(false)) => new(State::Fine, "root can sign in over SSH with a key only"),
+        (Ok(v), _) if v.value == "no" => new(State::Fine, "Root cannot sign in over SSH"),
+        (Ok(v), _) if v.value != "yes" => new(State::Fine, "Root can sign in over SSH with a key only"),
+        (Ok(_), Ok(false)) => new(State::Fine, "Root can sign in over SSH with a key only"),
         (Ok(_), Ok(true)) => {
-            let c = new(State::Look, "root can sign in over SSH with a password")
+            let c = new(State::Look, "Root can sign in over SSH with a password")
                 .say("Sign in as yourself and use sudo. Make sure that works first, then keep root out:");
             reload(set(c, "PermitRootLogin no"))
         }
-        (Ok(_), Err(_)) => find_out(new(State::Unknown, "root may sign in over SSH; with what is not known")),
+        (Ok(_), Err(_)) => find_out(new(
+            State::Unknown,
+            "Root may sign in over SSH; whether with a password is not known",
+        )),
         (Err(_), _) => find_out(new(State::Unknown, "The settings of the SSH server could not be read")),
     };
     let methods: &[&str] = if config.values.contains_key(METHODS) {

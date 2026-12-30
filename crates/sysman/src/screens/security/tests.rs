@@ -273,3 +273,56 @@ fn nothing_is_asked_once_the_view_is_left(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(gone.upgrade().is_none(), "the poll ends with the screen");
 }
+
+#[gpui::test]
+fn the_checks_are_read_when_they_are_opened_and_not_before(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    let s = screen(&shell, cx);
+    assert!(!s.read_with(cx, |this, _| this.checks_ready()));
+    s.update(cx, |this, cx| this.show_checks(cx));
+    cx.run_until_parked();
+    assert!(s.read_with(cx, |this, _| this.checks_ready()));
+}
+
+#[gpui::test]
+fn an_ignored_check_goes_to_the_end_and_can_be_brought_back(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    s.update(cx, |this, cx| this.show_checks(cx));
+    cx.run_until_parked();
+    let order = |cx: &VisualTestContext| -> Vec<Kind> {
+        s.read_with(cx, |this, cx| {
+            let l = this.checks.list.read(cx);
+            (0..l.count()).filter_map(|i| l.key(i)).collect()
+        })
+    };
+    let before = order(cx);
+    s.update(cx, |this, cx| this.ignore(before[0], true, cx));
+    assert_eq!(order(cx).last(), Some(&before[0]), "it stays in sight");
+    s.update(cx, |this, cx| this.ignore(before[0], false, cx));
+    assert_eq!(order(cx), before);
+}
+
+#[gpui::test]
+fn coming_back_keeps_the_checks_open_with_the_one_that_was_read(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    s.update(cx, |this, cx| this.show_checks(cx));
+    cx.run_until_parked();
+    s.update(cx, |this, cx| {
+        this.checks.list.with(cx, |l| l.selected = Some(Kind::Firewall));
+        this.sync(cx);
+    });
+    drop(s);
+    go(Tab::Gpu, View::Main, Link::default(), cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    screen(&shell, cx).read_with(cx, |this, _| {
+        assert!(this.on_checks);
+        assert_eq!(this.shown, Some(Key::Check(Kind::Firewall)));
+    });
+}

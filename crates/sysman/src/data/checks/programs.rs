@@ -123,6 +123,7 @@ impl Programs {
     }
 
     fn limits(&self, check: Check) -> Check {
+        let check = check.fact("Looked at", count(self.seen.len(), "program", "programs"));
         if self.hidden {
             check.note("Programs of other accounts are hidden from you, and were not looked at.")
         } else if self.unread > 0 {
@@ -180,7 +181,7 @@ pub(super) fn temporary(all: &Programs) -> Check {
         }
     }
     for (reason, names) in left {
-        check = check.note(format!("Left out, {reason}: {}.", listed(&names)));
+        check = check.note(format!("Not counted ({reason}): {}.", listed(&names)));
     }
     all.limits(check)
 }

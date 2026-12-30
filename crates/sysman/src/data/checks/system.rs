@@ -194,10 +194,13 @@ pub(super) fn confinement(m: &Machine) -> Check {
              options.",
         )
     } else {
-        new(State::Fine, format!("Not used, as {} does not set one up", m.os.name))
-            .fact("AppArmor", "off")
-            .fact("SELinux", "off")
-            .note("Programs are still kept apart by their accounts and file permissions.")
+        new(
+            State::Fine,
+            format!("No AppArmor or SELinux, as is usual on {}", m.os.name),
+        )
+        .fact("AppArmor", "off")
+        .fact("SELinux", "off")
+        .note("Programs are still kept apart by their accounts and file permissions.")
     }
 }
 
