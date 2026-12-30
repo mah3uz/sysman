@@ -22,6 +22,7 @@ pub mod power;
 pub mod pressure;
 pub mod processes;
 pub mod series;
+pub mod startup;
 pub mod storage;
 pub mod system;
 

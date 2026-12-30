@@ -161,7 +161,7 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-mod raw_path {
+pub(crate) mod raw_path {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
