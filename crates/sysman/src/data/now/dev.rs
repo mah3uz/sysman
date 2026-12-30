@@ -9,6 +9,7 @@ fn quiet() -> Inputs {
             active: Vec::new(),
             recording: true,
         }),
+        pressure: Ok(Vec::new()),
         journal: Ok(JournalRead {
             entries: Vec::new(),
             own_only: false,
@@ -103,10 +104,31 @@ fn six() -> Now {
     })
 }
 
+fn memory() -> Now {
+    with(|now| {
+        now.item(
+            Kind::MemoryPressure,
+            Severity::Critical,
+            "Memory pressure reached Critical 4m ago".into(),
+            Target::None,
+        );
+        now.item(
+            Kind::MemoryKills,
+            Severity::Warning,
+            "3 programs were killed for lack of memory in the last 24 hours: firefox, cargo".into(),
+            Target::Times {
+                from_us: logs::now_us() - 3_600_000_000,
+                to_us: logs::now_us() - 240_000_000,
+            },
+        );
+    })
+}
+
 fn unread() -> Now {
     let mut inputs = quiet();
     inputs.alerts = Err("sysmand has not recorded any history yet".into());
     inputs.disks = Err("sysmand has not recorded any history yet".into());
+    inputs.pressure = Err("sysmand has not recorded any history yet".into());
     if let Ok(journal) = &mut inputs.journal {
         journal.own_only = true;
     }
@@ -127,11 +149,12 @@ pub fn scene() -> Option<Option<fn() -> Now>> {
         "fine" => Some(fine),
         "one" => Some(one),
         "six" => Some(six),
+        "memory" => Some(memory),
         "unread" => Some(unread),
         "unknown" => Some(unknown),
         "loading" => None,
         _ => {
-            eprintln!("SYSMAN_DEV_NOW: no scene {name:?}; known are fine, one, six, loading, unread, unknown");
+            eprintln!("SYSMAN_DEV_NOW: no scene {name:?}; known are fine, one, six, memory, loading, unread, unknown");
             return None;
         }
     })
