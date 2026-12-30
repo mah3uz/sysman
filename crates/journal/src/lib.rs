@@ -8,6 +8,6 @@ pub mod findings;
 pub mod packages;
 pub mod patterns;
 pub mod reader;
-pub mod redact;
 
 pub use entry::Entry;
+pub use redact;

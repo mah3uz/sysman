@@ -12,6 +12,7 @@ jiff.workspace = true
 libc.workspace = true
 libloading.workspace = true
 lzma-rust2.workspace = true
+redact.workspace = true
 serde_json.workspace = true
 zstd.workspace = true
 

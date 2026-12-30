@@ -1,0 +1,6 @@
+[package]
+name = "sysman-redact"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true

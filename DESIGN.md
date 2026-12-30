@@ -35,6 +35,7 @@ Cargo.toml                 workspace
 crates/schema              record types (serde), shared by daemon and app
 crates/config              config.toml types, paths, and comment-preserving edits, shared by daemon and app
 crates/journal             systemd journal reader, log categories and findings, package history parsers, log files
+crates/redact              removes passwords and tokens from command lines, for the log reader, the daemon and the helper; no dependencies
 crates/sysmand             daemon: config, collectors, scheduler, JSONL, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/sysman              GPUI app

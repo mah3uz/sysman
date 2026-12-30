@@ -7142,9 +7142,14 @@ dependencies = [
  "libloading",
  "lzma-rust2",
  "serde_json",
+ "sysman-redact",
  "tempfile",
  "zstd",
 ]
+
+[[package]]
+name = "sysman-redact"
+version = "0.3.0"
 
 [[package]]
 name = "sysman-schema"
