@@ -393,6 +393,12 @@ impl Talk {
     }
 }
 
+impl Body {
+    fn read_from_its_top(&self) -> bool {
+        matches!(self, Self::Answer { .. } | Self::FirstUse)
+    }
+}
+
 enum Go {
     Top,
     End,
@@ -430,7 +436,7 @@ impl Help {
     }
 
     fn with(talk: Talk, cx: &mut Context<Self>) -> Self {
-        let go = if matches!(talk.entries.last(), Some(e) if !matches!(e.body, Body::Answer { .. })) {
+        let go = if matches!(talk.entries.last(), Some(e) if !e.body.read_from_its_top()) {
             Go::End
         } else {
             Go::Top
@@ -473,9 +479,9 @@ impl Help {
         f(&mut self.talk);
         let added = self.talk.entries.len().saturating_sub(before);
         if added > 0 {
-            let own = matches!(self.talk.entries.last(), Some(e) if matches!(e.body, Body::Answer { .. }));
+            let long = matches!(self.talk.entries.last(), Some(e) if e.body.read_from_its_top());
             self.follow = false;
-            self.go = Some(if own { Go::To(before) } else { Go::End });
+            self.go = Some(if long { Go::To(before) } else { Go::End });
         }
         if self.talk.next != waiting {
             self.wait(cx);
@@ -692,7 +698,7 @@ impl Render for Help {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, px};
 
     use super::*;
     use crate::ui::theme::{Appearance, TextSize, install};
@@ -793,6 +799,24 @@ mod tests {
             );
             assert!(help.talk.entries.iter().any(|e| e.body == Body::Text("yes".into())));
         });
+    }
+
+    #[gpui::test]
+    fn scrolling_back_to_read_is_not_pulled_down_again(cx: &mut TestAppContext) {
+        let (help, cx) = open(Scene::Agent, cx);
+        cx.simulate_resize(gpui::size(px(860.), px(520.)));
+        cx.run_until_parked();
+        let offset = |cx: &mut VisualTestContext| help.read_with(cx, |help, _| help.scroll.offset().y);
+        let newest = offset(cx);
+        assert!(newest < px(-200.), "opens at the newest entry");
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(400.), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(150.))),
+            ..Default::default()
+        });
+        help.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(offset(cx), newest + px(150.));
     }
 
     #[gpui::test]
