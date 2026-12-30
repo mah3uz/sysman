@@ -15,6 +15,8 @@ struct File {
     #[serde(default)]
     retention: Retention,
     #[serde(default)]
+    alerts: Alerts,
+    #[serde(default)]
     modules: BTreeMap<String, toml::Table>,
 }
 
@@ -58,6 +60,77 @@ impl Default for Retention {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Alerts {
+    pub enabled: bool,
+    pub disk_space: bool,
+    pub memory: bool,
+    pub oom: bool,
+    pub drive_health: bool,
+    pub drive_temp: bool,
+    /// Mount points or block devices.
+    pub mute: Vec<String>,
+    #[serde(deserialize_with = "rules")]
+    pub custom: BTreeMap<String, Rule>,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            disk_space: true,
+            memory: true,
+            oom: true,
+            drive_health: true,
+            drive_temp: true,
+            mute: Vec::new(),
+            custom: BTreeMap::new(),
+        }
+    }
+}
+
+/// One threshold on one series; exactly one of `above` and `below` is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub series: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub above: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below: Option<f64>,
+    /// Seconds the condition must hold.
+    #[serde(rename = "for")]
+    pub hold: u64,
+}
+
+fn rules<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Rule>, D::Error> {
+    BTreeMap::<String, toml::Value>::deserialize(d)?
+        .into_iter()
+        .map(|(name, value)| match rule(value) {
+            Ok(rule) => Ok((name, rule)),
+            Err(e) => Err(serde::de::Error::custom(format!("[alerts.custom.{name}] {e}"))),
+        })
+        .collect()
+}
+
+fn rule(value: toml::Value) -> Result<Rule> {
+    let rule: Rule = value.try_into()?;
+    let ((Some(limit), None) | (None, Some(limit))) = (rule.above, rule.below) else {
+        bail!("needs exactly one of above and below");
+    };
+    if !limit.is_finite() {
+        bail!("above and below must be finite numbers");
+    }
+    if !rule.series.starts_with('/') {
+        bail!("series must start with /, as Explorer shows it");
+    }
+    if rule.hold == 0 {
+        bail!("for must be at least 1 second");
+    }
+    Ok(rule)
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleConfig {
     pub enabled: bool,
@@ -70,6 +143,7 @@ pub struct ModuleConfig {
 pub struct Config {
     pub general: General,
     pub retention: Retention,
+    pub alerts: Alerts,
     pub modules: BTreeMap<String, ModuleConfig>,
 }
 
@@ -127,6 +201,7 @@ impl Config {
         Ok(Self {
             general: file.general,
             retention: file.retention,
+            alerts: file.alerts,
             modules,
         })
     }
@@ -220,6 +295,42 @@ mod tests {
         assert!(Config::validate("[modules.cpuu]\nenabled = false").is_err());
         assert!(Config::validate("[modules.cpu]\nper_core = 3").is_err());
         assert!(Config::validate("[modules.storage]\nexclude = [\"loop\"]").is_ok());
+    }
+
+    #[test]
+    fn built_in_alerts_are_on_unless_switched_off() {
+        // a user who never writes [alerts] must still hear about a full disk
+        let a = Config::parse("").unwrap().alerts;
+        assert!(a.enabled && a.disk_space && a.memory && a.oom && a.drive_health && a.drive_temp);
+        let a = Config::parse("[alerts]\nmemory = false\nmute = [\"/mnt/a\"]")
+            .unwrap()
+            .alerts;
+        assert!(!a.memory && a.disk_space);
+        assert_eq!(a.mute, ["/mnt/a"]);
+        assert!(Config::parse("[alerts]\ndisk = false").is_err());
+    }
+
+    #[test]
+    fn custom_rules_that_could_never_work_are_rejected_by_name() {
+        // an accepted but meaningless rule would leave the user believing they are watched
+        let parse = |body: &str| Config::parse(&format!("[alerts.custom.cpu-hot]\n{body}"));
+        let good = parse("series = \"/cpu/temp_c\"\nabove = 92\nfor = 60").unwrap();
+        assert_eq!(good.alerts.custom["cpu-hot"].above, Some(92.0));
+        assert_eq!(good.alerts.custom["cpu-hot"].hold, 60);
+        for bad in [
+            "series = \"/a\"\nfor = 60",
+            "series = \"/a\"\nabove = 1\nbelow = 2\nfor = 60",
+            "series = \"/a\"\nabove = nan\nfor = 60",
+            "series = \"/a\"\nbelow = inf\nfor = 60",
+            "series = \"cpu/temp_c\"\nabove = 1\nfor = 60",
+            "series = \"/a\"\nabove = 1\nfor = 0",
+            "series = \"/a\"\nabove = 1\nfor = 1.5",
+            "series = \"/a\"\nabove = 1",
+            "series = \"/a\"\nabove = 1\nfor = 1\nmute = true",
+        ] {
+            let error = format!("{:#}", parse(bad).expect_err(bad));
+            assert!(error.contains("[alerts.custom.cpu-hot]"), "{bad}: {error}");
+        }
     }
 
     #[test]
