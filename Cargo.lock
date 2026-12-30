@@ -7125,8 +7125,10 @@ dependencies = [
  "libbpf-cargo",
  "libbpf-rs",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
+ "sysman-redact",
  "sysman-schema",
  "tempfile",
 ]
@@ -7142,9 +7144,14 @@ dependencies = [
  "libloading",
  "lzma-rust2",
  "serde_json",
+ "sysman-redact",
  "tempfile",
  "zstd",
 ]
+
+[[package]]
+name = "sysman-redact"
+version = "0.3.0"
 
 [[package]]
 name = "sysman-schema"
@@ -7153,6 +7160,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 

@@ -25,6 +25,7 @@
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
 - **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

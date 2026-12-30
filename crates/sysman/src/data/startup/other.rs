@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use schema::startup::Key;
 
-use super::{Found, Kind, clean, hash};
+use super::{Found, Kind, hash};
 
 pub(super) fn load(found: &mut Found, home: &Path) {
     preload(found);
@@ -149,83 +149,4 @@ fn keys(found: &mut Found, home: &Path) {
             hash(&[&key.fingerprint, &key.options]),
         );
     }
-}
-
-struct Key {
-    kind: String,
-    fingerprint: String,
-    comment: String,
-    options: String,
-}
-
-impl Key {
-    fn parse(line: &str) -> Option<Self> {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut words = Vec::new();
-        let mut start = 0;
-        for (i, c) in line.char_indices().chain([(line.len(), ' ')]) {
-            if c == '"' && !escaped {
-                quoted = !quoted;
-            }
-            escaped = c == '\\' && !escaped;
-            if (c == ' ' || c == '\t') && !quoted {
-                if i > start {
-                    words.push((start, &line[start..i]));
-                }
-                start = i + 1;
-            }
-        }
-        let at = words.iter().take(2).position(|(_, w)| key_type(w))?;
-        let (offset, kind) = words[at];
-        let blob = decode(words.get(at + 1)?.1)?;
-        // the blob begins with its own type, so a word that only looks like a key is not taken for one
-        let length = u32::from_be_bytes(blob.get(..4)?.try_into().ok()?) as usize;
-        if blob.get(4..4usize.checked_add(length)?)? != kind.as_bytes() {
-            return None;
-        }
-        let comment = words.get(at + 2).map_or("", |(i, _)| &line[*i..]);
-        Some(Self {
-            kind: clean(kind),
-            fingerprint: format!("SHA256:{}", encode(&Sha256::digest(&blob))),
-            comment: clean(comment),
-            options: clean(line[..offset].trim()),
-        })
-    }
-}
-
-fn key_type(word: &str) -> bool {
-    ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-", "rsa-sha2-"]
-        .iter()
-        .any(|p| word.starts_with(p))
-}
-
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut bits, mut n) = (0u32, 0);
-    for c in text.trim_end_matches('=').bytes() {
-        bits = bits << 6 | ALPHABET.iter().position(|a| *a == c)? as u32;
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn encode(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let bits = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |all, (i, b)| all | u32::from(*b) << (16 - 8 * i));
-        for i in 0..=chunk.len() {
-            out.push(ALPHABET[(bits >> (18 - 6 * i)) as usize & 63] as char);
-        }
-    }
-    out
 }

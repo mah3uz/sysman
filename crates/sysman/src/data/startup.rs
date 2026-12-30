@@ -1,6 +1,7 @@
 mod autostart;
 mod cron;
 mod other;
+mod others;
 mod owners;
 mod shell;
 #[cfg(test)]
@@ -18,12 +19,13 @@ use sha2::{Digest, Sha256};
 use sysman_config::edit::write_atomic;
 
 pub use autostart::disable;
+pub use others::others;
+pub(super) use schema::startup::clean;
 pub use units::Session;
 
 use super::systemd::Runner;
 
 const READ_LIMIT: u64 = 1024 * 1024;
-const TEXT_LIMIT: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -156,17 +158,6 @@ pub fn expected<'a>(items: &'a [Item], expected: &Set) -> Vec<&'a Item> {
 
 fn holds(set: &Set, item: &Item) -> bool {
     set.get(&item.id) == Some(&item.fingerprint)
-}
-
-pub(super) fn clean(text: &str) -> String {
-    text.chars()
-        .take(TEXT_LIMIT)
-        .map(|c| match c {
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect()
 }
 
 fn hash(parts: &[&str]) -> String {

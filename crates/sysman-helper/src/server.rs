@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
@@ -15,14 +16,14 @@ use serde_json::{Value, json};
 use crate::flows::Flows;
 use crate::net::Net;
 use crate::on_demand::OnDemand;
-use crate::{procs, rapl, smart};
+use crate::{procs, rapl, smart, startup};
 
 const MIN_GAP: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 8;
 // the longest path as JSON, every byte of it escaped
 const MAX_LINE: u64 = 32 << 10;
 const MAX_NUMBERS: usize = 256;
-const OPEN_FILES_LIMIT: Duration = Duration::from_secs(5);
+const WALK_LIMIT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
 pub const FLOWS_IDLE: Duration = Duration::from_secs(120);
 
@@ -34,6 +35,8 @@ pub struct Sources {
     pub smart: Arc<Mutex<smart::Latest>>,
     /// Held while walking every process, so that a walk stuck in the kernel stops only later ones of its kind.
     pub open_files: Mutex<()>,
+    /// As `open_files`, for walking every home folder.
+    pub startup: Mutex<()>,
 }
 
 impl Sources {
@@ -112,34 +115,26 @@ impl Sources {
     }
 
     pub fn open(&self, pid: u32, start_ticks: u64) -> Result<Answer, String> {
-        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| {
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
             open_files::open_of(&self.root, pid, start_ticks, stop).map_err(|e| e.to_string())
         })?
     }
 
     pub fn users(&self, of: &Query) -> Result<Answer, String> {
         check(of)?;
-        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| open_files::users_of(&self.root, of, stop))?
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
+            open_files::users_of(&self.root, of, stop)
+        })?
     }
 
     pub fn deleted(&self) -> Result<Deleted, String> {
-        self.one_at_a_time(OPEN_FILES_LIMIT, |stop| open_files::deleted_held(&self.root, stop))
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
+            open_files::deleted_held(&self.root, stop)
+        })
     }
 
-    fn one_at_a_time<T>(&self, limit: Duration, walk: impl FnOnce(&dyn Fn() -> bool) -> T) -> Result<T, String> {
-        let asked = Instant::now();
-        let _walking = loop {
-            match self.open_files.try_lock() {
-                Ok(guard) => break guard,
-                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
-                Err(TryLockError::WouldBlock) if asked.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
-                Err(TryLockError::WouldBlock) => {
-                    return Err("an earlier request for open files is still waiting for a process or a disk".into());
-                }
-            }
-        };
-        let deadline = Instant::now() + limit;
-        Ok(walk(&|| Instant::now() >= deadline))
+    pub fn startup(&self) -> Result<schema::startup::Answer, String> {
+        one_at_a_time(&self.startup, WALK_LIMIT, |stop| startup::read(&self.root, stop))?
     }
 
     pub fn flows(&self) -> Result<helper::Flows, String> {
@@ -151,6 +146,26 @@ impl Sources {
             .read()
             .map_err(|e| format!("{e:#}"))
     }
+}
+
+fn one_at_a_time<T>(
+    walking: &Mutex<()>,
+    limit: Duration,
+    walk: impl FnOnce(&dyn Fn() -> bool) -> T,
+) -> Result<T, String> {
+    let asked = Instant::now();
+    let _walking = loop {
+        match walking.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(TryLockError::WouldBlock) if asked.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => {
+                return Err("an earlier request of this kind is still waiting for a process or a disk".into());
+            }
+        }
+    };
+    let deadline = Instant::now() + limit;
+    Ok(walk(&|| Instant::now() >= deadline))
 }
 
 fn check(of: &Query) -> Result<(), String> {
@@ -191,7 +206,8 @@ pub fn serve(listener: UnixListener, sources: Arc<Sources>) {
         }
         let (sources, counter) = (sources.clone(), active.clone());
         let spawned = thread::Builder::new().name("client".into()).spawn(move || {
-            let _ = client(stream, &sources);
+            // a panic must not use up one of the few places for good
+            let _ = catch_unwind(AssertUnwindSafe(|| client(stream, &sources)));
             counter.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -236,9 +252,9 @@ fn answer(line: &str, sources: &Sources) -> String {
         Ok(Request::Open { pid, start_ticks }) => or_error(sources.open(pid, start_ticks)),
         Ok(Request::Users { of }) => or_error(sources.users(&of)),
         Ok(Request::Deleted) => or_error(sources.deleted()),
-        Ok(Request::Startup) => Ok(json!({"error": "not collected yet"})),
+        Ok(Request::Startup) => or_error(sources.startup()),
         Err(_) => Ok(json!({
-            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"} or {"cmd":"deleted"}"#
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"}, {"cmd":"deleted"} or {"cmd":"startup"}"#
         })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
@@ -255,6 +271,7 @@ mod tests {
             flows: OnDemand::new(FLOWS_IDLE),
             smart: Arc::default(),
             open_files: Mutex::default(),
+            startup: Mutex::default(),
         }
     }
 
@@ -427,18 +444,67 @@ mod tests {
         let stuck = s.open_files.lock().unwrap();
         let limit = Duration::from_millis(100);
         thread::scope(|scope| {
-            let late = scope.spawn(|| s.one_at_a_time(limit, |_| ()));
+            let late = scope.spawn(|| one_at_a_time(&s.open_files, limit, |_| ()));
             assert!(late.join().unwrap().unwrap_err().contains("still waiting"));
         });
         s.status();
         drop(stuck);
         let mut walks = 0;
-        s.one_at_a_time(limit, |stop| {
+        one_at_a_time(&s.open_files, limit, |stop| {
             while !stop() {
                 walks += 1;
             }
         })
         .unwrap();
         assert!(walks > 0, "a walk that is not stuck ends by itself");
+    }
+
+    #[test]
+    fn startup_takes_nothing_from_the_client_and_says_why_it_has_no_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let ask = |line: &str| -> Value { serde_json::from_str(&answer(line, &s)).unwrap() };
+        assert!(
+            ask(r#"{"cmd":"startup"}"#)["error"]
+                .as_str()
+                .unwrap()
+                .contains("etc/passwd")
+        );
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        std::fs::write(root.path().join("etc/passwd"), "").unwrap();
+        std::fs::write(root.path().join("secret"), "x").unwrap();
+        let nothing = json!({"items": [], "unreadable": []});
+        assert_eq!(ask(r#"{"cmd":"startup"}"#), nothing);
+        assert_eq!(ask(r#"{"cmd":"startup","path":"/secret","home":"/","uid":0}"#), nothing);
+    }
+
+    #[test]
+    fn a_panic_does_not_use_up_a_place_for_good() {
+        let root = tempfile::tempdir().unwrap();
+        let s = Arc::new(sources(root.path()));
+        let smart = s.smart.clone();
+        let _ = thread::spawn(move || {
+            let _held = smart.lock().unwrap();
+            panic!("poisons the lock, so that every status request panics");
+        })
+        .join();
+        let socket = root.path().join("helper.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || serve(listener, s));
+        let ask = |cmd: &str| {
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.write_all(format!("{{\"cmd\":\"{cmd}\"}}\n").as_bytes()).unwrap();
+            let mut reply = String::new();
+            let _ = BufReader::new(stream).read_line(&mut reply);
+            reply
+        };
+        for _ in 0..MAX_CLIENTS {
+            assert_eq!(ask("status"), "");
+        }
+        let answered = (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            !ask("startup").is_empty()
+        });
+        assert!(answered, "eight panics must not close the helper to everyone");
     }
 }
