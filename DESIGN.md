@@ -877,6 +877,48 @@ across a gap; a replay of the development machine's raw history raises no false
 alarm; delivery is checked on GNOME, KDE and a standalone server; and CPU and
 RSS are measured before and after.
 
+## Finding a cause
+
+`data::cause::find` takes a thing, a moment or a person's own words, and answers what is most likely wrong, why, and
+what to try. It starts nothing that could change the system, sends nothing anywhere, and has one method for every kind
+of thing:
+
+1. **Things and links.** Services, programs, devices, the sound output and disks become a graph: what a service needs,
+   the service a program runs in, a device's parent, who holds a device open, and whose own log lines name a device.
+   Services and devices also meet by the plain words in their names. Targets and slices link nothing, as nearly
+   everything needs them.
+2. **Signs** on the thing and up to two links around it, further for what it needs: failed, starting over and over,
+   crashed, ended for lack of memory, no driver, switched off or muted, not running though it should, full, paused,
+   held by another program, weaker or slower than usual, an error never logged before. Each keeps where it was seen,
+   when, and the value.
+3. **Unusual** is judged against this computer: the 5th, 50th and 95th percentile of the last 14 days (7 for one
+   program), from at least a day of readings, and log patterns compared with the 14 days before. Without that history
+   nothing is called unusual, and the answer says so. A service that already failed on the days before is weaker than
+   one that began to.
+4. **Ranking.** A fault that something else needs comes first and takes the others as its results, as long as it did
+   not begin later. Several services that log the same error are one cause. At a moment only what happened from 15
+   minutes before to 2 after it counts. A change close before the beginning is given as a reason, and alone is only a
+   weak sign.
+
+At most three causes are shown, each "Very likely", "Possibly" or "Only a weak sign"; a weak one only when there is
+nothing better. `Outcome` tells apart that nothing unusual was found, that the part is not in this computer, that it
+could not be read, and that no thing has that name. `unread` is part of every answer.
+
+**What to try is data.** An action is offered only for the user's own services and for one program in an application's
+own scope, never for what a login session or a system service holds. All else is a command to copy with its
+explanation, built only from names that no shell can read as anything but a name. Names and lines from the log never
+become part of a command, and a unit is taken from the log only where journald or the service manager vouches for it.
+
+**Reading.** Every source has its own thread, so one that hangs is only left out. The first answer comes once
+services, programs and hardware were read, or after 1.5 s; fuller ones follow as the log, changes and history come in,
+with `reading` naming what is still missing. After 40 s the rest counts as unread.
+
+**Area files** sharpen the method and are never needed by it: `sound.toml`, `bluetooth.toml` and `network.toml` are
+built in, and more are read from `/usr/share/sysman/areas`, `/etc/sysman/areas` and `~/.config/sysman/areas`, where a
+file with the same `name` replaces an earlier one. A file lists `words`, device `kinds`, `units` to look at, `outside`
+(what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
+a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and

@@ -394,8 +394,11 @@ impl Scope<'_> {
             });
             if !another || self.asked.len() == 1 {
                 let mut sign = self.sign(i, Weight::Middle, None, format!("{label}: {down}."));
-                sign.tries
-                    .push(say("Check the cable or choose a network, then look again."));
+                sign.tries.push(say(if d.kind.contains("wireless") {
+                    "Choose a network in the network settings, then look again."
+                } else {
+                    "Check that both ends of the cable are in, then look again."
+                }));
                 sign.outside = true;
                 out.push(sign);
             }
