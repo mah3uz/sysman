@@ -378,6 +378,7 @@ pub fn install(appearance: Appearance, size: TextSize, cx: &mut App) {
         table_even = theme.wash.opacity(0.03),
         table_hover = theme.wash.opacity(0.08),
         table_active = theme.row_selected,
+        ring = theme.blue,
         // the default dialog backdrop is too faint to read as dimmed
         overlay = theme.scrim
     );

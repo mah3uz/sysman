@@ -739,6 +739,7 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
+            .relative()
             .w(rem_px(width))
             .px(rem_px(4.))
             .rounded(rem_px(6.))
@@ -747,6 +748,7 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
         t.hairline_width,
     )
     .child(Input::new(state).small().appearance(false).disabled(disabled))
+    .child(crate::ui::widgets::ring::field_ring(state, rem_px(6.)))
 }
 
 fn stored_label(stored: Stored, limit_mb: i64) -> String {

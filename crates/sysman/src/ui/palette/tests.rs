@@ -1,0 +1,300 @@
+use std::cell::RefCell;
+
+use gpui::{TestAppContext, VisualTestContext};
+use schema::processes::Process;
+
+use super::*;
+use crate::data::logs::fake;
+use crate::data::prefs::Prefs;
+use crate::data::units::{Unit, fake::unit};
+use crate::screens::logs::Logs;
+use crate::screens::processes::Processes;
+use crate::screens::services::Services;
+use crate::ui::actions::{Find, OpenTab};
+use crate::ui::shell::{Shell, settle, test_window};
+
+type Answer = Result<Vec<Entry>, String>;
+
+thread_local! {
+    static ANSWERS: RefCell<Vec<(Source, Answer)>> = RefCell::default();
+}
+
+pub(super) fn answer(source: Source) -> Answer {
+    ANSWERS.with_borrow(|all| {
+        let answer = all.iter().find(|(s, _)| *s == source);
+        answer.map_or(Ok(vec![]), |(_, a)| a.clone())
+    })
+}
+
+fn answers(all: Vec<(Source, Answer)>) {
+    ANSWERS.set(all);
+}
+
+fn process(pid: u32, comm: &str, user: &str) -> Process {
+    serde_json::from_value(serde_json::json!({
+        "pid": pid, "ppid": 1, "comm": comm, "state": "S", "threads": 1, "rss_bytes": 1, "cpu_pct": 0.0,
+        "user": user, "cmdline": comm, "start_time": 1000 + u64::from(pid),
+    }))
+    .unwrap()
+}
+
+fn service(name: &str, description: &str, user: bool) -> Unit {
+    Unit {
+        kind: name.rsplit_once('.').unwrap().1.into(),
+        description: description.into(),
+        user,
+        ..unit(name, "active", "running")
+    }
+}
+
+fn machine() -> Vec<(Source, Answer)> {
+    let table = [
+        process(10, "firefox", "ann"),
+        process(11, "firefox", "ann"),
+        process(12, "bluetoothd", "root"),
+        process(13, "node", "ann"),
+    ];
+    let units = [
+        service("bluetooth.service", "Bluetooth service", false),
+        service("bluetooth.target", "Bluetooth Support", false),
+        service("sshd.service", "OpenSSH Daemon", false),
+        service("sys-devices-blue.device", "Blue", false),
+    ];
+    let mut processes = sources::processes(&table);
+    processes.extend(sources::users(&table, |pid| Some(if pid == 12 { 0 } else { 1000 })));
+    vec![
+        (Source::Processes, Ok(processes)),
+        (Source::System, Ok(sources::units(&units))),
+        (Source::User, Err("no session bus".into())),
+    ]
+}
+
+fn everything() -> Vec<Entry> {
+    let mut all = sources::own(&commands(), |_| true, &Prefs::load("/dev/null/ui.toml".into()));
+    all.extend(machine().into_iter().filter_map(|(_, a)| a.ok()).flatten());
+    all
+}
+
+fn palette(entries: Vec<Entry>, cx: &mut VisualTestContext) -> Entity<Palette> {
+    answers(vec![]);
+    cx.update(|window, cx| cx.new(|cx| Palette::new(entries, false, window, cx)))
+}
+
+fn search(palette: &Entity<Palette>, text: &str, cx: &mut VisualTestContext) -> Vec<String> {
+    palette.update_in(cx, |this, window, cx| {
+        this.input.update(cx, |s, cx| {
+            s.set_value(text.to_owned(), window, cx);
+            cx.emit(InputEvent::Change);
+        });
+    });
+    listed(palette, cx)
+}
+
+fn listed(palette: &Entity<Palette>, cx: &VisualTestContext) -> Vec<String> {
+    palette.read_with(cx, |this, _| {
+        this.found.iter().map(|&i| this.entries[i].name.to_string()).collect()
+    })
+}
+
+fn choose(text: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    cx.simulate_input(text);
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+}
+
+#[test]
+fn every_action_is_reachable_from_the_palette() {
+    let commands = commands();
+    let all = everything();
+    let others = commands.iter().filter(|c| !c.action.as_any().is::<Find>());
+    for command in others {
+        let open = command.action.as_any().downcast_ref::<OpenTab>();
+        let reached = all.iter().any(|e| match (&e.go, open) {
+            (Go::Run(at), None) => commands[*at].action.partial_eq(command.action.as_ref()),
+            (Go::Screen(tab, View::Main), Some(OpenTab(wanted))) => tab == wanted && e.keys == command.keys,
+            _ => false,
+        });
+        assert!(reached, "{} is only for who knows its key", command.label);
+    }
+}
+
+#[test]
+fn a_screen_is_offered_only_what_it_can_do_now() {
+    let commands = commands();
+    let own = sources::own(&commands, |c| !c.on_screen, &Prefs::load("/dev/null/ui.toml".into()));
+    assert!(
+        own.iter().all(|e| !e.name.contains("selected process")),
+        "nothing is selected"
+    );
+}
+
+#[test]
+fn ids_are_unique_or_a_choice_would_bring_back_another_thing() {
+    let mut ids: Vec<String> = everything().into_iter().map(|e| e.id).collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all);
+}
+
+#[test]
+fn a_name_from_another_program_cannot_draw_outside_its_row() {
+    let hostile = sources::processes(&[process(1, "a\n\u{202e}b\u{1b}[31m", "ann")]);
+    assert!(
+        !hostile[0].name.contains(['\n', '\u{202e}', '\u{1b}']),
+        "{:?}",
+        hostile[0].name
+    );
+}
+
+#[gpui::test]
+fn a_few_letters_put_what_was_meant_first(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    let palette = palette(everything(), cx);
+    for (typed, wanted) in [
+        ("blue", "bluetooth.service"),
+        ("bluetooth", "bluetooth.service"),
+        ("firefox", "firefox"),
+        ("disk", "Disk"),
+        ("disk map", "Disk Map"),
+        ("dark", "Appearance"),
+        ("ann", "ann"),
+        ("ssh", "sshd.service"),
+        ("daemon", "sshd.service"),
+    ] {
+        let found = search(&palette, typed, cx);
+        assert_eq!(found.first().map(String::as_str), Some(wanted), "{typed}: {found:?}");
+    }
+    let found = search(&palette, "sett", cx);
+    assert_eq!(found[0], "Settings");
+    assert!(
+        !found.contains(&"Text size".to_owned()),
+        "a setting is not named by being in Settings"
+    );
+    assert!(!search(&palette, "blue", cx).contains(&"sys-devices-blue.device".to_owned()));
+}
+
+#[gpui::test]
+fn what_was_chosen_before_wins_a_tie_and_nothing_more(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    let palette = palette(everything(), cx);
+    palette.update(cx, |this, _| {
+        this.recent = serde_recent(&["unit:bluetooth.target", "Process:node"]);
+    });
+    assert_eq!(search(&palette, "blue", cx)[0], "bluetooth.target");
+    let found = search(&palette, "no", cx);
+    assert_eq!(found[0], "node");
+    let found = search(&palette, "disk", cx);
+    assert_eq!(found[0], "Disk", "a better match stays first");
+    assert_eq!(
+        search(&palette, "", cx)[..2],
+        ["bluetooth.target", "node"],
+        "and is there before typing"
+    );
+}
+
+fn serde_recent(ids: &[&str]) -> Recent {
+    let mut recent = Recent::default();
+    ids.iter().rev().for_each(|id| recent.add(id));
+    recent
+}
+
+#[gpui::test]
+fn a_late_source_fills_in_below_and_moves_nothing_under_the_reader(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    let own = sources::own(&commands(), |_| true, &Prefs::load("/dev/null/ui.toml".into()));
+    let palette = palette(own, cx);
+    let before = search(&palette, "se", cx);
+    palette.update(cx, |this, cx| {
+        this.step(2, cx);
+        this.waiting = vec![Source::System];
+        this.answered(Source::System, machine().remove(1).1);
+    });
+    let after = listed(&palette, cx);
+    assert_eq!(after[..before.len()], before);
+    assert!(after.len() > before.len());
+    palette.read_with(cx, |this, _| assert_eq!((this.selected, this.waiting.len()), (2, 0)));
+}
+
+#[gpui::test]
+fn the_log_is_offered_only_once_everything_was_asked(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    let palette = palette(everything(), cx);
+    search(&palette, "qqxx", cx);
+    palette.update(cx, |this, _| {
+        this.waiting = vec![Source::System];
+        assert!(!this.offers_logs(), "a service may still have that name");
+        this.answered(Source::System, Err("no systemd".into()));
+        assert!(this.offers_logs());
+        assert_eq!(this.unread.len(), 1, "and what could not be read is said");
+    });
+}
+
+#[gpui::test]
+fn typing_and_enter_land_on_the_thing(cx: &mut TestAppContext) {
+    fake::install(vec![]);
+    let (shell, cx) = test_window(cx);
+    answers(machine());
+    let on = |shell: &Entity<Shell>, cx: &VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            (
+                s.screen::<Services>().is_some(),
+                s.screen::<Processes>().is_some(),
+                s.screen::<Logs>().is_some(),
+            )
+        })
+    };
+    choose("blue", cx);
+    assert_eq!(
+        on(&shell, cx),
+        (true, false, false),
+        "one source failed and the others still answer"
+    );
+    choose("firefox", cx);
+    assert_eq!(on(&shell, cx), (false, true, false));
+    choose("no such thing", cx);
+    assert_eq!(on(&shell, cx), (false, false, true));
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    cx.simulate_input("disk");
+    cx.simulate_keystrokes("down up escape");
+    settle(cx);
+    cx.update(|window, cx| assert!(!window.has_active_dialog(cx), "Escape closes it"));
+    assert_eq!(on(&shell, cx), (false, false, true), "and goes nowhere");
+}
+
+#[gpui::test]
+fn ending_a_process_from_the_palette_still_asks(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let me = crate::data::logs::user_name(unsafe { libc::getuid() }).unwrap();
+    let sleeper = process(child.id(), "sleep", &me);
+    answers(vec![(
+        Source::Processes,
+        Ok(sources::processes(std::slice::from_ref(&sleeper))),
+    )]);
+    shell.update(cx, |shell, cx| shell.feed_table(vec![sleeper.clone()], cx));
+    choose("sleep", cx);
+    shell.update(cx, |shell, cx| shell.feed_table(vec![sleeper], cx));
+    settle(cx);
+    choose("end the selected", cx);
+    let asked = cx.update(|window, cx| window.has_active_dialog(cx));
+    let running = child.try_wait().unwrap().is_none();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(asked, "the question of the End button");
+    assert!(running, "nothing is ended by Enter alone");
+}
+
+#[gpui::test]
+fn nothing_of_it_runs_once_it_is_closed(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    answers(machine());
+    let palette = palette(vec![], cx).downgrade();
+    settle(cx);
+    cx.update(|_, _| {});
+    assert!(palette.upgrade().is_none());
+}

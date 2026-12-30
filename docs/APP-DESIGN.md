@@ -88,8 +88,19 @@ crates/sysman/src/
   builds leave it out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
-  Settings. A key that types text is never bound
-  where a field can have the focus, and none acts behind an open dialog.
+  Settings, Ctrl+K the palette, `/` or Ctrl+F go to the search field (the
+  palette where a screen has none), `t` goes to a time in Explorer, and `?`
+  lists them all, drawn from the same table. A key that types text does
+  nothing while a field has the focus, and none acts behind an open dialog.
+- The palette (`ui/palette.rs`) finds screens and their views, actions,
+  settings, services and other units, processes, users, disks, adapters,
+  metrics and saved filters by name, and offers to search the logs for the
+  rest. It asks when it opens and keeps nothing running once closed. What was
+  chosen last wins a tie; the last 20 choices are in `recent.json` in the data
+  folder. An action goes through the same question as its button.
+- The list of a screen has the keys when the screen opens (`Keep::keys`), and
+  Escape in a search field returns there. Tab goes through the controls; the
+  one it stops at has a blue ring.
 - When the window is narrower than the strip, labels collapse to icons with
   tooltips.
 - Default 1280×720, minimum 860×520.
@@ -136,7 +147,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
-| Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
+| Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
+| A control that Tab stops at and the library does not draw | `ring::ring`, and `ring::field_ring` for a field with a border of its own; the library's own have one |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
@@ -157,6 +169,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `placed` puts something else where such a bar stands |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
+| A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
+| The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
 
 ## 5. Charts

@@ -1,0 +1,30 @@
+use gpui::{Entity, ParentElement, Render, Styled, Window, px};
+use gpui_component::dialog::Dialog;
+
+use crate::ui::theme::{rem_px, theme};
+
+/// A dialog that is one view from edge to edge, in the middle of the window and never taller than it.
+pub fn sheet(
+    dialog: Dialog,
+    view: Entity<impl Render>,
+    (width, height): (f32, f32),
+    window: &Window,
+    cx: &gpui::App,
+) -> Dialog {
+    let t = theme(cx);
+    let (rem, room) = (window.rem_size(), window.viewport_size().height);
+    let height = rem_px(height).to_pixels(rem).min(room - px(32.));
+    dialog
+        .w(rem_px(width).to_pixels(rem))
+        .h(height)
+        .margin_top(((room - height) / 2.).max(px(16.)))
+        .close_button(false)
+        // Enter in a field is that field's; it must not also close the dialog
+        .on_ok(|_, _, _| false)
+        .p_0()
+        .gap_0()
+        .bg(t.window)
+        .border_color(t.control_border)
+        .rounded(rem_px(12.))
+        .content(move |content, _, _| content.min_h_0().child(view.clone()))
+}

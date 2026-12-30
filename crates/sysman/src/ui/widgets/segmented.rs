@@ -7,6 +7,7 @@ use gpui::{
 use gpui_component::Selectable;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::ring::ring;
 
 /// A segmented switch in the range picker's style, the selected segment filled in the accent colour.
 pub fn segmented<T: Clone + PartialEq + 'static>(
@@ -16,7 +17,7 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Stateful<Div> {
-    build(id.into(), options, current, Rc::new(on_select), false, cx)
+    build(id.into(), options, current, Rc::new(on_select), false, true, cx)
 }
 
 /// [`segmented`] stretched to its container's width, the segments sharing it equally.
@@ -27,7 +28,7 @@ pub fn segmented_full<T: Clone + PartialEq + 'static>(
     on_select: impl Fn(T, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Stateful<Div> {
-    build(id.into(), options, current, Rc::new(on_select), true, cx)
+    build(id.into(), options, current, Rc::new(on_select), true, true, cx)
 }
 
 /// A lone segment that a popover opens from, filled while its choice is the one in force.
@@ -60,7 +61,17 @@ impl Selectable for Segment {
 
 impl RenderOnce for Segment {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        segmented(self.id, [(true, self.label)], &self.active, |_, _, _| {}, cx)
+        // what it opens belongs to the popover around it, so Enter on it would do nothing
+        let options = [(true, self.label)];
+        build(
+            self.id.into(),
+            options,
+            &self.active,
+            Rc::new(|_, _, _| {}),
+            false,
+            false,
+            cx,
+        )
     }
 }
 
@@ -72,6 +83,7 @@ fn build<T: Clone + PartialEq + 'static>(
     current: &T,
     on_select: OnSelect<T>,
     full_width: bool,
+    tab_stop: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
@@ -100,6 +112,7 @@ fn build<T: Clone + PartialEq + 'static>(
                 .when(!selected, |d| {
                     d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))
                 })
+                .when(tab_stop, |d| ring(d, if selected { t.text } else { t.blue }))
                 .child(label.into())
                 .on_click(move |_, window, cx| on_select(value.clone(), window, cx))
         }))

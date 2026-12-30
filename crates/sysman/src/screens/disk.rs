@@ -308,7 +308,10 @@ impl Disk {
             live,
             feed,
             range,
-            selected: None,
+            selected: match &link.subject {
+                Some(Subject::Device(disk)) => Some(disk.clone()),
+                _ => None,
+            },
             holders: HashMap::new(),
             stored: None,
             loading: false,

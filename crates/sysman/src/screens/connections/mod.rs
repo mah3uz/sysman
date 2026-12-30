@@ -33,6 +33,7 @@ use crate::data::desktop::IconIndex;
 use crate::data::live::socket_path;
 use crate::data::why::Why;
 use crate::screens::processes::Icons;
+use crate::ui::actions::ToggleDetails;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused, refresh_interval};
@@ -40,7 +41,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, status};
-use crate::ui::widgets::rows::{ListKey, list_key, step};
+use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -103,17 +104,8 @@ impl<R: Rows> Held<R> {
     }
 
     fn step(&mut self, by: isize, cx: &mut App) {
-        let rows = self.read(cx);
-        let count = rows.count();
-        let from = rows
-            .selected()
-            .and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
-        let Some(to) = step(from, count, by, |_| true) else {
-            return;
-        };
-        self.with(cx, |rows| rows.select(rows.key(to)));
         if let Some(state) = &self.state {
-            state.update(cx, |state, cx| state.scroll_to_row(to, cx));
+            grid::step(state, by, cx);
         }
     }
 }
@@ -193,6 +185,10 @@ pub struct Connections {
 
 impl Keep for Connections {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let (model, ports) = (&self.talking.read(cx).model, &self.listening.read(cx).ports);
@@ -962,12 +958,18 @@ impl Render for Connections {
             .flex()
             .flex_col()
             .track_focus(&self.keys)
+            .when(self.inspected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
                     return;
                 }
                 match list_key(e) {
                     Some(ListKey::Close) if this.inspected.is_some() => this.deselect(cx),
+                    Some(ListKey::Open) if this.keys.is_focused(window) && this.inspected.is_some() && this.folded => {
+                        this.toggle_inspector(cx)
+                    }
                     Some(ListKey::Step(by)) => match this.show {
                         Show::Talking => this.talking.step(by, cx),
                         Show::Listening => this.listening.step(by, cx),

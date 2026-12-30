@@ -34,6 +34,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Range, remembered};
+use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
@@ -523,13 +524,19 @@ impl Hardware {
                     .w(rem_px(260.))
                     .flex_shrink_0()
                     .children(self.search.as_ref().map(|search| {
-                        div().rounded(rem_px(7.)).bg(t.card_hover).px(px(4.)).child(
-                            Input::new(search)
-                                .appearance(false)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
-                        )
+                        div()
+                            .relative()
+                            .rounded(rem_px(7.))
+                            .bg(t.card_hover)
+                            .px(px(4.))
+                            .child(
+                                Input::new(search)
+                                    .appearance(false)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
+                            )
+                            .child(field_ring(search, rem_px(7.)))
                     })),
             )
             .child(

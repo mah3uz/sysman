@@ -29,6 +29,8 @@
 - **Scheduled jobs:** in Services, everything that runs by itself at a set time, from systemd timers and cron: when it last ran and how that went, when it runs next, what is overdue, and which jobs run at the same time.
 - **Dashboard:** one line says what needs attention now: failed services, crashes, programs killed for lack of memory, wrong passwords, a disk that will be full within two weeks, a restart that is due, a clock that is off. Each item opens the place that explains it, and the line says when something could not be checked. Insights shows the same list.
 - **Logs:** filters are now chips you can add, change and remove. Right-click a line to show only that program, service or user, or to hide it. The search field suggests names as you type, the side list counts them, and any filter can be copied as a `journalctl` command.
+- **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
+- **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

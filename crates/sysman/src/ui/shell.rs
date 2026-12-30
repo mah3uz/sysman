@@ -5,14 +5,15 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Decorations, Entity, Global, InteractiveElement, IntoElement, MouseButton,
+    App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape, SelectAll};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable, Icon, Sizable};
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
@@ -39,13 +40,15 @@ use crate::screens::processes::Processes;
 #[cfg(debug_assertions)]
 use crate::screens::security::Security;
 use crate::screens::services::{Scheduled, Services};
-use crate::ui::actions::{GoBack, GoForward};
+use crate::ui::actions::{GoBack, GoForward, ShowKeys};
 use crate::ui::context::Link;
+use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::ring::ring;
 
 const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
 const STRIP_HEIGHT: Rems = rem_px(36.);
@@ -106,7 +109,7 @@ impl Tab {
         }
     }
 
-    fn icon(self) -> IconName {
+    pub(crate) fn icon(self) -> IconName {
         match self {
             Self::Dashboard => IconName::Gauge,
             Self::Processes => IconName::List,
@@ -131,6 +134,42 @@ impl Global for Navigator {}
 
 pub fn navigate(tab: Tab, view: View, link: Link, cx: &mut App) {
     with_shell(cx, move |shell, cx| shell.show(tab, view, &link, cx));
+}
+
+pub fn find(window: &mut Window, cx: &mut App) {
+    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
+    if let Some(shell) = shell {
+        let live = shell.update(cx, |shell, cx| {
+            // what the screen can do is asked of what has the keys
+            if !shell.body.contains_focused(window, cx) {
+                shell.focus_screen(window, cx);
+            }
+            shell.live.clone()
+        });
+        palette::open(live, window, cx);
+    }
+}
+
+/// The first field in the order of Tab is the screen's search; a screen without one has the palette.
+pub fn search(window: &mut Window, cx: &mut App) {
+    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
+    let Some(body) = shell.map(|s| s.read(cx).body.clone()) else {
+        return;
+    };
+    let before = window.focused(cx);
+    body.focus(window, cx);
+    window.focus_next(cx);
+    let first = window.focused(cx);
+    while !window.context_stack().iter().any(|c| c.contains("Input")) {
+        window.focus_next(cx);
+        if window.focused(cx) == first {
+            if let Some(before) = before {
+                before.focus(window, cx);
+            }
+            return find(window, cx);
+        }
+    }
+    window.dispatch_action(Box::new(SelectAll), cx);
 }
 
 pub fn step(direction: NavigationDirection, cx: &mut App) {
@@ -333,6 +372,10 @@ pub fn paused(cx: &App) -> bool {
 pub struct Shell {
     tab: Tab,
     active: Mounted,
+    /// Around the screen, for one with no list of its own to take the keys.
+    body: FocusHandle,
+    /// The open screen has yet to be given the keys, which needs the window a frame has.
+    unfocused: bool,
     kept: HashMap<(Tab, View), Kept>,
     places: Places,
     live: Entity<Live>,
@@ -398,6 +441,8 @@ impl Shell {
         let shell = Self {
             tab,
             active: mount(tab, None, &Link::default(), &live, &feed, cx),
+            body: cx.focus_handle(),
+            unfocused: true,
             kept: HashMap::new(),
             places: Places::default(),
             events: live::socket_path().map(live::spawn),
@@ -462,6 +507,7 @@ impl Shell {
             p.retain(|key| key.starts_with("app.") || key.starts_with("display."));
         }
         self.active = mount(self.tab, None, &Link::default(), &self.live, &self.feed, cx);
+        self.unfocused = true;
         cx.notify();
     }
 
@@ -500,8 +546,20 @@ impl Shell {
             }),
         ];
         #[cfg(debug_assertions)]
+        if let Ok(text) = std::env::var("SYSMAN_DEV_PALETTE") {
+            palette::open_with(text, window, cx);
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SYSMAN_DEV_KEYS").is_some() {
+            window.defer(cx, |window, cx| window.dispatch_action(Box::new(ShowKeys), cx));
+        }
+        #[cfg(debug_assertions)]
         if let Ok(spec) = std::env::var("SYSMAN_DEV_DRIVE") {
             drive(&spec, window, cx);
+        }
+        #[cfg(debug_assertions)]
+        if let Ok(keys) = std::env::var("SYSMAN_DEV_PRESS") {
+            press(keys, window, cx);
         }
         self.update_pause(cx);
     }
@@ -681,8 +739,13 @@ impl Shell {
             self.feed_eager = true;
             self.sync_feed();
             self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
+            self.unfocused = true;
         }
         cx.notify();
+    }
+
+    fn focus_screen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active.keys.as_ref().unwrap_or(&self.body).focus(window, cx);
     }
 
     fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -802,6 +865,7 @@ impl Shell {
                         .rounded_full()
                         .text_size(TAB_FONT)
                         .font_weight(t.weight_medium)
+                        .map(|d| ring(d, t.blue))
                         .when(selected, |d| d.bg(t.strip_active).text_color(t.text))
                         .when(!selected, |d| {
                             d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))
@@ -863,6 +927,10 @@ impl Render for Shell {
                 (*since, *n) = (Instant::now(), 0);
             }
         }
+        if self.unfocused && !window.has_active_dialog(cx) {
+            self.unfocused = false;
+            self.focus_screen(window, cx);
+        }
         let t = theme(cx);
         let waiting = self.live.read(cx).conn == Conn::Waiting;
         div()
@@ -881,7 +949,20 @@ impl Render for Shell {
             .font_weight(t.weight_body)
             .child(self.title_bar(window, cx))
             .when(waiting, |d| d.child(banner(cx)))
-            .child(div().flex_1().min_h_0().child(self.active.view.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.body)
+                    .on_action(cx.listener(|shell, _: &Escape, window, cx| {
+                        cx.propagate();
+                        if let Some(list) = shell.active.keys.clone() {
+                            // after the screen has had this Escape, which means something else outside its field
+                            window.defer(cx, move |window, cx| list.focus(window, cx));
+                        }
+                    }))
+                    .child(self.active.view.clone()),
+            )
     }
 }
 
@@ -952,7 +1033,8 @@ fn keeping<S: Keep>(
     build: impl FnOnce(Option<S::State>, &mut Context<S>) -> S,
 ) -> Mounted {
     let state = restored::<S>(kept);
-    Mounted::keeping(cx.new(|cx| build(state, cx)))
+    let screen = cx.new(|cx| build(state, cx));
+    Mounted::keeping(screen, cx)
 }
 
 /// Width the strip needs with labels, so it can fall back to icons before it would overflow.
@@ -999,6 +1081,19 @@ fn banner(cx: &App) -> impl IntoElement {
                 .text_color(t.text_secondary)
                 .child(format!("waiting for sysmand at {path}")),
         )
+}
+
+/// Development aid: presses `keys`, written as in a binding with spaces between, once the screen has been drawn.
+#[cfg(debug_assertions)]
+fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
+    cx.spawn_in(window, async move |_, cx| {
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        for key in keys.split_whitespace().filter_map(|k| gpui::Keystroke::parse(k).ok()) {
+            cx.update(|window, cx| window.dispatch_keystroke(key, cx)).ok();
+            cx.background_executor().timer(Duration::from_millis(80)).await;
+        }
+    })
+    .detach();
 }
 
 /// Development aid for measuring frame cost without input, sixty events a second: `scroll,x,y` wheels whatever is
@@ -1075,6 +1170,59 @@ mod tests {
     use crate::data::logs::fake;
 
     const MINUTE: Duration = Duration::from_secs(60);
+
+    #[gpui::test]
+    fn no_letter_is_a_key_while_text_is_typed(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        shell.update(cx, |s, cx| s.show(Tab::Processes, View::Main, &Link::default(), cx));
+        settle(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        settle(cx);
+        cx.simulate_input("t/?x");
+        settle(cx);
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        let typed = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(typed.as_deref(), Some("t/?x"), "all of it is in the field");
+        let single = crate::ui::actions::bindings()
+            .into_iter()
+            .filter(|b| b.keys.chars().count() == 1);
+        for b in single {
+            assert_eq!(b.context, Some("!Input"), "{} would be eaten from every field", b.keys);
+        }
+    }
+
+    #[gpui::test]
+    fn slash_goes_to_the_search_and_escape_back_to_the_list(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        shell.update(cx, |s, cx| s.show(Tab::Processes, View::Main, &Link::default(), cx));
+        settle(cx);
+        let list = shell.read_with(cx, |s, _| s.active.keys.clone().unwrap());
+        cx.update(|window, _| assert!(list.is_focused(window), "the list has the keys when a screen opens"));
+        for keys in ["/", "ctrl-f"] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            cx.update(|window, _| {
+                assert!(window.context_stack().iter().any(|c| c.contains("Input")), "{keys}");
+            });
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|window, _| assert!(list.is_focused(window), "Escape after {keys}"));
+        }
+    }
+
+    #[gpui::test]
+    fn the_question_mark_lists_the_keys_and_a_screen_without_a_field_searches_everything(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        for keys in ["?", "/"] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            cx.update(|window, cx| assert!(window.has_active_dialog(cx), "{keys}"));
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.update(|window, cx| assert!(!window.has_active_dialog(cx), "{keys}"));
+        }
+    }
 
     #[test]
     fn unfocused_pauses_only_once_the_chosen_time_has_passed() {

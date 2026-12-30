@@ -2,7 +2,7 @@ use std::any::Any;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use gpui::{AnyView, App, Entity, NavigationDirection, Render};
+use gpui::{AnyView, App, Entity, FocusHandle, NavigationDirection, Render};
 
 use crate::ui::shell::Tab;
 use crate::ui::views::View;
@@ -13,6 +13,11 @@ pub trait Keep: Render {
     type State: Clone + 'static;
 
     fn keep(&self, cx: &App) -> Self::State;
+
+    /// What takes the keys when the screen opens.
+    fn keys(&self) -> Option<FocusHandle> {
+        None
+    }
 }
 
 pub type Kept = Rc<dyn Any>;
@@ -36,6 +41,7 @@ type Read = Box<dyn Fn(&App) -> Kept>;
 
 pub struct Mounted {
     pub view: AnyView,
+    pub keys: Option<FocusHandle>,
     keep: Option<Read>,
 }
 
@@ -43,12 +49,14 @@ impl Mounted {
     pub fn plain(view: Entity<impl Render>) -> Self {
         Self {
             view: view.into(),
+            keys: None,
             keep: None,
         }
     }
 
-    pub fn keeping<S: Keep>(view: Entity<S>) -> Self {
+    pub fn keeping<S: Keep>(view: Entity<S>, cx: &App) -> Self {
         Self {
+            keys: view.read(cx).keys(),
             view: view.clone().into(),
             keep: Some(Box::new(move |cx| Rc::new(view.read(cx).keep(cx)))),
         }

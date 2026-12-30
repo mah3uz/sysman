@@ -231,7 +231,7 @@ pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
     bus::connect(user)()
 }
 
-pub(super) fn list(manager: &dyn Manager, user: bool) -> Result<Vec<Unit>, String> {
+pub fn list(manager: &dyn Manager, user: bool) -> Result<Vec<Unit>, String> {
     let listed = manager.list_units()?;
     let files = manager.list_unit_files().map(unit_files).unwrap_or_default();
     Ok(merge_listed(&BTreeMap::new(), listed, &files, user)
