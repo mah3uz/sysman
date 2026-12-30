@@ -25,6 +25,7 @@
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
 - **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
 - **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
 - **Charts** of something recorded for less than their whole span are no longer drawn too coarsely.
 - **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.

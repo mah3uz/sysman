@@ -1,3 +1,5 @@
+mod files;
+
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +29,7 @@ use schema::listeners::{Holder, Listener, Listeners};
 use schema::processes::Process;
 use serde::{Deserialize, Serialize};
 
+use self::files::{Of, OpenFiles};
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
@@ -1095,6 +1098,23 @@ pub(crate) struct Icons(pub(crate) Arc<IconIndex>);
 
 impl Global for Icons {}
 
+impl Icons {
+    pub(crate) fn want(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async { IconIndex::load() });
+        cx.spawn(async move |cx| {
+            let icons = Self(Arc::new(task.await));
+            cx.update(|cx| {
+                cx.set_global(icons);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Card {
     Cpu,
@@ -1313,6 +1333,7 @@ pub struct Processes {
     /// A unit action succeeded: explain this process again once the next scan is in.
     rerun: Option<Key>,
     inspector: Entity<Sidebar>,
+    files: Entity<OpenFiles>,
     keys: FocusHandle,
     #[cfg(debug_assertions)]
     dev_select: Option<String>,
@@ -1419,6 +1440,7 @@ impl Processes {
             unit_action: None,
             rerun: None,
             inspector,
+            files: cx.new(|_| OpenFiles::new()),
             keys: cx.focus_handle(),
             search: None,
             range: remembered(Tab::Processes, cx),
@@ -1603,6 +1625,13 @@ impl Processes {
         self.sync_inspector(cx);
         self.explain(cx);
         self.listen(cx);
+        let me = self.rows(cx).me.clone();
+        let of = self.inspected.as_ref().map(|p| Of {
+            key: key(p),
+            comm: p.comm.clone(),
+            theirs: p.user.is_none() || p.user != me,
+        });
+        self.files.update(cx, |files, cx| files.aim(of, cx));
         self.refresh(cx);
     }
 
@@ -1805,6 +1834,7 @@ impl Processes {
     fn typing(&self, window: &Window, cx: &App) -> bool {
         let search = self.search.as_ref();
         search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.files.read(cx).typing(window, cx)
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -2572,6 +2602,7 @@ impl Processes {
         .children(why)
         .child(details)
         .children(self.listening_section(p, cx))
+        .child(self.files.clone())
         .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.orange)))
         .child(range_picker(
             self.proc_range,

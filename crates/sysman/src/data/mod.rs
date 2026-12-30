@@ -14,6 +14,7 @@ pub mod insights;
 pub mod link_drops;
 pub mod live;
 pub mod logs;
+pub mod lookup;
 pub mod net;
 pub mod now;
 pub mod open_files;

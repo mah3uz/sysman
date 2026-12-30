@@ -156,6 +156,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The arrow to a chart's larger view, where the chart has no `panel` of its own | `panel::expand` |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
+| Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `data::lookup::Lookup` runs the search and stops it when dropped |
 | What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
@@ -332,6 +333,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   socket request (DESIGN.md, "Privileged helper"), once per selection. For
   another user's process with no sockets matched while `holders_error` is set,
   one line gives the reason with the "Enable…" hint. Hidden when it has none.
+- **Open files**: what the selected process has open, folded at first and read
+  when it is opened: files and folders, deleted files that still take space,
+  devices, connections (a count, with the way to them on Network), loaded
+  libraries, pipes and memory. A long list gets a filter. "Look again" repeats
+  it; nothing repeats it by itself.
 - The search field also takes exactly `port:<n>`: the table lists every
   process, `listeners` is asked once typing pauses, and one line under the
   field names the holder, which is selected (a process other than PID 1 or a
@@ -446,6 +452,16 @@ and never sooner than the last answer took; nothing is recorded.
   hwmon, controller state, btrfs error counters and missing devices; SMART
   health through the privileged helper), Free space per filesystem with the
   used-space chart, Top disk processes (other users' I/O through the helper).
+- **In use by**: the programs that use the filesystem selected under Free space,
+  each leading to Processes. For a drive that can be taken out it is the first
+  panel and is asked at once; for others it is folded after Free space. A list
+  from which programs are missing says "At least", never "No program".
+- **Deleted files that still take space**: looked for from Free space. From
+  500 MB (`WORTH_TELLING`) it is a panel with the programs that hold them; below
+  that, one line. An update leaves up to a few hundred MB of old libraries in
+  running programs, which explain no full disk. It never offers to end a program.
+- **Who uses a file or folder**: a path that is typed or picked, and "Who uses
+  this…" for the item selected in Disk Map.
 - Overview / Disk Map view switch in the header.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
   one filesystem, skips unreadable directories and counts them); squarified

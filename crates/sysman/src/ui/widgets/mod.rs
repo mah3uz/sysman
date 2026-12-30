@@ -15,6 +15,7 @@ pub mod link_line;
 pub mod listening;
 pub mod mark;
 pub mod now;
+pub mod open_files;
 pub mod panel;
 pub mod permission;
 pub mod popover;

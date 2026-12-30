@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use schema::connections::{Direction, Proto};
 
 use super::model::{Key, Line, Model, Named, Port, PortKey, Ports, Row, age, direction_label, endpoint};
+pub use crate::charts::format::plural;
 use crate::charts::format::{Unit, bytes, thousands};
 use crate::data::connections::service;
 use crate::data::desktop::IconIndex;
@@ -113,10 +114,6 @@ impl table::Col for Col {
 
 pub fn round_trip(us: u64) -> String {
     Unit::Millis.format(us as f64 / 1000.)
-}
-
-pub fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", thousands(n as i64), if n == 1 { one } else { many })
 }
 
 pub fn program_icon(

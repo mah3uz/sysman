@@ -1,3 +1,5 @@
+mod who;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -6,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -18,27 +20,35 @@ use schema::processes::Process;
 use schema::series::escape;
 use schema::storage::{Drive, Smart, StorageMeta};
 
+use self::who::{AskPath, WORTH_TELLING};
+pub(crate) use self::who::{Question, WhoUses};
 use crate::charts::format::{self, Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale};
 use crate::data::helper::{self, DiskHealth, Wear};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
+use crate::data::now::ejectable;
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
 use crate::ui::context::{Link, Subject};
+use crate::ui::places::{self, Keep};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
+use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
+use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, key_value};
 
@@ -201,6 +211,22 @@ fn mounts_on<'a>(disk: &str, fs: &'a Fs, holders: &[Holder]) -> Vec<(&'a str, &'
     out
 }
 
+/// Mount points of the same filesystem outside `mount`, where a program may use it unseen.
+fn other_places(mount: &str, all: &[String]) -> Option<String> {
+    let outside: Vec<String> = all
+        .iter()
+        .map(Path::new)
+        .filter(|m| !m.starts_with(mount))
+        .map(shown)
+        .collect();
+    (!outside.is_empty()).then(|| {
+        format!(
+            "It is also mounted at {}; what is used only there may be missing here.",
+            outside.join(", ")
+        )
+    })
+}
+
 /// hwmon names NVMe sensors by controller (`nvme/nvme1`), the disk by namespace (`nvme1n1`).
 fn nvme_chip(disk: &str) -> Option<String> {
     let rest = disk.strip_prefix("nvme")?;
@@ -288,6 +314,39 @@ pub struct Disk {
     map: Option<Entity<DiskMap>>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,
+    /// The filesystem the user picked; without one the largest on the disk is shown.
+    mount: Option<String>,
+    using: Entity<WhoUses>,
+    aimed: Option<Aimed>,
+    deleted: Entity<WhoUses>,
+    ask: Entity<AskPath>,
+}
+
+/// The filesystem "In use by" is about.
+struct Aimed {
+    mount: String,
+    /// It is unplugged after use, so what keeps it busy is asked at once.
+    drive: bool,
+    open: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kept {
+    disk: Option<String>,
+    mount: Option<String>,
+    path: String,
+}
+
+impl Keep for Disk {
+    type State = Kept;
+
+    fn keep(&self, cx: &App) -> Kept {
+        Kept {
+            disk: self.selected.clone(),
+            mount: self.mount.clone(),
+            path: places::text(self.ask.read(cx).text()),
+        }
+    }
 }
 
 fn wall_clock() -> f64 {
@@ -297,20 +356,37 @@ fn wall_clock() -> f64 {
 }
 
 impl Disk {
-    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, link: &Link, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        live: Entity<Live>,
+        feed: Entity<ProcessFeed>,
+        kept: Option<Kept>,
+        link: &Link,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kept = kept.unwrap_or_default();
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let range = Some(remembered(Tab::Disk, cx))
             .filter(|r| RANGES.contains(r))
             .unwrap_or(Range::H1);
+        let using = cx.new(|_| WhoUses::new("in-use", feed.clone()));
+        let deleted = cx.new(|_| WhoUses::new("deleted-files", feed.clone()));
+        cx.observe(&deleted, |_, _, cx| cx.notify()).detach();
+        let ask = cx.new(|cx| AskPath::new(kept.path, feed.clone(), cx));
         let mut this = Self {
             me: cx.weak_entity(),
             live,
             feed,
             range,
+            mount: kept.mount.filter(|_| link.subject.is_none()),
+            using,
+            aimed: None,
+            deleted,
+            ask,
             selected: match &link.subject {
                 Some(Subject::Device(disk)) => Some(disk.clone()),
-                _ => None,
+                Some(_) => None,
+                None => kept.disk,
             },
             holders: HashMap::new(),
             stored: None,
@@ -356,8 +432,71 @@ impl Disk {
 
     fn mount(&self, disk: &str, cx: &App) -> Option<String> {
         let fs = self.live.read(cx).latest.as_ref()?.fs.as_ref()?;
+        if let Some(picked) = self.mount.as_ref().filter(|m| fs.contains_key(*m)) {
+            return Some(picked.clone());
+        }
         let holders = self.holders.get(disk).map_or(&[][..], Vec::as_slice);
         mounts_on(disk, fs, holders).first().map(|(m, _)| (*m).to_owned())
+    }
+
+    fn filesystem(&self, sample: Option<&Sample>, cx: &App) -> Option<(String, Filesystem)> {
+        let mount = self.mount(self.selected.as_ref()?, cx)?;
+        let of = sample?.fs.as_ref()?.get(&mount)?.clone();
+        Some((mount, of))
+    }
+
+    fn select_mount(&mut self, mount: String, cx: &mut Context<Self>) {
+        self.focus = Some(mount.clone());
+        self.mount = Some(mount);
+        self.refresh(cx);
+    }
+
+    /// Points "In use by" at the filesystem shown, and stops looking at the one before.
+    fn aim(&mut self, cx: &mut Context<Self>) {
+        let sample = self.live.read(cx).latest.clone();
+        let Some((mount, of)) = self.filesystem(sample.as_deref(), cx) else {
+            if self.aimed.take().is_some() {
+                self.using.update(cx, |using, cx| using.forget(cx));
+            }
+            return;
+        };
+        if self.aimed.as_ref().is_some_and(|a| a.mount == mount) {
+            return;
+        }
+        let drive = ejectable(&mount, &of.device);
+        self.aimed = Some(Aimed {
+            mount,
+            drive,
+            open: drive,
+        });
+        self.look(cx);
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(aimed) = &self.aimed else { return };
+        let question = aimed.open.then(|| Question::Users {
+            of: aimed.mount.clone().into(),
+            drive: aimed.drive,
+        });
+        self.using.update(cx, |using, cx| match question {
+            Some(question) => using.ask(question, cx),
+            None => using.forget(cx),
+        });
+    }
+
+    fn toggle_using(&mut self, cx: &mut Context<Self>) {
+        if let Some(aimed) = &mut self.aimed {
+            aimed.open = !aimed.open;
+            self.look(cx);
+        }
+        cx.notify();
+    }
+
+    fn look_for_deleted(&mut self, cx: &mut Context<Self>) {
+        let fs = self.live.read(cx).latest.as_ref().and_then(|s| s.fs.as_ref());
+        let snapshots = fs.is_some_and(|fs| fs.values().any(|f| f.fstype == "btrfs"));
+        self.deleted
+            .update(cx, |deleted, cx| deleted.ask(Question::Deleted { snapshots }, cx));
     }
 
     fn key(&self, cx: &App) -> Option<Key> {
@@ -377,6 +516,7 @@ impl Disk {
     fn select(&mut self, disk: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&disk) {
             self.selected = Some(disk);
+            self.mount = None;
             self.refresh(cx);
         }
     }
@@ -390,6 +530,7 @@ impl Disk {
                 let held = self.holders.entry(disk.clone()).or_insert_with(|| holders(disk));
                 if mounts_on(disk, fs, held).iter().any(|(m, _)| *m == mount) {
                     self.selected = Some(disk.clone());
+                    self.mount = Some(mount.clone());
                 }
             }
         }
@@ -412,6 +553,7 @@ impl Disk {
         {
             self.holders.insert(disk.clone(), holders(disk));
         }
+        self.aim(cx);
         let now = self.now(cx);
         if let Some(key) = self.key(cx) {
             let stale = self.attempt.as_ref().is_none_or(|(k, at)| {
@@ -698,14 +840,7 @@ impl Disk {
     fn cards(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let device = self.selected.as_ref().and_then(|d| sample?.disk.as_ref()?.get(d));
-        let fs = self
-            .selected
-            .as_ref()
-            .and_then(|d| Some((d, sample?.fs.as_ref()?)))
-            .and_then(|(d, fs)| {
-                let holders = self.holders.get(d).map_or(&[][..], Vec::as_slice);
-                mounts_on(d, fs, holders).first().map(|(_, f)| (*f).clone())
-            });
+        let fs = self.filesystem(sample, cx).map(|(_, f)| f);
         let rate = |v: Option<u64>| v.map_or("–".to_string(), |v| Unit::BytesPerSec.format(v as f64));
         let iops = device.map(|d| (d.read_iops, d.write_iops));
         let free_spark = match &fs {
@@ -1196,17 +1331,11 @@ impl Disk {
             })
     }
 
-    fn free_space_panel(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
+    fn free_space_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let fs = sample.and_then(|s| s.fs.as_ref());
         let disk = self.selected.as_deref();
-        let holders = disk.and_then(|d| self.holders.get(d)).map_or(&[][..], Vec::as_slice);
-        let mine = match (disk, fs) {
-            (Some(d), Some(fs)) => mounts_on(d, fs, holders)
-                .first()
-                .map(|(m, f)| ((*m).to_owned(), (*f).clone())),
-            _ => None,
-        };
+        let mine = self.filesystem(sample, cx);
         let rows: Vec<AnyElement> = fs
             .map(|fs| fs.iter().collect::<Vec<_>>())
             .unwrap_or_default()
@@ -1214,10 +1343,20 @@ impl Disk {
             .map(|(mount, f)| {
                 let on_this = mine.as_ref().is_some_and(|(m, _)| m == mount);
                 let fraction = f.used_pct.map_or(0., |p| p / 100.);
-                div()
+                let pick = mount.clone();
+                let row = div()
+                    .id(SharedString::from(format!("mount-{mount}")))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
+                    .px(rem_px(8.))
+                    .py(rem_px(5.))
+                    .rounded(rem_px(6.))
+                    .cursor_pointer()
+                    .when(on_this, |d| d.bg(t.selection))
+                    .when(!on_this, |d| d.hover(|d| d.bg(t.card_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_mount(pick.clone(), cx)));
+                ring(row, t.blue)
                     .child(
                         div()
                             .flex()
@@ -1230,11 +1369,13 @@ impl Disk {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis_start()
                                     .when(on_this, |d| d.font_weight(t.weight_semibold))
-                                    .child(mount.clone()),
+                                    .child(shown(Path::new(mount))),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_color(t.text_secondary)
                                     .font_features(t.numbers.clone())
                                     .child(format!(
@@ -1275,14 +1416,51 @@ impl Disk {
             None => caption(format!("No mounted filesystem on {}", disk.unwrap_or("this disk")), cx).into_any_element(),
         };
         panel(IconName::ChartArea, "Free space", self.expand(Metric::Used), cx)
-            .child(div().flex().flex_col().gap(rem_px(10.)).map(|d| {
+            .child(div().flex().flex_col().gap(rem_px(2.)).mx(rem_px(-8.)).map(|d| {
                 if rows.is_empty() {
-                    d.child(caption(if no_fs { "Reading…" } else { "No filesystems reported" }, cx))
+                    d.px(rem_px(8.))
+                        .child(caption(if no_fs { "Reading…" } else { "No filesystems reported" }, cx))
                 } else {
                     d.children(rows)
                 }
             }))
             .child(chart_part)
+            .children(self.deleted_line(cx))
+    }
+
+    fn in_use_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> Option<Div> {
+        let aimed = self.aimed.as_ref()?;
+        let also = sample
+            .and_then(|s| s.fs.as_ref()?.get(&aimed.mount))
+            .and_then(|f| other_places(&aimed.mount, &f.mounts));
+        let head = section(IconName::AppWindow, "In use by", cx).gap(rem_px(8.));
+        let place = caption(shown(Path::new(&aimed.mount)), cx);
+        let this = cx.weak_entity();
+        let fold = (!aimed.drive).then(|| {
+            fold("in-use", "Programs that use it", aimed.open, move |_, cx| {
+                this.update(cx, |this, cx| this.toggle_using(cx)).ok();
+            })
+        });
+        Some(head.child(place).children(fold).when(aimed.open, |d| {
+            d.child(self.using.clone()).children(also.map(|line| caption(line, cx)))
+        }))
+    }
+
+    fn deleted_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.deleted.read(cx).asked().is_some() {
+            return (!self.much_deleted(cx)).then(|| self.deleted.clone().into_any_element());
+        }
+        let look = action(
+            "deleted-files",
+            IconName::Search,
+            "Look for deleted files that still take space",
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.look_for_deleted(cx)));
+        Some(actions().child(look).into_any_element())
+    }
+
+    fn much_deleted(&self, cx: &App) -> bool {
+        self.deleted.read(cx).held().is_some_and(|held| held >= WORTH_TELLING)
     }
 
     fn processes_panel(&self, cx: &App) -> impl IntoElement {
@@ -1315,7 +1493,8 @@ impl Disk {
     fn overview(&self, sample: Option<&Sample>, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.header(sample, cx).into_any_element();
         let devices = self.devices_panel(sample, cx).into_any_element();
-        let cx: &App = cx;
+        let drive = self.aimed.as_ref().is_some_and(|a| a.drive);
+        let cx: &Context<Self> = cx;
         let t = theme(cx);
         div()
             .flex_1()
@@ -1360,8 +1539,22 @@ impl Disk {
                             .pr(t.page_padding)
                             .pt(rem_px(12.))
                             .pb(t.page_padding)
+                            .children(drive.then(|| self.in_use_panel(sample, cx)).flatten())
                             .child(self.health_panel(sample, cx))
                             .child(self.free_space_panel(sample, cx))
+                            .when(self.much_deleted(cx), |d| {
+                                d.child(
+                                    section(IconName::Trash, "Deleted files that still take space", cx)
+                                        .gap(rem_px(8.))
+                                        .child(self.deleted.clone()),
+                                )
+                            })
+                            .children((!drive).then(|| self.in_use_panel(sample, cx)).flatten())
+                            .child(
+                                section(IconName::FolderOpen, "Who uses a file or folder", cx)
+                                    .gap(rem_px(10.))
+                                    .child(self.ask.clone()),
+                            )
                             .child(self.processes_panel(cx)),
                     ),
             )
@@ -1543,9 +1736,9 @@ impl Render for Disk {
         let sample = self.live.read(cx).latest.clone();
         let map = views::current(Tab::Disk, cx) == View::DiskMap;
         let body = if map {
-            let live = self.live.clone();
+            let (live, feed) = (self.live.clone(), self.feed.clone());
             self.map
-                .get_or_insert_with(|| gpui::AppContext::new(cx, |cx| DiskMap::new(live, cx)))
+                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)))
                 .clone()
                 .into_any_element()
         } else {
@@ -1574,6 +1767,8 @@ impl Render for Disk {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use serde_json::json;
 
     use super::*;
 
@@ -1631,6 +1826,18 @@ mod tests {
         let mounts: Vec<&str> = mounts_on("nvme1n1", &fs, &[]).into_iter().map(|(m, _)| m).collect();
         assert_eq!(mounts, ["/", "/boot"]);
         assert!(mounts_on("sdb", &fs, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_filesystem_mounted_in_two_places_says_where_it_was_not_looked_at() {
+        let all = |m: &[&str]| m.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            other_places("/", &all(&["/", "/home", "/var/log"])),
+            None,
+            "all of them are inside"
+        );
+        let line = other_places("/mnt/a", &all(&["/mnt/a", "/mnt/ab", "/mnt/a/sub"])).unwrap();
+        assert!(line.contains("at /mnt/ab;"), "{line}");
     }
 
     #[test]
@@ -1699,5 +1906,51 @@ mod tests {
             Metric::Iops.source("nvme1n1", None).unwrap().paths,
             ["/disk/nvme1n1/read_iops", "/disk/nvme1n1/write_iops"]
         );
+    }
+
+    #[gpui::test]
+    fn only_a_drive_that_leaves_is_looked_at_unasked(cx: &mut gpui::TestAppContext) {
+        let fs = json!({
+            "/data": filesystem("/dev/nonexistent-a", 9),
+            "/run/media/a/STICK": filesystem("/dev/nonexistent-b", 5),
+        });
+        let sample = json!({"schema": 3, "t": 1., "time": "", "fs": fs, "disk": {}});
+        let live = cx.new(|_| {
+            let mut live = Live::default();
+            live.latest = Some(serde_json::from_value::<Sample>(sample).unwrap().into());
+            live
+        });
+        let disk = cx.new(|cx| {
+            let feed = cx.new(|_| ProcessFeed::default());
+            let kept = Kept {
+                disk: Some("nonexistent-a".into()),
+                ..Default::default()
+            };
+            Disk::new(live, feed, Some(kept), &Link::default(), cx)
+        });
+        let asked = |disk: &Disk, cx: &App| match disk.using.read(cx).asked() {
+            Some(Question::Users { of, drive }) => Some((of.display().to_string(), *drive)),
+            _ => None,
+        };
+        disk.update(cx, |disk, cx| {
+            disk.select_mount("/data".into(), cx);
+            assert_eq!(asked(disk, cx), None, "every process would be read for nothing");
+            disk.toggle_using(cx);
+            assert_eq!(asked(disk, cx), Some(("/data".into(), false)));
+            disk.select_mount("/run/media/a/STICK".into(), cx);
+            assert_eq!(asked(disk, cx), Some(("/run/media/a/STICK".into(), true)));
+            disk.refresh(cx);
+            disk.select_mount("/data".into(), cx);
+            assert_eq!(
+                asked(disk, cx),
+                None,
+                "the search for the stick stops with its selection"
+            );
+            assert_eq!(
+                disk.keep(cx).mount.as_deref(),
+                Some("/data"),
+                "coming back finds it again"
+            );
+        });
     }
 }

@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -210,7 +210,7 @@ pub fn actions() -> Div {
         .ml(rem_px(-6.))
 }
 
-pub fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
+pub fn action(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Button {
     Button::new(id).ghost().xsmall().icon(Icon::new(icon)).label(label)
 }
 
