@@ -1,5 +1,3 @@
-//! What the four views of the tab share: the panes around a table of rows, and the keys of its list.
-
 use std::sync::PoisonError;
 
 use gpui::{
@@ -94,7 +92,6 @@ fn selected_row<R: Rows>(rows: &R) -> Option<usize> {
 pub(super) struct Panes {
     left: AnyElement,
     right: AnyElement,
-    /// The width left for the column between them.
     pub room: Pixels,
 }
 
@@ -105,12 +102,10 @@ pub(super) trait Framed: Render + Sized {
 
     fn frame_mut(&mut self) -> &mut Frame<Self::Rows>;
 
-    /// Whether the inspector has something to show.
     fn inspecting(&self, cx: &App) -> bool;
 
     fn select(&mut self, key: Option<<Self::Rows as Rows>::Key>, cx: &mut Context<Self>);
 
-    /// The table changed, as by a click on a row.
     fn follow(&mut self, cx: &mut Context<Self>);
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>);
@@ -156,7 +151,6 @@ pub(super) trait Framed: Render + Sized {
             .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx)))
     }
 
-    /// Makes what needs a window, on the first draw, and scrolls to a selection made elsewhere.
     fn ensure_widgets(
         &mut self,
         placeholder: &'static str,
@@ -197,7 +191,6 @@ pub(super) trait Framed: Render + Sized {
         }
     }
 
-    /// The view switch, the sidebar's button and the search field.
     fn toolbar_start(&self, cx: &mut Context<Self>) -> Div {
         let frame = self.frame();
         toolbar(cx)
@@ -234,7 +227,6 @@ pub(super) trait Framed: Render + Sized {
         }
     }
 
-    /// The toolbar and banners above the panes, with `column` between them.
     fn page(
         &self,
         toolbar: Div,
