@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
@@ -180,7 +180,7 @@ impl Logs {
                         format!(
                             "Latest {} · {}",
                             model::clock(card.last_us, pattern, &self.tz),
-                            card.evidence
+                            self.evidence(card)
                         )
                     } else {
                         self.evidence(card)
@@ -228,15 +228,9 @@ impl Logs {
                                         .text_size(t.caption)
                                         .font_weight(t.weight_semibold)
                                         .truncate()
-                                        .child(card.title.clone()),
+                                        .child(self.card_title(card)),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(t.small_caption)
-                                        .text_color(t.text_secondary)
-                                        .truncate()
-                                        .child(evidence),
-                                ),
+                                .child(self.evidence_line(card, div().truncate().child(evidence), cx)),
                         )
                         .when(card.count > 1, |d| {
                             d.child(
@@ -290,6 +284,26 @@ impl Logs {
         )
     }
 
+    /// What a card's second line says, led by the unit's state now where there is one.
+    pub(super) fn evidence_line(&self, card: &Card, evidence: Div, cx: &Context<Self>) -> Div {
+        let t = theme(cx);
+        let now = self.failing(card).and_then(|f| f.now.as_ref());
+        div()
+            .flex()
+            .flex_row()
+            .gap(rem_px(5.))
+            .text_size(t.small_caption)
+            .text_color(t.text_secondary)
+            .children(now.map(|now| {
+                div()
+                    .flex_shrink_0()
+                    .text_color(now.tone.colour(t))
+                    .font_weight(t.weight_medium)
+                    .child(now.text.clone())
+            }))
+            .child(evidence.min_w_0())
+    }
+
     /// Above the list while a finding narrows it: what it is, when, and what sysman recorded over its span.
     pub(super) fn finding_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
@@ -319,7 +333,7 @@ impl Logs {
                 .flex_col()
                 .gap(rem_px(6.))
                 .child(caption_label("What sysman recorded", cx))
-                .child(recorded::charts("logs-finding-chart", r, true, 28., t))
+                .child(recorded::charts("logs-finding-chart", r, true, 28., &self.tz, cx))
         });
         Some(
             hairline_bottom(
@@ -359,7 +373,7 @@ impl Logs {
                                             .truncate()
                                             .text_size(t.panel_title)
                                             .font_weight(t.weight_semibold)
-                                            .child(card.title.clone()),
+                                            .child(self.card_title(card)),
                                     )
                                     .child(
                                         div()
@@ -371,10 +385,9 @@ impl Logs {
                                     ),
                             )
                             .child(
-                                div()
-                                    .text_size(t.caption)
-                                    .text_color(t.text_secondary)
-                                    .child(self.evidence(card)),
+                                self.evidence_line(card, div().child(self.evidence(card)), cx)
+                                    .flex_wrap()
+                                    .text_size(t.caption),
                             ),
                     )
                     .child(recorded::open_in_explorer(

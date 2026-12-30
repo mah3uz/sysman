@@ -116,6 +116,34 @@ pub(super) struct Batch {
     pub transactions: Vec<Transaction>,
 }
 
+/// The entries of one run of a unit, or of one session, that are in the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    pub run: u128,
+    /// The first of them.
+    pub row: u32,
+    pub first_us: u64,
+    pub last_us: u64,
+    pub entries: u64,
+    pub worst: u8,
+}
+
+impl Tally {
+    fn add(this: &mut Option<Tally>, run: u128, row: u32, r: &Row) {
+        let t = this.get_or_insert(Tally {
+            run,
+            row,
+            first_us: r.t_us,
+            last_us: r.t_us,
+            entries: 0,
+            worst: r.priority,
+        });
+        t.last_us = r.t_us;
+        t.entries += 1;
+        t.worst = t.worst.min(r.priority);
+    }
+}
+
 /// What a scan has seen of the scope's time span; decides whether boot tallies can be trusted.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Coverage {
@@ -872,6 +900,41 @@ impl Index {
         lanes
     }
 
+    /// The runs of `unit`, in the order they began, whatever the query shows.
+    pub fn runs(&self, unit: &str) -> Vec<Tally> {
+        let Some(unit) = self.names.iter().position(|n| &**n == unit).filter(|i| *i != 0) else {
+            return vec![];
+        };
+        let mut runs: Vec<Option<Tally>> = vec![];
+        let mut at: HashMap<u128, usize> = HashMap::new();
+        let of: Vec<Option<u128>> = self
+            .origins
+            .iter()
+            .map(|o| (o.unit as usize == unit).then(|| o.run()).flatten())
+            .collect();
+        for (id, r) in self.rows.iter().enumerate() {
+            let Some(run) = of[r.origin as usize] else { continue };
+            let i = *at.entry(run).or_insert_with(|| {
+                runs.push(None);
+                runs.len() - 1
+            });
+            Tally::add(&mut runs[i], run, id as u32, r);
+        }
+        runs.into_iter().flatten().collect()
+    }
+
+    /// Session numbers start again with each boot, so both are needed to name one.
+    pub fn session(&self, boot_id: &str, session: u32) -> Option<Tally> {
+        let boot = self.boot_ids.iter().position(|b| b == boot_id)? as u16;
+        let mut out = None;
+        for (id, r) in self.rows.iter().enumerate() {
+            if r.boot == boot && self.origin(r).session() == Some(session) {
+                Tally::add(&mut out, 0, id as u32, r);
+            }
+        }
+        out
+    }
+
     /// The first journal row of `id`'s group of equal (time, hash) rows counted back from it: how many rows with
     /// the same timestamp and hash come before `id`. Entries that cannot be told apart by those two are taken in
     /// journal order, so this is the position to pick among them.
@@ -1014,6 +1077,39 @@ pub(super) mod tests {
 
     fn rows(m: &Matches) -> Vec<(u32, u32)> {
         m.rows.iter().map(|v| (v.row, v.count)).collect()
+    }
+
+    #[test]
+    fn a_units_entries_are_told_apart_by_run_and_what_it_logged_never_joins_another_units() {
+        let (one, two) = ("1".repeat(32), "2".repeat(32));
+        let web = |t, prio, run: &str| {
+            let of = [("_SYSTEMD_UNIT", "web.service"), ("_SYSTEMD_INVOCATION_ID", run)];
+            entry(t, prio, "web", &format!("at {t}"), &of)
+        };
+        let db = [
+            ("_SYSTEMD_UNIT", "db.service"),
+            ("_SYSTEMD_INVOCATION_ID", one.as_str()),
+        ];
+        let by_systemd = [
+            ("_PID", "1"),
+            ("_UID", "0"),
+            ("UNIT", "web.service"),
+            ("INVOCATION_ID", one.as_str()),
+        ];
+        let idx = build(&[
+            web(10, 6, &one),
+            entry(15, 2, "db", "another unit", &db),
+            web(20, 3, &one),
+            entry(21, 4, "systemd", "Failed with result", &by_systemd),
+            web(30, 6, &two),
+        ]);
+        let runs = idx.runs("web.service");
+        let told: Vec<_> = runs
+            .iter()
+            .map(|t| (t.row, t.first_us, t.last_us, t.entries, t.worst))
+            .collect();
+        assert_eq!(told, [(0, 10, 21, 3, 3), (4, 30, 30, 1, 6)]);
+        assert!(idx.runs("gone.service").is_empty());
     }
 
     #[test]

@@ -187,7 +187,7 @@ impl Logs {
                 .items_center()
                 .gap(rem_px(4.))
                 .child(dot(colour, 6.))
-                .child(div().min_w_0().truncate().child(card.title.clone()));
+                .child(div().min_w_0().truncate().child(self.card_title(card)));
             chip(
                 "logs-finding-chip",
                 colour.opacity(0.14),

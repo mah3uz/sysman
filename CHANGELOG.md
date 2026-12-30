@@ -33,6 +33,7 @@
 - **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
 - **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
 - **Security:** in Logs, who signed in to this computer, from where and how, who is signed in now, what ran with administrator rights and what was refused, and changes to accounts. Passwords are taken out of commands. The many failed tries a server on the internet gets are one line.
+- **Logs, details of an entry:** what everything else logged just before and after it, the other runs of the same service and how each ended, the session it belongs to, and the catalog's explanation where there is one. A failed service's card shows its own error and whether it is still broken. The list can show the time between lines.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

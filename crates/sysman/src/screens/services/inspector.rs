@@ -28,7 +28,7 @@ use crate::ui::widgets::mark::{Tone, row_mark};
 use crate::ui::widgets::range::range_picker_of;
 use crate::ui::widgets::text::{caption, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
-use crate::ui::widgets::timeline::{Span, spans};
+use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
 pub(super) const FACT_LABEL: f32 = 84.;
 pub(super) const RUNS: usize = 12;
@@ -329,27 +329,7 @@ pub(super) fn history(title: &'static str, past: &[Past], cx: &App) -> Option<Di
     });
     let rows = past.iter().rev().take(RUN_LINES).enumerate().map(|(n, p)| {
         let log = p.log.clone();
-        div()
-            .id(("services-run", n))
-            .flex()
-            .flex_row()
-            .gap(rem_px(8.))
-            .px(rem_px(4.))
-            .py(px(2.))
-            .rounded(rem_px(4.))
-            .text_size(t.small_caption)
-            .font_features(t.numbers.clone())
-            .cursor_pointer()
-            .hover(|d| d.bg(t.card))
-            .child(row_mark(p.tone, t).mt(px(1.)))
-            .child(div().flex_shrink_0().child(when(p.start_us)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(t.text_secondary)
-                    .child(p.said.clone()),
-            )
+        span_line(("services-run", n), p.tone, when(p.start_us), p.said.clone(), false, cx)
             .child(
                 Icon::new(IconName::ChevronRight)
                     .xsmall()
@@ -358,12 +338,7 @@ pub(super) fn history(title: &'static str, past: &[Past], cx: &App) -> Option<Di
             )
             .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, log.clone(), cx))
     });
-    let ends = div()
-        .flex()
-        .flex_row()
-        .child(caption(when(first.start_us), cx).font_features(t.numbers.clone()))
-        .child(div().flex_1())
-        .child(caption("now", cx));
+    let ends = ends(when(first.start_us), "now", cx);
     Some(
         section(IconName::Clock, title, cx)
             .child(

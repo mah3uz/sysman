@@ -169,7 +169,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
-| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `placed` puts something else where such a bar stands |
+| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
 | The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
@@ -192,7 +192,7 @@ One `TrendChart` element used everywhere:
 - paths are cached per (data version, size), so a 2 s tick rebuilds only the
   charts whose data changed.
 
-Sparkline (card strip, 57 px, 1.5 px line, end dot), core bars, stacked bar,
+Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap and energy flow are separate small elements.
 
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
@@ -498,16 +498,27 @@ what sysman recorded at the same moment. Reading and the index live in
      source, message in monospace, ellipsised). Identical consecutive
      messages from the same source fold into one row with a "×N" pill. A
      boot boundary is a full-width divider row; a boot that ended without
-     shutdown says so on its divider in red.
+     shutdown says so on its divider in red. A column with the time since the
+     row above is off until its button turns it on; "Measure from here" in a
+     row's menu counts from that row instead. Within a boot the times come from
+     the boot's own clock, so setting the clock does not change them; across
+     boots, and for packages, they come from the computer's clock and say
+     "clock".
 - *Inspector* (resizable, collapsible, shown only for a selection, like the
-  process inspector): priority, source and time; the full message
-  (multi-line, selectable); the finding the entry belongs to, if any;
+  process inspector): the finding the entry belongs to, if any; priority,
+  source and time; the full message (multi-line, selectable); the time to the
+  microsecond, with when it was sent if that differs by over 1 ms, and since
+  the boot; the unit's state now, which leads to it in Services;
+  **Around this entry** — the nearest 6 each way, or ±2 s, ±10 s or ±1 min (60
+  entries and 2 s of reading at most each way), each with its offset, no filter
+  applied, the same unit in bold; **Explanation** — the message catalog's text;
+  **This run** and **This session** — start, end, how it ended, entries and
+  worst level, with a button that filters to it, and the unit's other runs;
   **What sysman recorded** — CPU, memory and CPU temperature around the entry
   from history (±10 min, the entry's time as a rule), plus the process's own
   memory history when the entry names a pid sysman recorded (crashes, OOM
-  victims) and its **Why it ran** line (below); "Open in Explorer at HH:MM"; **Around this entry** — the 6 entries
-  before and after it with no filter applied; every journal field as a
-  key/value list. Actions: Copy (entry as text), Copy fields (JSON), Show
+  victims) and its **Why it ran** line (below); "Open in Explorer at HH:MM"; every journal field as a
+  key/value list. A block with nothing to say is absent. Actions: Copy (entry as text), Copy fields (JSON), Show
   backtrace (crashes: the stack trace from the coredump's MESSAGE, else
   `coredumpctl info <pid>` output, in a sheet), Restart unit (failed units,
   through the same systemctl runner Settings uses, confirmed first).

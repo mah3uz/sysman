@@ -195,7 +195,7 @@ pub fn row_hash(source: &str, message: &str) -> u64 {
     h
 }
 
-pub(super) fn entry_hash(e: &Entry) -> u64 {
+pub fn entry_hash(e: &Entry) -> u64 {
     row_hash(source(e), e.message())
 }
 

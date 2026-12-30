@@ -78,6 +78,11 @@ impl Logs {
         self.edit(text, cx);
     }
 
+    pub(super) fn only_these(&mut self, choices: &[Choice], cx: &mut Context<Self>) {
+        let only = |text: String, c: &Choice| chips::only(&text, &c.part, &c.value);
+        self.edit(choices.iter().fold(self.text.clone(), only), cx);
+    }
+
     /// Adding to a filter means something only where another value of the same key is asked for.
     fn offers(&self, verb: Verb, choice: &Choice) -> bool {
         let adds_up = matches!(choice.part, Part::Text | Part::Pattern);
@@ -115,7 +120,7 @@ impl Logs {
             out.push(Choice::new("Session", Part::Key("session"), session.to_string()));
         }
         let line = self.lines.get(&line_key(r));
-        if let Some(pattern) = line.and_then(|(line, _)| model::alike(line)) {
+        if let Some(pattern) = line.and_then(|text| model::alike(&text.line)) {
             let shown = model::pattern_words(&pattern);
             out.push(Choice::new("Similar text", Part::Pattern, pattern).shown_as(shown));
         }

@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::charts::format;
 use crate::data::logs::{BootEnd, BootSummary, Moment, Query, Scope, Visible};
+use crate::data::why::unescape;
 use crate::ui::widgets::range::Range;
 
 pub const SAVED_KEY: &str = "logs.saved";
 pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
 pub const FACETS_KEY: &str = "logs.facets";
+pub const GAPS_KEY: &str = "logs.gaps";
 
 /// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,6 +441,10 @@ pub fn clock(us: u64, pattern: &str, tz: &TimeZone) -> String {
         .unwrap_or_default()
 }
 
+pub fn short_unit(unit: &str) -> String {
+    unescape(unit.strip_suffix(".service").unwrap_or(unit))
+}
+
 /// Whether two instants fall on the same local day.
 pub fn same_day(a: u64, b: u64, tz: &TimeZone) -> bool {
     clock(a, "%F", tz) == clock(b, "%F", tz)
@@ -560,6 +566,12 @@ impl Default for FacetsPref {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanesPref {
     pub open: bool,
+}
+
+/// The column of times between rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapsPref {
+    pub shown: bool,
 }
 
 #[cfg(test)]

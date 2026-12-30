@@ -8,6 +8,7 @@ mod index;
 mod journalctl;
 mod query;
 mod scan;
+pub mod session;
 pub mod time;
 
 use std::path::Path;
@@ -17,9 +18,9 @@ use anyhow::Result;
 use journal::reader::{self, Access, Backend, Journal};
 
 pub use accounts::{People, group_name, is_user, user_name};
-pub use fetch::{Around, Fetcher};
+pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
 pub use index::{
-    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,
+    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Tally, Top, Visible,
     end_note, same_value,
 };
 pub use journalctl::{Command, journalctl};
@@ -29,7 +30,7 @@ pub use query::{
 };
 #[cfg(test)]
 pub use scan::fake;
-pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, now_us};
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, entry_hash, now_us};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
