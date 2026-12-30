@@ -18,6 +18,7 @@ gpui-kit-assets.workspace = true
 jiff.workspace = true
 libc.workspace = true
 md-5.workspace = true
+redact.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
