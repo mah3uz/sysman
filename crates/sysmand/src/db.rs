@@ -188,6 +188,8 @@ impl Db {
         // the hourly prune can fill hundreds of MB of WAL, which SQLite otherwise never gives back
         conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
         conn.pragma_update(None, "wal_autocheckpoint", WAL_PAGES)?;
+        // a page split leaves copies a later delete could not reach; "fast" wipes them only where the page is written anyway
+        conn.pragma_update(None, "secure_delete", "fast")?;
         migrate(&mut conn).context("updating the database schema")?;
         let series = conn
             .prepare("SELECT path, id FROM series")?
@@ -497,7 +499,7 @@ impl Db {
         // otherwise the addresses stay readable in the file's free pages
         self.conn.pragma_update(None, "secure_delete", true)?;
         let result = self.delete_connections_in_steps(from.unwrap_or(i64::MIN), to.unwrap_or(i64::MAX));
-        self.conn.pragma_update(None, "secure_delete", false)?;
+        self.conn.pragma_update(None, "secure_delete", "fast")?;
         result
     }
 
