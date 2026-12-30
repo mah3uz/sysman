@@ -303,7 +303,7 @@ pub fn socket_path() -> Option<PathBuf> {
     dir.is_absolute().then(|| dir.join("sysman.sock"))
 }
 
-fn xdg(var: &str, fallback: &str) -> PathBuf {
+pub fn xdg(var: &str, fallback: &str) -> PathBuf {
     match std::env::var_os(var) {
         // the spec says relative values are invalid and must be ignored
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
