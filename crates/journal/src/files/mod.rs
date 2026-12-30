@@ -2,8 +2,11 @@ pub mod find;
 mod glob;
 mod known;
 mod name;
+pub mod read;
+mod text;
 
 pub use find::{Found, Listing, Options, Part, Places, Source, Why, sources};
+pub use read::{Chunk, Follow, Line, News, Reader, Restart};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
