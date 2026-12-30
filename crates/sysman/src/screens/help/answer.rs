@@ -443,7 +443,7 @@ fn details(c: &Cause, cx: &App) -> Div {
         .flex_col()
         .gap(rem_px(16.))
         .when(parts.len() > 1, |d| {
-            d.child(part("What depends on what", cx).child(chain(&parts, cx)))
+            d.child(part("How they are connected", cx).child(chain(&parts, cx)))
         })
         .children(bullets("What else fails because of it", &c.results, cx))
         .when(!log.is_empty(), |d| {

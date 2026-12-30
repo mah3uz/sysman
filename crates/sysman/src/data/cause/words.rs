@@ -12,6 +12,8 @@ pub enum Symptom {
     StartUp,
     Changed,
     Ended,
+    /// The computer itself went off.
+    Off,
     About,
 }
 
@@ -114,23 +116,17 @@ const SYMPTOMS: &[(Symptom, &[&str])] = &[
             "died",
             "shut",
             "shuts",
-            "reboot",
-            "rebooted",
-            "reboots",
-            "restart",
-            "restarted",
-            "restarts",
             "stop",
             "stops",
             "stopped",
-            "turned",
-            "turns",
             "open",
             "opens",
             "launch",
         ],
     ),
 ];
+
+const COMPUTER: &[&str] = &["computer", "pc", "laptop", "machine", "server"];
 
 /// With nothing else said, these ask about all of it.
 const WHOLE: &[&str] = &[
@@ -252,6 +248,25 @@ const FILLER: &[&str] = &[
     "turn",
     "turns",
     "off",
+    "went",
+    "switched",
+    "switches",
+    "powered",
+    "powers",
+    "power",
+    "cut",
+    "cuts",
+    "lost",
+    "loses",
+    "loss",
+    "outage",
+    "reboot",
+    "reboots",
+    "rebooted",
+    "restart",
+    "restarts",
+    "restarted",
+    "turned",
     "down",
     "go",
 ];
@@ -284,6 +299,18 @@ pub fn symptoms(text: &str) -> BTreeSet<Symptom> {
     if has(&["uses", "using", "use", "eats", "takes"]) && has(&["internet", "network", "traffic", "bandwidth", "data"])
     {
         found.insert(Symptom::Traffic);
+    }
+    let reboots = has(&["reboot", "reboots", "rebooted", "restart", "restarts", "restarted"]);
+    let goes = has(&[
+        "turn", "turned", "turns", "switched", "switches", "went", "goes", "powered", "powers", "shut", "shuts",
+    ]);
+    let power = has(&["power"]) && has(&["cut", "cuts", "lost", "loses", "loss", "outage", "off", "went"]);
+    let whole = has(COMPUTER) && found.contains(&Symptom::Ended);
+    if reboots || power || whole || (goes && has(&["off", "down"])) {
+        found.insert(Symptom::Off);
+        if !has(&["crash", "crashed", "crashes"]) {
+            found.remove(&Symptom::Ended);
+        }
     }
     let phrase = words.join(" ");
     if found.is_empty() && (phrase.starts_with("what is ") || phrase.contains("need")) {

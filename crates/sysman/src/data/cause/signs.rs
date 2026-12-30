@@ -258,7 +258,11 @@ impl Scope<'_> {
         } else {
             format!("{} ({})", clean(&u.description), u.name)
         };
-        let state = format!("{}: {} ({})", u.name, u.active, u.sub);
+        let state = if u.active == u.sub {
+            format!("{}: {}", u.name, u.active)
+        } else {
+            format!("{}: {} ({})", u.name, u.active, u.sub)
+        };
         let result = u.result.as_deref().unwrap_or("");
         let direct = self.asked.contains(&i);
         let looping = u.sub == "auto-restart"
@@ -829,32 +833,47 @@ impl Scope<'_> {
         if self.has(Symptom::StartUp) {
             out.extend(self.slow_start());
         }
-        let ends = [EventKind::UncleanEnd];
-        for c in self
+        out.extend(self.stopped());
+    }
+
+    fn stopped(&self) -> Option<Sign> {
+        let off = self.moment.is_none() && (self.symptoms.is_empty() || self.has(Symptom::Off));
+        let mut ends: Vec<&Change> = self
             .changes()
-            .filter(|c| matches!(c.kind, ChangeKind::Event(k) if ends.contains(&k)))
-        {
-            let asked = self.moment.is_none() && self.has(Symptom::Ended) && self.is_since_yesterday(c.when.to_us);
-            if asked || self.near_moment(c.when.to_us) {
-                let mut sign = self.sign(
-                    0,
-                    Weight::Strong,
-                    Some(c.when.to_us),
-                    format!(
-                        "The computer stopped without shutting down {}: a power cut, a freeze or a forced restart.",
-                        ago(c.when.to_us, self.facts.now_us)
-                    ),
-                );
-                sign.evidence.push(Evidence {
-                    source: Source::History,
-                    at_us: Some(c.when.to_us),
-                    text: clean(&c.name),
-                });
-                sign.tries.push(say("If nobody pressed the power button, check the plug and the power supply, and whether it happens under heavy use."));
-                sign.outside = true;
-                out.push(sign);
-            }
+            .filter(|c| c.kind == ChangeKind::Event(EventKind::UncleanEnd))
+            .filter(|c| (off && self.is_since_yesterday(c.when.to_us)) || self.near_moment(c.when.to_us))
+            .collect();
+        ends.sort_by_key(|c| std::cmp::Reverse(c.when.to_us));
+        let last = *ends.first()?;
+        let mut sign = self.sign(
+            0,
+            Weight::Strong,
+            Some(last.when.to_us),
+            format!(
+                "The computer went off without shutting down {}: it lost power, froze or was forced to restart.",
+                ago(last.when.to_us, self.facts.now_us)
+            ),
+        );
+        sign.why.push(format!("{}.", clean(&last.name)));
+        let before: Vec<String> = ends[1..].iter().map(|c| ago(c.when.to_us, self.facts.now_us)).collect();
+        if !before.is_empty() {
+            sign.why.push(format!("It also happened {}.", before.join(" and ")));
         }
+        sign.evidence = (ends.iter().take(EVIDENCE_LINES))
+            .map(|c| Evidence {
+                source: Source::History,
+                at_us: Some(c.when.to_us),
+                text: clean(&c.name),
+            })
+            .collect();
+        sign.tries.push(say(
+            "Check the plug and the power supply. A loose plug, a weak or old power supply and too much heat all do this.",
+        ));
+        sign.tries.push(say(
+            "Notice whether it happens under heavy use. If it does, the power supply or the cooling is the first suspect.",
+        ));
+        sign.outside = true;
+        Some(sign)
     }
 
     fn short_of_memory(&self, free: Option<&Measure>, stall: Option<&Measure>, out: &mut Vec<Sign>) {

@@ -3,6 +3,6 @@ change = [{ at_ago = "20m", kind = "unclean_end", name = "The last session ended
 [expect]
 thing = "computer"
 sure = "likely"
-says = ["without shutting down", "20 minutes ago"]
+says = ["without shutting down", "20 minutes ago", "lost power"]
 evidence = ["ended without a shutdown"]
 tries = ["power supply"]

@@ -312,6 +312,24 @@ fn the_whole_computer_can_be_asked_about_in_words() {
 }
 
 #[test]
+fn no_service_or_program_is_blamed_for_a_computer_that_went_off() {
+    for words in [
+        "why did the computer turn off by itself",
+        "my pc crashed",
+        "there was a power cut",
+        "it rebooted",
+        "the laptop died",
+        "what is wrong with this computer",
+    ] {
+        let mut asked = fixture("why_did_the_computer_turn_off_by_itself");
+        asked.words = Some(words.into());
+        let answer = ask(asked, &Areas::built_in());
+        let first = answer.causes.first().map(|c| &c.thing);
+        assert_eq!(first, Some(&Thing::Computer), "{words}: {answer:#?}");
+    }
+}
+
+#[test]
 fn a_password_in_the_log_is_not_shown() {
     let mut case = fixture("no_sound_because_the_sound_service_stopped_with_an_error");
     case.log.last_mut().unwrap().text = "login failed: password=hunter2".into();
