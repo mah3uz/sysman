@@ -53,9 +53,9 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
-- Side panes (Explorer, Hardware, Groups, Logs, Disk Map rail, the process inspector)
-  are resizable by dragging their edge and collapsible; widths and collapsed
-  state are remembered.
+- Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
+  process inspector) are resizable by dragging their edge and collapsible;
+  widths and collapsed state are remembered.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
   Explorer `activity`, Insights `lightbulb`, GPU `monitor`, Energy `zap`,
@@ -83,8 +83,8 @@ crates/sysman/src/
   state: the title-bar buttons, Alt+Left and Alt+Right, or a mouse's side
   buttons. No key is the only way, as a desktop may take it for itself. Going
   somewhere new clears Forward; staying put adds nothing.
-- Services, Security and Connections are not built yet: debug builds show an
-  empty screen for each, release builds leave them out.
+- Security and Connections are not built yet: debug builds show an empty
+  screen for each, release builds leave them out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
   Settings. A key that types text is never bound
@@ -135,8 +135,9 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
-| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one |
+| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
+| Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
@@ -148,8 +149,9 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
-| Text another program wrote | `text::mono` |
 | Sentences to read | `text::body`; `footnote` for what explains them |
+| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see |
+| Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 
 ## 5. Charts
 
@@ -510,6 +512,33 @@ scan.
 `systemd-journal`, `adm` or, on Arch, `wheel`), a banner says only this user's
 entries are shown and gives `sudo usermod -aG systemd-journal $USER`. Without
 libsystemd the page falls back to `journalctl`; without either, it says so.
+
+### 6.12 Services
+Is something broken, and what is this service? systemd's units, the system's
+and the user's in one list, live from both managers (`data/units.rs`); the
+screen is `screens/services/`.
+
+- *Sidebar*: State (Failed, Starting, Running, Changed since boot), Kind and
+  Run by, each with counts. The list opens on services, and a failed unit of
+  any kind is always among them. The devices and mounts a user's manager
+  repeats are listed once.
+- *Failures strip*: 6 hr, 24 hr or 7 day, a track for each of the latest four
+  units that failed or kept restarting, from the recorded events. A click
+  selects the unit.
+- *List*: what failed first, then starting, running, done and the rest. Columns
+  leave by need when it is narrow; the state and the name stay. "Reading…"
+  stands where a value has not been read. A unit with only a file is not read
+  until it is selected, because reading it makes systemd load it.
+- *Inspector*: the state as a sentence, the last lines of a run that failed,
+  the actions and what came of them, the facts, the latest runs, errors in its
+  log, CPU and memory from the recorded processes, listening ports, what
+  starts it and what it needs, and the unit file as text. It links to its log,
+  to one run's log and to its process.
+- *Actions* are always confirmed. The question names what stops with the unit
+  and warns when it carries the network, the display or the sign-in. What the
+  session or the system rests on has no Stop.
+- Without systemd the page says so; without a user manager it lists the
+  system's units and says why the others are missing.
 
 ## 7. Memory pressure index
 

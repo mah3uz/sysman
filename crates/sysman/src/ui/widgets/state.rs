@@ -105,25 +105,27 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
     .child(div().min_w_0().child(text.into()))
 }
 
-pub fn command(text: &'static str, cx: &App) -> impl IntoIterator<Item = AnyElement> + use<> {
+pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
     let t = theme(cx);
+    let text = text.into();
+    let copied = text.to_string();
     [
         div()
-            .flex_shrink_0()
+            .min_w_0()
             .px(rem_px(6.))
             .py(rem_px(1.))
             .rounded(rem_px(4.))
             .bg(t.card)
             .font_family(t.mono.clone())
             .text_size(t.small_caption)
-            .child(text)
+            .child(text.clone())
             .into_any_element(),
         Button::new(text)
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Copy))
             .tooltip("Copy the command")
-            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into())))
+            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone())))
             .into_any_element(),
     ]
 }

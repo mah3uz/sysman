@@ -39,7 +39,7 @@ pub trait Col: Copy + PartialEq + 'static {
 pub trait Rows: Sized + 'static {
     type Col: Col;
     /// Outlives a refresh and a new sort, so the selection stays with its subject and not with a line number.
-    type Key: Copy + PartialEq + 'static;
+    type Key: Clone + PartialEq + 'static;
 
     fn count(&self) -> usize;
 
@@ -253,7 +253,7 @@ impl<R: Rows> TableDelegate for Table<R> {
             .id(("row", row))
             .when(selected, |d| d.bg(tint))
             .on_click(cx.listener(move |state, _, _, cx| {
-                state.delegate_mut().rows.select(key.filter(|_| !selected));
+                state.delegate_mut().rows.select(key.clone().filter(|_| !selected));
                 cx.notify();
             }))
     }

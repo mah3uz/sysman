@@ -16,5 +16,4 @@ pub mod network;
 pub mod processes;
 #[cfg(debug_assertions)]
 pub mod security;
-#[cfg(debug_assertions)]
 pub mod services;

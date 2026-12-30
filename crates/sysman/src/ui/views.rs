@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn a_release_offers_no_unbuilt_screen() {
         let views: usize = Tab::ALL.iter().map(|&t| View::of(t).len() - 1).sum();
-        let expected = if cfg!(debug_assertions) { (11, 4) } else { (10, 2) };
+        let expected = if cfg!(debug_assertions) { (11, 4) } else { (11, 2) };
         assert_eq!((Tab::ALL.len(), views), expected);
     }
 }

@@ -181,8 +181,8 @@ fn failed_units_come_first_and_their_details_are_read_unasked() {
             "d-bad.service",
             "c-start.service",
             "b-run.service",
-            "a-idle.service",
-            "e-done.service"
+            "e-done.service",
+            "a-idle.service"
         ]
     );
     let bad = w.unit("d-bad.service");

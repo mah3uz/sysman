@@ -9,6 +9,7 @@ pub mod fold;
 pub mod hint;
 pub mod inspector;
 pub mod legend;
+pub mod listening;
 pub mod mark;
 pub mod panel;
 pub mod permission;
@@ -21,6 +22,7 @@ pub mod sidebar_list;
 pub mod state;
 pub mod table;
 pub mod text;
+pub mod text_sheet;
 pub mod timeline;
 pub mod toolbar;
 
