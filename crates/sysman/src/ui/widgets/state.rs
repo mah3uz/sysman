@@ -105,6 +105,16 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
     .child(div().min_w_0().child(text.into()))
 }
 
+pub const RESTART: &str = "systemctl --user restart sysmand";
+
+pub fn needs_newer(what: &str) -> String {
+    format!(
+        "{what} need the sysmand that comes with sysman {}. After an update it keeps running as it was until it is \
+         restarted:",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// A command to run in a terminal, with a button that copies it.
 pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
     let t = theme(cx);

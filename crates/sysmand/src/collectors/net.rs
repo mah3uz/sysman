@@ -13,7 +13,10 @@ pub use sysman_config::modules::net::Options;
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Interface(String),
+    Link(String),
     Tcp,
+    Failures,
+    ListenDrops,
 }
 
 struct Counters {
@@ -68,7 +71,12 @@ impl Collector for Net {
         let tcp = self
             .sys
             .read_opt("/proc/net/snmp")
-            .map(|s| tcp_stats(&s))
+            .map(|s| stats(&s, "Tcp:"))
+            .unwrap_or_default();
+        let tcp_ext = self
+            .sys
+            .read_opt("/proc/net/netstat")
+            .map(|s| stats(&s, "TcpExt:"))
             .unwrap_or_default();
         let mut counters: HashMap<Key, Vec<u64>> = totals
             .iter()
@@ -79,12 +87,24 @@ impl Collector for Net {
                 )
             })
             .collect();
-        let tcp_counters: Option<Vec<u64>> = TCP_RATES
-            .iter()
-            .map(|k| tcp.get(*k).and_then(|v| u64::try_from(*v).ok()))
-            .collect();
-        if let Some(c) = &tcp_counters {
-            counters.insert(Key::Tcp, c.clone());
+        for name in totals.keys() {
+            let downs = self.sys.int_opt(format!("/sys/class/net/{name}/carrier_down_count"));
+            if let Some(downs) = downs.and_then(|n| u64::try_from(n).ok()) {
+                counters.insert(Key::Link(name.clone()), vec![downs]);
+            }
+        }
+        for (key, from, names) in [
+            (Key::Tcp, &tcp, &TCP_RATES[..]),
+            (Key::Failures, &tcp, &["AttemptFails", "EstabResets"]),
+            (Key::ListenDrops, &tcp_ext, &["ListenDrops"]),
+        ] {
+            let values: Option<Vec<u64>> = names
+                .iter()
+                .map(|k| from.get(*k).and_then(|v| u64::try_from(*v).ok()))
+                .collect();
+            if let Some(values) = values {
+                counters.insert(key, values);
+            }
         }
 
         let Some((dt, deltas)) = self.deltas.update(counters) else {
@@ -120,12 +140,17 @@ impl Collector for Net {
                     tx_dropped: c.tx_dropped,
                     link_quality,
                     signal_dbm,
+                    link_drops: deltas
+                        .get(&Key::Link(name.clone()))
+                        .map(|d| d[0])
+                        .filter(|drops| *drops > 0),
                 },
             );
         }
 
         let rates = deltas.get(&Key::Tcp).map(|d| d.iter().map(|v| round1(*v as f64 / dt)));
         let mut rates = rates.into_iter().flatten();
+        let rare = |key: Key, i: usize| deltas.get(&key).map(|d| round3(d[i] as f64 / dt));
         let out = schema::net::Net {
             interfaces,
             sockets: self
@@ -140,6 +165,9 @@ impl Collector for Net {
                 tcp_in_segments_ps: rates.next(),
                 tcp_out_segments_ps: rates.next(),
                 tcp_retransmits_ps: rates.next(),
+                tcp_failed_connects_ps: rare(Key::Failures, 0),
+                tcp_resets_ps: rare(Key::Failures, 1),
+                tcp_listen_drops_ps: rare(Key::ListenDrops, 0),
                 established: tcp.get("CurrEstab").copied(),
             },
         };
@@ -151,6 +179,11 @@ const TCP_RATES: [&str; 3] = ["InSegs", "OutSegs", "RetransSegs"];
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+// one failure at a slow interval must not round to none
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }
 
 fn parse_counters(rest: &str) -> Result<Counters> {
@@ -173,11 +206,11 @@ fn parse_counters(rest: &str) -> Result<Counters> {
     })
 }
 
-/// `Tcp:` header line then value line; some values (`MaxConn`) are -1, hence signed.
-fn tcp_stats(snmp: &str) -> HashMap<String, i64> {
-    let lines: Vec<Vec<&str>> = snmp
+/// A header line then a value line, each starting with `prefix`; some values (`MaxConn`) are -1, hence signed.
+fn stats(text: &str, prefix: &str) -> HashMap<String, i64> {
+    let lines: Vec<Vec<&str>> = text
         .lines()
-        .filter(|l| l.starts_with("Tcp:"))
+        .filter(|l| l.starts_with(prefix))
         .map(|l| l.split_whitespace().skip(1).collect())
         .collect();
     let [names, values] = lines.as_slice() else {
@@ -361,6 +394,92 @@ mod tests {
             v["tcp"]["tcp_out_segments_ps"].as_f64().unwrap(),
         );
         assert!((o / i - 1.0).abs() < 0.01 && i > 0.0);
+    }
+
+    fn tcp(attempt_fails: u64, resets: u64) -> String {
+        format!(
+            "Tcp: InSegs OutSegs RetransSegs AttemptFails EstabResets CurrEstab\nTcp: 1 1 1 {attempt_fails} {resets} 7\n"
+        )
+    }
+
+    fn drops(listen_drops: u64) -> String {
+        format!(
+            "TcpExt: SyncookiesSent ListenOverflows ListenDrops\nTcpExt: 0 0 {listen_drops}\nIpExt: InMcastPkts\nIpExt: 5\n"
+        )
+    }
+
+    fn next(c: &mut Net) -> Value {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let v = c.sample().unwrap().unwrap();
+        assert_schema::<schema::net::Net>(&v);
+        v
+    }
+
+    #[test]
+    fn failures_are_counted_from_the_first_reading_and_a_counter_that_restarts_is_not_a_spike() {
+        let mut f = Fixture::new()
+            .file("proc/net/dev", &dev(&[line("eth0", 0, 0)]))
+            .file("proc/net/snmp", &tcp(1_000_000, 500))
+            .file("proc/net/netstat", &drops(40));
+        let mut c = collector(&f);
+        c.sample().unwrap();
+        let steady = next(&mut c)["tcp"].clone();
+        for name in ["tcp_failed_connects_ps", "tcp_resets_ps", "tcp_listen_drops_ps"] {
+            assert_eq!(
+                steady[name], 0.0,
+                "{name}: what happened before the first reading is not a rate"
+            );
+        }
+        f = f
+            .file("proc/net/snmp", &tcp(1_000_002, 501))
+            .file("proc/net/netstat", &drops(44));
+        let busy = next(&mut c)["tcp"].clone();
+        let rate = |name: &str| busy[name].as_f64().unwrap();
+        assert!((rate("tcp_failed_connects_ps") / rate("tcp_resets_ps") - 2.0).abs() < 0.01);
+        assert!((rate("tcp_listen_drops_ps") / rate("tcp_resets_ps") - 4.0).abs() < 0.01);
+        f = f.file("proc/net/snmp", &tcp(3, 1)).file("proc/net/netstat", &drops(0));
+        let restarted = next(&mut c)["tcp"].clone();
+        for name in ["tcp_failed_connects_ps", "tcp_resets_ps", "tcp_listen_drops_ps"] {
+            assert_eq!(restarted[name], 0.0, "{name}");
+        }
+        drop(f);
+    }
+
+    #[test]
+    fn what_the_kernel_does_not_tell_is_left_out_and_not_zero() {
+        // some containers and hardened kernels hide these files, and a zero would say nothing ever fails
+        let f = Fixture::new()
+            .file("proc/net/dev", &dev(&[line("eth0", 0, 0)]))
+            .file("proc/net/snmp", "Tcp: InSegs OutSegs RetransSegs\nTcp: 1 1 1\n")
+            .file("proc/net/netstat", "TcpExt: SyncookiesSent\nTcpExt: 0\n");
+        let mut c = collector(&f);
+        c.sample().unwrap();
+        let v = next(&mut c);
+        assert_eq!(v["tcp"]["tcp_retransmits_ps"], 0.0, "what is there is still read");
+        for name in ["tcp_failed_connects_ps", "tcp_resets_ps", "tcp_listen_drops_ps"] {
+            assert!(v["tcp"].get(name).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_link_that_drops_is_reported_once_and_a_steady_one_stores_nothing() {
+        let downs = "sys/class/net/eth0/carrier_down_count";
+        let mut f = Fixture::new()
+            .file("proc/net/dev", &dev(&[line("eth0", 0, 0), line("wlan0", 0, 0)]))
+            .file(downs, "7\n");
+        let mut c = collector(&f);
+        c.sample().unwrap();
+        let of = |v: &Value, name: &str| v["interfaces"][name].get("link_drops").cloned();
+        assert_eq!(of(&next(&mut c), "eth0"), None, "drops from before the first reading");
+        // down and up again within one interval, which the state alone would miss
+        f = f.file(downs, "9\n");
+        let v = next(&mut c);
+        assert_eq!(of(&v, "eth0"), Some(2.into()));
+        assert_eq!(of(&v, "wlan0"), None, "an adapter without the counter");
+        assert_eq!(of(&next(&mut c), "eth0"), None);
+        f = f.file(downs, "1\n");
+        assert_eq!(of(&next(&mut c), "eth0"), None, "the adapter was plugged in again");
+        drop(f);
     }
 
     #[test]

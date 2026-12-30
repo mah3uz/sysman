@@ -106,6 +106,10 @@ impl Client {
         })
     }
 
+    pub fn table(&mut self, path: Option<&Path>) -> Result<Table, Problem> {
+        self.request(path.ok_or(Problem::NoDaemon)?, "connections")
+    }
+
     fn request<T: DeserializeOwned>(&mut self, path: &Path, cmd: &str) -> Result<T, Problem> {
         let line = match self.exchange(cmd) {
             Some(line) => line,

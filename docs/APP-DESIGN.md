@@ -152,11 +152,13 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
 | A control that Tab stops at and the library does not draw | `ring::ring`, and `ring::field_ring` for a field with a border of its own; the library's own have one |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
+| The arrow to a chart's larger view, where the chart has no `panel` of its own | `panel::expand` |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
 | What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
+| Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
 | Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
@@ -190,7 +192,9 @@ One `TrendChart` element used everywhere:
 - reduction per metric: mean for rates and utilisation, max for temperatures
   and fans, last for states and counters;
 - paths are cached per (data version, size), so a 2 s tick rebuilds only the
-  charts whose data changed.
+  charts whose data changed;
+- `compact_axis` for small charts side by side. A tooltip never starts left of
+  its plot, and an event's text may have a second line for its reason.
 
 Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap and energy flow are separate small elements.
@@ -364,12 +368,46 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 ### 6.5 Network
 Header with the Network · Connections switch over "Primary: <iface> · Router
 <gateway>"; big DOWNLOAD/UPLOAD; range picker, on a second line in a narrow
-window; throughput chart; session totals; Per-app traffic (needs the helper's
+window; throughput chart; session totals; "Is it slow, and where?" (below); Per-app traffic (needs the helper's
 eBPF counters, else a helper hint); Adapters (glyph, name, Primary/Connected/No
 address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
 arrow opens its detail sheet); Configuration (host name, primary interface,
 default routes, DNS); rail with TCP and Sockets charts.
+
+**Is it slow, and where?** (`screens/network/health.rs`) follows the way out:
+this computer, its router, the internet, then what went wrong over the chosen
+range. Each chart has one line on what is normal, and a state word only where the
+data supports one.
+
+- **Delay to your router**: one unprivileged ping a second from the app, only
+  while the page is open and not paused. The socket is tied to the router's
+  adapter, looks no route up and has a time to live of one hop, so nothing beyond
+  the local network is reached. The router comes from the kernel's route tables,
+  IPv6 too; a gateway on a VPN, dial-up or mobile adapter is not asked. Judged
+  from 20 pings on: over 20 ms by cable or 50 ms on Wi-Fi is "Slow", one in ten
+  without an answer is said. A router that never answers is "No answer" and
+  nothing more, unless the kernel cannot find its address on the network.
+- **Delay to the internet**: the middle of the round trips TCP measured on open
+  connections to public addresses that moved data within the last minute, asked of
+  the daemon every 5 s at most. Nothing is sent, and no verdict is given, since it
+  depends on how far the servers are.
+- These two are not recorded, so they show the last 5 minutes and not the range.
+- **Lost and sent again**: retransmits as a share of segments sent, over at least
+  a minute and 100 segments a point; no verdict below 1,000 segments. Loopback
+  counts in, as the kernel has one counter.
+- **Failed connections**: never opened, cut off by a reset, and turned away by a
+  busy service here, the last only when there were any. The counts are summed from
+  averages, so they carry a `~`.
+- **Cable and Wi-Fi errors**: what the adapters' error counters gained. Bridges and
+  VPNs are left out. A counter that restarts, and a time without readings, add
+  nothing. Dropped packets are not shown: a healthy adapter drops what it
+  does not know.
+- **Marks** where a link went down, on all three: from the kernel's and
+  `wpa_supplicant`'s lines in the journal, with the reason in words, and from
+  `link_drops` where the journal says nothing. Drops around a sleep are left out.
+  The journal is read newest first, at most 20,000 lines or 3 s, and the line under
+  the charts says when that was not all or not permitted.
 
 **Connections** (`screens/connections/`) answers which program talks to whom.
 The daemon is asked only while the view shows, at the user's refresh interval

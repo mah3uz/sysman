@@ -28,6 +28,9 @@ pub struct Interface {
     pub link_quality: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_dbm: Option<f64>,
+    /// Times the link went down since the last sample, only while there are any, so a steady link stores nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_drops: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,5 +49,11 @@ pub struct Tcp {
     pub tcp_out_segments_ps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp_retransmits_ps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_failed_connects_ps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_resets_ps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_listen_drops_ps: Option<f64>,
     pub established: Option<i64>,
 }

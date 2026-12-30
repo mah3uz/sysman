@@ -179,7 +179,7 @@ pub fn step(t: f64, dir: i32, width: f64, from: f64, to: f64) -> f64 {
 
 pub fn unit_name(unit: Unit) -> &'static str {
     match unit {
-        Unit::Percent => "percent",
+        Unit::Percent | Unit::SmallPercent => "percent",
         Unit::Index => "index",
         Unit::Bytes => "bytes",
         Unit::BytesPerSec => "bytes/s",

@@ -1,5 +1,5 @@
 mod files;
-mod kernel;
+pub(super) mod kernel;
 mod packages;
 mod run;
 mod units;
