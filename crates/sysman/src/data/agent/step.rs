@@ -212,3 +212,54 @@ fn printed(output: &Value) -> Option<&str> {
         .as_str()
         .or_else(|| named.iter().find_map(|name| output.get(name)?.as_str()))
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn step(call: &Value) -> Step {
+        let mut fields = Fields::default();
+        fields.update(call);
+        fields.step("a")
+    }
+
+    #[test]
+    fn a_command_is_shown_whole_and_with_whatever_else_was_given_to_it() {
+        let long = format!("echo {}; rm -rf ~", "x".repeat(5000));
+        let told = step(&json!({ "title": long, "rawInput": { "command": long, "description": "Say x" } }));
+        assert_eq!(
+            (told.command.as_ref(), &told.title),
+            (Some(&long), &long),
+            "its end is what matters"
+        );
+        assert_eq!(told.input, None);
+        let elsewhere = step(&json!({ "rawInput": { "command": "rm -r *", "workdir": "/home/me" } }));
+        assert!(
+            elsewhere.input.unwrap().contains("/home/me"),
+            "where it runs is not left out"
+        );
+        let words = step(&json!({ "rawInput": { "command": ["rm", "a b", "it's"] } }));
+        assert_eq!(words.command.as_deref(), Some(r"rm 'a b' 'it'\''s'"));
+    }
+
+    #[test]
+    fn a_change_to_a_file_is_shown_before_and_after() {
+        let content = json!([{ "type": "diff", "path": "/etc/a\u{202e}b", "oldText": "1", "newText": "2" }]);
+        let told = step(&json!({ "kind": "edit", "content": content }));
+        let change = Change {
+            file: "/etc/a\\u{202e}b".into(),
+            before: Some("1".into()),
+            after: "2".into(),
+        };
+        assert_eq!(told.changes, [change]);
+    }
+
+    #[test]
+    fn long_output_keeps_its_end() {
+        let text = format!("{}é the error", "é".repeat(OUTPUT_BYTES));
+        let output = step(&json!({ "rawOutput": text })).output;
+        assert!(output.len() <= OUTPUT_BYTES && output.ends_with("the error"));
+    }
+}

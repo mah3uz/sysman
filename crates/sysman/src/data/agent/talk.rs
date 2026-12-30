@@ -736,9 +736,12 @@ impl Session {
         let step = self
             .step(&params["toolCall"])
             .filter(|_| working && self.asks.len() < ASKS);
-        let Some(step) = step else {
+        let Some(mut step) = step else {
             return self.outcome(reply_to, None);
         };
+        if step.kind == Kind::Run && step.command.is_none() && step.input.is_none() {
+            step.command = Some(step.title.clone());
+        }
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
         let once = |kind: &str| {
             let id = options.iter().find(|o| o["kind"] == kind)?["optionId"].as_str()?;

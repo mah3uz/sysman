@@ -199,6 +199,17 @@ impl Fake {
                 later.join().unwrap();
                 self.text(&outcome.to_string());
             }
+            "asks in the title" => {
+                self.write(&json!({
+                    "id": "q", "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "s",
+                        "toolCall": { "toolCallId": "t", "title": "rm -r /home/me", "kind": "execute" },
+                        "options": [once, no],
+                    },
+                }));
+                self.read();
+            }
             "steps" => {
                 self.update(json!({
                     "sessionUpdate": "tool_call", "toolCallId": "a", "title": "Looking at the sound service",
@@ -525,6 +536,12 @@ fn stopping_closes_the_open_question_as_not_allowed() {
     assert!(seen.contains(&Event::Closed(ask.id)));
     assert_eq!(seen.last(), Some(&Event::TurnOver(Stop::Stopped)));
     assert!(!scene.made(), "a yes that comes after the stop is too late");
+}
+
+#[test]
+fn a_command_that_is_only_in_the_title_is_asked_as_a_command() {
+    let ask = Scene::working("asks in the title").ask();
+    assert_eq!(ask.step.command.as_deref(), Some("rm -r /home/me"));
 }
 
 #[test]
