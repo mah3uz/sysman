@@ -35,19 +35,14 @@ const DEVICES: [&str; 6] = [
     "/dev/pts",
 ];
 
-/// The state of services, and names where only the resolver knows them. Both ask who may change something.
-const SOCKETS: [&str; 2] = ["/run/dbus/system_bus_socket", "/run/systemd/resolve/io.systemd.Resolve"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
     WriteFiles,
     /// Cutting off what is in a file, which older kernels count apart from writing.
     EmptyFiles,
     SignalPrograms,
-    /// Over their sockets: the user's own services, a terminal multiplexer, Docker. Those can run anything, unlimited.
+    /// Over their sockets: services, a terminal, Docker. The system bus too, which can put up a real password window.
     AskPrograms,
-    /// Over the system bus. Each service decides by its own rules what this user may do.
-    AskSystem,
     ChangeModes,
     ReadFiles,
     /// Programs on this computer that listen there included.
@@ -68,12 +63,7 @@ impl Held {
             Power::SignalPrograms,
             Power::AskPrograms,
         ];
-        let mut open = vec![
-            Power::AskSystem,
-            Power::ChangeModes,
-            Power::ReadFiles,
-            Power::UseNetwork,
-        ];
+        let mut open = vec![Power::ChangeModes, Power::ReadFiles, Power::UseNetwork];
         if abi < WHOLE {
             open.splice(..0, stopped.drain(..));
         }
@@ -174,11 +164,6 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
         let access = if place.metadata()?.is_dir() { all } else { file };
         allow(&rules, &place, access)?;
     }
-    for socket in SOCKETS.iter().filter(|_| ask != 0) {
-        if let Ok(place) = OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(socket) {
-            allow(&rules, &place, ask)?;
-        }
-    }
     Ok(Some(rules))
 }
 
@@ -248,12 +233,7 @@ mod tests {
         }
         let whole = Held::under(WHOLE);
         assert!(whole.stops(Power::WriteFiles) && whole.stops(Power::AskPrograms));
-        for power in [
-            Power::AskSystem,
-            Power::ChangeModes,
-            Power::ReadFiles,
-            Power::UseNetwork,
-        ] {
+        for power in [Power::ChangeModes, Power::ReadFiles, Power::UseNetwork] {
             assert!(Held::under(20).open.contains(&power), "{power:?} is never held");
         }
     }

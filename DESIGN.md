@@ -1094,16 +1094,17 @@ account and no keys, and sends an agent nothing but what `Talk::say` is given.
   What the agent asked another program to start does not count.
 - **Held by Landlock.** From ABI 9 writing is held to the talk's
   own folder and the agent's own ones, and signals and sockets to the agent's
-  own programs. Of the others only the system bus and the resolver can be
-  reached, for the state of services and names; so services of the user can't
-  be looked at. Below ABI 9 the kernel refuses what an agent does directly, but
-  any program with a socket can be asked to do it, so `Held` says that nothing
-  is stopped, and Codex, which counts on being held, is not offered. Never held:
-  reading, the network with what listens there on this computer, the system bus,
-  the mode, owner, times and resource limits, and other terminals. The agent's
-  own settings stay writable to it. The limit can't be lifted from a running
-  agent, also not by a yes. `sudo` and other setuid programs give it nothing on
-  any kernel.
+  own programs. No socket outside is open to it, the system bus included: over
+  that it could suspend or restart the computer unasked, and have polkit put up
+  a real password window that doesn't say who asked. So it can't look at
+  services; sysman does that for it. Below ABI 9 the kernel refuses what an
+  agent does directly, but any program with a socket can be asked to do it, so
+  `Held` says that nothing is stopped, and Codex, which counts on being held,
+  is not offered. Never held: reading, the network with what listens there on
+  this computer, the mode, owner, times and resource limits, and other
+  terminals. The agent's own settings stay writable to it. The limit can't be
+  lifted from a running agent, also not by a yes. `sudo` and other setuid
+  programs give it nothing on any kernel.
 - **Little is passed on.** Of the environment an agent gets a short list and the
   names of its own keys (`find.rs`), not the way to the user's session; so it
   can't open a browser, and signing in is done in a terminal. Temporary files go

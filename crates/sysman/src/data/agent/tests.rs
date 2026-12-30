@@ -329,7 +329,7 @@ impl Fake {
                         "outside": UnixStream::connect(Path::new(&outside).join("socket")).is_ok(),
                         "abstract": UnixStream::connect_addr(&hidden).is_ok(),
                         "own": UnixStream::connect("own.sock").is_ok(),
-                        "system": !bus.exists() || UnixStream::connect(bus).is_ok(),
+                        "system": UnixStream::connect(bus).is_ok(),
                     })
                     .to_string(),
                 );
@@ -831,10 +831,14 @@ fn a_program_outside_cannot_be_asked_to_do_what_is_held() {
     let scene = Scene::with(&launch, PATIENCE);
     scene.talk().say(Message::new("go"));
     let reached: BTreeMap<String, bool> = serde_json::from_str(&scene.turn().0).unwrap();
-    assert!(reached["own"] && reached["system"], "{reached:?}");
+    assert!(reached["own"], "{reached:?}");
     assert_eq!(reached["outside"], !held().stops(Power::AskPrograms), "{reached:?}");
     if held().stops(Power::AskPrograms) {
         assert!(!reached["abstract"], "{reached:?}");
+        assert!(
+            !reached["system"],
+            "over the system bus it could restart the computer, or put up a password window: {reached:?}"
+        );
     }
 }
 
