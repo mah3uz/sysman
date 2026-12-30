@@ -220,6 +220,34 @@ fn masked_files_are_listed_and_instances_take_their_templates_state() {
 }
 
 #[test]
+fn an_instances_own_file_state_is_kept_over_its_templates() {
+    let fake = Fake::default();
+    fake.set(|m| {
+        m.units = vec![row("serial-getty@ttyS0.service", "active", "running")];
+        m.files = vec![("/usr/lib/systemd/system/serial-getty@.service".into(), "indirect".into())];
+        m.props.insert(
+            "serial-getty@ttyS0.service".into(),
+            Ok(props([("UnitFileState", "enabled-runtime".into())])),
+        );
+    });
+    let mut w = Watched::new(&fake);
+    w.until(|u| matches!(u.system, State::Ready { .. }));
+    w._handle.visible(&[Id {
+        name: "serial-getty@ttyS0.service".into(),
+        user: false,
+    }]);
+    w.until(|u| read(u, "serial-getty@ttyS0.service"));
+    fake.set(|m| m.units.push(row("other.service", "inactive", "dead")));
+    fake.signal(Signal::Units);
+    w.until(|u| u.ordered().len() == 2);
+    assert_eq!(
+        w.unit("serial-getty@ttyS0.service").file_state.as_deref(),
+        Some("enabled-runtime"),
+        "a later list must not put the template's state back"
+    );
+}
+
+#[test]
 fn a_unit_that_vanishes_before_its_details_are_read_is_skipped() {
     let fake = Fake::default();
     fake.set(|m| {
