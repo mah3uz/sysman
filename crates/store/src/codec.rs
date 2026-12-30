@@ -281,7 +281,10 @@ pub fn encode(rows: &Readings) -> Result<Vec<u8>> {
     pack(&out)
 }
 
-fn spans(bytes: &mut Bytes, most: usize) -> Result<(Vec<(i64, usize, usize)>, usize)> {
+/// An id, its first row and how many it has.
+type IdRows = (i64, usize, usize);
+
+fn spans(bytes: &mut Bytes, most: usize) -> Result<(Vec<IdRows>, usize)> {
     let ids = bytes.number()? as usize;
     // each id and each row takes at least a byte, which bounds what is set aside for them
     ensure!(ids <= most, "block with too many ids");

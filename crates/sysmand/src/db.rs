@@ -1637,6 +1637,174 @@ mod tests {
         );
     }
 
+    fn work(db: &mut Db) {
+        while db.step().is_some() {}
+    }
+
+    fn last_seen(db: &Db) -> Vec<(i64, i64)> {
+        let mut stmt = db.conn.prepare("SELECT pid, last_t FROM procs ORDER BY pid").unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Two hours of readings as a sysmand from before blocks left them, ending at `end`.
+    fn single_rows(dir: &tempfile::TempDir, end: i64) -> (Vec<i64>, Vec<i64>) {
+        let conn = Connection::open(dir.path().join("h.db")).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(&format!(
+            "BEGIN; INSERT INTO series VALUES (1, '/hwmon/temp');
+             INSERT INTO snapshots VALUES ('processes', {end}, '{{}}'), ('cgroups', {end}, '{{}}');"
+        ))
+        .unwrap();
+        let raw: Vec<i64> = (end - 7200..end).collect();
+        let minutes: Vec<i64> = (end - 7200..end).step_by(60).collect();
+        for t in &raw {
+            conn.execute("INSERT INTO points VALUES (1, ?1, random() / 1e9)", [t])
+                .unwrap();
+        }
+        for t in &minutes {
+            conn.execute("INSERT INTO rollup_1m VALUES (1, ?1, 1, 2, 3, 12)", [t])
+                .unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        (raw, minutes)
+    }
+
+    #[test]
+    fn an_old_history_is_converted_beside_new_readings_and_then_gives_its_space_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::daemon::unix_now() as i64 / 3600 * 3600;
+        let (mut raw, mut minutes) = single_rows(&dir, now - 7200);
+        let mut db = open(&dir);
+        for t in [now - 7200, now - 7140, now - 7080, now] {
+            db.write(&sample(t, 1.0)).unwrap();
+            raw.push(t);
+            minutes.push(t);
+        }
+        minutes.pop();
+        assert_eq!(
+            times_of(&dir, Kind::Points),
+            raw,
+            "all there is shows before any of it is packed"
+        );
+        work(&mut db);
+        assert_eq!(times_of(&dir, Kind::Points), raw);
+        assert_eq!(times_of(&dir, Kind::Minute), minutes);
+        assert!(!store::converting(&db.conn).unwrap());
+        assert!(count(&db, "packed_points") > 0 && count(&db, "packed_rollup_1m") > 0);
+        assert_eq!(
+            db.pages("auto_vacuum").unwrap(),
+            2,
+            "space can be given back from now on"
+        );
+        assert_eq!(db.pages("freelist_count").unwrap(), 0);
+        let modules: String = (db.conn)
+            .query_row("SELECT group_concat(DISTINCT module) FROM snapshots", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(modules, "processes", "only what is still written, and so read, is kept");
+        drop(db);
+        assert_eq!(times_of(&dir, Kind::Points), raw, "and after a restart");
+    }
+
+    #[test]
+    fn a_full_disk_holds_up_the_conversion_but_no_reading_and_it_goes_on_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::daemon::unix_now() as i64 / 3600 * 3600;
+        let (raw, _) = single_rows(&dir, now - 7200);
+        let mut db = open(&dir);
+        db.upkeep.unread_dropped = true;
+        let pages = db.pages("page_count").unwrap() as i64;
+        db.conn.pragma_update(None, "max_page_count", pages).unwrap();
+        work(&mut db);
+        let said = db.upkeep.convert.said.clone().unwrap_or_default();
+        assert!(said.contains("full"), "it says why it stopped: {said}");
+        assert!(store::converting(&db.conn).unwrap());
+        assert_eq!(
+            times_of(&dir, Kind::Points),
+            raw,
+            "what is not converted is still there and shows"
+        );
+        db.conn
+            .pragma_update(None, "max_page_count", i64::from(u32::MAX) - 1)
+            .unwrap();
+        assert!(
+            db.step().is_none(),
+            "not tried again at once, as it would be for each sample"
+        );
+        db.upkeep.convert.retry = Some(Instant::now());
+        work(&mut db);
+        assert!(!store::converting(&db.conn).unwrap());
+        assert_eq!(times_of(&dir, Kind::Points), raw);
+    }
+
+    #[test]
+    fn too_little_free_space_is_said_and_nothing_is_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let said = db.room_for(u64::MAX).unwrap_err().to_string();
+        assert!(said.contains("free disk space"), "{said}");
+        assert!(db.room_for(0).is_ok());
+    }
+
+    #[test]
+    fn when_a_process_was_last_seen_survives_its_end_a_kill_and_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let both = || vec![proc_row(7, 50, 1.0), proc_row(8, 60, 1.0)];
+        for t in [120, 180, 240] {
+            db.write(&proc_sample(t, both())).unwrap();
+        }
+        db.write(&proc_sample(300, vec![proc_row(7, 50, 1.0)])).unwrap();
+        assert_eq!(
+            last_seen(&db)[1],
+            (8, 240),
+            "one that is gone has its last time in its row"
+        );
+        let alive = |db: &Db| {
+            let tx = db.conn.unchecked_transaction().unwrap();
+            Reader::default().alive(&tx).unwrap()
+        };
+        assert_eq!(alive(&db).iter().map(|a| a.1).collect::<Vec<_>>(), [300]);
+        // nothing is written on the way out of a killed daemon
+        std::mem::forget(db);
+        let mut db = open(&dir);
+        assert_eq!(
+            last_seen(&db),
+            [(7, 300), (8, 240)],
+            "the last scan before the kill counts"
+        );
+
+        let days = 86400;
+        for t in (300..12 * days).step_by(6 * 3600) {
+            db.write(&proc_sample(t, vec![proc_row(7, 50, 1.0)])).unwrap();
+        }
+        assert_eq!(
+            last_seen(&db).iter().map(|p| p.0).collect::<Vec<_>>(),
+            [7],
+            "one that still runs is kept however long ago its row was written"
+        );
+    }
+
+    #[test]
+    fn space_from_what_retention_dropped_goes_back_to_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.conn
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+                 INSERT INTO meta (t, data) SELECT i, hex(randomblob(2000)) FROM n;
+                 DELETE FROM meta",
+            )
+            .unwrap();
+        let before = db.pages("page_count").unwrap();
+        work(&mut db);
+        let (after, free) = (db.pages("page_count").unwrap(), db.pages("freelist_count").unwrap());
+        assert!(after < before / 2, "{before} pages became {after}");
+        assert!(free > 0 && free <= FREE_PAGES, "{free} stay for the next hour's blocks");
+    }
+
     #[test]
     fn restart_merges_into_existing_buckets_instead_of_replacing_them() {
         let dir = tempfile::tempdir().unwrap();
