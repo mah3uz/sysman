@@ -110,6 +110,27 @@ impl Draft {
         table.remove(last);
     }
 
+    /// Makes a list hold exactly `items`; the ones that stay keep their place and comments.
+    pub fn set_list(&mut self, path: &[&str], items: &[String]) {
+        let mut list = self.get(path).and_then(Item::as_array).cloned().unwrap_or_default();
+        list.retain(|v| v.as_str().is_some_and(|s| items.iter().any(|i| i == s)));
+        for item in items {
+            if !list.iter().any(|v| v.as_str() == Some(item)) {
+                list.push(item.as_str());
+            }
+        }
+        self.set(path, list);
+    }
+
+    /// Renames a table such as `[alerts.custom.name]`, with everything in it.
+    pub fn rename(&mut self, path: &[&str], name: &str) {
+        let (Some(item), Some((_, tables))) = (self.get(path).cloned(), path.split_last()) else {
+            return;
+        };
+        self.remove(path);
+        table_at(&mut self.doc, tables).insert(name, item);
+    }
+
     /// The daemon's own parse of the draft.
     pub fn check(&self) -> Result<Config> {
         Config::validate(&self.text())
@@ -262,6 +283,40 @@ mod tests {
         assert!(d.dirty());
         assert_eq!(d.check().unwrap().general.interval, 2);
         assert!(d.text().contains("# sysmand settings"));
+    }
+
+    #[test]
+    fn a_list_edit_keeps_the_comments_on_the_entries_that_stay() {
+        let mut d = Draft::parse(
+            "[alerts]\n# quiet ones\nmute = [\n  # always full\n  \"/mnt/a\",\n  # noisy\n  \"/dev/sdb\",\n]\n",
+        )
+        .unwrap();
+        let mute = ["alerts", "mute"];
+        d.set_list(&mute, &["/mnt/a".into(), "/mnt/my disk".into()]);
+        let text = d.text();
+        assert!(
+            text.contains("# quiet ones\n") && text.contains("# always full\n  \"/mnt/a\""),
+            "{text}"
+        );
+        assert!(!text.contains("noisy"), "a removed entry takes its comment: {text}");
+        assert_eq!(d.check().unwrap().alerts.mute, ["/mnt/a", "/mnt/my disk"]);
+        d.set_list(&mute, &[]);
+        assert!(d.check().unwrap().alerts.mute.is_empty());
+        assert!(d.text().contains("# quiet ones\n"), "{}", d.text());
+    }
+
+    #[test]
+    fn renaming_a_table_keeps_its_comments_and_quotes_the_new_name() {
+        let mut d = Draft::parse(
+            "[alerts.custom.hot]\nseries = \"/cpu/temp_c\" # Tctl\nabove = 92\nfor = 60\n\n[general]\ninterval = 2\n",
+        )
+        .unwrap();
+        d.rename(&["alerts", "custom", "hot"], "CPU v1.5 \"hot\"");
+        let custom = d.check().unwrap().alerts.custom;
+        assert_eq!(custom.keys().collect::<Vec<_>>(), ["CPU v1.5 \"hot\""]);
+        let text = d.text();
+        assert!(text.contains("series = \"/cpu/temp_c\" # Tctl\n"), "{text}");
+        assert!(text.find("custom") < text.find("[general]"), "kept its place: {text}");
     }
 
     #[test]

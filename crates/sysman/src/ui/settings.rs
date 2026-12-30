@@ -44,17 +44,25 @@ enum Tab {
     General,
     Collector,
     Modules,
+    Alerts,
     Advanced,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Self::General, Self::Collector, Self::Modules, Self::Advanced];
+    const ALL: [Tab; 5] = [
+        Self::General,
+        Self::Collector,
+        Self::Modules,
+        Self::Alerts,
+        Self::Advanced,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Collector => "Collector",
             Self::Modules => "Modules",
+            Self::Alerts => "Alerts",
             Self::Advanced => "Advanced",
         }
     }
@@ -64,6 +72,7 @@ impl Tab {
             Self::General => IconName::Settings,
             Self::Collector => IconName::Database,
             Self::Modules => IconName::Blocks,
+            Self::Alerts => IconName::Bell,
             Self::Advanced => IconName::SlidersHorizontal,
         }
     }
@@ -88,8 +97,28 @@ pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Run
     });
 }
 
+/// A place in Settings to go to once it is open.
+enum Target {
+    Helper,
+    NewAlert(String),
+}
+
 /// Opens Settings as a modal dialog over the main window, unless it is already open.
 pub fn open(cx: &mut App) {
+    open_at(None, cx);
+}
+
+/// Opens Settings at the privileged helper's switch.
+pub fn open_helper(cx: &mut App) {
+    open_at(Some(Target::Helper), cx);
+}
+
+/// Opens Settings on a new alert rule for `series`, a path such as `/cpu/temp_c`.
+pub fn open_new_alert(series: impl Into<String>, cx: &mut App) {
+    open_at(Some(Target::NewAlert(series.into())), cx);
+}
+
+fn open_at(target: Option<Target>, cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else {
         return;
     };
@@ -99,37 +128,53 @@ pub fn open(cx: &mut App) {
     let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
     // A click handler runs while its window is borrowed, so the window is updated once it returns.
     cx.defer(move |cx| {
-        if cx.global::<Host>().open.as_ref().is_some_and(|s| s.upgrade().is_some()) {
-            return;
-        }
         let opened = handle.update(cx, |_, window, cx| {
-            let view = cx.new(|cx| Settings::new(live, shell, runner, cx));
-            cx.global_mut::<Host>().open = Some(view.downgrade());
-            window.open_dialog(cx, move |dialog, window, cx| {
-                let t = theme(cx);
-                let view = view.clone();
-                let rem = window.rem_size();
-                let height = rem_px(HEIGHT)
-                    .to_pixels(rem)
-                    .min(window.viewport_size().height - px(32.));
-                let top = ((window.viewport_size().height - height) / 2.).max(px(16.));
-                dialog
-                    .w(rem_px(WIDTH).to_pixels(rem))
-                    .h(height)
-                    .margin_top(top)
-                    .close_button(false)
-                    .p_0()
-                    .gap_0()
-                    .bg(t.window)
-                    .border_color(t.control_border)
-                    .rounded(rem_px(12.))
-                    .content(move |content, _, _| content.min_h_0().child(view.clone()))
-            });
+            let shown = cx.global::<Host>().open.as_ref().and_then(WeakEntity::upgrade);
+            let view = shown.unwrap_or_else(|| show(live, shell, runner, window, cx));
+            // after the dialog has taken the focus, so a field can have it
+            if let Some(target) = target {
+                view.update(cx, |view, cx| view.go_to(target, window, cx));
+            }
         });
         if let Err(e) = opened {
             eprintln!("sysman: could not open Settings: {e:#}");
         }
     });
+}
+
+fn show(
+    live: Entity<Live>,
+    shell: WeakEntity<Shell>,
+    runner: Arc<dyn Runner>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Settings> {
+    let view = cx.new(|cx| Settings::new(live, shell, runner, cx));
+    cx.global_mut::<Host>().open = Some(view.downgrade());
+    let content = view.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let t = theme(cx);
+        let view = content.clone();
+        let rem = window.rem_size();
+        let height = rem_px(HEIGHT)
+            .to_pixels(rem)
+            .min(window.viewport_size().height - px(32.));
+        let top = ((window.viewport_size().height - height) / 2.).max(px(16.));
+        dialog
+            .w(rem_px(WIDTH).to_pixels(rem))
+            .h(height)
+            .margin_top(top)
+            .close_button(false)
+            // Enter in a field adds an entry; it must not also close the dialog
+            .on_ok(|_, _, _| false)
+            .p_0()
+            .gap_0()
+            .bg(t.window)
+            .border_color(t.control_border)
+            .rounded(rem_px(12.))
+            .content(move |content, _, _| content.min_h_0().child(view.clone()))
+    });
+    view
 }
 
 /// A unit behind a switch: what systemd last said, and a change in flight.
@@ -212,7 +257,7 @@ impl Settings {
             }
         })
         .detach();
-        let form = cx.new(|_| CollectorForm::new(sysman_config::config_path(), runner.clone()));
+        let form = cx.new(|_| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone()));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         #[cfg(debug_assertions)]
         let tab = std::env::var("SYSMAN_DEV_SETTINGS")
@@ -231,6 +276,18 @@ impl Settings {
             form,
             confirm_reset: false,
         }
+    }
+
+    fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Helper => self.tab = Tab::Advanced,
+            Target::NewAlert(series) => {
+                self.tab = Tab::Alerts;
+                self.form
+                    .update(cx, |form, cx| form.edit_rule(None, &series, window, cx));
+            }
+        }
+        cx.notify();
     }
 
     /// Takes in edits made by hand to `ui.toml` and the collector's `config.toml`.
@@ -734,11 +791,13 @@ impl Render for Settings {
             Tab::General => self.general(cx),
             Tab::Collector => self.collector(window, cx),
             Tab::Modules => self.form.update(cx, |form, cx| form.modules_tab(window, cx)),
+            Tab::Alerts => self.form.update(cx, |form, cx| form.alerts_tab(window, cx)),
             Tab::Advanced => self.advanced(cx),
         };
-        let footer =
-            matches!(self.tab, Tab::Collector | Tab::Modules).then(|| self.form.update(cx, |form, cx| form.footer(cx)));
+        let footer = matches!(self.tab, Tab::Collector | Tab::Modules | Tab::Alerts)
+            .then(|| self.form.update(cx, |form, cx| form.footer(cx)));
         let toolbar = self.toolbar(cx).into_any_element();
+        let scroll = (self.tab == Tab::Alerts).then(|| self.form.read(cx).scroll.clone());
         let t = theme(cx);
         div()
             .size_full()
@@ -754,6 +813,7 @@ impl Render for Settings {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when_some(scroll, |d, scroll| d.track_scroll(&scroll))
                     .child(
                         div()
                             .flex()

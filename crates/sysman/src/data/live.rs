@@ -186,6 +186,19 @@ impl Live {
         self.series(path)?.back().map(|&(_, v)| v)
     }
 
+    /// [`Self::value`] while the daemon still reports it: `None` once its device has gone, or it was never seen.
+    pub fn current(&self, path: &str) -> Option<f64> {
+        let mut ring = self.series(path)?.iter().rev();
+        let &(t, v) = ring.next()?;
+        let Some(&(before, _)) = ring.next() else {
+            return Some(v);
+        };
+        let module = path.split('/').nth(1).and_then(|m| self.meta.as_ref()?.modules.get(m));
+        let interval = module.map_or(0., |m| m.interval_s as f64);
+        // some chips are read less often than their module, so the spacing of the readings counts too
+        (self.latest.as_ref()?.t - t <= 3. * interval.max(t - before)).then_some(v)
+    }
+
     fn merge(&mut self, sample: Sample) {
         let Some(latest) = &mut self.latest else {
             self.latest = Some(Rc::new(sample));
@@ -308,6 +321,30 @@ mod tests {
         }
         assert_eq!(live.skipped, 2);
         assert_eq!(live.conn, Conn::Connected);
+    }
+
+    #[test]
+    fn a_series_stops_being_current_once_its_device_is_gone() {
+        // a rule on an unplugged device must not show its last reading as if it were live
+        let tctl = "/hwmon/k10temp~10000:00:18.3/temp/Tctl";
+        let other = |t: f64| {
+            json!({"type": "sample", "schema": 3, "t": t, "time": "x",
+                   "pressure": {"memory": {"some": {"avg10": 1.0, "avg60": 1.0}}}})
+            .to_string()
+        };
+        let mut live = Live::default();
+        assert_eq!(live.current(tctl), None);
+        // read every 10 s while samples arrive every 2 s
+        for t in [0., 10.] {
+            live.apply(parse(&sample_line(t, 40. + t)));
+        }
+        for i in 6..=20 {
+            live.apply(parse(&other(f64::from(i) * 2.)));
+        }
+        assert_eq!(live.current(tctl), Some(50.), "still within its own spacing");
+        live.apply(parse(&other(42.)));
+        assert_eq!(live.current(tctl), None);
+        assert_eq!(live.value(tctl), Some(50.));
     }
 
     #[test]
