@@ -14,6 +14,7 @@ pub mod prefs;
 pub mod pressure;
 pub mod process;
 pub mod source;
+pub mod startup;
 pub mod systemd;
 pub mod test_alert;
 pub mod timers;

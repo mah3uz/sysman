@@ -6970,15 +6970,18 @@ name = "sysman"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
  "jiff",
  "libc",
+ "md-5",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysman-config",
  "sysman-journal",
  "sysman-schema",
