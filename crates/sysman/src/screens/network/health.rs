@@ -567,13 +567,13 @@ impl Network {
         let value = if body.is_ok() {
             vec![
                 tally(
-                    errors.to_string(),
+                    thousands(errors as i64),
                     if errors == 1 { "error" } else { "errors" },
                     t.purple,
                     cx,
                 ),
                 tally(
-                    drops.to_string(),
+                    thousands(drops as i64),
                     if drops == 1 { "link drop" } else { "link drops" },
                     t.orange,
                     cx,
