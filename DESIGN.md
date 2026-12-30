@@ -34,7 +34,7 @@ GPUI app (`sysman`) that shows them live and as history.
 Cargo.toml                 workspace
 crates/schema              record types (serde), shared by daemon and app
 crates/config              config.toml types, paths, and comment-preserving edits, shared by daemon and app
-crates/journal             systemd journal reader, log categories and findings, package history parsers
+crates/journal             systemd journal reader, log categories and findings, package history parsers, log files
 crates/sysmand             daemon: config, collectors, scheduler, JSONL, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/sysman              GPUI app
@@ -540,6 +540,26 @@ Shared by the app's Logs screen and the daemon's event recorder.
   `transaction started/completed`), `/var/log/dpkg.log*` and
   `/var/log/apt/history.log*`, rotated `.gz` files included. Each package
   change becomes an entry in the Packages category.
+- **Log files** (`files`), read in place, never copied, indexed on disk or
+  written to; no screen uses them yet.
+  - `sources` finds them: a table of known programs (`known.rs`, one row
+    each), files the user's processes hold open for writing, logrotate and
+    systemd configuration, and what the user added. Rotated parts belong to
+    their log. LevelDB folders, binary files, network and FUSE mounts and
+    build caches are left out; a file or folder that may not be read is
+    listed as such. The walk stops after 3 s or 200,000 names and says so.
+  - `FileLog` reads the newest part from its end in 64 KiB blocks, older ones
+    only when asked. A packed part (gzip, zstd, xz) is unpacked from its
+    start each time its window (8 to 64 MiB) must move back. Lines are capped
+    at 64 KiB. Following tells a renamed, an emptied and a replaced file by
+    device, inode, size and first 1 KiB.
+  - Eight line readers, the best chosen per file and the others tried where it
+    does not fit; a line that fits none belongs to the entry before. Secrets
+    are taken out before anything leaves the module.
+  - Entries carry `SYSMAN_FILE`, `SYSMAN_FILE_AT` and `SYSMAN_CLOCK` (`stated`,
+    `local`, `completed`, `uptime`, `nearest`, `last-write`: how the time is
+    known). A file's own field named like one of the journal's gets `LOG_` in
+    front. `_PID` is what the file says, not verified.
 - **Access check**: opening `system.journal` under `/var/log/journal/<machine-id>`
   (or `/run/log/journal`) and getting EACCES means only the user's own entries
   are visible.

@@ -1198,6 +1198,43 @@ mod tests {
     }
 
     #[test]
+    fn entries_read_from_a_log_file_are_indexed_beside_the_journals() {
+        use journal::files::{FileLog, Options, Places, sources};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shop.log");
+        std::fs::write(&path, "2026-12-30T10:00:00Z [812] ERROR disk full\n").unwrap();
+        let at = |p: &str| dir.path().join(p);
+        let found = sources(&Options {
+            places: Places {
+                root: at("root"),
+                home: at("home"),
+                config: at("home/c"),
+                cache: at("home/a"),
+                data: at("home/d"),
+                state: at("home/s"),
+                runtime: at("run"),
+            },
+            added: vec![path],
+            limit: Duration::from_secs(20),
+        });
+        let page = FileLog::open(&found.sources[0]).unwrap().older(10).unwrap();
+        let mut b = Builder::default();
+        b.add_entry(&entry(1_798_624_799_000_000, 6, "sshd", "x", &[]));
+        for e in &page.entries {
+            b.add_entry(e);
+        }
+        let mut index = Index::default();
+        index.append(b.take());
+        let r = *index.row(1).unwrap();
+        assert_eq!((r.t_us, r.priority, r.pid), (1_798_624_800_000_000, 3, 812));
+        assert_eq!((index.name(r.source), index.identifier(&r)), ("shop", "shop"));
+        assert!(
+            spec("disk SYSLOG_IDENTIFIER=shop").matches(&page.entries[0]),
+            "the search works on it too"
+        );
+    }
+
+    #[test]
     fn the_search_finds_each_of_several_entries_sharing_a_timestamp() {
         let entries = [
             entry(5, 6, "a", "x", &[]),

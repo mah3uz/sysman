@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod categories;
 pub mod entry;
+pub mod files;
 pub mod findings;
 pub mod packages;
 pub mod patterns;
