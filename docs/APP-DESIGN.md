@@ -41,13 +41,15 @@ crates/sysman/src/
   `rollup_1m` up to 7 days, `rollup_15m` beyond. Live rings top up the newest
   end, so a history chart reaches "now".
 - **Refresh.** Charts redraw on collector ticks (2 s) only for the visible tab;
-  hidden tabs are unmounted, so they cost nothing. A refresh control (2 s, 5 s,
+  hidden tabs are unmounted, so they cost nothing but the little state they
+  come back with (section 3). A refresh control (2 s, 5 s,
   10 s, 30 s, 1 min) throttles redraws only; it never changes collection.
 
 ## 3. Shell
 
-- Client-side title bar holding a centred segmented tab strip and, on the
-  right, the refresh control and a Settings button. Under Hyprland tiling, the
+- Client-side title bar holding Back and Forward on the left, a centred
+  segmented tab strip and, on the right, the refresh control and a Settings
+  button. Under Hyprland tiling, the
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
@@ -64,10 +66,28 @@ crates/sysman/src/
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
+- Kept state: a screen that is left comes back as it was. It copies out plain
+  data (`Keep` in `ui/places.rs`) and its constructor takes that back; no
+  entity, timer or scan outlives it. Logs keeps its span, search text,
+  controls, finding, selected entry and scroll position, and scans the same
+  span again; Processes its filter and the selected process by pid and start
+  time (sort, columns and tree are preferences); Explorer its window, pin,
+  charts and compared processes. The rest open fresh. Kept state lives for the
+  session and is never written to disk.
+- Links: a click that leads to another screen calls `navigate(tab, view, link)`
+  with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
+  optional. A screen takes what it understands and ignores the rest; what the
+  link names wins over kept state. A link to one entry or process, or to a
+  query, drops the old filters, which could hide what it points at.
+- Back and Forward walk the last 50 places, a place being tab, view and kept
+  state: the title-bar buttons, Alt+Left and Alt+Right, or a mouse's side
+  buttons. No key is the only way, as a desktop may take it for itself. Going
+  somewhere new clears Forward; staying put adds nothing.
 - Services, Security and Connections are not built yet: debug builds show an
   empty screen for each, release builds leave them out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
-  first nine tabs, Ctrl+, opens Settings. A key that types text is never bound
+  first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
+  Settings. A key that types text is never bound
   where a field can have the focus, and none acts behind an open dialog.
 - When the window is narrower than the strip, labels collapse to icons with
   tooltips.

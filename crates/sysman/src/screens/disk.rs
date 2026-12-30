@@ -28,7 +28,8 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
-use crate::ui::shell::{Focus, Tab, take_focus};
+use crate::ui::context::{Link, Subject};
+use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
@@ -296,7 +297,7 @@ fn wall_clock() -> f64 {
 }
 
 impl Disk {
-    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, link: &Link, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         let range = Some(remembered(Tab::Disk, cx))
@@ -321,8 +322,8 @@ impl Disk {
             drives: None,
             sensors: None,
             map: None,
-            focus: match take_focus(cx) {
-                Some(Focus::Mount(mount)) => Some(mount),
+            focus: match &link.subject {
+                Some(Subject::Mount(mount)) => Some(mount.clone()),
                 _ => None,
             },
         };

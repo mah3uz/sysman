@@ -1,6 +1,7 @@
 pub(crate) mod actions;
 mod findings;
 mod inspector;
+mod kept;
 mod lanes;
 mod list;
 mod model;
@@ -31,9 +32,10 @@ use crate::data::logs::{
     Status, now_us,
 };
 use crate::data::prefs::prefs;
-use crate::ui::shell::{Focus, take_focus};
+use crate::ui::context::Link;
 use crate::ui::theme::theme;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
+use kept::{Back, Kept};
 use model::{Controls, FINDINGS_KEY, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved, SavedFilter, Span};
 use recorded::{Ask, Recorded};
 
@@ -196,6 +198,7 @@ pub struct Logs {
     readings: HashMap<u64, Option<Option<recorded::Last>>>,
     lanes_rec: Option<Recorded>,
     pending: Option<Pending>,
+    back: Option<Back>,
     /// The copy button showing its feedback, by row.
     copied: Option<(u32, &'static str)>,
     restart: Option<(u32, actions::Restart)>,
@@ -209,7 +212,7 @@ pub struct Logs {
 }
 
 impl Logs {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         let left = cx.new(|_| Sidebar::new("logs.left", Side::Left, SIDEBAR));
         let right = cx.new(|_| Sidebar::on_demand("logs.right", Side::Right, INSPECTOR));
         cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {
@@ -241,8 +244,14 @@ impl Logs {
         .detach();
         let mut logs = data::Logs::default();
         let now = now_us();
-        let span = Span::ThisBoot;
-        let scan = logs.scan(span.scope(now));
+        #[cfg(debug_assertions)]
+        let fresh = kept.is_none();
+        let kept = kept.unwrap_or_default().at(link);
+        let scope = kept.span.scope(now);
+        let controls = kept.controls(&scope);
+        let from_us = start(&scope, now);
+        let scan = logs.scan(scope);
+        scan.set_follow(kept.follow);
         let mut this = Self {
             logs,
             scan,
@@ -252,11 +261,11 @@ impl Logs {
             held: None,
             scan_gen: 0,
             query_gen: 0,
-            span,
-            from_us: now,
-            text: String::new(),
+            span: kept.span,
+            from_us,
+            text: kept.text,
             parsed: Query::default(),
-            controls: Controls::default(),
+            controls,
             query: Query::default(),
             view: View::default(),
             computing: false,
@@ -268,8 +277,8 @@ impl Logs {
             in_flight: HashSet::new(),
             selected: None,
             inspected: None,
-            folded: false,
-            follow: true,
+            folded: kept.folded,
+            follow: kept.follow,
             left,
             right,
             findings_collapsed: findings.collapsed,
@@ -294,6 +303,7 @@ impl Logs {
             readings: HashMap::new(),
             lanes_rec: None,
             pending: None,
+            back: None,
             copied: None,
             restart: None,
             no_agent: false,
@@ -303,14 +313,16 @@ impl Logs {
             dev: Dev::default(),
         };
         #[cfg(debug_assertions)]
-        this.dev_setup(cx);
-        match take_focus(cx) {
-            Some(Focus::LogEntry { t_us }) => this.open_at(t_us, cx),
-            Some(Focus::LogQuery(text)) => {
-                this.text = text;
-                this.apply_text(cx);
-            }
-            _ => {}
+        if fresh {
+            this.dev_setup(cx);
+        }
+        this.parsed = Query::parse(&this.text, now, &this.tz);
+        this.refilter(cx);
+        if let Some(t_us) = kept.at_us {
+            this.open_at(t_us, cx);
+        } else {
+            this.stick = kept.back.top_us.is_none();
+            this.back = Some(kept.back);
         }
         this.recompute(cx);
         this.watch(cx);
@@ -635,7 +647,8 @@ impl Logs {
     /// Selects the row nearest the asked-for time once the scan has read past it.
     fn settle_pending(&mut self, cx: &mut Context<Self>) {
         let Some(Pending::Row(t_us)) = self.pending else { return };
-        let running = self.scan.state().is_running();
+        // not the scan's own state: it can end before the rows it read last are in the view
+        let running = !self.view.key.settled;
         if self.view.key.scan != self.scan_gen {
             return;
         }
@@ -706,13 +719,11 @@ impl Logs {
     fn rescan(&mut self, cx: &mut Context<Self>) {
         let now = now_us();
         let scope = self.span.scope(now);
-        self.from_us = match scope.span {
-            data::Span::Range { from_us, .. } => from_us,
-            data::Span::Boot(_) => now,
-        };
+        self.from_us = start(&scope, now);
         let scan = self.logs.scan(scope);
         scan.set_follow(self.follow);
         self.scan_gen += 1;
+        self.back = None;
         // finding indexes and the strip's slice belong to the old index
         self.controls.finding = None;
         self.finding_rec = None;
@@ -939,6 +950,7 @@ impl Logs {
             self.record_lanes(cx);
         }
         self.settle_pending(cx);
+        self.put_back(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
         cx.notify();
@@ -1266,10 +1278,20 @@ fn with_fetcher<T>(
 
 /// The same entry in another scan's index, found by its time and hash.
 fn carry(from: &Scan, to: &Scan, row: u32) -> Option<u32> {
-    let (t_us, hash) = from.index().row(row).map(|r| (r.t_us, r.hash))?;
-    let index = to.index();
-    let at = index.rows().iter().position(|r| r.t_us == t_us && r.hash == hash)?;
+    let key = from.index().row(row).map(line_key)?;
+    find(&to.index(), key)
+}
+
+fn find(index: &data::Index, key: (u64, u64)) -> Option<u32> {
+    let at = index.rows().iter().position(|r| line_key(r) == key)?;
     u32::try_from(at).ok()
+}
+
+fn start(scope: &data::Scope, now: u64) -> u64 {
+    match scope.span {
+        data::Span::Range { from_us, .. } => from_us,
+        data::Span::Boot(_) => now,
+    }
 }
 
 pub(super) fn line_key(row: &data::Row) -> (u64, u64) {

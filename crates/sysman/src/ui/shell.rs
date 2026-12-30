@@ -1,17 +1,18 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, AppContext, Context, Decorations, Entity, Global, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Rems, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Decorations, Entity, Global, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable};
+use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,9 @@ use crate::screens::processes::Processes;
 use crate::screens::security::Security;
 #[cfg(debug_assertions)]
 use crate::screens::services::Services;
+use crate::ui::actions::{GoBack, GoForward};
+use crate::ui::context::Link;
+use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
@@ -122,46 +126,26 @@ impl Tab {
     }
 }
 
-/// What the screen opened by [`navigate`] should select once its data is in.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Focus {
-    /// This instance if it still runs, else the newest process with this command.
-    Process { comm: String, instance: Option<(u32, u64)> },
-    /// The disk that holds this mount point.
-    Mount(String),
-    /// A moment in history, in Unix seconds.
-    Time { t: i64 },
-    /// The log entry nearest this time, in microseconds since the epoch.
-    LogEntry { t_us: u64 },
-    /// Search text for the Logs search field, such as `unit:sshd.service`.
-    LogQuery(String),
-}
-
 struct Navigator(WeakEntity<Shell>);
 
 impl Global for Navigator {}
 
-struct PendingFocus(Option<Focus>);
-
-impl Global for PendingFocus {}
-
-/// Opens a tab's own screen from inside another; the screen mounted there takes `focus` with [`take_focus`].
-pub fn navigate(tab: Tab, focus: Option<Focus>, cx: &mut App) {
-    cx.set_global(PendingFocus(focus));
-    show(tab, View::Main, cx);
+pub fn navigate(tab: Tab, view: View, link: Link, cx: &mut App) {
+    with_shell(cx, move |shell, cx| shell.show(tab, view, &link, cx));
 }
 
-/// Shows a view of a tab, switching to the tab if another is open.
-pub fn show(tab: Tab, view: View, cx: &mut App) {
-    if let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) {
-        shell.update(cx, |shell, cx| shell.show(tab, view, cx)).ok();
-    }
+pub fn step(direction: NavigationDirection, cx: &mut App) {
+    with_shell(cx, move |shell, cx| shell.step(direction, cx));
 }
 
-pub fn take_focus(cx: &mut App) -> Option<Focus> {
-    cx.has_global::<PendingFocus>()
-        .then(|| cx.global_mut::<PendingFocus>().0.take())
-        .flatten()
+/// Deferred: a click may be handled inside the screen being left, which cannot be read until that returns.
+fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static) {
+    let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) else {
+        return;
+    };
+    cx.defer(move |cx| {
+        shell.update(cx, f).ok();
+    });
 }
 
 /// Redraw throttle; collection always runs at the daemon's own interval.
@@ -345,7 +329,9 @@ pub fn paused(cx: &App) -> bool {
 
 pub struct Shell {
     tab: Tab,
-    active: AnyView,
+    active: Mounted,
+    kept: HashMap<(Tab, View), Kept>,
+    places: Places,
     live: Entity<Live>,
     events: Option<Receiver<Event>>,
     feed: Entity<ProcessFeed>,
@@ -406,7 +392,9 @@ impl Shell {
         let idle_after = pause_after.0;
         let shell = Self {
             tab,
-            active: mount(tab, &live, &feed, cx),
+            active: mount(tab, None, &Link::default(), &live, &feed, cx),
+            kept: HashMap::new(),
+            places: Places::default(),
             events: live::socket_path().map(live::spawn),
             feed_events: live::socket_path().map(|path| process::spawn(path, feed_interval.clone())),
             feed_interval,
@@ -468,7 +456,7 @@ impl Shell {
         if let Ok(mut p) = prefs().lock() {
             p.retain(|key| key.starts_with("app.") || key.starts_with("display."));
         }
-        self.active = mount(self.tab, &self.live, &self.feed, cx);
+        self.active = mount(self.tab, None, &Link::default(), &self.live, &self.feed, cx);
         cx.notify();
     }
 
@@ -549,7 +537,7 @@ impl Shell {
     /// For the first-frame aid: the mounted Dashboard has a sample and its history.
     #[cfg(debug_assertions)]
     pub fn ready(&self, cx: &App) -> bool {
-        let active = self.active.clone();
+        let active = self.active.view.clone();
         if let Ok(v) = active.clone().downcast::<Dashboard>() {
             return v.read(cx).ready(cx);
         }
@@ -623,6 +611,25 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
+    pub fn screen<S: 'static>(&self) -> Option<Entity<S>> {
+        self.active.view.clone().downcast().ok()
+    }
+
+    #[cfg(test)]
+    pub fn feed_table(&mut self, rows: Vec<schema::processes::Process>, cx: &mut Context<Self>) {
+        let table = schema::processes::Table {
+            count: 0,
+            threads: 0,
+            states: Default::default(),
+            rows,
+        };
+        self.feed.update(cx, |feed, cx| {
+            feed.apply(process::Event::Table { t: 1., table });
+            cx.notify();
+        });
+    }
+
     pub fn refresh(&self) -> Refresh {
         self.refresh
     }
@@ -634,18 +641,41 @@ impl Shell {
         cx.notify();
     }
 
-    fn show(&mut self, tab: Tab, view: View, cx: &mut Context<Self>) {
-        let same_tab = tab == self.tab;
-        if same_tab && view == views::current(tab, cx) {
+    fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
+        if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
             return;
         }
-        views::remember(tab, view, cx);
-        self.tab = tab;
+        let from = self.place(cx);
+        self.places.leave(from);
+        let kept = self.kept.get(&(tab, view)).cloned();
+        self.open(Place { tab, view, kept }, link, cx);
+    }
+
+    fn step(&mut self, direction: NavigationDirection, cx: &mut Context<Self>) {
+        let from = self.place(cx);
+        if let Some(to) = self.places.step(direction, from) {
+            self.open(to, &Link::default(), cx);
+        }
+    }
+
+    fn place(&mut self, cx: &App) -> Place {
+        let (tab, view) = (self.tab, views::current(self.tab, cx));
+        let kept = self.active.keep(cx);
+        if let Some(kept) = &kept {
+            self.kept.insert((tab, view), kept.clone());
+        }
+        Place { tab, view, kept }
+    }
+
+    fn open(&mut self, to: Place, link: &Link, cx: &mut Context<Self>) {
+        let same_tab = to.tab == self.tab;
+        views::remember(to.tab, to.view, cx);
+        self.tab = to.tab;
         // Disk draws both its views itself, so going back to the overview keeps the map as it was
-        if !(same_tab && tab == Tab::Disk) {
+        if !(same_tab && to.tab == Tab::Disk && *link == Link::default()) {
             self.feed_eager = true;
             self.sync_feed();
-            self.active = mount(tab, &self.live, &self.feed, cx);
+            self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
         }
         cx.notify();
     }
@@ -680,14 +710,27 @@ impl Shell {
                     }
                 })
         };
-        // The controls sit inside the right drag area; a press on them ends here instead of bubbling up to it.
-        let controls = div()
-            .id("title-controls")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(6.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let way = |id: &'static str, icon, tooltip: &'static str, direction| {
+            pill(Button::new(id).ghost().icon(Icon::new(icon)), t)
+                .w(CONTROL_HEIGHT)
+                .disabled(!self.places.has(direction))
+                .tooltip(tooltip)
+                .on_click(move |_, _, cx| step(direction, cx))
+        };
+        let ways = title_controls("title-ways")
+            .child(way(
+                "back",
+                IconName::ChevronLeft,
+                "Back (Alt+Left)",
+                NavigationDirection::Back,
+            ))
+            .child(way(
+                "forward",
+                IconName::ChevronRight,
+                "Forward (Alt+Right)",
+                NavigationDirection::Forward,
+            ));
+        let controls = title_controls("title-controls")
             .child(self.refresh_control(cx))
             .child(gear);
         div()
@@ -696,7 +739,14 @@ impl Shell {
             .items_center()
             .flex_shrink_0()
             .h(TITLE_BAR_HEIGHT)
-            .child(drag("drag-left"))
+            .child(
+                drag("drag-left")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pl(rem_px(14.))
+                    .child(ways),
+            )
             .child(self.tab_strip(compact, cx))
             .child(
                 drag("drag-right")
@@ -759,7 +809,9 @@ impl Shell {
                                 d.child(tab.label())
                             }
                         })
-                        .on_click(cx.listener(move |shell, _, _, cx| shell.show(tab, views::current(tab, cx), cx))),
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.show(tab, views::current(tab, cx), &Link::default(), cx)
+                        })),
                 )
         }))
     }
@@ -810,6 +862,12 @@ impl Render for Shell {
         let waiting = self.live.read(cx).conn == Conn::Waiting;
         div()
             .size_full()
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), |_, window, cx| {
+                window.dispatch_action(Box::new(GoBack), cx)
+            })
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), |_, window, cx| {
+                window.dispatch_action(Box::new(GoForward), cx)
+            })
             .flex()
             .flex_col()
             .bg(t.window)
@@ -818,11 +876,22 @@ impl Render for Shell {
             .font_weight(t.weight_body)
             .child(self.title_bar(window, cx))
             .when(waiting, |d| d.child(banner(cx)))
-            .child(div().flex_1().min_h_0().child(self.active.clone()))
+            .child(div().flex_1().min_h_0().child(self.active.view.clone()))
     }
 }
 
 /// The bordered round control of the title bar's right side.
+fn title_controls(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(6.))
+        // it sits inside a drag area, which a press must not reach
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 pub(crate) fn pill(button: Button, t: &Theme) -> Button {
     hairline(
         button
@@ -834,31 +903,46 @@ pub(crate) fn pill(button: Button, t: &Theme) -> Button {
     )
 }
 
-/// The screen for the tab's current view.
-fn mount(tab: Tab, live: &Entity<Live>, feed: &Entity<ProcessFeed>, cx: &mut App) -> AnyView {
+fn mount(
+    tab: Tab,
+    kept: Option<&Kept>,
+    link: &Link,
+    live: &Entity<Live>,
+    feed: &Entity<ProcessFeed>,
+    cx: &mut App,
+) -> Mounted {
     let (live, feed) = (live.clone(), feed.clone());
     match views::current(tab, cx) {
         View::Main | View::DiskMap => {}
-        View::Groups => return cx.new(|cx| Groups::new(live, feed, cx)).into(),
+        View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         #[cfg(debug_assertions)]
-        View::Security => return cx.new(|_| Security).into(),
+        View::Security => return Mounted::plain(cx.new(|_| Security)),
         #[cfg(debug_assertions)]
-        View::Connections => return cx.new(|_| Connections).into(),
+        View::Connections => return Mounted::plain(cx.new(|_| Connections)),
     }
     match tab {
-        Tab::Dashboard => cx.new(|cx| Dashboard::new(live, feed, cx)).into(),
-        Tab::Processes => cx.new(|cx| Processes::new(live, feed, cx)).into(),
-        Tab::Gpu => cx.new(|cx| Gpu::new(live, cx)).into(),
-        Tab::Network => cx.new(|cx| Network::new(live, feed, cx)).into(),
-        Tab::Disk => cx.new(|cx| Disk::new(live, feed, cx)).into(),
-        Tab::Energy => cx.new(|cx| Energy::new(live, cx)).into(),
+        Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),
+        Tab::Processes => keeping(kept, cx, |kept, cx| Processes::new(live, feed, kept, link, cx)),
+        Tab::Gpu => Mounted::plain(cx.new(|cx| Gpu::new(live, cx))),
+        Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, cx))),
+        Tab::Disk => Mounted::plain(cx.new(|cx| Disk::new(live, feed, link, cx))),
+        Tab::Energy => Mounted::plain(cx.new(|cx| Energy::new(live, cx))),
         #[cfg(debug_assertions)]
-        Tab::Services => cx.new(|_| Services).into(),
-        Tab::Explorer => cx.new(|cx| Explorer::new(live, cx)).into(),
-        Tab::Hardware => cx.new(|cx| Hardware::new(live, cx)).into(),
-        Tab::Insights => cx.new(|cx| Insights::new(live, feed, cx)).into(),
-        Tab::Logs => cx.new(Logs::new).into(),
+        Tab::Services => Mounted::plain(cx.new(|_| Services)),
+        Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
+        Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
+        Tab::Insights => Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
+        Tab::Logs => keeping(kept, cx, |kept, cx| Logs::new(kept, link, cx)),
     }
+}
+
+fn keeping<S: Keep>(
+    kept: Option<&Kept>,
+    cx: &mut App,
+    build: impl FnOnce(Option<S::State>, &mut Context<S>) -> S,
+) -> Mounted {
+    let state = restored::<S>(kept);
+    Mounted::keeping(cx.new(|cx| build(state, cx)))
 }
 
 /// Width the strip needs with labels, so it can fall back to icons before it would overflow.
@@ -952,8 +1036,33 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_window(cx: &mut gpui::TestAppContext) -> (Entity<Shell>, &mut gpui::VisualTestContext) {
+    let shell = cx.update(|cx| {
+        gpui_component::init(cx);
+        theme::install(Appearance::Dark, TextSize::default(), cx);
+        crate::ui::actions::install(cx);
+        cx.new(|cx| Shell::new(None, cx))
+    });
+    let root = shell.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| gpui_component::Root::new(root, window, cx));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+#[cfg(test)]
+pub(crate) fn settle(cx: &mut gpui::VisualTestContext) {
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+
     use super::*;
+    use crate::data::logs::fake;
 
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -1114,6 +1223,125 @@ mod tests {
             Refresh::stored(Some(7)),
             Refresh::CHOICES[0],
             "a value edited by hand to something not offered falls back"
+        );
+    }
+
+    fn here(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Tab, View) {
+        cx.read(|cx| {
+            let tab = shell.read(cx).tab;
+            (tab, views::current(tab, cx))
+        })
+    }
+
+    fn go(tab: Tab, view: View, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| navigate(tab, view, Link::default(), cx));
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn the_keys_and_the_side_buttons_walk_the_places(cx: &mut TestAppContext) {
+        fake::install(vec![]);
+        let (shell, cx) = test_window(cx);
+        go(Tab::Processes, View::Main, cx);
+        go(Tab::Processes, View::Groups, cx);
+        go(Tab::Gpu, View::Main, cx);
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(
+            here(&shell, cx),
+            (Tab::Processes, View::Groups),
+            "a view is a place too"
+        );
+        cx.simulate_keystrokes("alt-left alt-left alt-left");
+        assert_eq!(
+            here(&shell, cx),
+            (Tab::Dashboard, View::Main),
+            "and Back stops at the first"
+        );
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(here(&shell, cx), (Tab::Processes, View::Main));
+
+        let middle = point(px(400.), px(400.));
+        let press = |direction, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(middle, None, Modifiers::default());
+            cx.simulate_mouse_down(middle, MouseButton::Navigate(direction), Modifiers::default());
+        };
+        press(NavigationDirection::Forward, cx);
+        assert_eq!(here(&shell, cx), (Tab::Processes, View::Groups));
+        press(NavigationDirection::Back, cx);
+        assert_eq!(here(&shell, cx), (Tab::Processes, View::Main));
+
+        cx.simulate_click(point(px(30.), px(26.)), Modifiers::default());
+        assert_eq!(here(&shell, cx), (Tab::Dashboard, View::Main));
+        cx.simulate_click(point(px(30.), px(26.)), Modifiers::default());
+        assert_eq!(
+            here(&shell, cx),
+            (Tab::Dashboard, View::Main),
+            "there is nothing before it"
+        );
+        cx.simulate_click(point(px(68.), px(26.)), Modifiers::default());
+        assert_eq!(here(&shell, cx), (Tab::Processes, View::Main));
+    }
+
+    #[gpui::test]
+    fn staying_put_adds_no_place_and_going_elsewhere_clears_forward(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        go(Tab::Gpu, View::Main, cx);
+        go(Tab::Energy, View::Main, cx);
+        cx.simulate_keystrokes("alt-left");
+        go(Tab::Gpu, View::Main, cx);
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(here(&shell, cx), (Tab::Energy, View::Main));
+        cx.simulate_keystrokes("alt-left");
+        go(Tab::Hardware, View::Main, cx);
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(here(&shell, cx), (Tab::Hardware, View::Main), "nothing is ahead");
+        cx.simulate_keystrokes("alt-left alt-left");
+        assert_eq!(here(&shell, cx), (Tab::Dashboard, View::Main));
+    }
+
+    struct Blank;
+
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_of_a_screen_lives_on_after_leaving_it(cx: &mut TestAppContext) {
+        fake::install(vec![fake::entry(1, 6, "a", "x", &[])]);
+        let (shell, cx) = test_window(cx);
+        let empty = cx.new(|_| Blank);
+        let blank = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.place(cx);
+                shell.active = Mounted::plain(empty.clone());
+                // Disk is not mounted anew when it is already the open tab
+                shell.tab = Tab::Dashboard;
+                cx.notify();
+            });
+            settle(cx);
+        };
+        let visit = |tab, view, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.open(Place { tab, view, kept: None }, &Link::default(), cx);
+            });
+            settle(cx);
+        };
+        for (&tab, &view) in Tab::ALL.iter().flat_map(|t| View::of(*t).iter().map(move |v| (t, v))) {
+            // the first visit also makes entities the whole app shares
+            visit(tab, view, cx);
+            blank(cx);
+            let before = cx.update(|_, cx| cx.leak_detector_snapshot());
+            visit(tab, view, cx);
+            let screen = shell.read_with(cx, |shell, _| shell.active.view.downgrade());
+            blank(cx);
+            assert!(screen.upgrade().is_none(), "{tab:?} {view:?} is still alive");
+            cx.update(|_, cx| cx.assert_no_new_leaks(&before));
+        }
+        assert!(
+            fake::scans().iter().all(|s| s.upgrade().is_none()),
+            "a scan is still held"
         );
     }
 }

@@ -1,11 +1,12 @@
-use gpui::{Action, App, KeyBinding, SharedString, Window, actions};
+use gpui::{Action, App, KeyBinding, NavigationDirection, SharedString, Window, actions};
 use gpui_component::WindowExt;
 
+use crate::ui::context::Link;
 use crate::ui::settings;
 use crate::ui::shell::{self, Tab};
 use crate::ui::views;
 
-actions!(sysman, [OpenSettings]);
+actions!(sysman, [OpenSettings, GoBack, GoForward]);
 
 /// Opens a tab at the view it last showed.
 #[derive(Debug, Clone, PartialEq, Action)]
@@ -34,7 +35,19 @@ pub fn bindings() -> Vec<Binding> {
         label: "Settings",
         context: None,
     };
-    tabs.chain([settings]).collect()
+    let back = Binding {
+        keys: "alt-left".into(),
+        action: Box::new(GoBack),
+        label: "Back",
+        context: None,
+    };
+    let forward = Binding {
+        keys: "alt-right".into(),
+        action: Box::new(GoForward),
+        label: "Forward",
+        context: None,
+    };
+    tabs.chain([settings, back, forward]).collect()
 }
 
 pub fn install(cx: &mut App) {
@@ -47,8 +60,12 @@ pub fn install(cx: &mut App) {
         KeyBinding::load(&b.keys, b.action, context, false, None, &gpui::DummyKeyboardMapper).expect("valid keys")
     }));
     cx.on_action(|_: &OpenSettings, cx| unless_dialog(cx, |_, cx| settings::open(cx)));
+    cx.on_action(|_: &GoBack, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Back, cx)));
+    cx.on_action(|_: &GoForward, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Forward, cx)));
     cx.on_action(|&OpenTab(tab): &OpenTab, cx| {
-        unless_dialog(cx, move |_, cx| shell::show(tab, views::current(tab, cx), cx))
+        unless_dialog(cx, move |_, cx| {
+            shell::navigate(tab, views::current(tab, cx), Link::default(), cx)
+        })
     });
 }
 

@@ -78,6 +78,10 @@ impl Prefs {
 }
 
 fn default_path() -> PathBuf {
+    if cfg!(test) {
+        // mounted screens save as they go, which must not reach the user's own file
+        return PathBuf::from("/dev/null/ui.toml");
+    }
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
         _ => std::env::home_dir().unwrap_or_default().join(".config"),

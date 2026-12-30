@@ -24,6 +24,8 @@ use journal::reader::{self, Access, Backend, Journal};
 pub use fetch::{Around, Fetcher};
 pub use index::{BootEnd, BootSummary, Bucket, CategoryCounts, Index, Lane, Matches, Row, Visible, end_note};
 pub use query::{BootRef, Query, SearchSpec};
+#[cfg(test)]
+pub use scan::fake;
 pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, now_us};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
@@ -67,6 +69,8 @@ pub fn status() -> Status {
 
 /// The journal, or with `SYSMAN_DEV_LOGS_DEMO` the made-up week of [`demo`].
 pub fn open_journal() -> Result<Journal> {
+    #[cfg(test)]
+    anyhow::ensure!(!scan::fake::installed(), "the fake journal holds no messages");
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::get() {
         return Journal::open_files(std::slice::from_ref(&demo.journal));

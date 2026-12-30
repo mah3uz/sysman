@@ -121,6 +121,9 @@ pub struct Origin {
 }
 
 pub fn db_path() -> PathBuf {
+    if cfg!(test) {
+        return PathBuf::from("/dev/null/history.db");
+    }
     let base = match std::env::var_os("XDG_DATA_HOME") {
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"),

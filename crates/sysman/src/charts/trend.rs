@@ -15,8 +15,10 @@ use jiff::tz::TimeZone;
 use crate::charts::format::Unit;
 use crate::data::events::{Event, Kind};
 use crate::data::history::Bucket;
-use crate::ui::shell::{Focus, Tab, navigate};
+use crate::ui::context::Link;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, theme};
+use crate::ui::views::View;
 
 pub const GUTTER: Pixels = px(56.);
 const AXIS_HEIGHT: Pixels = px(16.);
@@ -811,7 +813,7 @@ impl TrendChart {
                     return;
                 };
                 cx.stop_propagation();
-                navigate(Tab::Logs, Some(Focus::LogEntry { t_us }), cx);
+                navigate(Tab::Logs, View::Main, Link::at(t_us), cx);
             });
         }
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {

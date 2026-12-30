@@ -7,7 +7,8 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
-use crate::ui::shell::{Focus, Tab};
+use crate::ui::context::Link;
+use crate::ui::shell::Tab;
 use crate::ui::theme::Theme;
 
 /// Declared most severe first, so ordering by kind ranks events.
@@ -105,12 +106,12 @@ impl Event {
     }
 
     /// Where clicking it leads: the screen for an alert's rule, else the log entry.
-    pub fn screen(&self) -> (Tab, Option<Focus>) {
+    pub fn screen(&self) -> (Tab, Link) {
         match self.alert.as_ref().map(|a| a.rule.as_str()) {
-            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, None),
-            Some("memory") => (Tab::Processes, None),
-            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, None),
-            _ => (Tab::Logs, Some(Focus::LogEntry { t_us: self.t_us() })),
+            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, Link::default()),
+            Some("memory") => (Tab::Processes, Link::default()),
+            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, Link::default()),
+            _ => (Tab::Logs, Link::at(self.t_us())),
         }
     }
 }
