@@ -3,6 +3,7 @@ use gpui::{
 };
 use gpui_component::Root;
 
+use sysman::data::agent::keep;
 use sysman::ui;
 use sysman::ui::shell::{Shell, Tab};
 
@@ -35,6 +36,9 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if args.first().is_some_and(|a| a == keep::ARGUMENT) {
+        keep::run();
+    }
     let tab = match parse_args(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         Args::Run(tab) => tab,
         Args::Help => return println!("{USAGE}"),
