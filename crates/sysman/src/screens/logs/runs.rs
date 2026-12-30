@@ -385,6 +385,7 @@ impl Logs {
         }
         let unit = card.unit.as_deref().map(unescape)?;
         Some(match why {
+            Some(why) if title.as_ref() == Some(&capitalised(why)) => unit,
             Some(why) => format!("{unit} · {why}"),
             None => format!("{unit} · {}", card.evidence),
         })
