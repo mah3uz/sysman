@@ -62,3 +62,8 @@ pub fn shown(logs: &Entity<Logs>, cx: &mut VisualTestContext) -> u64 {
     settle(cx);
     logs.read_with(cx, |logs, _| logs.view.entries)
 }
+
+pub fn focus(logs: &Entity<Logs>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| logs.read(cx).keys.clone().focus(window, cx));
+    cx.run_until_parked();
+}

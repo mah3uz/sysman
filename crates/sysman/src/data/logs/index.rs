@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use journal::Entry;
 use journal::categories::{Categories, Category, unit_and_run};
@@ -585,6 +586,10 @@ impl Index {
         self.origins.get(r.origin as usize).unwrap_or(&Origin::NONE)
     }
 
+    pub fn unit(&self, r: &Row) -> &str {
+        self.name(self.origin(r).unit)
+    }
+
     pub fn uids(&self) -> HashSet<u32> {
         let both = |o: &Origin| [o.uid(), o.login_uid()].into_iter().flatten();
         self.origins.iter().flat_map(both).collect()
@@ -994,6 +999,18 @@ impl Index {
             prev = Some((r.hash, r.boot));
         });
         out
+    }
+
+    /// The rows among `ids` the query shows, folded repeats included.
+    pub fn chosen(&self, q: &Query, hits: Option<&[u32]>, ids: Range<u32>) -> Vec<u32> {
+        let plan = self.plan(q, hits, Skip::NONE);
+        if q.findings.is_some() {
+            let mut out = vec![];
+            self.for_each(&plan, |id, _| out.extend(ids.contains(&id).then_some(id)));
+            return out;
+        }
+        let shown = |id: &u32| self.row(*id).is_some_and(|r| plan.test(self, *id as usize, r));
+        ids.filter(shown).collect()
     }
 
     /// Entries per category under the query with its own category filter left out, so each count is what

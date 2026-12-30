@@ -5,6 +5,7 @@ mod chips;
 mod command;
 mod compare;
 mod explain;
+mod export;
 mod facets;
 mod files;
 mod findings;
@@ -18,6 +19,7 @@ pub(crate) mod model;
 mod picker;
 mod recorded;
 mod runs;
+mod selection;
 mod sources;
 mod strip;
 mod suggest;
@@ -42,14 +44,15 @@ use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
-    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Field, Lane, People, Problem, Query, Reach,
-    Scan, ScanState, Search, Split, Status, Stop, now_us, without_times,
+    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Chosen, Fetcher, Field, Lane, People, Problem, Query,
+    Reach, Scan, ScanState, Search, Split, Status, Stop, now_us, only, without_times,
 };
 use crate::data::prefs::prefs;
+use crate::ui::actions::{CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
 use crate::ui::context::Link;
 use crate::ui::shell::paused;
 use crate::ui::theme::theme;
-use crate::ui::widgets::rows::{self, ListKey, list_key};
+use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
 use charts::Charts;
@@ -62,6 +65,7 @@ use model::{
     LanesPref, LogFilesPref, SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
+use selection::Several;
 use strip::Strip;
 use suggest::Suggest;
 
@@ -179,7 +183,7 @@ struct Dev {
     /// `nopolkit` shows what a restart without a polkit agent says.
     action: Option<String>,
     typed: Option<String>,
-    /// `right,x,y`, `left,x,y`, `alt,x,y`, `move,x,y`, `drag,x,y,x,y` or `key,down`, separated by `;`.
+    /// `right,x,y`, `left,x,y`, `alt,x,y`, `ctrl,x,y`, `shift,x,y`, `move,x,y`, `drag,x,y,x,y` or `key,down`, separated by `;`.
     events: Option<String>,
 }
 
@@ -240,6 +244,7 @@ pub struct Logs {
     wanted: Vec<u32>,
     in_flight: HashSet<u32>,
     selected: Option<u32>,
+    several: Several,
     inspected: Option<Inspected>,
     /// Stops what is read for the selected row once another is selected.
     stop: Stop,
@@ -385,6 +390,7 @@ impl Logs {
             wanted: vec![],
             in_flight: HashSet::new(),
             selected: None,
+            several: Several::default(),
             inspected: None,
             stop: Stop::default(),
             reach: around::REACHES[0].0,
@@ -448,6 +454,9 @@ impl Logs {
         }
         this.recompute(cx);
         this.watch(cx);
+        if export::saving(cx).is_some() {
+            this.watch_saving(cx);
+        }
         this
     }
 
@@ -458,7 +467,7 @@ impl Logs {
     /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
     /// `_FILES` opens the list of log files and this program in it, `_ROOT` is where they are looked for in place of `/`.
-    /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
+    /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends; `_SLOW` saves files slowly.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
         use crate::ui::widgets::range::Range;
@@ -747,6 +756,7 @@ impl Logs {
         }
         self.query_gen += 1;
         self.stick = true;
+        self.drop_several(cx);
         self.recompute(cx);
         self.watch(cx);
         cx.notify();
@@ -932,6 +942,7 @@ impl Logs {
         scan.set_follow(self.follow);
         self.scan_gen += 1;
         self.back = None;
+        self.drop_several(cx);
         // finding indexes and the strip's slice belong to the old index
         self.controls.finding = None;
         self.finding_rec = None;
@@ -1163,6 +1174,7 @@ impl Logs {
         if self.lanes_open() && !self.view.lanes.is_empty() {
             self.record_lanes(cx);
         }
+        self.count_several(cx);
         self.settle_pending(cx);
         self.put_back(cx);
         self.count_facets(cx);
@@ -1216,6 +1228,15 @@ impl Logs {
 
     fn select(&mut self, row: Option<u32>, cx: &mut Context<Self>) {
         if row == self.selected {
+            return self.drop_several(cx);
+        }
+        self.several = Several::default();
+        self.focus_row(row, cx);
+    }
+
+    /// Moves the row the keys start from, and leaves those picked as they are.
+    fn focus_row(&mut self, row: Option<u32>, cx: &mut Context<Self>) {
+        if row == self.selected {
             return;
         }
         self.selected = row;
@@ -1229,15 +1250,26 @@ impl Logs {
         if row.is_some() {
             self.stick = false;
         }
-        if let Some(row) = row {
-            self.inspect(row, cx);
-        }
+        self.read_selected(cx);
         self.sync_inspector(cx);
         cx.notify();
     }
 
+    fn read_selected(&mut self, cx: &mut Context<Self>) {
+        let unread = self
+            .selected
+            .filter(|_| self.inspected.is_none() && !self.several.many());
+        if let Some(row) = unread {
+            self.inspect(row, cx);
+        }
+    }
+
+    fn has_details(&self) -> bool {
+        self.selected.is_some() || self.several.many()
+    }
+
     fn inspector_open(&self) -> bool {
-        self.selected.is_some() && !self.folded
+        self.has_details() && !self.folded
     }
 
     fn sync_inspector(&mut self, cx: &mut Context<Self>) {
@@ -1338,17 +1370,8 @@ impl Logs {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let entry = |i: usize| match self.view.items[i] {
-            Item::Entry(v) => Some(v.row),
-            Item::BootEnd(_) => None,
-        };
-        let at = self
-            .selected
-            .and_then(|s| self.entry_rows().find(|(_, r)| *r == s))
-            .map(|(i, _)| i);
-        let next = rows::step(at, self.view.items.len(), by, |i| entry(i).is_some());
-        if let Some(i) = next {
-            self.select(entry(i), cx);
+        if let Some((i, row)) = self.row_from(self.selected, by) {
+            self.move_to(row, cx);
             self.list.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
@@ -1395,7 +1418,7 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
                     continue;
                 }
                 "right" => (point(at(1), at(2)), Some(MouseButton::Right)),
-                "left" | "alt" => (point(at(1), at(2)), Some(MouseButton::Left)),
+                "left" | "alt" | "ctrl" | "shift" => (point(at(1), at(2)), Some(MouseButton::Left)),
                 _ => (point(at(1), at(2)), None),
             };
             if parts[0] == "drag" {
@@ -1428,6 +1451,8 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
             }
             let modifiers = Modifiers {
                 alt: parts[0] == "alt",
+                control: parts[0] == "ctrl",
+                shift: parts[0] == "shift",
                 ..Default::default()
             };
             let mut inputs = vec![PlatformInput::MouseMove(MouseMoveEvent {
@@ -1768,13 +1793,24 @@ impl Render for Logs {
             .flex_col()
             .bg(t.window)
             .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &SelectAbove, _, cx| this.extend_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectBelow, _, cx| this.extend_by(1, cx)))
+            .when(self.selected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &SelectRow, _, cx| this.mark_row(cx)))
+            })
+            .when(self.has_details(), |d| {
+                d.on_action(cx.listener(|this, _: &CopyRow, window, cx| this.copy_selected(window, cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
                     return;
                 }
                 match list_key(e) {
-                    Some(ListKey::Close) if this.selected.is_some() => this.select(None, cx),
+                    Some(ListKey::Close) if this.has_details() => this.select(None, cx),
+                    Some(ListKey::Step(by)) if e.keystroke.modifiers.shift => this.extend_by(by, cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),
+                    Some(ListKey::Copy) if this.has_details() => this.copy_selected(window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();

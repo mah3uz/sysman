@@ -181,7 +181,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
-| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export` |
+| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export`. Where a screen writes the file itself, it asks with `ask_path`, opens its menu from `share_button`, writes to a `data::draft::Draft` (for the owner alone, named only once all of it is there) and tells the end with `saved_note` |
 
 ## 5. Charts
 
@@ -562,6 +562,16 @@ what sysman recorded at the same moment. Reading and the index live in
      the boot's own clock, so setting the clock does not change them; across
      boots, and for packages, they come from the computer's clock and say
      "clock".
+     Shift+click and Shift+arrows select a range, Ctrl+click and `x` one row
+     more, Ctrl+A all the filter shows; a plain click is one row again. A
+     folded row counts as all its lines. The selection is ranges of rows, not
+     a list of them, so selecting two million costs nothing; new lines do not
+     disturb it and another filter drops it.
+- *Copy and save* (the button beside the inspector's, a row's menu, the
+  inspector of several rows): what is selected, else all the list shows, as
+  text, JSON lines or CSV. Recognised passwords and keys leave as `***`. A
+  save goes on in the background, with its progress and Cancel in the status
+  bar, and leaves either the whole file or none.
 - *Inspector* (resizable, collapsible, shown only for a selection, like the
   process inspector): the finding the entry belongs to, if any; priority,
   source and time; the full message (multi-line, selectable); the time to the

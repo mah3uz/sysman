@@ -1,7 +1,7 @@
 //! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
 
 pub mod accounts;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 mod demo;
 mod fetch;
 pub mod files;
@@ -11,6 +11,7 @@ mod query;
 mod scan;
 pub mod session;
 pub mod time;
+mod walk;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +33,9 @@ pub use query::{
 #[cfg(test)]
 pub use scan::fake;
 pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
+#[cfg(test)]
+pub use walk::made_up;
+pub use walk::{Chosen, Of, Read, only};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +80,10 @@ pub fn status() -> Status {
 pub fn open_journal() -> Result<Journal> {
     #[cfg(test)]
     anyhow::ensure!(!scan::fake::installed(), "the fake journal holds no messages");
+    #[cfg(test)]
+    if let Some(path) = walk::made_up::instead() {
+        return Journal::open_files(&[path]);
+    }
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::get() {
         return Journal::open_files(std::slice::from_ref(&demo.journal));
