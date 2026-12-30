@@ -206,7 +206,10 @@ hold no nulls.
   crash log nor `snapshots`. Paths are interned in `cgroups`. Both are NULL for
   rows recorded before they were, and when the cgroup could not be read (the
   process had exited); a row from before that is still running gets them from
-  the first sample after the upgrade.
+  the first sample after the upgrade. Passwords, tokens and keys are replaced by
+  `***` in `cmdline` before it is cut to `cmdline_max`, in the whole sample, so
+  neither the history nor the crash log holds what the rules recognise. This is
+  best effort, and the socket's `processes` reply shows command lines as they are.
 - **Schema changes** are applied on open, in one transaction: `SCHEMA`
   creates missing tables, then each of `ADDED_COLUMNS` missing from its table is
   added with `ALTER TABLE … ADD COLUMN`. New databases take the same path, so a

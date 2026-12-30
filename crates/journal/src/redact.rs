@@ -1,0 +1,1739 @@
+use std::ops::Range;
+
+const MARK: &str = "***";
+// The text after this many is dropped, which bounds what the marks can add to its length.
+const MAX_VALUES: usize = 256;
+const DEPTH: u8 = 8;
+const QUOTES: &[u8; 3] = b"\"'`";
+
+#[derive(Clone, Copy)]
+enum Form {
+    // Such an option alone makes the program ask for the value, so the next word is something else.
+    Attached,
+    Next,
+    Optional,
+    After(u8),
+    Cookie,
+    Skip(u8),
+    Header,
+}
+
+struct Program {
+    names: &'static [&'static str],
+    switches: &'static [u8],
+    flags: &'static [(&'static str, Form)],
+}
+
+const fn program(
+    names: &'static [&'static str],
+    switches: &'static [u8],
+    flags: &'static [(&'static str, Form)],
+) -> Program {
+    Program { names, switches, flags }
+}
+
+static PROGRAMS: &[Program] = &[
+    program(
+        &[
+            "mysql",
+            "mysqldump",
+            "mysqladmin",
+            "mysqlimport",
+            "mysqlshow",
+            "mysqlcheck",
+            "mysqlslap",
+            "mysqlbinlog",
+            "mysqlpump",
+            "mysqlsh",
+            "mysql_upgrade",
+            "mariadb",
+            "mariadb-dump",
+            "mariadb-admin",
+            "mariadb-import",
+            "mariadb-show",
+            "mariadb-check",
+            "mariadb-slap",
+            "mariadb-binlog",
+            "mariadb-upgrade",
+            "mariadb-backup",
+            "mariabackup",
+            "xtrabackup",
+            "mycli",
+        ],
+        b"",
+        &[("-p", Form::Attached)],
+    ),
+    program(
+        &[
+            "mydumper",
+            "myloader",
+            "mongo",
+            "mongosh",
+            "mongodump",
+            "mongorestore",
+            "mongoexport",
+            "mongoimport",
+            "mongostat",
+            "mongotop",
+            "cqlsh",
+            "cypher-shell",
+            "beeline",
+            "couchbase-cli",
+            "sshpass",
+            "rdesktop",
+            "openfortivpn",
+            "useradd",
+            "usermod",
+            "groupadd",
+            "groupmod",
+            "ncftp",
+            "ncftpput",
+            "ncftpget",
+        ],
+        b"",
+        &[("-p", Form::Next)],
+    ),
+    program(&["redis-cli", "valkey-cli", "keydb-cli"], b"", &[("-a", Form::Next)]),
+    program(&["sqlcmd", "bcp", "osql", "tsql"], b"", &[("-P", Form::Next)]),
+    program(
+        &["sqlplus", "sqlldr", "expdp", "impdp", "rman"],
+        b"",
+        &[("", Form::After(b'/'))],
+    ),
+    program(
+        &["curl"],
+        b"#0123456789aBfgGiIjklLnNOpqRsSvZ",
+        &[
+            ("-u", Form::After(b':')),
+            ("-U", Form::After(b':')),
+            ("-E", Form::After(b':')),
+            ("-b", Form::Cookie),
+            ("--user", Form::After(b':')),
+            ("--proxy-user", Form::After(b':')),
+            ("--cert", Form::After(b':')),
+            ("--proxy-cert", Form::After(b':')),
+            ("--cookie", Form::Cookie),
+            ("--oauth2-bearer", Form::Next),
+        ],
+    ),
+    program(
+        &["http", "https", "xh", "xhs"],
+        b"",
+        &[("-a", Form::After(b':')), ("--auth", Form::After(b':'))],
+    ),
+    program(
+        &[
+            "ldapsearch",
+            "ldapadd",
+            "ldapmodify",
+            "ldapdelete",
+            "ldapmodrdn",
+            "ldapcompare",
+            "ldapwhoami",
+            "ldapexop",
+            "ldapvi",
+            "dsconf",
+            "dsidm",
+        ],
+        b"xLvncMZC",
+        &[("-w", Form::Next)],
+    ),
+    program(
+        &["ldappasswd"],
+        b"xvnMZC",
+        &[("-w", Form::Next), ("-a", Form::Next), ("-s", Form::Next)],
+    ),
+    program(&["slappasswd"], b"nuv", &[("-s", Form::Next)]),
+    program(
+        &["smbclient", "smbget", "smbcacls", "smbcquotas", "rpcclient", "net"],
+        b"NgkEPe",
+        &[("-U", Form::After(b'%')), ("--user", Form::After(b'%'))],
+    ),
+    program(
+        &["wbinfo"],
+        b"",
+        &[("-a", Form::After(b'%')), ("--authenticate", Form::After(b'%'))],
+    ),
+    program(
+        &["openssl"],
+        b"",
+        &[
+            ("pass:", Form::Next),
+            ("-k", Form::Next),
+            ("-K", Form::Next),
+            ("-psk", Form::Next),
+        ],
+    ),
+    program(&["7z", "7za", "7zr", "7zz"], b"", &[("-p", Form::Attached)]),
+    program(
+        &["rar", "unrar"],
+        b"",
+        &[("-p", Form::Attached), ("-hp", Form::Attached)],
+    ),
+    program(&["zip", "unzip"], b"ejlnoqruvXC", &[("-P", Form::Next)]),
+    program(&["ssh-keygen"], b"qpcy", &[("-N", Form::Next), ("-P", Form::Next)]),
+    program(&["plink", "pscp", "psftp", "putty"], b"", &[("-pw", Form::Next)]),
+    program(
+        &[
+            "xfreerdp",
+            "xfreerdp3",
+            "wlfreerdp",
+            "wlfreerdp3",
+            "sdl-freerdp",
+            "sdl-freerdp3",
+        ],
+        b"",
+        &[("/p:", Form::Next), ("/gp:", Form::Next), ("-p", Form::Next)],
+    ),
+    program(
+        &["lftp"],
+        b"",
+        &[("-u", Form::After(b',')), ("--user", Form::After(b','))],
+    ),
+    program(
+        &["ipmitool", "mosquitto_pub", "mosquitto_sub"],
+        b"",
+        &[("-P", Form::Next)],
+    ),
+    program(
+        &[
+            "snmpget",
+            "snmpgetnext",
+            "snmpwalk",
+            "snmpbulkwalk",
+            "snmpbulkget",
+            "snmpset",
+            "snmptrap",
+        ],
+        b"",
+        &[("-c", Form::Next), ("-A", Form::Next), ("-X", Form::Next)],
+    ),
+    program(&["swaks"], b"", &[("-ap", Form::Next)]),
+    program(&["sendemail", "sendEmail"], b"", &[("-xp", Form::Next)]),
+    program(&["openconnect"], b"", &[("-C", Form::Next), ("--cookie", Form::Next)]),
+    program(
+        &["nmcli", "wpa_cli", "pppd"],
+        b"",
+        &[("password", Form::Optional), ("psk", Form::Optional)],
+    ),
+    program(&["iwconfig"], b"", &[("key", Form::Optional), ("enc", Form::Optional)]),
+    program(&["wpa_passphrase"], b"", &[("", Form::Skip(1))]),
+    program(
+        &["steam", "steamcmd"],
+        b"",
+        &[("+login", Form::Skip(1)), ("-login", Form::Skip(1))],
+    ),
+    program(&["mc", "mcli"], b"", &[("set", Form::Skip(3)), ("add", Form::Skip(3))]),
+    program(&["vault", "cargo"], b"", &[("login", Form::Optional)]),
+    program(
+        &["ngrok"],
+        b"",
+        &[("authtoken", Form::Optional), ("add-authtoken", Form::Optional)],
+    ),
+    program(&["aws"], b"", &[("--secret-string", Form::Next)]),
+    program(
+        &["skopeo", "podman", "buildah"],
+        b"",
+        &[
+            ("--creds", Form::After(b':')),
+            ("--src-creds", Form::After(b':')),
+            ("--dest-creds", Form::After(b':')),
+        ],
+    ),
+    program(
+        &["pdftk"],
+        b"",
+        &[
+            ("user_pw", Form::Next),
+            ("owner_pw", Form::Next),
+            ("input_pw", Form::Next),
+        ],
+    ),
+];
+static LOGIN: Program = program(&[], b"", &[("-p", Form::Next)]);
+
+const WRAPPERS: &[&str] = &[
+    "sudo",
+    "doas",
+    "pkexec",
+    "run0",
+    "env",
+    "nice",
+    "ionice",
+    "chrt",
+    "taskset",
+    "nohup",
+    "setsid",
+    "stdbuf",
+    "time",
+    "timeout",
+    "watch",
+    "xargs",
+    "exec",
+    "command",
+    "eval",
+    "strace",
+    "ltrace",
+    "systemd-run",
+    "systemd-inhibit",
+    "dbus-run-session",
+    "xvfb-run",
+    "torsocks",
+    "proxychains",
+    "proxychains4",
+    "unbuffer",
+    "parallel",
+    "busybox",
+    "gosu",
+    "su-exec",
+    "setpriv",
+    "wine",
+    "wine64",
+    "winpty",
+    "sshpass",
+];
+const HOSTS: &[&str] = &[
+    "ssh",
+    "chroot",
+    "nsenter",
+    "runuser",
+    "su",
+    "kubectl",
+    "k3s",
+    "minikube",
+    "lxc",
+    "lxc-attach",
+    "incus",
+    "distrobox",
+    "toolbox",
+    "flatpak",
+    "flatpak-spawn",
+    "machinectl",
+    "systemd-nspawn",
+    "bwrap",
+    "docker-compose",
+    "podman-compose",
+    "find",
+    "script",
+];
+const LOGIN_TOOLS: &[&str] = &[
+    "docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "oras", "crane", "oc", "az", "cf", "ibmcloud",
+    "faas-cli",
+];
+const SHELL_WORDS: &[&str] = &["then", "do", "else", "elif", "if", "while", "until", "!", "{"];
+const SCHEMES: &[&str] = &[
+    "bearer",
+    "basic",
+    "digest",
+    "token",
+    "negotiate",
+    "ntlm",
+    "apikey",
+    "hmac",
+    "aws4-hmac-sha256",
+];
+const HEADERS: &[&str] = &["authorization", "proxy-authorization", "cookie", "set-cookie"];
+
+const SECRET_WORDS: &[&str] = &[
+    "pw",
+    "upw",
+    "opw",
+    "psk",
+    "passcode",
+    "passwords",
+    "passphrases",
+    "secrets",
+    "credential",
+    "credentials",
+    "creds",
+    "masterauth",
+];
+const SECRET_ENDS: &[&str] = &[
+    "pass",
+    "password",
+    "passwd",
+    "passphrase",
+    "token",
+    "secret",
+    "apikey",
+    "authkey",
+    "accesskey",
+    "secretkey",
+    "privatekey",
+];
+const PASS_WORDS: &[&str] = &[
+    "askpass",
+    "bypass",
+    "compass",
+    "encompass",
+    "overpass",
+    "surpass",
+    "trespass",
+    "underpass",
+];
+const SECRET_KEYS: &[&str] = &[
+    "api",
+    "access",
+    "private",
+    "secret",
+    "auth",
+    "encryption",
+    "master",
+    "signing",
+    "shared",
+    "account",
+    "subscription",
+    "license",
+    "service",
+    "session",
+];
+const ABOUT: &[&str] = &[
+    "no", "ask", "show", "with", "without", "use", "prompt", "hide", "require", "allow", "list", "export", "delete",
+    "disable", "enable", "generate", "print",
+];
+const PROPERTIES: &[&str] = &[
+    "file",
+    "files",
+    "path",
+    "dir",
+    "store",
+    "type",
+    "ttl",
+    "expiry",
+    "expires",
+    "lifetime",
+    "timeout",
+    "length",
+    "len",
+    "size",
+    "min",
+    "max",
+    "limit",
+    "count",
+    "url",
+    "uri",
+    "endpoint",
+    "prompt",
+    "stdin",
+    "through",
+    "algorithm",
+    "alg",
+    "encryption",
+    "policy",
+    "command",
+    "cmd",
+    "enabled",
+    "required",
+];
+
+const TOKENS: &[(&str, usize)] = &[
+    ("ghp_", 30),
+    ("gho_", 30),
+    ("ghu_", 30),
+    ("ghs_", 30),
+    ("ghr_", 30),
+    ("github_pat_", 30),
+    ("glpat-", 20),
+    ("xoxb-", 10),
+    ("xoxa-", 10),
+    ("xoxp-", 10),
+    ("xoxr-", 10),
+    ("xoxs-", 10),
+    ("xapp-", 10),
+];
+
+pub fn args(args: &[&str]) -> String {
+    let mut words = Vec::with_capacity(args.len());
+    let mut at = 0;
+    for a in args {
+        words.push(at..at + a.len());
+        at += a.len() + 1;
+    }
+    let text = args.join(" ");
+    let mut found = Found::new(&text);
+    found.words(&words, false, DEPTH);
+    found.anywhere();
+    found.finish()
+}
+
+pub fn line(text: &str) -> String {
+    let mut found = Found::new(text);
+    found.words(&split(text, 0..text.len()), true, DEPTH);
+    found.anywhere();
+    found.finish()
+}
+
+#[derive(Default, Clone, Copy)]
+enum Place {
+    #[default]
+    Start,
+    Wrapper,
+    Host,
+    Known,
+}
+
+#[derive(Default)]
+struct Command {
+    place: Place,
+    program: Option<&'static Program>,
+    after_option: bool,
+    logs_in: bool,
+}
+
+impl Command {
+    fn see(&mut self, w: &str, raw: bool) -> bool {
+        let tail = if raw {
+            w.rsplit([';', '|', '&', '(', '`']).next().unwrap_or(w)
+        } else {
+            w
+        };
+        let name = base(tail);
+        let known = || find(name).is_some() || [WRAPPERS, HOSTS, LOGIN_TOOLS].iter().any(|l| l.contains(&name));
+        let option = w.starts_with('-');
+        if tail.len() < w.len() && known() {
+            return self.start(name);
+        }
+        match self.place {
+            Place::Start if !option && !w.is_empty() && !w.contains('=') => return self.start(name),
+            Place::Wrapper if option => self.after_option = true,
+            Place::Wrapper if w.contains('=') => {}
+            Place::Wrapper if known() => return self.start(name),
+            // a priority or a duration, as `nice` and `timeout` take
+            Place::Wrapper if w.starts_with(|c: char| c.is_ascii_digit()) => {}
+            Place::Wrapper if !std::mem::take(&mut self.after_option) => self.place = Place::Known,
+            Place::Host if self.logs_in && w == "login" => self.program = Some(&LOGIN),
+            Place::Host if !option && w != "exec" && known() => return self.start(name),
+            _ => {}
+        }
+        false
+    }
+
+    fn start(&mut self, name: &str) -> bool {
+        let logs_in = LOGIN_TOOLS.contains(&name);
+        *self = Self {
+            place: if WRAPPERS.contains(&name) {
+                Place::Wrapper
+            } else if logs_in || HOSTS.contains(&name) {
+                Place::Host
+            } else {
+                Place::Known
+            },
+            program: find(name),
+            after_option: false,
+            logs_in,
+        };
+        true
+    }
+}
+
+struct Found<'a> {
+    text: &'a str,
+    values: Vec<Range<usize>>,
+}
+
+impl<'a> Found<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            values: Vec::new(),
+        }
+    }
+
+    fn hide(&mut self, value: Range<usize>) {
+        if !value.is_empty() {
+            self.values.push(value);
+        }
+    }
+
+    fn words(&mut self, words: &[Range<usize>], raw: bool, depth: u8) {
+        let text = self.text;
+        let end = words.last().map_or(0, |w| w.end);
+        let mut command = Command::default();
+        let mut pending: Option<Form> = None;
+        let mut before = "";
+        for word in words {
+            let (range, quoted) = if raw {
+                unquote(text, word)
+            } else {
+                (word.clone(), false)
+            };
+            let w = &text[range.clone()];
+            let last = std::mem::replace(&mut before, w);
+            if raw && pending.is_none() && (last.ends_with([';', '|', '&', '(']) || SHELL_WORDS.contains(&last)) {
+                command = Command::default();
+            }
+            let open = raw && !quoted;
+            let limit = if open { end } else { range.end };
+            let spaced = w.bytes().any(|b| b.is_ascii_whitespace());
+            if let Some(form) = pending.take() {
+                let value = if open { word.clone() } else { range.clone() };
+                let (taken, next) = self.take(form, value, limit, true);
+                pending = next;
+                if taken {
+                    command.after_option = false;
+                    continue;
+                }
+            }
+            if !(is_script_option(last) && spaced) {
+                if raw
+                    && text[word.clone()].starts_with('\'')
+                    && (last.eq_ignore_ascii_case("password") || last.eq_ignore_ascii_case("by"))
+                {
+                    self.hide(range);
+                    continue;
+                }
+                if command.see(w, raw) {
+                    let flags = command.program.map_or(&[][..], |p| p.flags);
+                    pending = flags.iter().find(|f| matches!(f, ("", Form::Skip(_)))).map(|f| f.1);
+                } else if let Some(next) = self.flag(&command, range.clone(), limit) {
+                    pending = next;
+                    continue;
+                }
+                let named = (w.starts_with('-') && whole_name(w) && option_name(w.trim_start_matches('-')))
+                    || ((last == "set" || command.program.is_some_and(takes_bare_names))
+                        && option_name(&w[name_start(text, range.start, range.end) - range.start..]));
+                if named {
+                    pending = Some(Form::Optional);
+                    continue;
+                }
+                if let Some(next) = self.assigned(range.clone(), limit, open) {
+                    pending = next;
+                    continue;
+                }
+            }
+            if depth == 0 || !(spaced || w.bytes().any(|b| QUOTES.contains(&b))) {
+                continue;
+            }
+            if open {
+                for inside in quoted_parts(text, word.clone()) {
+                    self.words(&[inside], false, depth - 1);
+                }
+            } else {
+                self.words(&split(text, range), true, depth - 1);
+            }
+        }
+    }
+
+    fn take(&mut self, form: Form, word: Range<usize>, limit: usize, separate: bool) -> (bool, Option<Form>) {
+        let w = &self.text[word.clone()];
+        let an_option = w.starts_with('-') && w[1..].starts_with(|c: char| c == '-' || c.is_ascii_alphabetic());
+        match form {
+            Form::Optional if separate && an_option => (false, None),
+            // `--secret id=name,src=file`, as container builds take it
+            Form::Optional if w.starts_with("id=") => (true, None),
+            // the first or second pass of a video encoder
+            Form::Optional if matches!(w, "1" | "2" | "3") => (true, None),
+            Form::Attached | Form::Next | Form::Optional => {
+                self.hide(word.start..value_end(self.text, &word, limit));
+                (true, None)
+            }
+            Form::After(mark) => {
+                if let Some(i) = w.bytes().position(|b| b == mark) {
+                    self.hide(word.start + i + 1..value_end(self.text, &word, limit));
+                }
+                (true, None)
+            }
+            Form::Cookie => {
+                if w.contains('=') {
+                    self.hide(word.start..value_end(self.text, &word, limit));
+                }
+                (true, None)
+            }
+            Form::Skip(_) if w.starts_with(['-', '+']) => (false, None),
+            Form::Skip(0) => self.take(Form::Next, word, limit, separate),
+            Form::Skip(n) => (true, Some(Form::Skip(n - 1))),
+            Form::Header => {
+                self.hide(word);
+                let more = w.ends_with([',', ';']) || SCHEMES.iter().any(|s| w.eq_ignore_ascii_case(s));
+                (true, more.then_some(Form::Header))
+            }
+        }
+    }
+
+    fn flag(&mut self, command: &Command, word: Range<usize>, limit: usize) -> Option<Option<Form>> {
+        let program = command.program?;
+        let w = &self.text[word.clone()];
+        for &(flag, form) in program.flags {
+            let value = if flag.is_empty() {
+                let Form::After(mark) = form else { continue };
+                if w.starts_with(['-', '@', '/']) || w.contains('=') {
+                    continue;
+                }
+                let at = w.bytes().position(|b| b == mark)? + 1;
+                let len = w[at..].find('@').unwrap_or(w.len() - at);
+                self.hide(word.start + at..word.start + at + len);
+                return Some(None);
+            } else if flag.ends_with(':') {
+                w.get(..flag.len())
+                    .filter(|start| start.eq_ignore_ascii_case(flag))
+                    .map(|_| flag.len())
+            } else if w == flag {
+                return Some((!matches!(form, Form::Attached)).then_some(form));
+            } else if flag.starts_with("--") {
+                w.strip_prefix(flag)
+                    .filter(|rest| rest.starts_with('='))
+                    .map(|_| flag.len() + 1)
+            } else if flag.len() > 2 {
+                (matches!(form, Form::Attached) && w.starts_with(flag)).then_some(flag.len())
+            } else if w.starts_with('-') && !w.starts_with("--") {
+                let letters = &w.as_bytes()[1..];
+                letters
+                    .iter()
+                    .position(|b| !program.switches.contains(b))
+                    .filter(|&i| letters[i] == flag.as_bytes()[1])
+                    .map(|i| i + 2)
+            } else {
+                None
+            };
+            let Some(value) = value else { continue };
+            if value == w.len() {
+                return Some((!matches!(form, Form::Attached)).then_some(form));
+            }
+            if is_port_mapping(&w[value..]) {
+                return Some(None);
+            }
+            return Some(self.take(form, word.start + value..word.end, limit, false).1);
+        }
+        None
+    }
+
+    fn assigned(&mut self, word: Range<usize>, limit: usize, open: bool) -> Option<Option<Form>> {
+        let text = self.text;
+        let bytes = text.as_bytes();
+        let mut from = word.start;
+        let mut i = word.start;
+        while i < word.end {
+            let sign = bytes[i];
+            i += 1;
+            if !matches!(sign, b'=' | b':') {
+                continue;
+            }
+            let sign_at = i - 1;
+            let start = name_start(text, from, sign_at);
+            from = i;
+            if start == sign_at {
+                continue;
+            }
+            let name = &text[start..sign_at];
+            let prior = (start > word.start).then(|| bytes[start - 1]);
+            let slashed = prior == Some(b'/') && start == word.start + 1;
+            let first = prior.is_none() || slashed;
+            if sign == b':' {
+                if slashed && option_name(name) && bytes.get(i) != Some(&b'/') {
+                    self.hide(i..word.end);
+                    return Some(None);
+                }
+                let header = name.strip_prefix("-H").unwrap_or(name);
+                let spaced = i == word.end || bytes[i].is_ascii_whitespace();
+                let secret = one_of(HEADERS, header)
+                    || (!header.starts_with('-') && (spaced || header.contains('-')) && option_name(header));
+                if !secret || slashed || !(first || prior == Some(b'=')) {
+                    continue;
+                }
+                let value = word.end - text[i..word.end].trim_ascii_start().len()..word.end;
+                if !open {
+                    self.hide(value);
+                    return Some(None);
+                }
+                if value.is_empty() {
+                    return Some(Some(Form::Header));
+                }
+                return Some(self.take(Form::Header, value, limit, false).1);
+            }
+            if !assignable_name(name) {
+                continue;
+            }
+            let rest = &bytes[i..word.end];
+            let stop = match prior {
+                None => None,
+                Some(b'?' | b'&') => rest
+                    .iter()
+                    .position(|b| matches!(b, b'&' | b'#' | b'"' | b'\'') || b.is_ascii_whitespace()),
+                Some(sep @ (b',' | b';')) => rest.iter().position(|b| *b == sep),
+                Some(b) if b.is_ascii_whitespace() || QUOTES.contains(&b) => continue,
+                Some(_) => None,
+            };
+            let Some(stop) = stop else {
+                self.hide(i..value_end(text, &(i..word.end), limit));
+                return Some(None);
+            };
+            self.hide(i..i + stop);
+            i += stop;
+            from = i;
+        }
+        None
+    }
+
+    fn anywhere(&mut self) {
+        let bytes = self.text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let value = match bytes[i] {
+                b':' if bytes[i..].starts_with(b"://") => self.address(i + 3),
+                b':' => self.json(i),
+                b'-' => self.private_key(i),
+                b'g' | b'A' | b'x' if i == 0 || !is_token(bytes[i - 1]) => token(&bytes[i..]).map(|n| i..i + n),
+                b'e' if i == 0 || !is_dashed(bytes[i - 1]) => signed_token(&bytes[i..]).map(|n| i..i + n),
+                _ => None,
+            };
+            i = value.as_ref().map_or(i + 1, |v| v.end.max(i + 1));
+            if let Some(value) = value {
+                self.hide(value);
+            }
+        }
+    }
+
+    fn address(&self, start: usize) -> Option<Range<usize>> {
+        let rest = &self.text.as_bytes()[start..];
+        let end = rest
+            .iter()
+            .position(|b| {
+                matches!(b, b'/' | b'?' | b'#' | b'<' | b'>') || QUOTES.contains(b) || b.is_ascii_whitespace()
+            })
+            .unwrap_or(rest.len());
+        let at = rest[..end].iter().rposition(|b| *b == b'@')?;
+        let colon = rest[..at].iter().position(|b| *b == b':')?;
+        Some(start + colon + 1..start + at)
+    }
+
+    fn json(&self, colon: usize) -> Option<Range<usize>> {
+        let bytes = self.text.as_bytes();
+        let quote = *bytes[..colon].last().filter(|b| matches!(b, b'"' | b'\''))?;
+        let mut name_end = colon - 1;
+        let escaped = name_end > 0 && bytes[name_end - 1] == b'\\';
+        name_end -= usize::from(escaped);
+        let start = name_start(self.text, 0, name_end);
+        let name = &self.text[start..name_end];
+        if start == 0 || bytes[start - 1] != quote || !(option_name(name) || one_of(HEADERS, name)) {
+            return None;
+        }
+        let rest = &self.text[colon + 1..];
+        let value = rest.trim_ascii_start();
+        let at = colon + 1 + rest.len() - value.len();
+        let opening = 1 + usize::from(escaped);
+        let v = value.as_bytes();
+        if v.len() < opening || v[opening - 1] != quote {
+            let end = v
+                .iter()
+                .position(|b| matches!(b, b',' | b'}' | b']' | b'{' | b'[') || b.is_ascii_whitespace())
+                .unwrap_or(v.len());
+            return Some(at..at + end);
+        }
+        let mut i = opening;
+        while i < v.len() {
+            match v[i] {
+                b'\\' if escaped && v.get(i + 1) == Some(&quote) => break,
+                b'\\' => i += 1,
+                b if b == quote => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        Some(at + opening..at + i.min(v.len()))
+    }
+
+    fn private_key(&self, start: usize) -> Option<Range<usize>> {
+        const TITLE: usize = 40;
+        let rest = &self.text.as_bytes()[start..];
+        let title = rest.strip_prefix(b"-----BEGIN ")?;
+        let title = &title[..title.len().min(TITLE)];
+        title
+            .windows(16)
+            .position(|w| w == b"PRIVATE KEY-----" || w == b"PRIVATE KEY BLOC")?;
+        let end = self.text[start..].find("-----END ").map_or(rest.len(), |i| {
+            let tail = &self.text[start + i + 9..];
+            tail.find("-----").map_or(rest.len(), |n| i + 9 + n + 5)
+        });
+        Some(start..start + end)
+    }
+
+    fn finish(mut self) -> String {
+        self.values.sort_unstable_by_key(|v| v.start);
+        let mut out = String::with_capacity(self.text.len());
+        let (mut at, mut marks) = (0, 0);
+        for value in self.values {
+            if value.end <= at {
+                continue;
+            }
+            let joined = at > 0
+                && self
+                    .text
+                    .get(at..value.start)
+                    .is_none_or(|gap| gap.trim_ascii().is_empty());
+            if !joined {
+                out.push_str(&self.text[at..value.start]);
+                out.push_str(MARK);
+                marks += 1;
+            }
+            at = value.end;
+            if marks == MAX_VALUES {
+                return out;
+            }
+        }
+        out.push_str(&self.text[at..]);
+        out
+    }
+}
+
+fn split(text: &str, range: Range<usize>) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut words = Vec::new();
+    let mut unclosed = [false; 3];
+    let mut start = None;
+    let mut i = range.start;
+    while i < range.end {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            words.extend(start.take().map(|s| s..i));
+            i += 1;
+            continue;
+        }
+        start.get_or_insert(i);
+        i = match b {
+            b'\\' => i + 2,
+            _ => closing(bytes, i, range.end, &mut unclosed).unwrap_or(i) + 1,
+        };
+    }
+    words.extend(start.map(|s| s..range.end));
+    words
+}
+
+fn closing(bytes: &[u8], open: usize, end: usize, unclosed: &mut [bool; 3]) -> Option<usize> {
+    let kind = QUOTES.iter().position(|q| *q == bytes[open])?;
+    if unclosed[kind] {
+        return None;
+    }
+    let mut i = open + 1;
+    while i < end {
+        match bytes[i] {
+            b'\\' if bytes[open] != b'\'' => i += 1,
+            b if b == bytes[open] => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    unclosed[kind] = true;
+    None
+}
+
+fn quoted_parts(text: &str, word: Range<usize>) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut unclosed = [false; 3];
+    let mut i = word.start;
+    while i < word.end {
+        match closing(bytes, i, word.end, &mut unclosed) {
+            Some(end) => {
+                parts.push(i + 1..end);
+                i = end + 1;
+            }
+            None => i += if bytes[i] == b'\\' { 2 } else { 1 },
+        }
+    }
+    parts
+}
+
+fn unquote(text: &str, word: &Range<usize>) -> (Range<usize>, bool) {
+    let bytes = text.as_bytes();
+    if !QUOTES.contains(&bytes[word.start]) {
+        return (word.clone(), false);
+    }
+    match closing(bytes, word.start, word.end, &mut [false; 3]) {
+        Some(end) if end + 1 == word.end => (word.start + 1..end, true),
+        Some(_) => (word.clone(), false),
+        None => (word.start + 1..word.end, false),
+    }
+}
+
+// A quote that never closes means the text was cut inside the value, so all that follows belongs to it.
+fn value_end(text: &str, value: &Range<usize>, limit: usize) -> usize {
+    let bytes = &text.as_bytes()[value.clone()];
+    match bytes.split_first() {
+        Some((q, rest)) if matches!(q, b'"' | b'\'') && !rest.contains(q) => limit,
+        _ => value.end,
+    }
+}
+
+fn base(w: &str) -> &str {
+    let name = w.rsplit(['/', '\\']).next().unwrap_or(w);
+    let stem = name.len().saturating_sub(4);
+    match name.get(stem..) {
+        Some(end) if end.eq_ignore_ascii_case(".exe") => &name[..stem],
+        _ => name,
+    }
+}
+
+fn find(name: &str) -> Option<&'static Program> {
+    PROGRAMS.iter().find(|p| p.names.contains(&name))
+}
+
+fn takes_bare_names(program: &Program) -> bool {
+    program.flags.iter().any(|(flag, _)| *flag == "psk")
+}
+
+fn is_script_option(w: &str) -> bool {
+    w.len() <= 5
+        && w.strip_prefix('-')
+            .and_then(|w| w.strip_suffix('c'))
+            .is_some_and(|w| w.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn is_port_mapping(w: &str) -> bool {
+    w.contains(':') && w.bytes().all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.'))
+}
+
+fn one_of(list: &[&str], w: &str) -> bool {
+    list.iter().any(|l| l.eq_ignore_ascii_case(w))
+}
+
+fn is_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn whole_name(w: &str) -> bool {
+    w.bytes().all(is_name)
+}
+
+fn name_start(text: &str, from: usize, end: usize) -> usize {
+    let bytes = &text.as_bytes()[from..end];
+    from + bytes.iter().rposition(|b| !is_name(*b)).map_or(0, |i| i + 1)
+}
+
+fn parts(name: &str) -> impl DoubleEndedIterator<Item = &str> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(|p| {
+            let b = p.as_bytes();
+            let cut = (1..b.len())
+                .rev()
+                .find(|&i| b[i].is_ascii_uppercase() && b[i - 1].is_ascii_lowercase());
+            let (head, tail) = p.split_at(cut.unwrap_or(0));
+            [head, tail]
+        })
+        .map(|p| p.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .filter(|p| !p.is_empty())
+}
+
+fn secret_part(p: &str) -> bool {
+    let ends = |end: &&str| {
+        p.len()
+            .checked_sub(end.len())
+            .is_some_and(|at| p[at..].eq_ignore_ascii_case(end))
+    };
+    one_of(SECRET_WORDS, p) || (SECRET_ENDS.iter().any(ends) && !one_of(PASS_WORDS, p))
+}
+
+fn is_key(p: &str) -> bool {
+    p.eq_ignore_ascii_case("key") || p.eq_ignore_ascii_case("keys")
+}
+
+fn option_name(name: &str) -> bool {
+    let mut names = parts(name);
+    let Some(last) = names.next_back() else { return false };
+    let before = names.next_back();
+    let first = names.next().or(before);
+    if first.is_some_and(|f| one_of(ABOUT, f)) {
+        return false;
+    }
+    let word = name.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or(name);
+    secret_part(last)
+        || secret_part(word.trim_end_matches(|c: char| c.is_ascii_digit()))
+        || before.is_some_and(|b| last.eq_ignore_ascii_case("pwd") || (is_key(last) && ends_with_any(SECRET_KEYS, b)))
+}
+
+fn ends_with_any(list: &[&str], p: &str) -> bool {
+    list.iter().any(|l| {
+        p.len()
+            .checked_sub(l.len())
+            .is_some_and(|at| p[at..].eq_ignore_ascii_case(l))
+    })
+}
+
+fn assigned_name(name: &str) -> bool {
+    if matches!(name, "_auth" | "REDISCLI_AUTH" | "pwd" | "Pwd") {
+        return true;
+    }
+    let Some(last) = parts(name).next_back() else {
+        return false;
+    };
+    if one_of(PROPERTIES, last) {
+        return false;
+    }
+    let capitals = !name.bytes().any(|b| b.is_ascii_lowercase());
+    is_key(last)
+        || one_of(&["sig", "signature"], last)
+        || (last.eq_ignore_ascii_case("pwd") && parts(name).nth(1).is_some())
+        || parts(name).any(|p| secret_part(p) || (capitals && is_key(p)))
+}
+
+fn assignable_name(name: &str) -> bool {
+    match name.strip_prefix('-') {
+        None => assigned_name(name),
+        // `-Dname=value` and `-eNAME=value` have a letter before the name
+        Some(name) => option_name(name) || (name.len() > 1 && !name.starts_with('-') && assigned_name(&name[1..])),
+    }
+}
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_dashed(b: u8) -> bool {
+    is_token(b) || b == b'-'
+}
+
+fn run(bytes: &[u8], ok: fn(u8) -> bool) -> usize {
+    bytes.iter().position(|b| !ok(*b)).unwrap_or(bytes.len())
+}
+
+fn token(bytes: &[u8]) -> Option<usize> {
+    if bytes.starts_with(b"AKIA") || bytes.starts_with(b"ASIA") {
+        let id = &bytes[..run(bytes, is_token)];
+        return (id.len() == 20 && id.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then_some(20);
+    }
+    let (prefix, least) = TOKENS.iter().find(|(prefix, _)| bytes.starts_with(prefix.as_bytes()))?;
+    let len = run(&bytes[prefix.len()..], is_dashed);
+    (len >= *least).then_some(prefix.len() + len)
+}
+
+fn signed_token(bytes: &[u8]) -> Option<usize> {
+    let head = run(bytes, is_dashed);
+    let body = bytes.get(head..)?.strip_prefix(b".")?;
+    if !bytes.starts_with(b"eyJ") || !body.starts_with(b"eyJ") {
+        return None;
+    }
+    let len = run(body, is_dashed);
+    let signature = body[len..].strip_prefix(b".").map_or(0, |s| 1 + run(s, is_dashed));
+    Some(head + 1 + len + signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn both(argv: &[&str], want: &str) {
+        assert_eq!(args(argv), want, "as arguments");
+        assert_eq!(line(&argv.join(" ")), want, "as a line");
+    }
+
+    fn removed(cases: &[(&str, &str)]) {
+        for (text, want) in cases {
+            let argv: Vec<&str> = text.split(' ').collect();
+            both(&argv, want);
+        }
+    }
+
+    fn kept(cases: &[&str]) {
+        for text in cases {
+            removed(&[(text, text)]);
+        }
+    }
+
+    #[test]
+    fn values_of_password_options_are_removed() {
+        removed(&[
+            ("app --password hunter2 --host db", "app --password *** --host db"),
+            ("app --password=hunter2 --host db", "app --password=*** --host db"),
+            ("app -password hunter2 x", "app -password *** x"),
+            ("app --PassWord hunter2", "app --PassWord ***"),
+            ("app --db_password hunter2", "app --db_password ***"),
+            ("app --db-passwd=hunter2", "app --db-passwd=***"),
+            ("app --pass hunter2", "app --pass ***"),
+            (
+                "gpg --batch --passphrase hunter2 -d f.gpg",
+                "gpg --batch --passphrase *** -d f.gpg",
+            ),
+            ("app --token hunter2", "app --token ***"),
+            ("app --access-token=hunter2", "app --access-token=***"),
+            ("app --client-secret hunter2", "app --client-secret ***"),
+            ("app --clientSecret=hunter2", "app --clientSecret=***"),
+            ("app --api-key hunter2", "app --api-key ***"),
+            ("app --apikey=hunter2", "app --apikey=***"),
+            ("app --API_KEY hunter2", "app --API_KEY ***"),
+            ("app --secret-access-key=hunter2", "app --secret-access-key=***"),
+            ("app --private-key hunter2", "app --private-key ***"),
+            ("app --auth-key=hunter2", "app --auth-key=***"),
+            ("app --credentials hunter2", "app --credentials ***"),
+            (
+                "imapsync --password1 hunter2 --password2 hunter3",
+                "imapsync --password1 *** --password2 ***",
+            ),
+            (
+                "keytool -list -storepass hunter2 -keypass hunter3",
+                "keytool -list -storepass *** -keypass ***",
+            ),
+            ("pdftotext -upw hunter2 in.pdf", "pdftotext -upw *** in.pdf"),
+        ]);
+    }
+
+    #[test]
+    fn options_about_a_password_keep_their_values() {
+        kept(&[
+            "app --password-file /run/pw --host db",
+            "app --password-file=/run/pw",
+            "docker login --password-stdin registry.example",
+            "app --pass-through x",
+            "app --token-type bearer",
+            "app --token-ttl=3600",
+            "app --max-tokens 4096",
+            "app --tokenizer fast",
+            "app --no-password db",
+            "app --ask-pass db",
+            "app --public-key abc",
+            "app --key /etc/tls/site.pem",
+            "sort --key=2,2 --bypass x --compass north",
+            "app --password --verbose",
+            "app --password",
+            "ffmpeg -i a.mkv -pass 1 -passlogfile log b.mp4",
+            "gpg --export-secret-keys me@h.example",
+            "podman build --secret id=npm,src=.npmrc .",
+            "singularity exec --pwd /data image",
+        ]);
+    }
+
+    #[test]
+    fn a_whole_argument_is_removed_however_it_is_written() {
+        assert_eq!(args(&["app", "--password", "two words", "x"]), "app --password *** x");
+        assert_eq!(args(&["app", "--password=two words; 'x", "y"]), "app --password=*** y");
+        assert_eq!(args(&["env", "DB_PASSWORD=a b & c", "app"]), "env DB_PASSWORD=*** app");
+        assert_eq!(args(&["mysql", "-pa b", "db"]), "mysql -p*** db");
+        assert_eq!(line("app --password 'two words' x"), "app --password '***' x");
+        assert_eq!(line("app --password=\"two words\" x"), "app --password=*** x");
+        assert_eq!(line("app --password a\\ b x"), "app --password *** x");
+    }
+
+    #[test]
+    fn only_programs_that_read_it_so_have_their_short_password_option_removed() {
+        removed(&[
+            ("mysql -uroot -phunter2 shop", "mysql -uroot -p*** shop"),
+            ("/usr/bin/mysqldump -p123456 shop", "/usr/bin/mysqldump -p*** shop"),
+            ("mariadb -phunter2", "mariadb -p***"),
+            ("sudo mysqladmin -phunter2 status", "sudo mysqladmin -p*** status"),
+            ("sudo -u root mysql -phunter2", "sudo -u root mysql -p***"),
+            ("env LANG=C mysql -phunter2", "env LANG=C mysql -p***"),
+            ("timeout -k 5 60 mysql -phunter2", "timeout -k 5 60 mysql -p***"),
+            ("docker exec -it db mysql -phunter2", "docker exec -it db mysql -p***"),
+            (
+                "kubectl exec pod-0 -- mysql -phunter2",
+                "kubectl exec pod-0 -- mysql -p***",
+            ),
+            (
+                "ssh root@db mysqldump -phunter2 shop",
+                "ssh root@db mysqldump -p*** shop",
+            ),
+            ("sshpass -p hunter2 ssh -p 22 host", "sshpass -p *** ssh -p 22 host"),
+            ("sshpass -phunter2 rsync -a a b", "sshpass -p*** rsync -a a b"),
+            ("mongodump -u me -p hunter2", "mongodump -u me -p ***"),
+            ("redis-cli -h db -a hunter2 ping", "redis-cli -h db -a *** ping"),
+            ("sqlcmd -S db -U sa -P hunter2", "sqlcmd -S db -U sa -P ***"),
+            (
+                "sqlplus -s scott/tiger9@orcl @run.sql",
+                "sqlplus -s scott/***@orcl @run.sql",
+            ),
+            ("curl -u me:hunter2 https://h/", "curl -u me:*** https://h/"),
+            ("curl -sSu me:hunter2 https://h/", "curl -sSu me:*** https://h/"),
+            ("curl --user=me:hunter2 https://h/", "curl --user=me:*** https://h/"),
+            ("curl -b sid=hunter2 https://h/", "curl -b *** https://h/"),
+            (
+                "ldapsearch -xw hunter2 -b dc=example",
+                "ldapsearch -xw *** -b dc=example",
+            ),
+            (
+                "ldapsearch -x -D cn=admin -w hunter2",
+                "ldapsearch -x -D cn=admin -w ***",
+            ),
+            ("smbclient //nas/share -U me%hunter2", "smbclient //nas/share -U me%***"),
+            (
+                "openssl rsa -in k.pem -passin pass:hunter2",
+                "openssl rsa -in k.pem -passin pass:***",
+            ),
+            ("openssl enc -aes-256-cbc -k hunter2", "openssl enc -aes-256-cbc -k ***"),
+            (
+                "docker login -u me -p hunter2 r.example",
+                "docker login -u me -p *** r.example",
+            ),
+            (
+                "sudo podman login -p hunter2 r.example",
+                "sudo podman login -p *** r.example",
+            ),
+            (
+                "skopeo copy --src-creds me:hunter2 a b",
+                "skopeo copy --src-creds me:*** a b",
+            ),
+            ("7z x -phunter2 a.7z", "7z x -p*** a.7z"),
+            ("unzip -oP hunter2 a.zip", "unzip -oP *** a.zip"),
+            ("lftp -u me,hunter2 ftp.example", "lftp -u me,*** ftp.example"),
+            (
+                "ipmitool -H bmc -U admin -P hunter2 power on",
+                "ipmitool -H bmc -U admin -P *** power on",
+            ),
+            ("swaks --to a@b.example -ap hunter2", "swaks --to a@b.example -ap ***"),
+            (
+                "nmcli dev wifi connect home password hunter2",
+                "nmcli dev wifi connect home password ***",
+            ),
+            (
+                "nmcli con modify home wifi-sec.psk hunter2",
+                "nmcli con modify home wifi-sec.psk ***",
+            ),
+            ("wpa_passphrase home hunter2", "wpa_passphrase home ***"),
+            (
+                "openfortivpn vpn.example -u me -p hunter2",
+                "openfortivpn vpn.example -u me -p ***",
+            ),
+            ("openconnect -C hunter2 vpn.example", "openconnect -C *** vpn.example"),
+            ("tailscale up --authkey hunter2", "tailscale up --authkey ***"),
+            ("steamcmd +login me hunter2 +quit", "steamcmd +login me *** +quit"),
+            (
+                "mc alias set s3 https://h/ me hunter2",
+                "mc alias set s3 https://h/ me ***",
+            ),
+            (
+                "aws configure set aws_secret_access_key hunter2",
+                "aws configure set aws_secret_access_key ***",
+            ),
+            (
+                "redis-cli config set requirepass hunter2",
+                "redis-cli config set requirepass ***",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn the_same_letters_mean_something_else_to_other_programs() {
+        kept(&[
+            "docker run -p 8080:80 nginx",
+            "docker run --name mysql -p3306:3306 mysql:8",
+            "docker run --name mysql -p 127.0.0.1:3306:3306 mysql:8",
+            "ssh -p 22 host",
+            "ssh -p2222 host uptime",
+            "mkdir -p /srv/data",
+            "mysql -p shop",
+            "mysql -u root -p -h db",
+            "mysql -P 3307 -h db",
+            "journalctl -u mysql -p3",
+            "sudo journalctl -u mysql -perr",
+            "systemctl show mysql -pMainPID",
+            "curl -u me https://h/",
+            "curl -b jar.txt https://h/",
+            "redis-cli -p 6379 ping",
+            "tar -a -cf x.tar w",
+            "ps -u root",
+            "steamcmd +login anonymous +app_update 1 +quit",
+            "sqlplus / as sysdba",
+            "nmcli con modify home wifi-sec.psk-flags 1",
+            "git log -p src",
+        ]);
+    }
+
+    #[test]
+    fn headers_lose_their_whole_value() {
+        for (header, want) in [
+            ("Authorization: Bearer abc.def", "Authorization: ***"),
+            ("authorization: Basic aHVudGVyMg==", "authorization: ***"),
+            (
+                "Proxy-Authorization: Digest username=\"me\", response=\"ab\"",
+                "Proxy-Authorization: ***",
+            ),
+            ("Cookie: sid=hunter2; theme=dark", "Cookie: ***"),
+            ("X-Api-Key: hunter2", "X-Api-Key: ***"),
+            ("X-Vault-Token: hunter2", "X-Vault-Token: ***"),
+            ("PRIVATE-TOKEN: hunter2", "PRIVATE-TOKEN: ***"),
+        ] {
+            let whole = format!("curl -H {want} https://h/");
+            assert_eq!(args(&["curl", "-H", header, "https://h/"]), whole);
+            assert_eq!(
+                line(&format!("curl -H {header} https://h/")),
+                whole,
+                "unquoted, as sudo logs it"
+            );
+            assert_eq!(
+                line(&format!("curl -H '{header}' https://h/")),
+                format!("curl -H '{want}' https://h/")
+            );
+            assert_eq!(
+                args(&[&format!("--header={header}"), "x"]),
+                format!("--header={want} x")
+            );
+            assert_eq!(args(&[&format!("-H{header}"), "x"]), format!("-H{want} x"));
+        }
+        kept(&[
+            "curl -H Accept: text/html https://h/",
+            "curl -H Content-Type:application/json https://h/",
+            "docker run -v /secret:/run/secret -v /token:/token:ro x",
+        ]);
+    }
+
+    #[test]
+    fn addresses_keep_the_user_and_host() {
+        removed(&[
+            (
+                "psql postgresql://me:hunter2@db:5432/shop",
+                "psql postgresql://me:***@db:5432/shop",
+            ),
+            (
+                "mongosh mongodb+srv://me:hunter2@c.example/x",
+                "mongosh mongodb+srv://me:***@c.example/x",
+            ),
+            ("redis-cli -u redis://:hunter2@db", "redis-cli -u redis://:***@db"),
+            (
+                "git clone https://me:hun@ter2@h.example/r.git",
+                "git clone https://me:***@h.example/r.git",
+            ),
+            (
+                "curl --proxy http://me:hunter2@proxy https://h/",
+                "curl --proxy http://me:***@proxy https://h/",
+            ),
+            (
+                "restic -r rest:https://me:hunter2@h/ backup",
+                "restic -r rest:https://me:***@h/ backup",
+            ),
+            (
+                "curl https://h/a?token=hunter2&page=2",
+                "curl https://h/a?token=***&page=2",
+            ),
+            (
+                "curl https://h/a?page=2&api_key=hunter2#top",
+                "curl https://h/a?page=2&api_key=***#top",
+            ),
+            (
+                "curl https://h/a?X-Amz-Signature=abc&x=1",
+                "curl https://h/a?X-Amz-Signature=***&x=1",
+            ),
+        ]);
+        kept(&[
+            "git clone ssh://git@h.example:22/r.git",
+            "curl https://h.example:8443/a@b?page=2&sort=name",
+            "docker pull h.example:5000/image@sha256:abc",
+        ]);
+    }
+
+    #[test]
+    fn assignments_are_judged_by_the_words_of_the_name() {
+        removed(&[
+            ("env PGPASSWORD=hunter2 psql", "env PGPASSWORD=*** psql"),
+            ("MYSQL_PWD=hunter2 mysql", "MYSQL_PWD=*** mysql"),
+            ("docker run -e DB_PASS=hunter2 x", "docker run -e DB_PASS=*** x"),
+            ("docker run -eDB_PASS=hunter2 x", "docker run -eDB_PASS=*** x"),
+            (
+                "docker run --env=API_TOKEN=hunter2 x",
+                "docker run --env=API_TOKEN=*** x",
+            ),
+            ("SECRET_KEY_BASE=hunter2 rails s", "SECRET_KEY_BASE=*** rails s"),
+            ("KEY=hunter2 app", "KEY=*** app"),
+            ("AWS_CREDENTIAL=hunter2 app", "AWS_CREDENTIAL=*** app"),
+            ("BORG_PASSPHRASE=hunter2 borg list", "BORG_PASSPHRASE=*** borg list"),
+            ("REDISCLI_AUTH=hunter2 redis-cli", "REDISCLI_AUTH=*** redis-cli"),
+            (
+                "java -Dspring.datasource.password=hunter2 -jar a.jar",
+                "java -Dspring.datasource.password=*** -jar a.jar",
+            ),
+            (
+                "java -Djavax.net.ssl.keyStorePassword=hunter2 A",
+                "java -Djavax.net.ssl.keyStorePassword=*** A",
+            ),
+            ("java -Dpassword=hunter2 A", "java -Dpassword=*** A"),
+            (
+                "mount -t cifs //n/s /m -o user=me,password=hunter2",
+                "mount -t cifs //n/s /m -o user=me,password=***",
+            ),
+            ("mount -o password=hunter2 //n/s /m", "mount -o password=*** //n/s /m"),
+            (
+                "mount -o ro,pass=hunter2,uid=1000 //n/s /m",
+                "mount -o ro,pass=***,uid=1000 //n/s /m",
+            ),
+            (
+                "kubectl create secret generic x --from-literal=password=hunter2",
+                "kubectl create secret generic x --from-literal=password=***",
+            ),
+            (
+                "helm install a b --set db.password=hunter2",
+                "helm install a b --set db.password=***",
+            ),
+            (
+                "curl -d user=me&password=hunter2 https://h/",
+                "curl -d user=me&password=*** https://h/",
+            ),
+            (
+                "app Server=db;Uid=me;Pwd=hunter2;Port=1",
+                "app Server=db;Uid=me;Pwd=***;Port=1",
+            ),
+        ]);
+        assert_eq!(
+            args(&["psql", "host=db password=hunter2 user=me"]),
+            "psql host=db password=*** user=me"
+        );
+        assert_eq!(
+            args(&["psql", "host=db password='a b' user=me"]),
+            "psql host=db password=*** user=me"
+        );
+        kept(&[
+            "KEYBOARD=us MONKEY=1 PASSIVE=1 COMPASS=n app",
+            "POSTGRES_PASSWORD_FILE=/run/pw app",
+            "SSH_ASKPASS=/usr/bin/askpass app",
+            "TOKEN_TTL=60 MAX_TOKENS=100 app",
+            "PWD=/srv app",
+            "java -Djavax.net.ssl.keyStore=/etc/ks -Dkey.converter=x A",
+        ]);
+    }
+
+    #[test]
+    fn windows_programs_take_slashes_and_colons() {
+        removed(&[
+            (
+                "wine setup.exe /password:hunter2 /quiet",
+                "wine setup.exe /password:*** /quiet",
+            ),
+            (
+                "wine C:\\tools\\app.exe /PASSWORD=hunter2",
+                "wine C:\\tools\\app.exe /PASSWORD=***",
+            ),
+            (
+                "wine C:\\tools\\PLINK.exe /pass:hunter2",
+                "wine C:\\tools\\PLINK.exe /pass:***",
+            ),
+            ("wine plink.exe -pw hunter2 host", "wine plink.exe -pw *** host"),
+            ("xfreerdp /v:pc /u:me /p:hunter2", "xfreerdp /v:pc /u:me /p:***"),
+        ]);
+        kept(&[
+            "wine setup.exe /user:me /log:C:\\a.txt",
+            "msbuild /p:Configuration=Release",
+        ]);
+    }
+
+    #[test]
+    fn token_shapes_are_removed_anywhere() {
+        let x = "x".repeat(36);
+        for secret in [
+            format!("ghp_{x}"),
+            format!("github_pat_{x}"),
+            format!("glpat-{x}"),
+            "AKIAEXAMPLEEXAMPLE12".into(),
+            "xoxb-1234567890-example".into(),
+            "eyJleGFtcGxl.eyJleGFtcGxlIjox.ZXhhbXBsZQ".into(),
+        ] {
+            assert_eq!(args(&["app", &secret, "x"]), "app *** x");
+            assert_eq!(line(&format!("app --note={secret}, x")), "app --note=***, x");
+            assert_eq!(
+                line(&format!("git clone https://{secret}@h/")),
+                "git clone https://***@h/"
+            );
+        }
+        let pem = "-----BEGIN EXAMPLE PRIVATE KEY-----\nAAAA\nBBBB\n-----END EXAMPLE PRIVATE KEY-----";
+        assert_eq!(args(&["app", pem, "x"]), "app *** x");
+        assert_eq!(args(&["app", &pem[..45]]), "app ***", "cut before its end");
+        kept(&[
+            "app ghp_short glpat-x AKIASHORT eyJhbGciOi.txt xoxb-1",
+            "app AKIAEXAMPLEEXAMPLE1234",
+            "app -----BEGIN PUBLIC KEY----- AAAA",
+        ]);
+    }
+
+    #[test]
+    fn a_script_inside_one_argument_follows_the_same_rules() {
+        for (script, want) in [
+            ("mysql -phunter2 shop", "mysql -p*** shop"),
+            ("cd /srv && mysql -phunter2 shop", "cd /srv && mysql -p*** shop"),
+            ("cd /srv;mysql -phunter2 shop", "cd /srv;mysql -p*** shop"),
+            ("PGPASSWORD=hunter2 psql -h db", "PGPASSWORD=*** psql -h db"),
+            ("export TOKEN=hunter2; app", "export TOKEN=*** app"),
+            (
+                "curl -H \"Cookie: a=b; c=d\" h | tee x",
+                "curl -H \"Cookie: ***\" h | tee x",
+            ),
+            ("ssh h 'mysql -p\"a b\" shop'", "ssh h 'mysql -p*** shop'"),
+            (
+                "mysql -e \"CREATE USER a IDENTIFIED BY 'a b'\"",
+                "mysql -e \"CREATE USER a IDENTIFIED BY '***'\"",
+            ),
+            (
+                "psql -c \"ALTER USER a PASSWORD 'hunter2';\"",
+                "psql -c \"ALTER USER a PASSWORD ***\"",
+            ),
+        ] {
+            assert_eq!(args(&["sh", "-c", script]), format!("sh -c {want}"));
+            assert_eq!(args(&["bash", "-lc", script]), format!("bash -lc {want}"));
+        }
+        assert_eq!(args(&["sh", "-c", "PASS=x"]), "sh -c PASS=***");
+        assert_eq!(
+            line("sh -c \"PASS=hunter2 app --password 'a b' x\""),
+            "sh -c \"PASS=*** app --password '***' x\""
+        );
+        assert_eq!(
+            args(&["server: worker --token hunter2 --port 1"]),
+            "server: worker --token *** --port 1",
+            "a program that rewrote its own command line leaves one argument"
+        );
+    }
+
+    #[test]
+    fn json_bodies_lose_their_secret_fields() {
+        assert_eq!(
+            args(&["curl", "-d", r#"{"user": "me", "password": "a \" b", "n": 1}"#]),
+            r#"curl -d {"user": "me", "password": "***", "n": 1}"#
+        );
+        assert_eq!(
+            line(r#"sh -c "curl -d {\"api_key\":\"hunter2\",\"n\":1}""#),
+            r#"sh -c "curl -d {\"api_key\":\"***\",\"n\":1}""#
+        );
+        let other = r#"{"key": "name", "token_type": "bearer", "tokens": 5}"#;
+        assert_eq!(args(&["app", other]), format!("app {other}"));
+    }
+
+    #[test]
+    fn a_value_cut_inside_its_quotes_is_removed_to_the_end() {
+        assert_eq!(line("app --password \"two wor"), "app --password ***");
+        assert_eq!(line("app --password=\"two wor"), "app --password=***");
+        assert_eq!(
+            line("curl -H 'Authorization: Bearer abc"),
+            "curl -H 'Authorization: ***"
+        );
+        assert_eq!(
+            line("curl -d '{\"password\": \"two wor"),
+            "curl -d '{\"password\": \"***"
+        );
+        assert_eq!(
+            line("it's up; mysql -phunter2 shop"),
+            "it's up; mysql -p*** shop",
+            "an apostrophe is not an open quote"
+        );
+    }
+
+    #[test]
+    fn text_in_any_script_and_replaced_bytes_are_removed_whole() {
+        removed(&[
+            (
+                "программа --password пароль✓ --имя база",
+                "программа --password *** --имя база",
+            ),
+            ("mysql -pпароль магазин", "mysql -p*** магазин"),
+            ("app -é=x --пароль=x /é:x é=x", "app -é=x --пароль=x /é:x é=x"),
+            ("curl -u имя:пароль https://h/", "curl -u имя:*** https://h/"),
+        ]);
+        let bytes = String::from_utf8_lossy(b"app --password hun\xff\xfeter2 --name \xc3");
+        assert_eq!(line(&bytes), "app --password *** --name \u{fffd}");
+    }
+
+    #[test]
+    fn the_mark_says_nothing_about_the_length() {
+        let long = "x".repeat(5000);
+        assert_eq!(args(&["app", "--password", "x"]), args(&["app", "--password", &long]));
+        assert_eq!(
+            args(&["app", "--password", "", "x"]),
+            "app --password  x",
+            "nothing to hide"
+        );
+    }
+
+    const DENSE: &str = "sh -c \"PASS='a b' mysql -p\\\"x y\\\" --password=é 'q\" `curl -u a:b http://u:p@h/?token=é&k=v` \
+                         -H 'Authorization: Bearer é' {\"password\":\"é\\\"\"} -----BEGIN PRIVATE KEY-----é";
+
+    #[test]
+    fn every_cut_and_every_start_of_a_line_is_safe() {
+        for (i, _) in DENSE.char_indices() {
+            for text in [&DENSE[..i], &DENSE[i..]] {
+                line(text);
+                args(&[text]);
+                args(&text.split(' ').collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrary_text_neither_panics_nor_grows_beyond_the_bound() {
+        const PIECES: &[&str] = &[
+            " ",
+            " ",
+            "\"",
+            "'",
+            "`",
+            "\\",
+            "=",
+            ":",
+            "-",
+            "--",
+            "/",
+            "@",
+            "://",
+            "&",
+            "?",
+            ";",
+            ",",
+            "%",
+            "é",
+            "\u{fffd}",
+            "\n",
+            "\0",
+            "password",
+            "PASS",
+            "token",
+            "mysql",
+            "curl",
+            "sudo",
+            "-p",
+            "-u",
+            "-c",
+            "Authorization",
+            "Cookie",
+            "eyJ",
+            "ghp_",
+            "-----BEGIN ",
+            "PRIVATE KEY-----",
+            "-----END ",
+            "x",
+            "7",
+            "set",
+            "by",
+            "sqlplus",
+            "openssl",
+            "pass:",
+            "/p:",
+        ];
+        let mut seed = 1u64;
+        for _ in 0..5_000 {
+            let mut text = String::new();
+            for _ in 0..24 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push_str(PIECES[(seed >> 33) as usize % PIECES.len()]);
+            }
+            let split: Vec<&str> = text.split('\0').collect();
+            for out in [line(&text), args(&split), args(&text.split(' ').collect::<Vec<_>>())] {
+                assert!(out.len() <= text.len() + MAX_VALUES * MARK.len(), "{text:?}");
+            }
+        }
+        let many = "A_PASS=x ".repeat(10_000);
+        assert!(line(&many).len() <= many.len() + MAX_VALUES * MARK.len());
+    }
+
+    #[test]
+    fn hostile_text_takes_time_in_proportion_to_its_length() {
+        for piece in [
+            "\"",
+            "'\" ",
+            "a\"b' ",
+            "`\"'",
+            "eyJ-",
+            "eyJ.",
+            "ghp_-",
+            "://",
+            "a:b@",
+            "\"password\":",
+            "\\\"",
+            "=",
+            "a=",
+            "PASS=",
+            "?token=",
+            "-----BEGIN PRIVATE KEY-----",
+            "--password \"",
+            "\"a\" '",
+            "Cookie: a; ",
+            "sudo ",
+            "-H",
+        ] {
+            let text = piece.repeat(300_000 / piece.len());
+            let start = std::time::Instant::now();
+            line(&text);
+            args(&[&text]);
+            assert!(start.elapsed().as_secs() < 5, "{piece:?} took {:?}", start.elapsed());
+        }
+    }
+}
