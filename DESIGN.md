@@ -401,7 +401,7 @@ these and nothing else.
     what `sendfile` and `splice` give it, sums bytes per tgid in a BPF hash
     map. What a call returned is counted, not what `tcp_cleanup_rbuf` is
     told: a read that waits for more data (`MSG_WAITALL`) tells it the same
-    bytes several times over. Not counted: TLS done by the kernel, MPTCP,
+    bytes several times over. Not counted: TLS done by the kernel (`flows` has it), MPTCP,
     `TCP_ZEROCOPY_RECEIVE`, and the kernel's own TCP clients that bypass
     `tcp_recvmsg`, such as NVMe over TCP. Loopback is excluded when the socket's
     destination or bound address, or a UDP message's address, is 127/8, `::1`
@@ -451,8 +451,8 @@ these and nothing else.
       An IPv4 peer of an IPv6 socket is shown as IPv4.
     - The kernel's least-recently-used map hands each CPU 128 free entries at a
       time and evicts while others lie unused, so with 16,384 entries it would
-      start at 12,416 flows on 32 CPUs, near 8,000 on 64, and after a few
-      hundred on 256. Both tables therefore get 128 entries more for each
+      start at 12,416 flows on 32 CPUs, near 8,000 on 64, and with older kernels
+      after a few hundred on 256. Both tables therefore get 128 entries more for each
       possible CPU, and never evict below 16,384; up to that many more flows
       may be kept.
     - Attached, it holds about 7 MB of kernel memory with 4 CPUs. In a virtual machine,
