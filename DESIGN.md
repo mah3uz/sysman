@@ -181,10 +181,12 @@ conn_hourly (same)
 conn_owners (id, uid, unit_id, program_id)               UNIQUE (uid, unit_id, program_id)
 ```
 
-The tables from `programs` on are created empty; nothing writes them yet. In
-them `status` is the raw wait status, `port` is the service's port and never the
+Nothing writes `execs` and `exec_hourly` yet. In the tables from `programs` on
+`status` is the raw wait status, `port` is the service's port and never the
 ephemeral one, and an unknown unit, program or parent is id 0, so primary keys
-hold no nulls.
+hold no nulls. `remotes`, `conn_owners`, `units` and `programs` rows nothing
+refers to are pruned, so a writer looks their ids up in each transaction and
+never remembers them.
 
 - `t` is integer Unix seconds.
 - **Series** are the numeric (and boolean) leaves of a sample, named by JSON
@@ -214,6 +216,8 @@ hold no nulls.
   never rebuilt.
 - **Retention** runs hourly as per-key range deletes on primary keys. When it
   deletes `procs` rows, `cgroups` rows no process refers to go with them.
+Connection history is pruned in a transaction of its own, so a failure there
+costs no sample; it runs with the recording off as well.
 
 | Data | Default retention | Key |
 | --- | --- | --- |
@@ -222,8 +226,56 @@ hold no nulls.
 | `rollup_15m` | 730 days | `rollup_15m_days` |
 | `proc_rollup_1m`, `procs`, `cgroups` | 7 days | `proc_rollup_days` |
 | `events` | 90 days | `events_days` |
+| `conn_1m` | 24 h, and within `max_mb` | |
+| `conn_hourly`, `conn_owners`, `remotes` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
 | JSONL | 2 days | `log_days` |
 | `meta`, `events_state` | forever | |
+
+### Connection history
+
+A thread of its own (`conns`) records who connected where. With
+`[connections] enabled = false` it is not started.
+
+- Every 10 s it reads the same socket table as the `connections` request. In
+  between it listens for the kernel's notice of each TCP socket that is
+  destroyed (`SKNLGRP_INET_TCP_DESTROY` and its IPv6 twin, which need no
+  privilege). A notice has the socket's cookie, the same number as in the table,
+  and its final counters, so a connection that opens and closes between two
+  readings is still counted. At start one test socket is opened and closed; if
+  its notice does not come, the daemon says so and records from the table alone.
+- A notice names no owner: by then the process has let go of the socket. A
+  connection seen in the table has its user, unit and program; one that lived
+  only between two readings has only its address, port and bytes, with `uid` −1.
+  Programs of other users are not known either, only their unit and uid.
+- `count` is connections first seen in that minute, so a long one adds its bytes
+  to later minutes with `count` 0. `failed` counts those that were never
+  established. What was already open when the daemon started is taken as counted
+  by the run before: only what it moves from then on is added.
+- UDP is recorded for connected sockets seen in the table, without bytes, which
+  the kernel does not count per socket. Loopback, and a machine talking to its
+  own address, are left out. Traffic that is routed through the machine, and
+  connections inside a container's own network namespace, are not its sockets.
+- A minute holds at most 200 rows per owner and 2,000 in all. What is beyond
+  is added up per owner in one row with `remote_id` 0 and `port` 0.
+- Each closed minute is one record to the SQLite thread, which adds it to
+  `conn_1m` and `conn_hourly` in one transaction. It is handed over without
+  waiting; ten minutes are held while the queue is full, then the oldest is
+  dropped and that is printed. The minute still open is lost when the daemon
+  stops.
+- The thread measures its own CPU time and waits longer when a reading costs
+  more than 0.3 % of a core at the current pace, up to 10 minutes; from 5,000
+  sockets on it reads once a minute at most. It follows 10,000 open connections
+  and counts the rest when they close. Each of these is printed once.
+- `Db::delete_connections(from, to)` removes a range, with the addresses, from
+  the file and its write-ahead log. An hour that is cut in two is rebuilt from
+  its remaining minutes, or removed whole once those have expired.
+
+Measured 2026-12-30 on the 32-thread desktop above, in % of one core: 0.05 with
+about 90 sockets, 0.13 with 200 new connections a second, 0.35 while 30,000
+connections are open, and up to 5 MB of memory at that number. A minute with 14
+rows, two of them new addresses, writes about 40 MB a day and stores 1 MB; with
+28 rows, eight new, 110 MB and 2.3 MB. Most of the writing is the index of
+`remotes`, where every new address lands on another page.
 
 ### Socket
 
@@ -699,6 +751,11 @@ rollup_1m_days = 90
 rollup_15m_days = 730
 proc_rollup_days = 7
 events_days = 90
+
+[connections]
+enabled = true
+days = 7
+max_mb = 100
 
 [modules.<name>]      # every module: enabled, interval; plus its own options
 ```

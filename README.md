@@ -150,6 +150,11 @@ rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
 proc_rollup_days = 7    # per-process 1-minute history
 
+[connections]           # which program connected to which address, and when
+enabled = true          # false records nothing
+days = 7                # hours are kept this long, minutes for a day
+max_mb = 100            # the oldest is removed first beyond this size
+
 [modules.processes]     # every module also accepts `enabled` and `interval`
 top_n = 20
 ```
