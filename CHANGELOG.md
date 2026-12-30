@@ -27,6 +27,7 @@
 - **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
 - **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
 - **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
+- **Collector memory:** it no longer grows with every program that asks it something. After hours of use it could hold more than 200 MB; now it stays near what it needs.
 - **Charts** of something recorded for less than their whole span are no longer drawn too coarsely.
 - **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.
 - **Scheduled jobs:** in Services, everything that runs by itself at a set time, from systemd timers and cron: when it last ran and how that went, when it runs next, what is overdue, and which jobs run at the same time.

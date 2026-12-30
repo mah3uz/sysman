@@ -46,7 +46,27 @@ const USAGE: &str = "usage: sysmand [--config PATH] [--once | --log]
   --once         print one meta and one sample record, write nothing
   --log          print the crash log as JSON lines, oldest first";
 
+/// By default glibc has a new connection fill one of 32 or more pools, each keeping what its largest reply took.
+fn bound_heap() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: both calls only set the allocator's limits, and no other thread runs yet.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Gives back what a burst left free, such as the records that waited for a slow disk.
+fn trim_heap() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: malloc_trim only returns free heap pages to the kernel.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 fn main() {
+    bound_heap();
     if let Err(e) = run() {
         eprintln!("sysmand: {e:#}");
         std::process::exit(1);
@@ -200,6 +220,7 @@ fn run() -> Result<()> {
     }
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
+    let mut trimmed = 0;
     let mut danger = Danger::default();
     let mut log = CrashLog::open(data.join("log"), log_days)?;
     loop {
@@ -231,6 +252,10 @@ fn run() -> Result<()> {
                 eprintln!("alerts: custom rule {rule}: no readings of {series}; the rule cannot fire until it appears");
             }
             history.send(record);
+        }
+        let minute = now as u64 / 60;
+        if std::mem::replace(&mut trimmed, minute) != minute {
+            trim_heap();
         }
     }
 }

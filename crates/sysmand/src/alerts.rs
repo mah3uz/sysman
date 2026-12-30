@@ -237,6 +237,7 @@ impl Alerts {
             self.drive_temp(t, woke, record, &mut out);
         }
         self.custom(t, woke, record, &mut out);
+        self.ended_at.retain(|_, ended| t - *ended < REFIRE_QUIET_S);
         out
     }
 
@@ -900,6 +901,18 @@ mod tests {
         // switched off since: the row must not stay active for ever
         let mut off = alerts("[alerts]\ndisk_space = false", before, HashMap::new());
         assert_eq!(ended(&off.observe(&sample(500.0, json!({})))), 1);
+    }
+
+    #[test]
+    fn disks_that_came_and_went_are_forgotten_after_the_quiet_hour() {
+        let mut a = plain();
+        for n in 0..100 {
+            a.observe(&sample(f64::from(n) * 60.0, fs(&format!("/disk{n}"), 95.0, 1.0)));
+        }
+        a.observe(&sample(6000.0, json!({"fs": {}})));
+        assert_eq!(a.ended_at.len(), 60);
+        a.observe(&sample(9600.0, json!({"fs": {}})));
+        assert_eq!(a.ended_at.len(), 0);
     }
 
     fn mem(avail: u64, swap_total: u64, swap_free: u64) -> Value {

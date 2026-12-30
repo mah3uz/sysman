@@ -173,6 +173,12 @@ Reference point, 2026-10-22, on a 32-thread desktop with ~700 processes: 2.6% of
 one core on average, 85 MB RSS, 23 threads. About 11,600 new process instances
 a day (≈1.3 per 10 s tick).
 
+Every client connection is a thread, and glibc by default spreads threads over
+32 or more pools that each keep what their largest reply took. `sysmand` allows
+two pools, maps large buffers on their own, and gives free pages back once a
+minute, so resident memory follows what is in use. Two pools hold while the
+collectors' threads mostly wait; one that computes in parallel would contend.
+
 ### Writers
 
 1. **Crash log** (scheduler thread): each sample is written to the ring file
