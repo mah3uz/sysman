@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::SharedString;
 use schema::connections::{Connection, Direction, Endpoint, Proto};
@@ -11,7 +12,9 @@ use schema::listeners::{Holder, Listener, Protocol};
 
 use super::table::{Col, PortCol};
 use crate::charts::format::duration;
-use crate::data::connections::{Reading, service};
+use crate::data::asn::Owners;
+use crate::data::conn_history::{Before, Flow, NO_UID, Owner, app_id, program_name};
+use crate::data::connections::{Network, Reading, network, service};
 use crate::data::history::Bucket;
 use crate::data::why::unescape;
 use crate::ui::widgets::table::Age;
@@ -71,8 +74,24 @@ pub fn direction_label(d: Direction) -> &'static str {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Past {
+    pub count: u64,
+    pub failed: u64,
+    pub first: i64,
+    pub last: i64,
+    pub rtt_min_us: Option<u64>,
+    pub units: Vec<String>,
+    pub exe: Option<String>,
+    pub before: Option<Before>,
+    /// The sum of the addresses beyond what the daemon keeps apart.
+    pub folded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub c: Connection,
+    pub past: Option<Past>,
+    pub owner: Option<SharedString>,
     pub app: u64,
     pub name: SharedString,
     pub named: Named,
@@ -88,16 +107,16 @@ impl Row {
     fn new(mut c: Connection, began: u64) -> Self {
         c.local.addr = c.local.addr.to_canonical();
         c.remote.addr = c.remote.addr.to_canonical();
-        let (name, named) = match (&c.comm, &c.unit) {
-            (Some(comm), _) => (comm.clone(), Named::Process),
-            (None, Some(unit)) => {
-                let unit = unescape(unit);
-                (unit.trim_end_matches(".service").to_owned(), Named::Unit)
-            }
-            (None, None) => ("Unknown program".into(), Named::Nobody),
+        let (name, process) = program_name(c.comm.as_deref(), c.unit.as_deref());
+        let named = match (process, &c.unit) {
+            (true, _) => Named::Process,
+            (false, Some(_)) => Named::Unit,
+            (false, None) => Named::Nobody,
         };
         Self {
-            app: hashed(&(&name, c.uid, named == Named::Process)),
+            app: app_id(&name, c.uid, process),
+            past: None,
+            owner: None,
             name: name.into(),
             named,
             phase: Phase::of(&c.state),
@@ -110,11 +129,76 @@ impl Row {
         }
     }
 
+    /// `owners` are those of the flow, the latest last, with the name of its user.
+    pub fn past(f: &Flow, owners: &[&Owner], user: Option<String>) -> Self {
+        let end = Endpoint {
+            addr: f.remote.unwrap_or(Ipv4Addr::UNSPECIFIED.into()),
+            port: f.port,
+        };
+        let latest = owners.last();
+        let uid = latest.and_then(|o| o.uid);
+        // the kernel counts no bytes for UDP, which the records hold as a zero
+        let counted = |n| (f.proto == Proto::Tcp).then_some(n);
+        let c = Connection {
+            proto: f.proto,
+            state: String::new(),
+            direction: f.dir,
+            local: end,
+            remote: end,
+            uid: uid.unwrap_or(NO_UID),
+            user: user.or_else(|| uid.is_none().then(|| "Not known".to_owned())),
+            unit: latest.and_then(|o| o.unit.clone()),
+            pid: None,
+            start_ticks: None,
+            comm: latest.and_then(|o| o.comm.clone()),
+            cookie: hashed(&(f.app, f.dir, f.proto, f.port)),
+            rx_bytes: counted(f.rx),
+            tx_bytes: counted(f.tx),
+            rtt_us: None,
+            retransmits: counted(f.retransmits),
+            since: f.first as u64,
+        };
+        let units: BTreeSet<&String> = owners.iter().filter_map(|o| o.unit.as_ref()).collect();
+        Self {
+            past: Some(Past {
+                count: f.count,
+                failed: f.failed,
+                first: f.first,
+                last: f.last,
+                rtt_min_us: f.rtt_min_us,
+                units: units.into_iter().cloned().collect(),
+                exe: latest.and_then(|o| o.exe.clone()),
+                before: None,
+                folded: f.remote.is_none(),
+            }),
+            ..Self::new(c, 0)
+        }
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.past.as_ref().and_then(|p| p.before) == Some(Before::Never)
+    }
+
+    pub fn failed(&self) -> bool {
+        self.past.as_ref().is_some_and(|p| p.failed > 0)
+    }
+
+    fn own(&mut self, owners: Option<&Owners>) {
+        let address = self.c.remote.addr;
+        self.owner = owners
+            .filter(|_| network(address) == Network::Internet)
+            .and_then(|o| o.owner(address))
+            .map(|o| SharedString::from(o.name.to_owned()));
+    }
+
     pub fn id(&self) -> Id {
         (self.c.cookie, self.c.remote)
     }
 
     pub fn within(&self) -> bool {
+        if self.past.is_some() {
+            return false;
+        }
         self.c.remote.addr.is_loopback() || self.c.remote.addr == self.c.local.addr
     }
 
@@ -187,6 +271,7 @@ enum Field {
     Unit,
     Port,
     Address,
+    Owner,
     State,
     Direction,
     Protocol,
@@ -213,6 +298,7 @@ impl Query {
                 "unit" => Some(Field::Unit),
                 "port" => Some(Field::Port),
                 "address" => Some(Field::Address),
+                "owner" => Some(Field::Owner),
                 "state" => Some(Field::State),
                 "direction" => Some(Field::Direction),
                 "protocol" => Some(Field::Protocol),
@@ -229,7 +315,14 @@ impl Query {
     }
 
     fn matches(&self, has: impl Fn(Field, &str) -> bool) -> bool {
-        const LOOSE: [Field; 5] = [Field::App, Field::User, Field::Unit, Field::Port, Field::Address];
+        const LOOSE: [Field; 6] = [
+            Field::App,
+            Field::User,
+            Field::Unit,
+            Field::Port,
+            Field::Address,
+            Field::Owner,
+        ];
         self.0.iter().all(|(field, text)| match field {
             Field::Any => LOOSE.into_iter().any(|f| has(f, text)),
             field => has(*field, text),
@@ -259,9 +352,13 @@ impl Row {
         match field {
             Field::App => holds(&self.name, text),
             Field::User => holds(&self.user(), text),
-            Field::Unit => c.unit.as_deref().is_some_and(|u| holds(&unescape(u), text)),
+            Field::Unit => {
+                let earlier = self.past.iter().flat_map(|p| &p.units);
+                earlier.chain(&c.unit).any(|u| holds(&unescape(u), text))
+            }
             Field::Port => [c.local, c.remote].iter().any(|e| is_port(c.proto, e.port, text)),
-            Field::Address => is_address(c.remote.addr, text),
+            Field::Address => self.past.as_ref().is_none_or(|p| !p.folded) && is_address(c.remote.addr, text),
+            Field::Owner => self.owner.as_ref().is_some_and(|o| holds(o, text)),
             Field::State => holds(self.phase.label(), text) || holds(&c.state, text),
             Field::Direction => holds(direction_label(c.direction), text),
             Field::Protocol => c.proto.name() == text,
@@ -277,6 +374,18 @@ pub struct Controls {
     pub user: Option<u32>,
     /// Connections between two programs of this machine are most of the list and none of the network.
     pub within: bool,
+    pub failed: bool,
+    pub new: bool,
+}
+
+impl Controls {
+    fn show(&self, r: &Row) -> bool {
+        (self.within || !r.within())
+            && self.direction.is_none_or(|d| d == r.c.direction)
+            && (r.past.is_some() || self.phase.is_none_or(|p| p == r.phase))
+            && self.user.is_none_or(|u| u == r.c.uid)
+            && (r.past.is_none() || ((!self.failed || r.failed()) && (!self.new || r.is_new())))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -289,6 +398,12 @@ pub struct Sum {
     /// How many have no byte count, so the sums above are without them.
     pub uncounted: usize,
     pub remotes: usize,
+    pub count: u64,
+    pub failed: u64,
+    /// Addresses the program had not reached before.
+    pub new: usize,
+    pub first: Option<i64>,
+    pub last: Option<i64>,
 }
 
 impl Sum {
@@ -300,9 +415,18 @@ impl Sum {
             };
         }
         let mut sum = Self::default();
-        let mut remotes = HashSet::new();
+        let (mut remotes, mut new) = (HashSet::new(), HashSet::new());
         for r in rows {
             remotes.insert(r.c.remote.addr);
+            if let Some(p) = &r.past {
+                sum.count += p.count;
+                sum.failed += p.failed;
+                sum.first = sum.first.into_iter().chain([p.first]).min();
+                sum.last = sum.last.max(Some(p.last));
+                if r.is_new() {
+                    new.insert((r.app, r.c.remote.addr));
+                }
+            }
             sum.uncounted += usize::from(r.total().is_none());
             add(&mut sum.down, r.down);
             add(&mut sum.up, r.up);
@@ -310,7 +434,7 @@ impl Sum {
             add(&mut sum.sent, r.c.tx_bytes);
             add(&mut sum.retransmits, r.c.retransmits);
         }
-        sum.remotes = remotes.len();
+        (sum.remotes, sum.new) = (remotes.len(), new.len());
         sum
     }
 
@@ -336,6 +460,8 @@ pub struct Counts {
     pub users: Vec<(u32, String, usize)>,
     pub within: usize,
     pub unnamed: usize,
+    pub failed: usize,
+    pub new: usize,
     pub sum: Sum,
 }
 
@@ -359,6 +485,7 @@ pub struct Model {
     /// Groups opened or closed by hand, against how their kind starts.
     pub toggled: HashSet<Key>,
     pub selected: Option<Key>,
+    owners: Option<Arc<Owners>>,
     trail: VecDeque<(f64, Vec<Moved>)>,
 }
 
@@ -376,6 +503,7 @@ impl Default for Model {
             query: Query::default(),
             toggled: HashSet::new(),
             selected: None,
+            owners: None,
             trail: VecDeque::new(),
         }
     }
@@ -389,6 +517,7 @@ impl Model {
         let mut before: HashMap<Id, Row> = self.rows.drain(..).map(|r| (r.id(), r)).collect();
         for c in &table.connections {
             let mut row = Row::new(c.clone(), reading.began);
+            row.own(self.owners.as_deref());
             match before.remove(&row.id()) {
                 Some(then) => row.follow(&then, seconds),
                 None if !first => row.age = Age::New,
@@ -428,16 +557,52 @@ impl Model {
         self.rebuild();
     }
 
+    /// The rows of a past range, which replace what was there.
+    pub fn show(&mut self, rows: Vec<Row>, now: i64) {
+        self.rows = rows;
+        self.now = now as f64;
+        let owners = self.owners.clone();
+        self.set_owners(owners);
+    }
+
+    pub fn set_owners(&mut self, owners: Option<Arc<Owners>>) {
+        self.owners = owners;
+        for r in &mut self.rows {
+            r.own(self.owners.as_deref());
+        }
+        self.rebuild();
+    }
+
+    pub fn owners(&self) -> Option<&Owners> {
+        self.owners.as_deref()
+    }
+
+    pub fn set_before(&mut self, before: impl Fn(&Row) -> Option<Before>) {
+        for r in &mut self.rows {
+            let found = before(r);
+            if let Some(p) = &mut r.past {
+                p.before = found;
+            }
+        }
+        self.rebuild();
+    }
+
+    /// What the list keeps, for a reading of more than it can hold. First contacts are known only after that.
+    pub fn filter(&self) -> impl Fn(Row) -> bool + Send + 'static {
+        let (query, owners) = (self.query.clone(), self.owners.clone());
+        let controls = Controls {
+            new: false,
+            ..self.controls.clone()
+        };
+        move |mut r| {
+            r.own(owners.as_deref());
+            controls.show(&r) && query.matches(|field, text| r.has(field, text))
+        }
+    }
+
     pub fn rebuild(&mut self) {
         self.count();
-        let shown = |r: &Row| {
-            let c = &self.controls;
-            (c.within || !r.within())
-                && c.direction.is_none_or(|d| d == r.c.direction)
-                && c.phase.is_none_or(|p| p == r.phase)
-                && c.user.is_none_or(|u| u == r.c.uid)
-                && self.query.matches(|field, text| r.has(field, text))
-        };
+        let shown = |r: &Row| self.controls.show(r) && self.query.matches(|field, text| r.has(field, text));
         let rows: Vec<usize> = (0..self.rows.len()).filter(|&i| shown(&self.rows[i])).collect();
         self.lines = if self.grouped {
             self.tree(rows)
@@ -463,6 +628,8 @@ impl Model {
             *counts.phases.entry(r.phase).or_default() += 1;
             users.entry(r.c.uid).or_insert_with(|| (r.user(), 0)).1 += 1;
             counts.unnamed += usize::from(r.named != Named::Process);
+            counts.failed += usize::from(r.failed());
+            counts.new += usize::from(r.is_new());
         }
         counts.sum = Sum::of(counted.into_iter());
         counts.users = users.into_iter().map(|(uid, (name, n))| (uid, name, n)).collect();
@@ -561,6 +728,13 @@ impl Model {
             Col::Down => rate(a.sum.down, b.sum.down),
             Col::Up => rate(a.sum.up, b.sum.up),
             Col::Total => a.sum.total().cmp(&b.sum.total()),
+            Col::Owner => text(&|r| r.owner.as_ref().map_or_else(String::new, |o| o.to_lowercase())),
+            Col::Received => a.sum.received.cmp(&b.sum.received),
+            Col::Sent => a.sum.sent.cmp(&b.sum.sent),
+            Col::Connections => a.sum.count.cmp(&b.sum.count),
+            Col::Failed => a.sum.failed.cmp(&b.sum.failed),
+            Col::First => a.sum.first.cmp(&b.sum.first),
+            Col::Last => a.sum.last.cmp(&b.sum.last),
             Col::Direction => text(&|r| direction_label(r.c.direction).to_owned()),
             Col::State => text(&|r| r.phase.label().to_owned()),
             Col::User => text(&Row::user),
@@ -730,7 +904,7 @@ impl Port {
                 all.any(|a| is_address(a, text))
             }
             Field::Protocol => self.proto.name() == text,
-            Field::Unit | Field::State | Field::Direction | Field::Any => false,
+            Field::Unit | Field::Owner | Field::State | Field::Direction | Field::Any => false,
         }
     }
 }

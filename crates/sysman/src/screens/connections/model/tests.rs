@@ -384,3 +384,56 @@ fn a_socket_unit_waiting_for_its_first_connection_is_not_called_systemd_alone() 
         "the service has it"
     );
 }
+
+fn flow(app: &str, remote: Option<&str>, proto: Proto) -> Row {
+    let owner = Owner::new(Some(1000), None, Some((String::new(), app.to_owned())));
+    let flow = Flow {
+        app: owner.app,
+        dir: Direction::Out,
+        proto,
+        remote: remote.map(|a| a.parse().unwrap()),
+        port: 443,
+        count: 3,
+        failed: 0,
+        rx: 0,
+        tx: 0,
+        retransmits: 0,
+        rtt_min_us: None,
+        first: 100,
+        last: 200,
+        owners: vec![1],
+    };
+    Row::past(&flow, &[&owner], None)
+}
+
+#[test]
+fn udp_on_record_is_not_shown_as_a_zero_and_a_sum_of_addresses_is_not_one_address() {
+    let udp = flow("fox", Some("192.0.2.1"), Proto::Udp);
+    assert_eq!((udp.c.rx_bytes, udp.c.tx_bytes), (None, None));
+    assert_eq!(flow("fox", Some("192.0.2.1"), Proto::Tcp).c.rx_bytes, Some(0));
+    let mut m = Model::default();
+    m.show(vec![flow("fox", None, Proto::Tcp)], 300);
+    assert_eq!(found(&mut m, "0.0.0.0").len(), 0);
+    assert_eq!(found(&mut m, "app:fox").len(), 1);
+}
+
+#[test]
+fn a_program_on_record_is_the_one_that_is_open_now() {
+    let now = Row::new(connection(1, Some("fox"), "192.0.2.1", 443), 100);
+    assert_eq!(flow("fox", Some("192.0.2.1"), Proto::Tcp).app, now.app);
+}
+
+#[test]
+fn a_network_owner_is_searched_for_like_an_address() {
+    let table = "8.8.8.0\t8.8.8.255\t64500\tZZ\tEXAMPLE - Example Hosting, Inc.\n";
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), table).unwrap();
+    let mut m = model(vec![
+        connection(1, Some("fox"), "8.8.8.8", 443),
+        connection(2, Some("fox"), "9.9.9.9", 443),
+    ]);
+    assert_eq!(found(&mut m, "example").len(), 0);
+    m.set_owners(Some(Arc::new(Owners::load(file.path()).unwrap())));
+    assert_eq!(found(&mut m, "example"), [1]);
+    assert_eq!(found(&mut m, "owner:\"example hosting\""), [1]);
+}

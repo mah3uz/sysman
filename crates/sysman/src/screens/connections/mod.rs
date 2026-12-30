@@ -1,3 +1,4 @@
+mod history;
 mod inspector;
 mod model;
 mod table;
@@ -22,11 +23,14 @@ use gpui_component::{Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use schema::connections::{Direction, Proto};
 
+use self::history::{History, When};
 use self::inspector::Inspected;
 use self::model::{Controls, Id, Key, Phase, PortControls, PortKey, Query, Reach, direction_label};
 use self::table::{Col, Listening, PortCol, Talking, plural};
 use crate::charts::format::{Unit, thousands};
 use crate::charts::trend::{ChartState, clock};
+use crate::data::asn::{self, Owners};
+use crate::data::conn_history::Period;
 use crate::data::connections::{Client, Problem, Reading};
 use crate::data::desktop::IconIndex;
 use crate::data::live::socket_path;
@@ -35,6 +39,7 @@ use crate::screens::processes::Icons;
 use crate::ui::actions::ToggleDetails;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
+use crate::ui::settings;
 use crate::ui::shell::{Tab, paused, refresh_interval};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
@@ -44,7 +49,7 @@ use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
-use crate::ui::widgets::sidebar_list::{group, item, item_count, sidebar_list};
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{RESTART, State, banner, command, needs_newer, reading, state};
 use crate::ui::widgets::table::{self as grid, Held, Rows, Table};
 use crate::ui::widgets::tally::{tallies, tally};
@@ -84,6 +89,9 @@ pub struct Kept {
     toggled: HashSet<Key>,
     selected: Option<Key>,
     port: Option<PortKey>,
+    when: When,
+    window: Option<Period>,
+    past_sort: Option<(Col, bool)>,
 }
 
 impl Kept {
@@ -110,6 +118,7 @@ impl Kept {
             flat: self.flat,
             sort: self.sort,
             port_sort: self.port_sort,
+            past_sort: self.past_sort,
             folded: self.folded,
             ..Self::default()
         }
@@ -120,6 +129,8 @@ type Asked<T> = Option<Result<T, String>>;
 
 pub struct Connections {
     talking: Held<Talking>,
+    past: Held<Talking>,
+    history: History,
     listening: Held<Listening>,
     show: Show,
     page: Page,
@@ -142,6 +153,7 @@ pub struct Connections {
     #[cfg(debug_assertions)]
     dev_select: Option<String>,
     _poll: Task<()>,
+    _owners: Task<()>,
 }
 
 impl Keep for Connections {
@@ -152,7 +164,7 @@ impl Keep for Connections {
     }
 
     fn keep(&self, cx: &App) -> Kept {
-        let (model, ports) = (&self.talking.read(cx).model, &self.listening.read(cx).ports);
+        let (model, ports) = (&self.current().read(cx).model, &self.listening.read(cx).ports);
         Kept {
             show: self.show,
             text: places::text(&self.text),
@@ -160,7 +172,10 @@ impl Keep for Connections {
             folded: self.folded,
             controls: model.controls.clone(),
             port_controls: ports.controls.clone(),
-            sort: Some(model.sort),
+            sort: Some(self.talking.read(cx).model.sort),
+            past_sort: Some(self.past.read(cx).model.sort),
+            when: self.history.when,
+            window: self.history.window,
             port_sort: Some(ports.sort),
             toggled: model.toggled.clone(),
             selected: model.selected,
@@ -182,13 +197,21 @@ impl Connections {
             if var("LISTENING").is_some() {
                 kept.show = Show::Listening;
             }
+            if let Some(when) = var("WHEN").and_then(|label| When::named(&label)) {
+                kept.when = when;
+            }
         }
         let (mut talking, mut listening) = (Talking::default(), Listening::default());
+        let mut past = Talking {
+            past: true,
+            ..Talking::default()
+        };
         let query = Query::parse(&kept.text);
-        let model = &mut talking.model;
-        (model.grouped, model.controls, model.toggled) = (!kept.flat, kept.controls, kept.toggled);
-        (model.query, model.selected) = (query.clone(), kept.selected);
-        model.sort = kept.sort.unwrap_or(model.sort);
+        for (model, sort) in [(&mut talking.model, kept.sort), (&mut past.model, kept.past_sort)] {
+            (model.grouped, model.controls, model.toggled) = (!kept.flat, kept.controls.clone(), kept.toggled.clone());
+            (model.query, model.selected) = (query.clone(), kept.selected);
+            model.sort = sort.unwrap_or(model.sort);
+        }
         let ports = &mut listening.ports;
         (ports.controls, ports.query, ports.selected) = (kept.port_controls, query, kept.port);
         ports.sort = kept.port_sort.unwrap_or(ports.sort);
@@ -205,6 +228,8 @@ impl Connections {
         cx.observe(&left, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             talking: Held::new(talking),
+            past: Held::new(past),
+            history: History::at(kept.when, kept.window),
             listening: Held::new(listening),
             show: kept.show,
             page: Page::Reading,
@@ -227,9 +252,33 @@ impl Connections {
             #[cfg(debug_assertions)]
             dev_select: std::env::var("SYSMAN_DEV_SELECT").ok(),
             _poll: Self::poll(cx),
+            _owners: Task::ready(()),
         };
         this.load_icons(cx);
+        this.load_owners(cx);
+        cx.observe_global::<settings::NetworkOwners>(Self::load_owners).detach();
+        if kept.when != When::Now {
+            this.read_past(true, Duration::ZERO, cx);
+        }
         this
+    }
+
+    fn load_owners(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async {
+            let path = asn::find()?;
+            let table = Owners::load(&path);
+            // Settings, which chose the file, says what is wrong with it
+            table.ok().map(Arc::new)
+        });
+        self._owners = cx.spawn(async move |this, cx| {
+            let owners = task.await;
+            this.update(cx, |this, cx| {
+                this.talking.with(cx, |t| t.model.set_owners(owners.clone()));
+                this.past.with(cx, |t| t.model.set_owners(owners));
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Ends with the screen, and the daemon's work for it with that.
@@ -237,7 +286,8 @@ impl Connections {
         cx.spawn(async move |this, cx| {
             let mut client = Client::default();
             loop {
-                if cx.update(|cx| paused(cx)) {
+                let back = this.read_with(cx, |this, _| this.looking_back()).unwrap_or_default();
+                if back || cx.update(|cx| paused(cx)) {
                     cx.background_executor().timer(PAUSED_POLL).await;
                     continue;
                 }
@@ -275,6 +325,7 @@ impl Connections {
 
     fn set_icons(&mut self, icons: Arc<IconIndex>, cx: &mut Context<Self>) {
         self.talking.with(cx, |t| t.icons = icons.clone());
+        self.past.with(cx, |t| t.icons = icons.clone());
         self.listening.with(cx, |l| l.icons = icons);
         cx.notify();
     }
@@ -335,10 +386,11 @@ impl Connections {
         }
         let query = Query::parse(&text);
         self.text = text;
-        self.talking.with(cx, |t| {
+        self.current_mut().with(cx, |t| {
             t.model.query = query.clone();
             t.model.rebuild();
         });
+        self.refilter(cx);
         self.listening.with(cx, |l| {
             l.ports.query = query;
             l.ports.rebuild();
@@ -347,10 +399,11 @@ impl Connections {
     }
 
     fn set_controls(&mut self, change: impl FnOnce(&mut Controls), cx: &mut Context<Self>) {
-        self.talking.with(cx, |t| {
+        self.current_mut().with(cx, |t| {
             change(&mut t.model.controls);
             t.model.rebuild();
         });
+        self.refilter(cx);
         cx.notify();
     }
 
@@ -369,11 +422,11 @@ impl Connections {
     }
 
     fn select(&mut self, id: Id, cx: &mut Context<Self>) {
-        let line = self.talking.with(cx, |t| {
+        let line = self.current_mut().with(cx, |t| {
             t.model.selected = Some(Key::Connection(id));
             t.model.reveal(id)
         });
-        if let (Some(line), Some(state)) = (line, &self.talking.state) {
+        if let (Some(line), Some(state)) = (line, &self.current().state) {
             state.update(cx, |state, cx| state.scroll_to_row(line, cx));
         }
         self.sync(cx);
@@ -381,7 +434,7 @@ impl Connections {
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
         match self.show {
-            Show::Talking => self.talking.with(cx, |t| t.select(None)),
+            Show::Talking => self.current_mut().with(cx, |t| t.select(None)),
             Show::Listening => self.listening.with(cx, |l| l.select(None)),
         }
         self.sync(cx);
@@ -430,6 +483,11 @@ impl Connections {
             cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
             self.talking.state = Some(table);
         }
+        if let Some(rows) = self.past.pending.take() {
+            let table = grid::state(Table::new(rows), None, window, cx);
+            cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
+            self.past.state = Some(table);
+        }
         if let Some(rows) = self.listening.pending.take() {
             let table = grid::state(Table::new(rows), None, window, cx);
             cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
@@ -440,7 +498,7 @@ impl Connections {
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let (selected, open) = (self.inspected.is_some(), self.inspector_open());
-        let grouped = self.talking.read(cx).model.grouped;
+        let grouped = self.current().read(cx).model.grouped;
         let row = match self.show {
             Show::Talking => "connection",
             Show::Listening => "port",
@@ -448,7 +506,12 @@ impl Connections {
         toolbar(cx)
             .children(views::switch(Tab::Network, cx))
             .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.input.as_ref(), Vec::new(), None, cx))
+            .child(search_field(
+                self.input.as_ref(),
+                self.window_chip(cx).into_iter().collect(),
+                None,
+                cx,
+            ))
             .child(
                 segmented(
                     "connections-show",
@@ -476,7 +539,7 @@ impl Connections {
                             "Group by app and address"
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.talking.with(cx, |t| {
+                            this.current_mut().with(cx, |t| {
                                 t.model.grouped = !t.model.grouped;
                                 t.model.rebuild();
                             });
@@ -495,21 +558,17 @@ impl Connections {
 
     fn export(&self, cx: &App) -> (String, Export) {
         let (what, export) = match self.show {
+            Show::Talking if self.looking_back() => ("past-connections", self.past.read(cx).export()),
             Show::Talking => ("connections", self.talking.read(cx).export()),
             Show::Listening => ("ports", self.listening.read(cx).export()),
         };
-        let now = self.talking.read(cx).model.now;
+        let now = jiff::Timestamp::now().as_second() as f64;
         (format!("sysman-{what}-{}.csv", clock(now, "%Y%m%d-%H%M%S")), export)
     }
 
-    fn header(&self, cx: &App) -> Div {
+    fn moved(&self, down: Option<String>, up: Option<String>, tip: &'static str, cx: &App) -> impl IntoElement {
         let t = theme(cx);
-        let counts = &self.talking.read(cx).model.counts;
-        let ports = &self.listening.read(cx).ports;
-        let known = self.ports_read && self.ports_error.is_none();
-        let port_count = |n: usize| if known { thousands(n as i64) } else { "–".into() };
-        let tally = |value: String, label: &'static str| tally(value, label, None, cx);
-        let rate = |icon: IconName, colour, v: Option<f64>| {
+        let part = |icon: IconName, colour, v: Option<String>| {
             div()
                 .flex()
                 .flex_row()
@@ -517,30 +576,42 @@ impl Connections {
                 .items_center()
                 .gap(rem_px(4.))
                 .child(Icon::new(icon).xsmall().text_color(colour))
-                .child(v.map_or_else(|| "–".into(), |v| Unit::BytesPerSec.format(v)))
+                .child(v.unwrap_or_else(|| "–".into()))
         };
+        div()
+            .id("connections-rate")
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .gap(rem_px(12.))
+            .child(part(IconName::ArrowDown, t.green, down))
+            .child(part(IconName::ArrowUp, t.red, up))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+    }
+
+    fn header(&self, cx: &Context<Self>) -> Div {
+        let counts = &self.talking.read(cx).model.counts;
+        let ports = &self.listening.read(cx).ports;
+        let known = self.ports_read && self.ports_error.is_none();
+        let port_count = |n: usize| if known { thousands(n as i64) } else { "–".into() };
+        let tally = |value: String, label: &'static str| tally(value, label, None, cx);
+        let rate = |v: Option<f64>| v.map(|v| Unit::BytesPerSec.format(v));
         let incoming = counts.directions.get(&Direction::In).copied().unwrap_or_default();
         let reachable = ports.listening().filter(|p| p.reach() != Reach::Machine).count();
-        tallies(cx)
-            .child(tally(thousands(counts.all as i64), "connections"))
+        let line = tallies(cx).when(self.show == Show::Talking, |d| d.child(self.when_picker(cx)));
+        if self.page != Page::Ready {
+            return line;
+        }
+        line.child(tally(thousands(counts.all as i64), "connections"))
             .child(tally(thousands(incoming as i64), "incoming"))
             .child(tally(port_count(ports.listening().count()), "TCP ports listening"))
             .child(tally(port_count(reachable), "reachable from the network"))
-            .child(
-                div()
-                    .id("connections-rate")
-                    .ml_auto()
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(rem_px(12.))
-                    .child(rate(IconName::ArrowDown, t.green, counts.sum.down))
-                    .child(rate(IconName::ArrowUp, t.red, counts.sum.up))
-                    .tooltip(|window, cx| {
-                        Tooltip::new("Of the TCP connections counted here; the kernel counts no bytes for UDP")
-                            .build(window, cx)
-                    }),
-            )
+            .child(div().ml_auto().child(self.moved(
+                rate(counts.sum.down),
+                rate(counts.sum.up),
+                "Of the TCP connections counted here; the kernel counts no bytes for UDP",
+                cx,
+            )))
     }
 
     fn filters(&self, cx: &Context<Self>) -> AnyElement {
@@ -551,7 +622,8 @@ impl Connections {
     }
 
     fn talking_filters(&self, cx: &Context<Self>) -> impl IntoElement {
-        let model = &self.talking.read(cx).model;
+        let model = &self.current().read(cx).model;
+        let back = self.looking_back();
         let (counts, controls) = (&model.counts, &model.controls);
         let entry = |icon: IconName, label: SharedString, n: usize, on: bool, change: Box<dyn Fn(&mut Controls)>| {
             item(format!("connections-{label}"), icon, label, on, cx)
@@ -618,11 +690,40 @@ impl Connections {
             Tooltip::new("Connections between two programs of this machine, which never reach the network")
                 .build(window, cx)
         });
-        sidebar_list("connections-filters", cx)
+        let failed = entry(
+            IconName::CircleX,
+            "Failed".into(),
+            counts.failed,
+            controls.failed,
+            Box::new(|c| c.failed = !c.failed),
+        );
+        let new = entry(
+            IconName::Sparkles,
+            "First contact".into(),
+            counts.new,
+            controls.new,
+            Box::new(|c| c.new = !c.new),
+        )
+        .tooltip(|window, cx| {
+            Tooltip::new("Addresses a program connected to for the first time on record").build(window, cx)
+        });
+        let unknown = self
+            .new_unknown()
+            .then(|| item_note("The records do not reach back further than this time", cx));
+        let list = sidebar_list("connections-filters", cx)
             .child(group("Connections", cx))
             .child(all)
-            .children(directions.into_iter().flatten())
-            .child(group("State", cx))
+            .children(directions.into_iter().flatten());
+        if back {
+            return list
+                .child(group("Of note", cx))
+                .child(failed)
+                .child(new)
+                .children(unknown)
+                .child(group("User", cx))
+                .children(users);
+        }
+        list.child(group("State", cx))
             .children(phases)
             .child(group("User", cx))
             .children(users)
@@ -678,6 +779,10 @@ impl Connections {
     }
 
     fn notes(&self, cx: &App) -> Option<Div> {
+        if self.looking_back() {
+            let notes = self.past_notes(cx);
+            return (!notes.is_empty()).then(|| div().flex().flex_col().flex_shrink_0().children(notes));
+        }
         let model = &self.talking.read(cx).model;
         let listed = model.rows.iter().filter(|r| r.age != grid::Age::Gone).count();
         let capped = (model.total as usize > listed).then(|| {
@@ -722,6 +827,12 @@ impl Connections {
     }
 
     fn body(&self, cx: &App) -> AnyElement {
+        if self.looking_back() {
+            return match self.past_state(cx) {
+                Some(state) => state.into_any_element(),
+                None => self.grid(&self.past, cx),
+            };
+        }
         let page = match (&self.page, self.show) {
             (Page::Reading, _) => reading("Reading connections…", cx),
             (Page::Missing(Problem::NoDaemon), _) => state(
@@ -811,7 +922,10 @@ impl Connections {
         grid::table(state, &self.keys, cx).into_any_element()
     }
 
-    fn status(&self, cx: &App) -> impl IntoElement {
+    fn status(&self, cx: &App) -> Div {
+        if self.looking_back() {
+            return self.past_status(cx);
+        }
         let t = theme(cx);
         let (tone, text) = match &self.page {
             Page::Reading => (Tone::Notice, "Reading".to_owned()),
@@ -841,13 +955,17 @@ impl Render for Connections {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
-        if let Some(state) = &self.talking.state {
-            grid::fit(state, Col::ALL.to_vec(), room, window, cx);
+        for held in [&self.talking, &self.past] {
+            if let Some(state) = &held.state {
+                let cols = held.read(cx).cols(room / window.rem_size() * 16.);
+                grid::fit(state, cols, room, window, cx);
+            }
         }
         if let Some(state) = &self.listening.state {
             grid::fit(state, PortCol::ALL.to_vec(), room, window, cx);
         }
-        let ready = self.page == Page::Ready;
+        let back = self.looking_back();
+        let ready = back || self.page == Page::Ready;
         let filters = sidebar::showing(&self.left, cx).then(|| self.filters(cx));
         let filters = sidebar::sidebar(&self.left, filters, window, cx);
         let inspector = sidebar::showing(&self.right, cx).then(|| {
@@ -874,7 +992,7 @@ impl Render for Connections {
                         this.toggle_inspector(cx)
                     }
                     Some(ListKey::Step(by)) => match this.show {
-                        Show::Talking => this.talking.step(by, cx),
+                        Show::Talking => this.current_mut().step(by, cx),
                         Show::Listening => this.listening.step(by, cx),
                     },
                     _ => return,
@@ -896,7 +1014,9 @@ impl Render for Connections {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .when(ready, |d| d.child(self.header(cx)).children(self.notes(cx)))
+                            .child(if back { self.past_header(cx) } else { self.header(cx) })
+                            .when(ready, |d| d.children(self.notes(cx)))
+                            .children(self.strip(cx).filter(|_| back))
                             .child(self.body(cx)),
                     )
                     .when(ready, |d| d.child(inspector)),

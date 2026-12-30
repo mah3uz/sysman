@@ -1,4 +1,7 @@
-use gpui::{App, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    App, Background, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, Styled,
+    div, px,
+};
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -39,4 +42,34 @@ pub fn legend(width_s: i64, cx: &App) -> impl IntoElement {
                 .bg(t.text_secondary.opacity(0.3)),
             "Recorded range".into(),
         ))
+}
+
+/// One series of a chart: its fill as drawn, its name and its total.
+pub fn series(
+    id: impl Into<ElementId>,
+    fill: Background,
+    name: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(rem_px(5.))
+        .text_size(t.small_caption)
+        .font_features(t.numbers.clone())
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(rem_px(10.))
+                .rounded(rem_px(2.))
+                .overflow_hidden()
+                .bg(fill),
+        )
+        .child(div().max_w(rem_px(140.)).truncate().child(name.into()))
+        .child(div().text_color(t.text_secondary).child(value.into()))
 }

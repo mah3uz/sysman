@@ -96,7 +96,7 @@ pub struct Owner {
 }
 
 impl Owner {
-    fn new(uid: Option<u32>, unit: Option<String>, program: Option<(String, String)>) -> Self {
+    pub(crate) fn new(uid: Option<u32>, unit: Option<String>, program: Option<(String, String)>) -> Self {
         let clean = |mut text: String| {
             text.retain(|c| !c.is_control());
             text
@@ -223,24 +223,32 @@ pub enum Before {
 /// When each program first opened a connection to each address, as far back as the records go.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Contacts {
-    /// Where the records begin, unless that is within the range and so proves nothing.
+    /// Where the records begin.
     pub since: Option<i64>,
     known: HashMap<(u64, IpAddr), (i64, Before)>,
 }
 
 impl Contacts {
+    /// Records that begin after `from` cannot show what came before it.
+    pub fn reach(&self, from: i64) -> bool {
+        self.since.is_some_and(|since| since + HOUR <= from)
+    }
+
     pub fn before(&self, app: u64, remote: IpAddr, from: i64) -> Option<Before> {
         let &(first, before) = self.known.get(&(app, remote))?;
-        Some(if first < from && before == Before::Never {
-            Before::Since(first)
-        } else {
-            before
-        })
+        match before {
+            Before::Since(_) => Some(before),
+            _ if first < from => Some(Before::Since(first)),
+            _ => self.reach(from).then_some(before),
+        }
     }
 
     /// How many first contacts fall in each bar.
     pub fn marks(&self, chart: &Chart) -> Vec<u32> {
         let mut marks = vec![0; chart.bars.len()];
+        if !self.reach(chart.period.0) {
+            return marks;
+        }
         for (first, before) in self.known.values() {
             if *before == Before::Never
                 && let Some(n) = marks.get_mut(((first - chart.period.0) / chart.bar_s.max(1)) as usize)
@@ -460,9 +468,6 @@ fn chart(period: Period, bar_s: i64, moved: HashMap<(u64, usize), u64>) -> Chart
 /// Which contacts of `past` came for the first time, from all that was recorded before its range.
 pub fn contacts(path: &Path, past: &Past, told: &Told) -> Result<Contacts, Problem> {
     let from = past.chart.period.0;
-    let Some(since) = past.oldest.filter(|t| t + HOUR <= from) else {
-        return Ok(Contacts::default());
-    };
     let history = open(path)?;
     let nobody = Owner::new(None, None, None);
     let mut earlier = Pairs::default();
@@ -498,7 +503,7 @@ pub fn contacts(path: &Path, past: &Past, told: &Told) -> Result<Contacts, Probl
         ((app, remote), (first, before))
     });
     Ok(Contacts {
-        since: Some(since),
+        since: past.oldest,
         known: known.collect(),
     })
 }
@@ -660,7 +665,14 @@ pub(crate) mod tests {
         let db = Recorded::new();
         db.add(NOW - 60, 1, "out", "192.0.2.1", 1);
         let past = db.read(HOUR);
-        assert_eq!(db.contacts(&past), Contacts::default(), "the records begin with it");
+        let known = db.contacts(&past);
+        let from = past.chart.period.0;
+        assert_eq!(
+            known.before(fox(), ip("192.0.2.1"), from),
+            None,
+            "the records begin with it"
+        );
+        assert_eq!(known.marks(&past.chart).iter().sum::<u32>(), 0);
 
         db.add(NOW - 5 * DAY, 3, "out", "192.0.2.1", 1)
             .add(NOW - 60, 1, "out", "192.0.2.9", 1)
@@ -692,6 +704,20 @@ pub(crate) mod tests {
         let since = Some(Before::Since(NOW - 3000));
         assert_eq!(known.before(fox(), ip("192.0.2.1"), NOW - 600), since);
         assert_eq!(known.before(fox(), ip("192.0.2.1"), NOW - 3600), Some(Before::Never));
+    }
+
+    #[test]
+    fn a_window_of_all_there_is_can_tell_what_is_new_in_it() {
+        let db = Recorded::new();
+        db.add(NOW - 5 * DAY, 1, "out", "192.0.2.7", 1)
+            .add(NOW - 60, 1, "out", "192.0.2.7", 1)
+            .add(NOW - 60, 1, "out", "192.0.2.1", 1);
+        let past = db.read(5 * DAY + HOUR);
+        let (known, whole) = (db.contacts(&past), past.chart.period.0);
+        assert_eq!(known.before(fox(), ip("192.0.2.1"), whole), None);
+        assert_eq!(known.before(fox(), ip("192.0.2.1"), NOW - DAY), Some(Before::Never));
+        let since = Some(Before::Since(NOW - 5 * DAY));
+        assert_eq!(known.before(fox(), ip("192.0.2.7"), NOW - DAY), since);
     }
 
     #[test]

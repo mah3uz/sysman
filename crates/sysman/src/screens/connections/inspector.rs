@@ -18,6 +18,7 @@ use crate::data::open_files::started_at;
 use crate::data::why::{self, unescape};
 use crate::screens::processes::unit_logs_query;
 use crate::ui::context::{Link, Subject};
+use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate, refresh_interval};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
@@ -27,7 +28,7 @@ use crate::ui::widgets::inspector::{
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::text::caption;
 
-const LABEL: f32 = 76.;
+pub(super) const LABEL: f32 = 76.;
 const CHART_HEIGHT: f32 = 110.;
 const LISTED: usize = 40;
 
@@ -99,7 +100,7 @@ fn tone(phase: Phase) -> Tone {
 impl Connections {
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         let of = match self.show {
-            Show::Talking => (self.version, self.talking.read(cx).model.selected, None),
+            Show::Talking => (self.version, self.current().read(cx).model.selected, None),
             Show::Listening => (self.version, None, self.listening.read(cx).ports.selected),
         };
         // the tables also tell of every scroll
@@ -110,7 +111,8 @@ impl Connections {
         let before = self.inspected.take();
         let now = match self.show {
             Show::Talking => {
-                let model = &self.talking.read(cx).model;
+                let back = self.looking_back();
+                let model = &self.current().read(cx).model;
                 let key = model.selected;
                 let rows: Vec<Row> = key
                     .into_iter()
@@ -120,7 +122,7 @@ impl Connections {
                     .collect();
                 match (key, before) {
                     (Some(key), _) if !rows.is_empty() => Some(Inspected::Talking { key, rows, gone: false }),
-                    (key, Some(Inspected::Talking { key: k, rows, .. })) if key == Some(k) => {
+                    (key, Some(Inspected::Talking { key: k, rows, .. })) if key == Some(k) && !back => {
                         Some(Inspected::Talking {
                             key: k,
                             rows,
@@ -230,6 +232,10 @@ impl Connections {
         };
         let pids: BTreeSet<u32> = rows.iter().filter_map(|r| r.c.pid).collect();
         match (pids.len(), inspected.named()) {
+            (0, _) if rows.iter().any(|r| r.past.is_some()) => {
+                let exe = rows[0].past.as_ref().and_then(|p| p.exe.clone());
+                exe.unwrap_or_else(|| "Its program is not known".into())
+            }
             (0, Named::Unit) => "Service; its program is not known".into(),
             (0, _) => "Its program is not known".into(),
             (1, _) => format!("PID {}", pids.first().expect("one")),
@@ -261,6 +267,12 @@ impl Connections {
     ) -> Div {
         let t = theme(cx);
         let Some(first) = rows.first() else { return body };
+        if first.past.is_some() {
+            return self
+                .about_past(body, key, rows, cx)
+                .child(self.links(inspected, first.c.unit.as_deref()))
+                .children(self.siblings(key, first, cx));
+        }
         let now = self.talking.read(cx).model.now;
         let sum = Sum::of(rows.iter());
         let oldest = rows.iter().min_by_key(|r| r.seen).unwrap_or(first);
@@ -333,13 +345,19 @@ impl Connections {
             .children(self.siblings(key, first, cx))
     }
 
-    fn remote_card(&self, row: &Row, single: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn remote_card(&self, row: &Row, single: bool, cx: &Context<Self>) -> Div {
         let address = row.c.remote.addr;
         let kv = |label: &'static str, value: String| fact(label, value, LABEL, cx);
         let port = |port: u16| match service(row.c.proto, port) {
             Some(name) => format!("{port} · {name}"),
             None => port.to_string(),
         };
+        let far = place(row) == Network::Internet.label();
+        let owners = self.talking.read(cx).model.owners();
+        let owner = owners.filter(|_| far).map(|o| match o.owner(address) {
+            Some(o) => format!("{} · AS{}", o.name, o.number),
+            None => "Not in the table of network owners".into(),
+        });
         let name = match self.names.get(&address) {
             None => actions()
                 .child(
@@ -347,6 +365,13 @@ impl Connections {
                         .tooltip("Asks your DNS server which name this address has")
                         .on_click(cx.listener(move |this, _, _, cx| this.look_up(address, cx))),
                 )
+                .when(far && owners.is_none(), |d| {
+                    d.child(
+                        action("connection-owners", IconName::Building2, "Name its owner…")
+                            .tooltip("Whose network an address is in, from a file on this machine. Opens Settings")
+                            .on_click(|_, _, cx| settings::open_connections(cx)),
+                    )
+                })
                 .into_any_element(),
             Some(answer) => {
                 let text = match answer {
@@ -367,7 +392,18 @@ impl Connections {
                 cx,
             ))
             .child(kv("Where", place(row).into()))
-            .when(single, |d| {
+            .children(owner.map(|o| kv("Owner", o)))
+            .children((single && row.past.is_some()).then(|| {
+                let label = match row.c.direction {
+                    Direction::In => "Port here",
+                    _ => "Port",
+                };
+                kv(
+                    label,
+                    format!("{} {}", row.c.proto.name().to_uppercase(), port(row.c.remote.port)),
+                )
+            }))
+            .when(single && row.past.is_none(), |d| {
                 d.child(kv("Port", port(row.c.remote.port))).child(kv("From here", {
                     let local = endpoint(row.c.local);
                     match (row.c.direction, service(row.c.proto, row.c.local.port)) {
@@ -458,7 +494,7 @@ impl Connections {
     }
 
     fn siblings(&self, key: Key, of: &Row, cx: &Context<Self>) -> Option<Div> {
-        let mut rows: Vec<&Row> = self.talking.read(cx).model.covered(Key::App(of.app)).collect();
+        let mut rows: Vec<&Row> = self.current().read(cx).model.covered(Key::App(of.app)).collect();
         if rows.len() < 2 {
             return None;
         }
@@ -467,7 +503,13 @@ impl Connections {
         let lines = rows.into_iter().take(LISTED).enumerate().map(|(i, r)| {
             let (id, here) = (r.id(), key == Key::Connection(r.id()));
             let value = r.total().map_or_else(|| "UDP".into(), |n| bytes(n as f64));
-            peer(("connection-sibling", i), endpoint(r.c.remote), value, here, cx)
+            let folded = r.past.as_ref().is_some_and(|p| p.folded);
+            let far = match r.c.direction {
+                _ if folded => "Further addresses".into(),
+                Direction::In | Direction::Unknown if r.past.is_some() => r.c.remote.addr.to_string(),
+                _ => endpoint(r.c.remote),
+            };
+            peer(("connection-sibling", i), far, value, here, cx)
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
         });

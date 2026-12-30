@@ -2,8 +2,15 @@ use gpui::{TestAppContext, VisualTestContext};
 
 use super::model::tests::{connection, reading};
 use super::*;
+use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::range::Range;
+use crate::ui::widgets::timeline::Brushed;
+
+thread_local! {
+    pub static RECORDED: std::cell::RefCell<std::path::PathBuf> = Default::default();
+}
 
 fn go(tab: Tab, view: View, link: Link, cx: &mut VisualTestContext) {
     cx.update(|_, cx| navigate(tab, view, link, cx));
@@ -98,4 +105,112 @@ fn a_saved_list_cannot_run_a_formula_and_holds_each_connection_once() {
     let csv = talking.export().csv();
     assert_eq!(csv.lines().count(), 3, "{csv}");
     assert!(csv.lines().nth(1).unwrap().starts_with("\"'=cmd()\","));
+}
+
+fn look_back(cx: &mut TestAppContext, when: When) -> (Entity<Connections>, &mut VisualTestContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Connections, Link::default(), cx);
+    fill(&shell, 100., cx);
+    let s = screen(&shell, cx);
+    s.update(cx, |this, cx| this.set_when(when, cx));
+    wait(cx);
+    (s, cx)
+}
+
+fn wait(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+fn remotes(s: &Entity<Connections>, cx: &VisualTestContext) -> Vec<String> {
+    s.read_with(cx, |this, cx| {
+        let rows = &this.current().read(cx).model;
+        let mut all: Vec<String> = rows
+            .lines
+            .iter()
+            .flat_map(|l| &l.rows)
+            .map(|i| rows.rows[*i].c.remote.addr.to_string())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    })
+}
+
+fn recorded() -> (Recorded, i64) {
+    let (db, now) = (Recorded::new(), jiff::Timestamp::now().as_second());
+    RECORDED.set(db.path());
+    db.add(now - 5 * 86400, 1, "out", "192.0.2.7", 10)
+        .add(now - 7200, 1, "out", "192.0.2.7", 10)
+        .add(now - 120, 1, "out", "192.0.2.1", 90);
+    (db, now)
+}
+
+#[gpui::test]
+fn the_same_program_stays_selected_and_searched_for_when_looking_back(cx: &mut TestAppContext) {
+    let (_db, _) = recorded();
+    let (s, cx) = look_back(cx, When::Now);
+    s.update(cx, |this, cx| {
+        this.filter("port:443".into(), cx);
+        this.talking.with(cx, |t| {
+            let r = t.model.rows.iter().find(|r| &*r.name == "fox").unwrap();
+            t.model.selected = Some(Key::Connection(r.id()));
+        });
+        this.set_controls(&|c: &mut Controls| c.phase = Some(model::Phase::Closing), cx);
+        this.set_when(When::Last(Range::H1), cx);
+    });
+    wait(cx);
+    assert_eq!(
+        remotes(&s, cx),
+        ["192.0.2.1"],
+        "no state is recorded, so none may hide a row"
+    );
+    s.read_with(cx, |this, _| {
+        let Some(Inspected::Talking { key, rows, .. }) = &this.inspected else {
+            panic!("the address is still inspected");
+        };
+        assert!(matches!(key, Key::Remote(_, a) if a.to_string() == "192.0.2.1"));
+        assert_eq!(rows[0].past.as_ref().unwrap().count, 1);
+    });
+}
+
+#[gpui::test]
+fn a_narrower_time_lists_only_its_own_and_tells_what_was_new_then(cx: &mut TestAppContext) {
+    let (_db, now) = recorded();
+    let (s, cx) = look_back(cx, When::Last(Range::H24));
+    assert_eq!(remotes(&s, cx), ["192.0.2.1", "192.0.2.7"]);
+    let new = |cx: &VisualTestContext| s.read_with(cx, |this, cx| this.past.read(cx).model.counts.new);
+    assert_eq!(new(cx), 1, "192.0.2.7 is known from five days ago");
+    s.update(cx, |this, cx| this.brushed(Brushed::Slice(0.9, 0.999), cx));
+    wait(cx);
+    assert!(remotes(&s, cx).contains(&"192.0.2.1".to_owned()));
+    s.update(cx, |this, cx| this.brushed(Brushed::Slice(0.88, 0.94), cx));
+    wait(cx);
+    let window = s.read_with(cx, |this, _| this.history.window.unwrap());
+    assert!(window.1 < now - 120 && window.0 < now - 3600, "{window:?}");
+    assert!(!remotes(&s, cx).contains(&"192.0.2.1".to_owned()));
+    s.update(cx, |this, cx| this.brushed(Brushed::DoubleClick, cx));
+    wait(cx);
+    assert_eq!(remotes(&s, cx).len(), 2);
+}
+
+#[gpui::test]
+fn records_are_shown_without_a_running_collector_and_a_missing_file_is_explained(cx: &mut TestAppContext) {
+    let (_db, _) = recorded();
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Connections, Link::default(), cx);
+    let s = screen(&shell, cx);
+    s.update(cx, |this, cx| this.set_when(When::All, cx));
+    wait(cx);
+    assert_eq!(
+        s.read_with(cx, |this, _| this.page.clone()),
+        Page::Missing(Problem::NoDaemon)
+    );
+    assert_eq!(remotes(&s, cx).len(), 2);
+    assert!(s.read_with(cx, |this, cx| this.past_state(cx).is_none()));
+    RECORDED.set("/nonexistent/history.db".into());
+    s.update(cx, |this, cx| this.set_when(When::Last(Range::H1), cx));
+    wait(cx);
+    assert!(s.read_with(cx, |this, cx| this.past_state(cx).is_some()));
+    assert!(remotes(&s, cx).is_empty(), "rows of the time before are not left there");
 }

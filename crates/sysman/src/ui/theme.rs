@@ -3,8 +3,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui::{
-    App, FontFeatures, FontWeight, Global, Hsla, Pixels, Rems, SharedString, Styled, WindowAppearance, px, relative,
-    rems, rgb,
+    App, Background, FontFeatures, FontWeight, Global, Hsla, Pixels, Rems, SharedString, Styled, WindowAppearance, px,
+    relative, rems, rgb,
 };
 use gpui_component::ThemeMode;
 use serde::{Deserialize, Serialize};
@@ -207,6 +207,18 @@ fn black(alpha: f32) -> Hsla {
 }
 
 impl Theme {
+    /// Five things told apart by hue and by pattern, then what all the others add up to.
+    pub fn series(&self) -> [Background; 6] {
+        [
+            self.blue.into(),
+            self.teal.into(),
+            gpui::pattern_slash(self.purple, 2., 2.),
+            self.pink.into(),
+            gpui::checkerboard(self.indigo, 2.),
+            self.text_tertiary.opacity(0.35).into(),
+        ]
+    }
+
     /// Sizes a screen's right rail with its gutters: a share of the row it ends, between `rail_width` and
     /// `rail_max_width` wide inside the gutters.
     pub fn rail<E: Styled>(&self, rail: E) -> E {

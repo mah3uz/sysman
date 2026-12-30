@@ -8,7 +8,7 @@ use flate2::read::MultiGzDecoder;
 
 use crate::data::prefs::prefs;
 
-const CHOSEN: &str = "connections.owners";
+const CHOSEN: &str = "app.network_owners";
 const NAMES: [&str; 2] = ["network-owners.tsv.gz", "network-owners.tsv"];
 const LONGEST_LINE: u64 = 4096;
 const MOST_RANGES: usize = 5_000_000;
