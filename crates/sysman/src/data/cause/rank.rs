@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::signs::{Scope, Sign, Weight};
 use super::world::Body;
-use super::{Cause, Sure};
+use super::{Cause, Sure, looked};
 use crate::data::startup::clean;
 
 const MOST: usize = 3;
@@ -85,10 +85,12 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
         let first = (0..b).find(|&a| roots[a].is_none() && same_message(&merged[a].1, &merged[b].1));
         roots[b] = roots[b].or(first);
     }
-    let mut results: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut results: BTreeMap<usize, (Vec<String>, Vec<usize>)> = BTreeMap::new();
     for (b, of) in roots.iter().enumerate() {
         if let Some(a) = of {
-            results.entry(*a).or_default().push(merged[b].1.says.clone());
+            let of = results.entry(*a).or_default();
+            of.0.push(merged[b].1.says.clone());
+            of.1.push(merged[b].1.node);
         }
     }
 
@@ -105,6 +107,13 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
         }
         outside |= s.outside;
         let node = &scope.world.nodes[s.node];
+        let (results, felt) = results.remove(&i).unwrap_or_default();
+        let from = if scope.broad || scope.asked.contains(&s.node) {
+            &felt[..]
+        } else {
+            scope.asked
+        };
+        let chain = scope.world.path(from, s.node).into_iter();
         out.push(Cause {
             thing: node.thing.clone(),
             label: clean(&node.label),
@@ -112,7 +121,10 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
             sure,
             why: s.why,
             evidence: s.evidence,
-            results: results.remove(&i).unwrap_or_default(),
+            results,
+            chain: chain
+                .map(|i| looked(&scope.world.nodes[i], 0, scope.facts.now_us))
+                .collect(),
             tries: s.tries,
         });
     }

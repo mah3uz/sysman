@@ -1,76 +1,12 @@
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
-use toml::{Table, Value};
+use toml::Table;
 
 use super::facts::*;
+use super::made_up::{self, Case, Fixture, thing};
 use super::*;
-use crate::data::changes::{self, Change, Changes, Kind, PackageChange, Role, When};
+use crate::data::changes::Changes;
 
 const NOW_US: u64 = 1_760_000_000_000_000;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Case {
-    words: Option<String>,
-    thing: Option<String>,
-    program: Option<String>,
-    moment_us: Option<u64>,
-    cores: u32,
-    unit: Vec<UnitFact>,
-    device: Vec<DeviceFact>,
-    sound_output: Option<DeviceFact>,
-    process: Vec<ProcessFact>,
-    volume: Vec<VolumeFact>,
-    measure: Vec<FixtureMeasure>,
-    #[serde(default)]
-    log: Vec<Line>,
-    #[serde(default)]
-    change: Vec<FixtureChange>,
-    #[serde(default)]
-    holder: Vec<FixtureHolder>,
-    start_up: StartUp,
-    #[serde(default)]
-    about: Vec<String>,
-    restart_needed: Option<Vec<String>>,
-    #[serde(default)]
-    no_program_traffic: bool,
-    #[serde(default)]
-    unread: BTreeMap<String, String>,
-    no_area: Option<String>,
-    expect: Expect,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureMeasure {
-    of: String,
-    what: What,
-    label: String,
-    now: f64,
-    usual: Option<Usual>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureChange {
-    at_us: u64,
-    kind: String,
-    name: String,
-    before: Option<String>,
-    after: Option<String>,
-    role: Option<String>,
-    device: Option<String>,
-    unit: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FixtureHolder {
-    node: String,
-    pid: u32,
-    name: String,
-}
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -93,279 +29,20 @@ struct Expect {
     at_most: Option<usize>,
 }
 
-fn thing(text: &str) -> Thing {
-    let (kind, name) = text.split_once(':').unwrap_or((text, ""));
-    let name = name.to_owned();
-    match kind {
-        "computer" => Thing::Computer,
-        "system" | "user" => Thing::Unit {
-            name,
-            user: kind == "user",
-        },
-        "program" => Thing::Program(name),
-        "device" => Thing::Device(name),
-        "mount" => Thing::Mount(name),
-        "process" => Thing::Process {
-            pid: name.parse().unwrap(),
-            start_time: 0,
-        },
-        other => panic!("no such thing: {other}"),
-    }
-}
-
-fn seconds(ago: &str) -> u64 {
-    let mut total = 0;
-    let mut number = 0;
-    for c in ago.chars() {
-        match c {
-            '0'..='9' => number = number * 10 + u64::from(c as u8 - b'0'),
-            _ => {
-                total += number
-                    * [('s', 1), ('m', 60), ('h', 3600), ('d', 86400)]
-                        .iter()
-                        .find(|u| u.0 == c)
-                        .unwrap()
-                        .1;
-                number = 0;
-            }
-        }
-    }
-    total
-}
-
-fn resolve_times(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(resolve_times),
-        Value::Table(table) => {
-            for key in table.keys().cloned().collect::<Vec<_>>() {
-                if let Some(stem) = key.strip_suffix("_ago") {
-                    let ago = table.remove(&key).unwrap();
-                    let us = NOW_US - seconds(ago.as_str().unwrap()) * 1_000_000;
-                    table.insert(format!("{stem}_us"), Value::Integer(us as i64));
-                } else {
-                    resolve_times(table.get_mut(&key).unwrap());
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn key(list: &str, item: &Value) -> Option<String> {
-    let text = |k: &str| item.get(k).map(|v| v.to_string().trim_matches('"').to_owned());
-    match list {
-        "unit" => {
-            let user = item.get("user").and_then(Value::as_bool) == Some(true);
-            Some(format!("{}:{}", if user { "user" } else { "system" }, text("name")?))
-        }
-        "device" => Some(format!("device:{}", text("id")?)),
-        "process" => Some(format!("process:{}", text("pid")?)),
-        "volume" => Some(format!("mount:{}", text("mount")?)),
-        "measure" => Some(format!("{}/{}", text("of")?, text("what")?)),
-        _ => None,
-    }
-}
-
 fn case(text: &str) -> Case {
-    let mut own: Table = toml::from_str(text).unwrap();
-    let mut machine: Table = toml::from_str(match own.remove("machine").as_ref().and_then(Value::as_str) {
-        Some("server") => include_str!("machines/server.toml"),
-        _ => include_str!("machines/desktop.toml"),
-    })
-    .unwrap();
-    let without = own
-        .remove("without")
-        .map_or_else(Vec::new, |w| w.as_array().unwrap().clone());
-    for (list, items) in &mut machine {
-        let Some(items) = items.as_array_mut() else {
-            continue;
-        };
-        let replaced: Vec<_> = own
-            .get(list)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|i| key(list, i))
-            .collect();
-        items.retain(|i| {
-            let k = key(list, i);
-            k.is_none() || (!replaced.contains(&k) && !without.iter().any(|w| w.as_str() == k.as_deref()))
-        });
-    }
-    for (name, value) in own {
-        match (machine.get_mut(&name), value) {
-            (Some(Value::Array(there)), Value::Array(more)) => there.extend(more),
-            (Some(Value::Table(there)), Value::Table(more)) if name == "unread" => there.extend(more),
-            (_, value) => drop(machine.insert(name, value)),
-        }
-    }
-    let mut all = Value::Table(machine);
-    resolve_times(&mut all);
-    all.try_into().unwrap()
+    made_up::case(text, NOW_US)
 }
 
-impl Case {
-    fn read<T>(&self, source: &str, value: T) -> Read<T> {
-        self.unread.get(source).map_or(Ok(value), |why| Err(why.clone()))
-    }
-
-    fn start(&self) -> Start {
-        let at = |thing| Start::Thing { thing, at_us: None };
-        match (&self.words, &self.thing, &self.program, self.moment_us) {
-            (Some(words), ..) => Start::Words(words.clone()),
-            (_, Some(t), ..) => at(thing(t)),
-            (_, _, Some(p), _) => at(Thing::Program(p.clone())),
-            (.., Some(us)) => Start::Moment(us),
-            _ => panic!("the case asks nothing"),
-        }
+fn on(case: Case) -> Fixture {
+    Fixture {
+        case,
+        now_us: NOW_US,
+        hold: false,
     }
 }
 
-fn touches(c: &FixtureChange) -> Vec<changes::Thing> {
-    let device = c.device.iter().map(|d| changes::Thing::Device(d.clone()));
-    let unit = c.unit.iter().map(|u| changes::Thing::Unit {
-        name: u.clone(),
-        user: false,
-    });
-    device.chain(unit).collect()
-}
-
-struct Fixture(Case);
-
-impl Machine for Fixture {
-    fn now_us(&self) -> u64 {
-        NOW_US
-    }
-
-    fn cores(&self) -> u32 {
-        self.0.cores
-    }
-
-    fn units(&self, user: bool) -> Read<Vec<UnitFact>> {
-        let source = if user { "user_units" } else { "system_units" };
-        self.0
-            .read(source, self.0.unit.iter().filter(|u| u.user == user).cloned().collect())
-    }
-
-    fn unit(&self, name: &str, user: bool) -> Read<UnitFact> {
-        self.units(user)?
-            .into_iter()
-            .find(|u| u.name == name)
-            .ok_or_else(|| "gone".into())
-    }
-
-    fn processes(&self) -> (Vec<ProcessFact>, Option<String>) {
-        let mut rows = self.0.process.clone();
-        let hidden = self.0.no_program_traffic;
-        for p in rows.iter_mut().filter(|_| hidden) {
-            p.net_bps = None;
-        }
-        (
-            rows,
-            hidden.then(|| "What each program sends and receives needs the helper".into()),
-        )
-    }
-
-    fn devices(&self) -> Read<Vec<DeviceFact>> {
-        self.0.read("hardware", self.0.device.clone())
-    }
-
-    fn sound_output(&self) -> Read<Option<DeviceFact>> {
-        self.0.read("sound", self.0.sound_output.clone())
-    }
-
-    fn volumes(&self) -> Read<Vec<VolumeFact>> {
-        self.0.read("disks", self.0.volume.clone())
-    }
-
-    fn measures(&self) -> (Vec<Measure>, Option<String>) {
-        let known = !self.0.unread.contains_key("history");
-        let all = self.0.measure.iter().filter(|m| !m.of.starts_with("program:"));
-        let measures = all.map(|m| Measure {
-            thing: thing(&m.of),
-            what: m.what,
-            label: m.label.clone(),
-            now: m.now,
-            usual: m.usual.filter(|_| known),
-        });
-        (measures.collect(), self.0.unread.get("history").cloned())
-    }
-
-    fn usual_of_program(&self, name: &str, what: What) -> Read<Option<Usual>> {
-        let of = format!("program:{name}");
-        let found = self.0.measure.iter().find(|m| m.of == of && m.what == what);
-        self.0.read("history", found.and_then(|m| m.usual))
-    }
-
-    fn restart_needed(&self) -> Option<Vec<String>> {
-        self.0.restart_needed.clone()
-    }
-
-    fn log(&self, from_us: u64, to_us: u64, _: Stop, each: &mut dyn FnMut(Line)) -> Read<LogEnd> {
-        let mut lines: Vec<&Line> = self
-            .0
-            .log
-            .iter()
-            .filter(|l| (from_us..=to_us).contains(&l.t_us))
-            .collect();
-        lines.sort_by_key(|l| std::cmp::Reverse(l.t_us));
-        self.0.read("log", ())?;
-        lines.into_iter().cloned().for_each(each);
-        Ok(LogEnd {
-            reached_us: from_us,
-            unread: None,
-        })
-    }
-
-    fn changes(&self, from_us: u64, to_us: u64, _: Stop) -> Changes {
-        let kind = |k: &str| match k {
-            "upgraded" => Kind::Package(PackageChange::Upgraded),
-            "device_lost" => Kind::DeviceLost,
-            "began_failing" => Kind::BeganFailing,
-            other => panic!("no such change: {other}"),
-        };
-        let role = |r: &str| match r {
-            "kernel" => Role::Kernel,
-            "graphics" => Role::Graphics,
-            other => panic!("no such role: {other}"),
-        };
-        let within = self.0.change.iter().filter(|c| (from_us..=to_us).contains(&c.at_us));
-        Changes {
-            changes: within
-                .map(|c| Change {
-                    when: When::at(c.at_us),
-                    kind: kind(&c.kind),
-                    name: c.name.clone(),
-                    before: c.before.clone(),
-                    after: c.after.clone(),
-                    role: c.role.as_deref().map(role),
-                    touches: touches(c),
-                    more: 0,
-                    with_packages: false,
-                    source: changes::Source::Journal,
-                })
-                .collect(),
-            ..Changes::default()
-        }
-    }
-
-    fn start_up(&self) -> Read<StartUp> {
-        self.0.read("start_up", self.0.start_up.clone())
-    }
-
-    fn holders(&self, node: &str, _: Stop) -> Read<Vec<Holder>> {
-        let of = self.0.holder.iter().filter(|h| h.node == node);
-        Ok(of
-            .map(|h| Holder {
-                pid: h.pid,
-                name: h.name.clone(),
-            })
-            .collect())
-    }
-
-    fn about(&self, _: u32, _: u64) -> Vec<String> {
-        self.0.about.clone()
-    }
+fn own(text: &str, key: &str) -> Option<toml::Value> {
+    toml::from_str::<Table>(text).unwrap().remove(key)
 }
 
 fn tries(cause: &Cause) -> String {
@@ -375,7 +52,7 @@ fn tries(cause: &Cause) -> String {
             Action::Start(id) => format!("start:{} {says}", id.name),
             Action::End { pid, .. } => format!("end:{pid} {says}"),
         },
-        Try::Copy { command, says } => format!("{command} {says}"),
+        Try::Copy { command, says } | Try::Look { command, says } => format!("{command} {says}"),
         Try::Say(says) => says.clone(),
     });
     texts.collect::<Vec<_>>().join("\n")
@@ -383,19 +60,13 @@ fn tries(cause: &Cause) -> String {
 
 fn ask(case: Case, areas: &Areas) -> Answer {
     let start = case.start();
-    find_with(
-        Arc::new(Fixture(case)),
-        areas,
-        &start,
-        &AtomicBool::new(false),
-        &mut |_| {},
-    )
+    find_with(Arc::new(on(case)), areas, &start, &AtomicBool::new(false), &mut |_| {})
 }
 
 fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), String> {
-    let mut asked = case(text);
-    let expect = std::mem::take(&mut asked.expect);
-    if !whole && asked.no_area.is_some() {
+    let asked = case(text);
+    let expect: Expect = own(text, "expect").map_or_else(Expect::default, |e| e.try_into().unwrap());
+    if !whole && own(text, "no_area").is_some() {
         return Ok(());
     }
     let answer = ask(asked, areas);
@@ -523,6 +194,7 @@ cases! {
     what_uses_the_internet_when_programs_cannot_be_counted,
     why_did_start_up_take_long_when_it_was_as_usual,
     why_did_start_up_take_so_long,
+    why_did_the_computer_turn_off_by_itself,
     why_did_the_editor_close_when_memory_ran_out,
     why_did_the_game_close,
     why_does_this_app_not_open_since_its_update,
@@ -542,7 +214,7 @@ fn the_same_questions_get_a_useful_answer_when_no_area_file_exists() {
         .filter_map(|(name, text)| check(name, text, &Areas::default(), false).err())
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
-    let lost = CASES.iter().filter(|(_, text)| case(text).no_area.is_some()).count();
+    let lost = CASES.iter().filter(|(_, text)| own(text, "no_area").is_some()).count();
     assert!(
         lost <= 1,
         "{lost} questions lean on an area file; the method itself must answer them"
@@ -563,7 +235,7 @@ fn a_name_from_the_log_or_a_unit_file_never_becomes_part_of_a_command() {
                 (asked.words, asked.thing, asked.program) = (None, Some("computer".into()), None);
             }
             for t in ask(asked, &areas).causes.iter().flat_map(|c| &c.tries) {
-                if let Try::Copy { command, .. } = t {
+                if let Try::Copy { command, .. } | Try::Look { command, .. } = t {
                     let odd = command.contains(['$', ';', '`', '|', '&', '#', '(', '\n', '\'', '"', '\\']);
                     assert!(!odd, "{name}: {command:?} would run more than it says");
                 }
@@ -603,6 +275,80 @@ fn sysman_only_offers_to_act_on_what_belongs_to_the_user() {
     assert!(!acts(&changed(|p| p.mine = false)));
     let desktop = changed(|p| p.unit = Some("session-2.scope".into()));
     assert!(!acts(&desktop), "ending it could end the whole session: {desktop:?}");
+}
+
+#[test]
+fn the_way_from_the_question_to_the_cause_can_be_shown() {
+    let chain = |name| {
+        let answer = ask(fixture(name), &Areas::built_in());
+        let things: Vec<String> = answer.causes[0].chain.iter().map(|l| l.label.clone()).collect();
+        things
+    };
+    let vpn = chain("the_vpn_does_not_connect_because_what_it_needs_failed");
+    assert!(
+        vpn.len() >= 2,
+        "a failure elsewhere needs a word on what it has to do with this: {vpn:?}"
+    );
+    let web = chain("what_is_wrong_with_this_computer_when_three_services_report_one_fault");
+    assert!(
+        !web.contains(&"This computer".to_owned()),
+        "that everything is part of it says nothing: {web:?}"
+    );
+}
+
+#[test]
+fn a_password_in_the_log_is_not_shown() {
+    let mut case = fixture("no_sound_because_the_sound_service_stopped_with_an_error");
+    case.log.last_mut().unwrap().text = "login failed: password=hunter2".into();
+    let answer = ask(case, &Areas::built_in());
+    let text = format!("{answer:?}");
+    assert!(text.contains("login failed") && !text.contains("hunter2"), "{text}");
+}
+
+#[test]
+fn only_a_question_about_nothing_else_is_answered_by_the_list_of_changes() {
+    for all in ["What changed since yesterday?", "what has changed", "changes"] {
+        assert!(only_changes(all), "{all}");
+    }
+    for other in ["no sound since yesterday", "what changed in firefox", "it is slow", ""] {
+        assert!(!only_changes(other), "{other}");
+    }
+}
+
+#[test]
+fn what_faults_come_from_is_told_before_what_programs_write_themselves() {
+    let changes = |kind, name, source| Change {
+        source,
+        ..Fixture {
+            case: case(&format!(
+                "change = [{{ at_ago = '1h', kind = '{kind}', name = '{name}' }}]\nwords = 'x'"
+            )),
+            now_us: NOW_US,
+            hold: false,
+        }
+        .changes(
+            0,
+            NOW_US,
+            Stop {
+                cancel: &AtomicBool::new(false),
+                deadline: Instant::now(),
+            },
+        )
+        .changes
+        .pop()
+        .unwrap()
+    };
+    let all = [
+        changes("upgraded", "notepad", changes::Source::PacmanLog),
+        changes("began_failing", "shop.service", changes::Source::Journal),
+        changes("file_written", "/home/me/.config/player", changes::Source::FileTimes),
+        changes("file_written", "/etc/hosts", changes::Source::FileTimes),
+    ];
+    let told = told(all.iter());
+    let names = |part: &[&Change]| part.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&told.first), ["shop.service"]);
+    assert_eq!(names(&told.rest), ["notepad", "/etc/hosts"]);
+    assert_eq!(told.settings, 1);
 }
 
 struct Slow(Fixture, Duration);
@@ -665,7 +411,7 @@ fn a_slow_source_does_not_hold_back_the_first_answer_and_is_named_as_still_being
     let start = case.start();
     let began = Instant::now();
     let mut early = None;
-    let machine = Arc::new(Slow(Fixture(case), Duration::from_millis(600)));
+    let machine = Arc::new(Slow(on(case), Duration::from_millis(600)));
     let last = find_with(machine, &Areas::built_in(), &start, &AtomicBool::new(false), &mut |a| {
         early.get_or_insert((began.elapsed(), a.clone()));
     });
@@ -681,7 +427,7 @@ fn a_stopped_search_returns_at_once_and_says_what_it_did_not_read() {
     let case = fixture("no_sound_and_nothing_is_wrong_on_the_computer");
     let start = case.start();
     let cancel = AtomicBool::new(false);
-    let machine = Arc::new(Slow(Fixture(case), Duration::from_secs(5)));
+    let machine = Arc::new(Slow(on(case), Duration::from_secs(5)));
     let began = Instant::now();
     let answer = find_with(machine, &Areas::built_in(), &start, &cancel, &mut |_| {
         cancel.store(true, Ordering::Relaxed)

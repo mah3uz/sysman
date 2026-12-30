@@ -1,0 +1,8 @@
+words = "the computer turned off by itself"
+change = [{ at_ago = "20m", kind = "unclean_end", name = "The last session ended without a shutdown" }]
+[expect]
+thing = "computer"
+sure = "likely"
+says = ["without shutting down", "20 minutes ago"]
+evidence = ["ended without a shutdown"]
+tries = ["power supply"]

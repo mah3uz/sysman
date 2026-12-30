@@ -108,6 +108,16 @@ const SYMPTOMS: &[(Symptom, &[&str])] = &[
             "quit",
             "quits",
             "disappeared",
+            "died",
+            "shut",
+            "shuts",
+            "rebooted",
+            "reboots",
+            "restarted",
+            "restarts",
+            "stopped",
+            "turned",
+            "turns",
             "open",
             "opens",
             "launch",
@@ -214,6 +224,7 @@ const FILLER: &[&str] = &[
     "turn",
     "turns",
     "off",
+    "down",
     "go",
 ];
 
@@ -250,6 +261,15 @@ pub fn symptoms(text: &str) -> BTreeSet<Symptom> {
         found.insert(Symptom::About);
     }
     found
+}
+
+/// Nothing but what changed is asked for, so the whole list answers it.
+pub fn only_changes(text: &str) -> bool {
+    let changed = SYMPTOMS.iter().filter(|(s, _)| *s == Symptom::Changed);
+    let changed: Vec<&str> = changed.flat_map(|(_, words)| words.iter().copied()).collect();
+    let words = tokens(text);
+    let plain = |w: &String| changed.contains(&w.as_str()) || FILLER.contains(&w.as_str());
+    words.iter().all(plain) && words.iter().any(|w| w.starts_with("change"))
 }
 
 pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {

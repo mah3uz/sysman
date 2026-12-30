@@ -4,8 +4,8 @@ use super::areas::Areas;
 use super::facts::*;
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
-use super::{Action, Evidence, Source, Thing, Try};
-use crate::data::changes::{self, Change, Kind as ChangeKind, PackageChange, Role};
+use super::{Action, Evidence, Source, Thing, Try, YESTERDAY_US};
+use crate::data::changes::{self, Change, Kind as ChangeKind, Role};
 use crate::data::events::Kind as EventKind;
 use crate::data::hardware::gib;
 use crate::data::startup::clean;
@@ -230,7 +230,7 @@ impl Scope<'_> {
         }
         if plain(&u.name) {
             let user = if u.user { "--user-unit" } else { "--unit" };
-            tries.push(Try::Copy {
+            tries.push(Try::Look {
                 command: format!("journalctl --boot --lines 50 {user} {}", u.name),
                 says: "Shows its last 50 log lines; it changes nothing.".into(),
             });
@@ -251,7 +251,7 @@ impl Scope<'_> {
         let what = if u.description.is_empty() || u.description == u.name {
             u.name.clone()
         } else {
-            format!("{} ({})", u.name, clean(&u.description))
+            format!("{} ({})", clean(&u.description), u.name)
         };
         let state = format!("{}: {} ({})", u.name, u.active, u.sub);
         let result = u.result.as_deref().unwrap_or("");
@@ -596,7 +596,7 @@ impl Scope<'_> {
                     "Start it again. If it crashes again, install its updates, then try it without its add-ons.",
                 ));
                 if let Some(pid) = last.pid {
-                    sign.tries.push(Try::Copy {
+                    sign.tries.push(Try::Look {
                         command: format!("coredumpctl info {pid}"),
                         says: "Shows the crash report, for the makers of the program; it changes nothing.".into(),
                     });
@@ -637,6 +637,10 @@ impl Scope<'_> {
             .map_or(self.facts.now_us.saturating_sub(us) < CRASH_RECENT_US, |_| {
                 self.near_moment(us)
             })
+    }
+
+    fn is_since_yesterday(&self, us: u64) -> bool {
+        self.facts.now_us.saturating_sub(us) <= YESTERDAY_US
     }
 
     pub fn near_moment(&self, us: u64) -> bool {
@@ -825,12 +829,16 @@ impl Scope<'_> {
             .changes()
             .filter(|c| matches!(c.kind, ChangeKind::Event(k) if ends.contains(&k)))
         {
-            if self.near_moment(c.when.to_us) {
+            let asked = self.moment.is_none() && self.has(Symptom::Ended) && self.is_since_yesterday(c.when.to_us);
+            if asked || self.near_moment(c.when.to_us) {
                 let mut sign = self.sign(
                     0,
                     Weight::Strong,
                     Some(c.when.to_us),
-                    "The computer stopped without shutting down: a power cut, a freeze or a forced restart.".into(),
+                    format!(
+                        "The computer stopped without shutting down {}: a power cut, a freeze or a forced restart.",
+                        ago(c.when.to_us, self.facts.now_us)
+                    ),
                 );
                 sign.evidence.push(Evidence {
                     source: Source::History,
@@ -941,7 +949,7 @@ impl Scope<'_> {
                     format!("Start-up waited {:.0} s for {}.", u.took_s, clean(&u.name)),
                 );
                 if plain(&u.name) {
-                    sign.tries.push(Try::Copy {
+                    sign.tries.push(Try::Look {
                         command: format!("systemctl status {}", u.name),
                         says: "Shows what it does and its last messages; it changes nothing.".into(),
                     });
@@ -1050,37 +1058,12 @@ impl Scope<'_> {
     }
 
     pub fn change_text(&self, c: &Change) -> String {
-        let when = ago(c.when.to_us, self.facts.now_us);
-        let name = clean(&c.name);
-        if matches!(c.kind, ChangeKind::Event(_)) {
-            return format!("{name}, {when}");
-        }
-        let versions = match (&c.before, &c.after) {
-            (Some(b), Some(a)) if a == b => format!(" ({a})"),
-            (Some(b), Some(a)) => format!(" from {b} to {a}"),
-            (None, Some(a)) => format!(" ({a})"),
-            _ => String::new(),
+        let comma = if matches!(c.kind, ChangeKind::Event(_)) {
+            ","
+        } else {
+            ""
         };
-        let what = match c.kind {
-            ChangeKind::Package(PackageChange::Installed) => "was installed",
-            ChangeKind::Package(PackageChange::Removed) => "was removed",
-            ChangeKind::Package(PackageChange::Downgraded) => "went back to an older version",
-            ChangeKind::Package(PackageChange::Reinstalled) => "was installed again",
-            ChangeKind::Package(_) | ChangeKind::Kernel | ChangeKind::Firmware => "was updated",
-            ChangeKind::FileWritten => "was changed",
-            ChangeKind::FileMovedOrPermissions => "was moved, or its permissions changed",
-            ChangeKind::UnitEnabled => "was set to start by itself",
-            ChangeKind::UnitMasked => "was forbidden to start",
-            ChangeKind::UnitLinkRemoved => "no longer starts by itself",
-            ChangeKind::BeganFailing => "began to fail",
-            ChangeKind::StoppedFailing => "works again",
-            ChangeKind::DeviceAdded => "was connected",
-            ChangeKind::DeviceLost => "was disconnected",
-            ChangeKind::LinkSpeed => "changed its link speed",
-            ChangeKind::LinkLost => "lost its link",
-            ChangeKind::Event(_) => "",
-        };
-        format!("{name} {what}{versions} {when}")
+        format!("{}{comma} {}", c.says(), ago(c.when.to_us, self.facts.now_us))
     }
 
     fn is_edit(c: &Change) -> bool {
@@ -1227,7 +1210,7 @@ fn log_line(l: &Line) -> Evidence {
     Evidence {
         source: Source::Log,
         at_us: Some(l.t_us),
-        text: clean(&l.text),
+        text: clean(&journal::redact::line(&l.text)),
     }
 }
 

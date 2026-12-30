@@ -152,6 +152,35 @@ impl Change {
         self
     }
 
+    pub fn says(&self) -> String {
+        let versions = match (&self.before, &self.after) {
+            (Some(b), Some(a)) if a == b => format!(" ({a})"),
+            (Some(b), Some(a)) => format!(" from {b} to {a}"),
+            (None, Some(a)) => format!(" ({a})"),
+            _ => String::new(),
+        };
+        let what = match self.kind {
+            Kind::Package(PackageChange::Installed) => "was installed",
+            Kind::Package(PackageChange::Removed) => "was removed",
+            Kind::Package(PackageChange::Downgraded) => "went back to an older version",
+            Kind::Package(PackageChange::Reinstalled) => "was installed again",
+            Kind::Package(_) | Kind::Kernel | Kind::Firmware => "was updated",
+            Kind::FileWritten => "was changed",
+            Kind::FileMovedOrPermissions => "was moved, or its permissions changed",
+            Kind::UnitEnabled => "was set to start by itself",
+            Kind::UnitMasked => "was forbidden to start",
+            Kind::UnitLinkRemoved => "no longer starts by itself",
+            Kind::BeganFailing => "began to fail",
+            Kind::StoppedFailing => "works again",
+            Kind::DeviceAdded => "was connected",
+            Kind::DeviceLost => "was disconnected",
+            Kind::LinkSpeed => "changed its link speed",
+            Kind::LinkLost => "lost its link",
+            Kind::Event(_) => return self.name.clone(),
+        };
+        format!("{} {what}{versions}", self.name)
+    }
+
     fn touching(mut self, thing: Thing) -> Self {
         self.touches.push(thing);
         self

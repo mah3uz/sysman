@@ -2,6 +2,8 @@ mod areas;
 mod facts;
 mod gather;
 mod live;
+#[cfg(any(test, debug_assertions))]
+pub mod made_up;
 mod rank;
 mod signs;
 mod words;
@@ -14,14 +16,16 @@ use std::time::{Duration, Instant};
 
 pub use areas::{Area, Areas};
 pub use facts::Machine;
+use facts::Stop;
 pub use live::Live;
 
-use super::changes::{self, Kind as ChangeKind};
+use super::changes::{self, Change, Changes, Kind as ChangeKind};
 use super::hardware::gib;
 use super::startup::clean;
-use super::units::Id;
+use super::units::{self, ActError, Id, Verb};
 use gather::Gather;
 use signs::{Scope, ago};
+pub use words::only_changes;
 use words::{Asked, GROUPS, Symptom};
 use world::{Body, Facts, Node, World, kind};
 
@@ -90,6 +94,12 @@ pub enum Source {
 }
 
 impl Source {
+    /// Under another title in the middle of a sentence.
+    pub fn within(self) -> String {
+        let title = self.title();
+        title[..1].to_lowercase() + &title[1..]
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::SystemServices => "System services",
@@ -123,8 +133,19 @@ pub enum Action {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Try {
-    Act { action: Action, says: String },
-    Copy { command: String, says: String },
+    Act {
+        action: Action,
+        says: String,
+    },
+    Copy {
+        command: String,
+        says: String,
+    },
+    /// Changes nothing, only shows more.
+    Look {
+        command: String,
+        says: String,
+    },
     Say(String),
 }
 
@@ -137,6 +158,7 @@ pub struct Cause {
     pub why: Vec<String>,
     pub evidence: Vec<Evidence>,
     pub results: Vec<String>,
+    pub chain: Vec<Looked>,
     pub tries: Vec<Try>,
 }
 
@@ -178,7 +200,92 @@ pub struct Answer {
 
 // Blocks, for up to `LATE`: call it off the UI thread. `partial` gets each fuller answer as sources come in.
 pub fn find(start: &Start, cancel: &AtomicBool, partial: &mut dyn FnMut(&Answer)) -> Answer {
-    find_with(Arc::new(Live::new()), &Areas::load(), start, cancel, partial)
+    find_with(machine(), &Areas::load(), start, cancel, partial)
+}
+
+fn machine() -> Arc<dyn Machine> {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(machine) = made_up::next() {
+        return machine;
+    }
+    Arc::new(Live::new())
+}
+
+/// Blocking; only for a unit of the user's own.
+pub fn act(verb: Verb, id: &Id) -> Result<(), ActError> {
+    #[cfg(all(debug_assertions, not(test)))]
+    if made_up::on() {
+        std::thread::sleep(Duration::from_secs(1));
+        return Ok(());
+    }
+    if id.user {
+        units::act(verb, id)
+    } else {
+        Err(ActError::Protected)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SinceYesterday {
+    pub now_us: u64,
+    pub changes: Changes,
+}
+
+/// Blocks, for up to tens of seconds on a slow machine.
+pub fn since_yesterday(cancel: &AtomicBool) -> SinceYesterday {
+    let machine = machine();
+    let now_us = machine.now_us();
+    let deadline = Instant::now() + LATE;
+    SinceYesterday {
+        now_us,
+        changes: machine.changes(yesterday(now_us), now_us, Stop { cancel, deadline }),
+    }
+}
+
+fn yesterday(now_us: u64) -> u64 {
+    let start = jiff::Timestamp::from_microsecond(now_us as i64)
+        .ok()
+        .and_then(|t| t.to_zoned(jiff::tz::TimeZone::system()).yesterday().ok())
+        .and_then(|day| day.start_of_day().ok());
+    start.map_or(now_us.saturating_sub(YESTERDAY_US), |t| {
+        t.timestamp().as_microsecond() as u64
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct Told<'a> {
+    /// What faults come from most often.
+    pub first: Vec<&'a Change>,
+    pub rest: Vec<&'a Change>,
+    /// Programs write their own settings all day, so those are only counted.
+    pub settings: usize,
+}
+
+/// The newest first in each part. What came with a package is told by the package alone.
+pub fn told<'a>(changes: impl Iterator<Item = &'a Change>) -> Told<'a> {
+    let mut told = Told::default();
+    for c in changes.filter(|c| !c.with_packages || matches!(c.kind, ChangeKind::Package(_))) {
+        let first = c.role.is_some()
+            || matches!(
+                c.kind,
+                ChangeKind::BeganFailing
+                    | ChangeKind::UnitMasked
+                    | ChangeKind::UnitLinkRemoved
+                    | ChangeKind::DeviceLost
+                    | ChangeKind::Event(_)
+            );
+        if c.source == changes::Source::FileTimes && !c.name.starts_with("/etc/") && c.name.starts_with('/') {
+            told.settings += 1;
+        } else if first {
+            told.first.push(c);
+        } else {
+            told.rest.push(c);
+        }
+    }
+    for part in [&mut told.first, &mut told.rest] {
+        part.sort_by_key(|c| std::cmp::Reverse(c.when.to_us));
+    }
+    told
 }
 
 fn find_with(
@@ -393,7 +500,8 @@ impl<'a> Look<'a> {
     }
 
     fn told(&self, scope: &Scope) -> Vec<String> {
-        let mut out: Vec<String> = self.facts.about.iter().map(|l| clean(l)).collect();
+        let about = self.facts.about.iter();
+        let mut out: Vec<String> = about.map(|l| clean(&journal::redact::line(l))).collect();
         let has = |s| self.words.symptoms.contains(&s);
         let computer = self.asked.contains(&0);
         if computer && !self.words.unknown.is_empty() {
@@ -445,31 +553,20 @@ impl<'a> Look<'a> {
             }));
         }
         if has(Symptom::Changed) && self.broad {
-            let mut recent: Vec<_> = scope
+            let recent = scope
                 .changes()
-                .filter(|c| !c.with_packages || matches!(c.kind, ChangeKind::Package(_)))
-                .filter(|c| self.facts.now_us.saturating_sub(c.when.to_us) <= YESTERDAY_US)
-                .collect();
-            // programs write their own settings all day, so those are only counted
-            let own = |c: &&changes::Change| {
-                c.source == changes::Source::FileTimes && !c.name.starts_with("/etc/") && c.name.starts_with('/')
-            };
-            let settings = recent.iter().filter(|c| own(c)).count();
-            recent.retain(|c| !own(c));
-            recent.sort_by_key(|c| (c.role.is_none(), std::cmp::Reverse(c.when.to_us)));
-            out.extend(
-                recent
-                    .iter()
-                    .take(CHANGES_TOLD)
-                    .map(|c| format!("{}.", scope.change_text(c))),
-            );
+                .filter(|c| self.facts.now_us.saturating_sub(c.when.to_us) <= YESTERDAY_US);
+            let Told { first, rest, settings } = told(recent);
+            let all = first.len() + rest.len();
+            let shown = first.into_iter().chain(rest).take(CHANGES_TOLD);
+            out.extend(shown.map(|c| format!("{}.", scope.change_text(c))));
             if settings > 0 {
                 out.push(format!(
                     "{settings} settings files in your own folder were changed, mostly by programs themselves."
                 ));
             }
-            if recent.len() > CHANGES_TOLD {
-                out.push(format!("And {} more changes.", recent.len() - CHANGES_TOLD));
+            if all > CHANGES_TOLD {
+                out.push(format!("And {} more changes.", all - CHANGES_TOLD));
             }
         }
         out
@@ -546,14 +643,9 @@ impl<'a> Look<'a> {
         near.sort();
         near.truncate(LOOKED_AT_MOST);
         near.into_iter()
-            .map(|(links, i)| {
-                let node = &self.world.nodes[i];
-                Looked {
-                    thing: node.thing.clone(),
-                    label: clean(&node.label),
-                    state: clean(&self.state(node)),
-                    links,
-                }
+            .map(|(links, i)| Looked {
+                state: clean(&self.state(&self.world.nodes[i])),
+                ..looked(&self.world.nodes[i], links, self.facts.now_us)
             })
             .collect()
     }
@@ -582,6 +674,15 @@ fn of_thing(world: &World, thing: &Thing) -> Option<usize> {
     })
 }
 
+fn looked(node: &Node, links: u8, now_us: u64) -> Looked {
+    Looked {
+        thing: node.thing.clone(),
+        label: clean(&node.label),
+        state: clean(&state(node, now_us)),
+        links,
+    }
+}
+
 fn name_of(thing: &Thing) -> String {
     match thing {
         Thing::Computer => "computer".into(),
@@ -595,6 +696,7 @@ fn state(node: &Node, now_us: u64) -> String {
         Body::Computer => String::new(),
         Body::Unit(u) => format!("{} ({})", u.active, u.sub),
         Body::Program(p) if p.all.is_empty() => "not running".into(),
+        Body::Program(p) if p.all.len() == 1 => "running".into(),
         Body::Program(p) => format!("running, {} processes", p.all.len()),
         Body::Device(d) => match (&d.off, &d.down, &d.driver) {
             (Some(off), ..) => off.clone(),
