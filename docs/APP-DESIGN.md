@@ -72,7 +72,8 @@ crates/sysman/src/
   controls, finding, selected entry and scroll position, and scans the same
   span again; Processes its filter and the selected process by pid and start
   time (sort, columns and tree are preferences); Explorer its window, pin,
-  charts and compared processes. The rest open fresh. Kept state lives for the
+  charts and compared processes; Connections its filters, grouping, selection
+  and which of its two lists showed. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -83,8 +84,8 @@ crates/sysman/src/
   state: the title-bar buttons, Alt+Left and Alt+Right, or a mouse's side
   buttons. No key is the only way, as a desktop may take it for itself. Going
   somewhere new clears Forward; staying put adds nothing.
-- Services, Security and Connections are not built yet: debug builds show an
-  empty screen for each, release builds leave them out.
+- Services and Security are not built yet: debug builds show an empty screen
+  for each, release builds leave them out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
   Settings. A key that types text is never bound
@@ -129,18 +130,19 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 
 | For | Use |
 | --- | --- |
-| The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last |
+| The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
-| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one |
+| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `chart_section` for one with a chart, `actions` and the `outcome` of the last one |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
 | Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
 | Text another program wrote | `text::mono` |
 
 ## 5. Charts
@@ -325,6 +327,35 @@ address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
 arrow opens its detail sheet); Configuration (host name, primary interface,
 default routes, DNS); rail with TCP and Sockets charts.
+
+**Connections** (`screens/connections/`) answers which program talks to whom.
+The daemon is asked only while the view shows, at the user's refresh interval
+and never sooner than the last answer took; nothing is recorded.
+
+- Header line: connections, incoming, TCP ports listening, how many of those
+  the network can reach, and the rates of all. A bound UDP port is as often a
+  client's as a service's, so it is not counted as listening.
+- Talking: program, then remote address, then connection, or flat. A group of
+  one is shown as its connection. Columns: App, Remote, Down, Up, Total,
+  Direction, State, User, Round trip, Resent, Open for. A new row is tinted
+  and a closed one stays dimmed for one reading.
+- Listening: a row for each port and program, whatever number of sockets it
+  has, with how far it can be reached and who is connected now.
+- Left pane: direction, state and user, or reach and protocol, with counts.
+  Connections within this machine are hidden, with their number beside the
+  switch that shows them. The search field takes a word, an address, or
+  `app:`, `user:`, `unit:`, `port:`, `address:`, `state:`, `direction:` and
+  `protocol:`.
+- A program that cannot be named shows its service, else "Unknown program",
+  and one line above the table says why. A connection that winds down keeps the program it
+  had, which the kernel no longer tells.
+- "Open for" has a plus, or "over" in the inspector, for what was open before
+  the first reading. UDP bytes are not counted by the kernel and show a dash.
+- Inspector: remote address with "Look up name", which asks DNS only when
+  clicked; facts; rates since the page opened; why the program runs; links to
+  its process and logs; its other connections. It stays when the
+  connection closes. Nothing here closes a connection.
+- An older daemon, no daemon, no match and a list cut at 5,000 each say so.
 
 ### 6.6 Disk and Disk Map
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,

@@ -77,11 +77,9 @@ pub struct Row {
     pub name: SharedString,
     pub named: Named,
     pub phase: Phase,
-    /// Bytes per second since the reading before.
     pub down: Option<f64>,
     pub up: Option<f64>,
     pub age: Age,
-    /// When it was first seen, and whether it may have been open before that.
     pub seen: u64,
     pub before: bool,
 }
@@ -116,7 +114,6 @@ impl Row {
         (self.c.cookie, self.c.remote)
     }
 
-    /// Both ends are on this machine.
     pub fn within(&self) -> bool {
         self.c.remote.addr.is_loopback() || self.c.remote.addr == self.c.local.addr
     }
@@ -327,7 +324,6 @@ pub struct Line {
     pub key: Key,
     pub depth: u16,
     pub rows: Vec<usize>,
-    /// Whether what it groups is shown below it; `None` for a single connection.
     pub open: Option<bool>,
     pub sum: Sum,
 }
@@ -339,7 +335,6 @@ pub struct Counts {
     pub phases: HashMap<Phase, usize>,
     pub users: Vec<(u32, String, usize)>,
     pub within: usize,
-    /// Those only a service or nothing at all could be named for.
     pub unnamed: usize,
     pub sum: Sum,
 }
@@ -582,7 +577,6 @@ impl Model {
         self.rebuild();
     }
 
-    /// Opens the groups a connection is folded into, so that selecting it shows it.
     pub fn reveal(&mut self, id: Id) -> Option<usize> {
         let row = self.rows.iter().find(|r| r.id() == id)?;
         for key in [Key::App(row.app), Key::Remote(row.app, row.c.remote.addr)] {
@@ -593,7 +587,6 @@ impl Model {
         self.lines.iter().position(|l| l.key == Key::Connection(id))
     }
 
-    /// Everything a selection covers, whatever the filters hide.
     pub fn covered(&self, key: Key) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(move |r| covers(key, r.app, r.id()))
     }
@@ -637,7 +630,6 @@ pub enum Reach {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Client {
     pub remote: Endpoint,
-    /// The program at the other end, when that end is on this machine.
     pub name: Option<SharedString>,
     pub seen: u64,
     pub before: bool,
@@ -650,7 +642,6 @@ pub struct Port {
     pub addresses: Vec<IpAddr>,
     pub name: SharedString,
     pub named: Named,
-    /// What the name leaves unsaid, such as why there is no program.
     pub note: Option<String>,
     pub uid: u32,
     pub user: String,
@@ -746,7 +737,6 @@ impl Port {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PortControls {
-    /// `true` for what other machines can reach, `false` for what only this one can.
     pub reachable: Option<bool>,
     pub proto: Option<Proto>,
 }

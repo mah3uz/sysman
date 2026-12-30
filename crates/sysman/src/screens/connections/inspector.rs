@@ -42,7 +42,6 @@ impl Inspected {
         matches!(self, Self::Port { port, .. } if Some(port.key()) == key)
     }
 
-    /// The one process it is about, by pid and start time.
     fn process(&self) -> Option<(u32, u64)> {
         match self {
             Self::Talking { rows, .. } => {

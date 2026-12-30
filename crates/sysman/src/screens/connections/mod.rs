@@ -172,7 +172,6 @@ pub struct Connections {
     page: Page,
     text: String,
     input: Option<Entity<InputState>>,
-    /// Why programs of other users may be missing.
     unseen: Option<String>,
     udp_error: Option<String>,
     ports_error: Option<String>,
