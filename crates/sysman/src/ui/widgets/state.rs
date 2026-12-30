@@ -47,6 +47,7 @@ pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<Sha
         .child(Icon::new(state.icon()).size_6().text_color(t.text_tertiary))
         .child(
             div()
+                .text_center()
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
                 .child(title.into()),
