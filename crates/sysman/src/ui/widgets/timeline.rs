@@ -3,9 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
+    App, Background, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use gpui_component::tooltip::Tooltip;
@@ -18,6 +18,7 @@ use crate::ui::widgets::mark::{Tone, dot, row_mark};
 const BARS_HEIGHT: f32 = 40.;
 const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
+const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
 pub const LANE: f32 = 17.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
@@ -126,7 +127,7 @@ pub fn brushable<V: 'static>(
 pub fn bars<const N: usize>(
     id: impl Into<ElementId>,
     stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
-    colours: [Hsla; N],
+    colours: [impl Into<Background> + Copy; N],
     cx: &App,
 ) -> Stateful<Div> {
     drawn_bars(id, stacks, colours, [0.; N], |share| share, cx)
@@ -136,7 +137,7 @@ pub fn bars<const N: usize>(
 pub fn rooted_bars<const N: usize>(
     id: impl Into<ElementId>,
     stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
-    colours: [Hsla; N],
+    colours: [impl Into<Background> + Copy; N],
     least: [f32; N],
     cx: &App,
 ) -> Stateful<Div> {
@@ -146,7 +147,7 @@ pub fn rooted_bars<const N: usize>(
 fn drawn_bars<const N: usize>(
     id: impl Into<ElementId>,
     stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
-    colours: [Hsla; N],
+    colours: [impl Into<Background> + Copy; N],
     least: [f32; N],
     height: fn(f32) -> f32,
     cx: &App,
@@ -179,7 +180,44 @@ fn drawn_bars<const N: usize>(
         })
 }
 
-fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], share: f32, least: [f32; N]) -> Div {
+/// What each bar holds, over a row of `bars` and for its whole height, so that a low one can be pointed at too.
+pub fn tips(id: &'static str, count: usize, tip: impl Fn(usize, &App) -> Div + 'static, cx: &App) -> Div {
+    let (tip, hover) = (Rc::new(tip), theme(cx).card_hover);
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_row()
+        .gap(px(1.))
+        .children((0..count).map(|i| {
+            let tip = Rc::clone(&tip);
+            div()
+                .id((id, i))
+                .flex_1()
+                .h_full()
+                .hover(|d| d.bg(hover))
+                .tooltip(move |window, cx| {
+                    let tip = Rc::clone(&tip);
+                    Tooltip::element(move |_, cx| tip(i, cx)).build(window, cx)
+                })
+        }))
+}
+
+/// Quiet marks above a row of bars, at fractions of the width.
+pub fn dots(at: impl IntoIterator<Item = f32>, cx: &App) -> Div {
+    let t = theme(cx);
+    div().relative().h(rem_px(DOT + 2.)).children(at.into_iter().map(|f| {
+        let mark = dot(t.text_secondary, DOT).absolute().top_0();
+        mark.left(relative(f)).ml(rem_px(-DOT / 2.))
+    }))
+}
+
+fn stack<const N: usize>(
+    parts: [u64; N],
+    colours: [impl Into<Background> + Copy; N],
+    share: f32,
+    least: [f32; N],
+) -> Div {
     let total = parts.iter().sum::<u64>() as f32;
     let needed: f32 = parts.iter().zip(least).filter(|(n, _)| **n > 0).map(|(_, l)| l).sum();
     div()
@@ -194,7 +232,13 @@ fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], share: f32, least:
                 .into_iter()
                 .zip(colours.into_iter().zip(least))
                 .filter(|(n, _)| *n > 0)
-                .map(|(n, (c, least))| div().w_full().h(relative(n as f32 / total)).min_h(px(least)).bg(c)),
+                .map(|(n, (c, least))| {
+                    div()
+                        .w_full()
+                        .h(relative(n as f32 / total))
+                        .min_h(px(least))
+                        .bg(c.into())
+                }),
         )
 }
 
@@ -379,6 +423,18 @@ pub fn slice((from, to): (f32, f32)) -> Div {
         .absolute()
         .left(relative(from))
         .w(relative((to - from).max(0.002)))
+}
+
+/// The part of a row of bars that is dragged out or in force.
+pub fn chosen(part: (f32, f32), cx: &App) -> Div {
+    let t = theme(cx);
+    slice(part)
+        .top(px(-2.))
+        .bottom(px(-2.))
+        .rounded(rem_px(3.))
+        .border_1()
+        .border_color(t.blue.opacity(0.8))
+        .bg(t.blue.opacity(0.08))
 }
 
 pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {

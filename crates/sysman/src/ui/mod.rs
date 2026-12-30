@@ -105,6 +105,8 @@ gpui_kit_assets::icon_assets!(
         Copy,
         Radio,
         Sparkles,
+        Building2,
+        CircleX,
         TrendingUp,
         ChartColumn,
         Skull,

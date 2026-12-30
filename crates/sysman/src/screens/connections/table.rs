@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use gpui_component::Icon;
@@ -14,6 +15,8 @@ use schema::connections::{Direction, Proto};
 use super::model::{Key, Line, Model, Named, Port, PortKey, Ports, Row, age, direction_label, endpoint};
 pub use crate::charts::format::plural;
 use crate::charts::format::{Unit, bytes, thousands};
+use crate::charts::trend::clock;
+use crate::data::conn_history::Before;
 use crate::data::connections::service;
 use crate::data::desktop::IconIndex;
 use crate::data::why::unescape;
@@ -40,10 +43,17 @@ pub enum Col {
     RoundTrip,
     Retransmits,
     OpenFor,
+    Owner,
+    Received,
+    Sent,
+    Connections,
+    Failed,
+    First,
+    Last,
 }
 
 impl Col {
-    pub const ALL: [Col; 11] = [
+    const LIVE: [Col; 11] = [
         Self::App,
         Self::Remote,
         Self::Down,
@@ -55,6 +65,35 @@ impl Col {
         Self::RoundTrip,
         Self::Retransmits,
         Self::OpenFor,
+    ];
+    /// As the table has them, then as they give way.
+    const PAST: [Col; 12] = [
+        Self::App,
+        Self::Remote,
+        Self::Owner,
+        Self::Received,
+        Self::Sent,
+        Self::Total,
+        Self::Connections,
+        Self::Failed,
+        Self::Direction,
+        Self::User,
+        Self::First,
+        Self::Last,
+    ];
+    const NEEDED: [Col; 12] = [
+        Self::App,
+        Self::Remote,
+        Self::Total,
+        Self::Last,
+        Self::Connections,
+        Self::Owner,
+        Self::Failed,
+        Self::First,
+        Self::Received,
+        Self::Sent,
+        Self::Direction,
+        Self::User,
     ];
 }
 
@@ -76,6 +115,13 @@ impl table::Col for Col {
             Self::RoundTrip => "Round trip",
             Self::Retransmits => "Resent",
             Self::OpenFor => "Open for",
+            Self::Owner => "Network owner",
+            Self::Received => "Received",
+            Self::Sent => "Sent",
+            Self::Connections => "Connections",
+            Self::Failed => "Failed",
+            Self::First => "First",
+            Self::Last => "Last",
         }
     }
 
@@ -85,10 +131,13 @@ impl table::Col for Col {
             Self::Remote => 190.,
             Self::Down | Self::Up => 86.,
             Self::State | Self::RoundTrip => 88.,
-            Self::Total | Self::Direction => 78.,
+            Self::Total | Self::Direction | Self::Received | Self::Sent => 78.,
             Self::OpenFor => 80.,
             Self::User => 72.,
-            Self::Retransmits => 64.,
+            Self::Retransmits | Self::Failed => 64.,
+            Self::Owner => 190.,
+            Self::Connections => 98.,
+            Self::First | Self::Last => 104.,
         }
     }
 
@@ -96,6 +145,7 @@ impl table::Col for Col {
         match self {
             Self::App => 2.,
             Self::Remote => 3.,
+            Self::Owner => 2.,
             _ => 0.,
         }
     }
@@ -103,7 +153,18 @@ impl table::Col for Col {
     fn numeric(self) -> bool {
         matches!(
             self,
-            Self::Down | Self::Up | Self::Total | Self::RoundTrip | Self::Retransmits | Self::OpenFor
+            Self::Down
+                | Self::Up
+                | Self::Total
+                | Self::RoundTrip
+                | Self::Retransmits
+                | Self::OpenFor
+                | Self::Received
+                | Self::Sent
+                | Self::Connections
+                | Self::Failed
+                | Self::First
+                | Self::Last
         )
     }
 
@@ -144,16 +205,42 @@ fn beside() -> gpui::Div {
     div().flex().flex_row().items_center().gap(rem_px(6.)).min_w_0()
 }
 
+pub fn when(t: i64) -> String {
+    clock(t as f64, "%b %-d %H:%M")
+}
+
 #[derive(Default)]
 pub struct Talking {
     pub model: Model,
+    /// Shows what was recorded and not what is open.
+    pub past: bool,
     pub icons: Arc<IconIndex>,
     pub commands: std::collections::HashMap<u32, String>,
 }
 
 impl Talking {
+    /// The columns there is room for, in rems of 16 pixels.
+    pub fn cols(&self, room: f32) -> Vec<Col> {
+        let owned = |c: &Col| *c != Col::Owner || self.model.owners().is_some();
+        let named = |cols: &[Col]| cols.iter().copied().filter(owned).collect::<Vec<_>>();
+        if self.past {
+            let mut cols = table::fitting(&named(&Col::PAST), &named(&Col::NEEDED), 3, room);
+            // one direction alone reads as if the other were nothing
+            if !cols.contains(&Col::Sent) {
+                cols.retain(|c| *c != Col::Received);
+            }
+            cols
+        } else {
+            let mut all = Col::LIVE.to_vec();
+            all.insert(2, Col::Owner);
+            let needed = [&Col::LIVE[..], &[Col::Owner]].concat();
+            table::fitting(&named(&all), &named(&needed), Col::LIVE.len(), room)
+        }
+    }
+
     pub fn icon(&self, r: &Row, size: f32, cx: &App) -> AnyElement {
         let command = r.c.pid.and_then(|pid| self.commands.get(&pid)).map(String::as_str);
+        let command = command.or_else(|| r.past.as_ref()?.exe.as_deref());
         program_icon(
             &r.name,
             r.named,
@@ -192,12 +279,21 @@ impl Talking {
             return cell
                 .child(self.icon(r, ICON, cx))
                 .child(name(r.name.clone()))
-                .when(line.rows.len() > 1, |d| {
+                .when(line.rows.len() > 1 && !self.past, |d| {
                     d.child(count(thousands(line.rows.len() as i64), cx))
                 })
                 .into_any_element();
         }
         let of = match key {
+            Key::Remote(..) if self.past => {
+                let rows = line.rows.iter().map(|&i| &self.model.rows[i].c);
+                match rows.map(|c| c.remote.port).collect::<HashSet<_>>().len() {
+                    1 if self.same(line, |r| r.c.proto).is_none() => "TCP and UDP".into(),
+                    1 => "Both ways".into(),
+                    n => plural(n, "port", "ports"),
+                }
+            }
+            _ if self.past => r.c.proto.name().to_uppercase(),
             Key::Remote(..) => plural(line.rows.len(), "connection", "connections"),
             _ => format!("{} from {}", r.c.proto.name().to_uppercase(), r.c.local.port),
         };
@@ -207,14 +303,39 @@ impl Talking {
 
     fn remote(&self, line: &Line, r: &Row, cx: &App) -> AnyElement {
         let end = r.c.remote;
+        let new = (line.sum.new > 0).then(|| {
+            let (text, tip) = match line.sum.new {
+                1 if line.sum.remotes == 1 => ("new".into(), "The first contact with this address on record".into()),
+                n => {
+                    let of = plural(n, "address was", "addresses were");
+                    (
+                        format!("{n} new"),
+                        format!("{of} contacted for the first time on record"),
+                    )
+                }
+            };
+            count(text, cx)
+                .id(ElementId::Name(format!("new-{:?}", line.key).into()))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        });
         if line.sum.remotes > 1 {
             let of = plural(line.sum.remotes, "address", "addresses");
-            return text(of, theme(cx).text_secondary);
+            return beside()
+                .child(name(of).text_color(theme(cx).text_secondary))
+                .children(new)
+                .into_any_element();
+        }
+        if r.past.as_ref().is_some_and(|p| p.folded) {
+            return text("Further addresses, summed", theme(cx).text_secondary);
         }
         let service = self.same(line, Row::service).flatten();
         let ours = self.same(line, |r| r.c.direction) == Some(Direction::In);
-        let (address, about) = match (self.same(line, |r| r.c.remote.port).is_some(), ours) {
-            (false, false) => (end.addr.to_string(), service.map(str::to_owned)),
+        let one = self.same(line, |r| r.c.remote.port).is_some();
+        let (address, about) = match (one && !(self.past && r.c.direction != Direction::Out), ours) {
+            (false, false) => {
+                let port = (one && self.past).then(|| format!("port {}", end.port));
+                (end.addr.to_string(), service.map(str::to_owned).or(port))
+            }
             (one, true) => {
                 let to = service.map_or_else(|| r.c.local.port.to_string(), str::to_owned);
                 let address = if one { endpoint(end) } else { end.addr.to_string() };
@@ -224,7 +345,12 @@ impl Talking {
         };
         beside()
             .child(name(address))
-            .children(about.map(|s| div().flex_shrink_0().text_color(theme(cx).text_tertiary).child(s)))
+            .children(
+                about
+                    .filter(|_| new.is_none())
+                    .map(|s| div().flex_shrink_0().text_color(theme(cx).text_tertiary).child(s)),
+            )
+            .children(new)
             .into_any_element()
     }
 }
@@ -305,6 +431,28 @@ impl table::Rows for Talking {
                 Some(n) => number(n.to_string(), cx),
                 None => absent(col, cx).into_any_element(),
             },
+            Col::Owner => match self.same(line, |r| r.owner.clone()) {
+                Some(owner) => text(owner.unwrap_or_default(), colour),
+                None => text("Several", theme(cx).text_tertiary),
+            },
+            Col::Received | Col::Sent => {
+                let sum = &line.sum;
+                match if col == Col::Sent { sum.sent } else { sum.received } {
+                    Some(n) => number(bytes(n as f64), cx),
+                    None => uncounted(cx),
+                }
+            }
+            Col::Connections | Col::Failed => {
+                let sum = &line.sum;
+                let n = if col == Col::Failed { sum.failed } else { sum.count };
+                div()
+                    .w_full()
+                    .when(n == 0, |d| d.text_color(theme(cx).text_tertiary))
+                    .child(number(thousands(n as i64), cx))
+                    .into_any_element()
+            }
+            Col::First => number(line.sum.first.map(when).unwrap_or_default(), cx),
+            Col::Last => number(line.sum.last.map(when).unwrap_or_default(), cx),
             Col::OpenFor => {
                 let oldest = line.rows.iter().map(|&i| &self.model.rows[i]).min_by_key(|r| r.seen);
                 let r = oldest.unwrap_or(r);
@@ -325,8 +473,13 @@ impl table::Rows for Talking {
             return menu;
         };
         let rows: Vec<&Row> = line.rows.iter().map(|&i| &self.model.rows[i]).collect();
-        let copied = tabbed(&TALKING, &rows.iter().map(|r| talking_fields(r)).collect::<Vec<_>>());
-        menu.when(line.sum.remotes == 1, |menu| {
+        let copied = if self.past {
+            tabbed(&PAST, &rows.iter().map(|r| past_fields(r)).collect::<Vec<_>>())
+        } else {
+            tabbed(&TALKING, &rows.iter().map(|r| talking_fields(r)).collect::<Vec<_>>())
+        };
+        let known = line.sum.remotes == 1 && !r.past.as_ref().is_some_and(|p| p.folded);
+        menu.when(known, |menu| {
             menu.item(copy("Copy address", r.c.remote.addr.to_string()))
         })
         .item(copy("Copy name", r.name.to_string()))
@@ -515,14 +668,18 @@ impl Listening {
 impl Talking {
     pub fn export(&self) -> Export {
         // a group's connections come again as lines of their own when it is open
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let rows = self.model.lines.iter().flat_map(|l| &l.rows);
+        let rows = rows.filter(|&&i| seen.insert(i)).map(|&i| &self.model.rows[i]);
+        if self.past {
+            return Export {
+                head: &PAST,
+                rows: rows.map(past_fields).collect(),
+            };
+        }
         Export {
             head: &TALKING,
-            rows: rows
-                .filter(|&&i| seen.insert(i))
-                .map(|&i| talking_fields(&self.model.rows[i]))
-                .collect(),
+            rows: rows.map(talking_fields).collect(),
         }
     }
 }
@@ -550,10 +707,66 @@ const TALKING: [&str; 20] = [
     "open_before_first_seen",
 ];
 
+fn or_empty(v: Option<impl ToString>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_default()
+}
+
+const PAST: [&str; 19] = [
+    "app",
+    "program",
+    "units",
+    "user",
+    "protocol",
+    "direction",
+    "remote_address",
+    "network_owner",
+    "port",
+    "service",
+    "connections",
+    "failed",
+    "received_bytes",
+    "sent_bytes",
+    "retransmits",
+    "lowest_round_trip_ms",
+    "first",
+    "last",
+    "first_contact",
+];
+
+fn past_fields(r: &Row) -> Vec<String> {
+    let (c, Some(p)) = (&r.c, &r.past) else {
+        return Vec::new();
+    };
+    let at = |t| or_empty(Timestamp::from_second(t).ok());
+    let units: Vec<String> = p.units.iter().map(|u| unescape(u)).collect();
+    vec![
+        r.name.to_string(),
+        or_empty(p.exe.as_ref()),
+        units.join(" "),
+        r.user(),
+        c.proto.name().into(),
+        c.direction.name().into(),
+        or_empty((!p.folded).then_some(c.remote.addr)),
+        or_empty(r.owner.as_ref()),
+        or_empty((!p.folded).then_some(c.remote.port)),
+        or_empty(r.service()),
+        p.count.to_string(),
+        p.failed.to_string(),
+        or_empty(c.rx_bytes),
+        or_empty(c.tx_bytes),
+        or_empty(c.retransmits),
+        or_empty(p.rtt_min_us.map(|us| us as f64 / 1000.)),
+        at(p.first),
+        at(p.last),
+        or_empty(p.before.and_then(|b| match b {
+            Before::Never => Some(true),
+            Before::Since(_) => Some(false),
+            Before::Perhaps => None,
+        })),
+    ]
+}
+
 fn talking_fields(r: &Row) -> Vec<String> {
-    fn or_empty(v: Option<impl ToString>) -> String {
-        v.map(|v| v.to_string()).unwrap_or_default()
-    }
     let c = &r.c;
     let seen = Timestamp::from_second(r.seen as i64).ok();
     vec![

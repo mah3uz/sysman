@@ -25,6 +25,9 @@
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
 - **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Past connections:** look back over an hour, a day, a week or everything on record: which program talked to which address,
+  how much and when, with a chart you can drag across, connections that failed, and addresses a program contacted for the
+  first time. With a file you choose in Settings → Collector, each address also shows the company or network it belongs to.
 - **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
 - **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
 - **Collector memory:** it no longer grows with every program that asks it something. After hours of use it could hold more than 200 MB; now it stays near what it needs.

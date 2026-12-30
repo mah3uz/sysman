@@ -1,4 +1,7 @@
-use gpui::{App, Div, Hsla, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{
+    App, Background, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    Styled, div, px,
+};
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -21,8 +24,12 @@ pub fn band(colour: Hsla) -> Div {
     div().w(rem_px(14.)).h(rem_px(8.)).rounded(rem_px(2.)).bg(colour)
 }
 
-pub fn square(colour: Hsla) -> Div {
-    div().size(rem_px(8.)).rounded(rem_px(2.)).bg(colour)
+pub fn square(fill: impl Into<Background>) -> Div {
+    div()
+        .size(rem_px(8.))
+        .rounded(rem_px(2.))
+        .overflow_hidden()
+        .bg(fill.into())
 }
 
 /// "Average (15 s)" line swatch and "Recorded range" band swatch, under every trend chart.
@@ -43,4 +50,22 @@ pub fn legend(width_s: i64, cx: &App) -> impl IntoElement {
         .text_color(t.text_secondary)
         .child(item(line(t.text_secondary), format!("Average ({step})")))
         .child(item(band(t.text_secondary.opacity(0.3)), "Recorded range"))
+}
+
+/// One series of a chart: its fill as drawn, its name and its total.
+pub fn series(
+    id: impl Into<ElementId>,
+    fill: Background,
+    name: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    item(square(fill), name)
+        .id(id)
+        .flex_shrink_0()
+        .max_w(rem_px(220.))
+        .text_size(t.small_caption)
+        .font_features(t.numbers.clone())
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(value.into()))
 }
