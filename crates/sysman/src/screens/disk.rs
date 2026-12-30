@@ -1425,7 +1425,7 @@ impl Disk {
                 }
             }))
             .child(chart_part)
-            .child(self.deleted_line(cx))
+            .children(self.deleted_line(cx))
     }
 
     fn in_use_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> Option<Div> {
@@ -1446,22 +1446,17 @@ impl Disk {
         }))
     }
 
-    fn deleted_line(&self, cx: &Context<Self>) -> Div {
-        let deleted = self.deleted.read(cx);
-        let line = div().flex().flex_col();
-        if deleted.asked().is_none() {
-            return line.child(
-                actions().child(
-                    action(
-                        "deleted-files",
-                        IconName::Search,
-                        "Look for deleted files that still take space",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.look_for_deleted(cx))),
-                ),
-            );
+    fn deleted_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.deleted.read(cx).asked().is_some() {
+            return (!self.much_deleted(cx)).then(|| self.deleted.clone().into_any_element());
         }
-        line.when(!self.much_deleted(cx), |d| d.child(self.deleted.clone()))
+        let look = action(
+            "deleted-files",
+            IconName::Search,
+            "Look for deleted files that still take space",
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.look_for_deleted(cx)));
+        Some(actions().child(look).into_any_element())
     }
 
     fn much_deleted(&self, cx: &App) -> bool {

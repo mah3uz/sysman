@@ -27,7 +27,6 @@ pub fn shown(path: &Path) -> String {
     }
 }
 
-/// One path a process has open, however many times it opened it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opened {
     pub path: SharedString,
@@ -138,7 +137,6 @@ impl Opened {
     }
 }
 
-/// The first `count` of `files`, and the line that shows more of them.
 pub fn files(
     id: &str,
     files: &[&Opened],
@@ -206,7 +204,6 @@ fn file(id: ElementId, file: &Opened, cx: &App) -> Stateful<Div> {
         .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
 }
 
-/// A program and what it does with a drive or file; the caller adds the click that leads to it.
 pub fn program(
     id: impl Into<ElementId>,
     icon: AnyElement,
@@ -301,7 +298,6 @@ fn unread(missed: &Missed, others: Option<&str>) -> (Option<String>, bool) {
     (Some(format!("{line}.{why}")), others.is_some())
 }
 
-/// The end of an answer that is not kept up to date: when it was true, and the button that asks once more.
 pub fn look_again(
     id: impl Into<ElementId>,
     at: f64,

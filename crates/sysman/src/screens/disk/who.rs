@@ -57,7 +57,6 @@ struct Program {
     start_ticks: u64,
     comm: String,
     command: String,
-    /// The account, when it is not the user's own.
     user: Option<String>,
     files: Vec<Opened>,
     does: String,
@@ -73,7 +72,6 @@ struct Answered {
     others: Option<String>,
     inside: Vec<PathBuf>,
     deleted: u64,
-    /// Some open files were left out to keep the answer small.
     cut: bool,
 }
 
@@ -274,7 +272,6 @@ fn headline(count: usize, drive: bool, whole: bool) -> String {
     }
 }
 
-/// Which programs use something, or hold deleted files: asked, never kept up to date.
 pub struct WhoUses {
     id: &'static str,
     feed: Entity<ProcessFeed>,
@@ -282,12 +279,10 @@ pub struct WhoUses {
     lookup: Option<Lookup<Answered>>,
     unfolded: HashSet<u32>,
     counts: HashMap<u32, usize>,
-    /// Rows shown beyond the first ones.
     further: usize,
 }
 
 impl WhoUses {
-    /// `id` tells its buttons apart from another one's on the same page.
     pub fn new(id: &'static str, feed: Entity<ProcessFeed>) -> Self {
         Self {
             id,
@@ -326,7 +321,6 @@ impl WhoUses {
         self.question.as_ref()
     }
 
-    /// Disk space held by deleted files, once that was asked and answered.
     pub fn held(&self) -> Option<u64> {
         self.lookup.as_ref()?.found().map(|a| a.deleted)
     }
@@ -496,18 +490,9 @@ impl WhoUses {
 
     fn deleted_part(&self, found: &Answered, snapshots: bool, cx: &Context<Self>) -> Div {
         let part = div().flex().flex_col().gap(rem_px(8.));
-        let (space, least) = (
-            bytes(found.deleted as f64),
-            if found.whole() { "" } else { "at least " },
-        );
+        let space = bytes(found.deleted as f64);
         if found.deleted < WORTH_TELLING {
-            return part.child(footnote(
-                match found.programs.is_empty() {
-                    true => "No deleted file was found that still takes space.".into(),
-                    false => format!("Deleted files that are still open take {least}{space}, too little to matter."),
-                },
-                cx,
-            ));
+            return part.child(footnote(little(&space, found.programs.is_empty(), found.whole()), cx));
         }
         let count = plural(found.programs.len(), "program", "programs");
         let shared = found.programs.iter().map(|p| p.held).sum::<u64>() > found.deleted;
@@ -515,7 +500,13 @@ impl WhoUses {
             .flex()
             .flex_col()
             .gap(rem_px(2.))
-            .child(body(sentence(format!("{least}{space} held by {count}")), cx))
+            .child(body(
+                match found.whole() {
+                    true => format!("{space} held by {count}"),
+                    false => format!("At least {space} held by {count}"),
+                },
+                cx,
+            ))
             .child(footnote(
                 "They are gone from their folders, but a program still has them open. Closing or restarting it \
                  gives the space back.",
@@ -544,11 +535,16 @@ fn first(programs: &[Program], deleted: u64) -> usize {
     counts.clamp(1, FIRST)
 }
 
-fn sentence(text: String) -> String {
-    let mut letters = text.chars();
-    letters
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+/// Too little to list. What could not be read may still hold more, so only a whole answer rules it out.
+fn little(space: &str, none: bool, whole: bool) -> String {
+    match (none, whole) {
+        (true, true) => "No deleted file still takes space.".into(),
+        (true, false) => "The programs that could be read hold no deleted files.".into(),
+        (false, true) => format!("Deleted files that are still open take {space}, too little to matter."),
+        (false, false) => {
+            format!("The programs that could be read hold {space} in deleted files, too little to matter.")
+        }
+    }
 }
 
 impl Render for WhoUses {
@@ -612,7 +608,6 @@ fn inside(mounts: &[PathBuf]) -> Option<String> {
     }
 }
 
-/// The path a person typed, or what is wrong with it.
 fn typed(text: &str, home: Option<&OsStr>) -> Result<PathBuf, &'static str> {
     let text = text.trim();
     let path = match (text.strip_prefix('~'), home) {
@@ -627,7 +622,6 @@ fn typed(text: &str, home: Option<&OsStr>) -> Result<PathBuf, &'static str> {
     }
 }
 
-/// "Who uses this…" for a file or folder the user names.
 pub struct AskPath {
     who: Entity<WhoUses>,
     input: Option<Entity<InputState>>,
@@ -847,6 +841,14 @@ mod tests {
             2,
             "users of a drive hold no deleted space"
         );
+    }
+
+    #[test]
+    fn little_found_among_some_programs_does_not_clear_the_rest() {
+        assert!(little("2 MB", false, true).starts_with("Deleted files that are still open take 2 MB"));
+        for none in [true, false] {
+            assert!(little("2 MB", none, false).contains("programs that could be read"));
+        }
     }
 
     #[test]
