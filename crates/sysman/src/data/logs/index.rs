@@ -228,6 +228,12 @@ pub struct Lane {
     pub counts: Vec<u32>,
 }
 
+impl AsRef<[u32]> for Lane {
+    fn as_ref(&self) -> &[u32] {
+        &self.counts
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootEnd {
     /// The boot in progress.

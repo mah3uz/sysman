@@ -15,6 +15,7 @@ pub mod sidebar_list;
 pub mod state;
 pub mod table;
 pub mod text;
+pub mod timeline;
 pub mod toolbar;
 
 use gpui::{Pixels, Styled};

@@ -96,7 +96,6 @@ impl Logs {
             )
     }
 
-    /// The finding the list is narrowed to.
     fn finding_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         self.shown_card().map(|card| {

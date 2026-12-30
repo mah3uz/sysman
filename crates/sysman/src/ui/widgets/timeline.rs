@@ -1,0 +1,368 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, Styled, Window, canvas, div, fill, point,
+    prelude::FluentBuilder, px, relative, size,
+};
+use gpui_component::{Icon, Sizable};
+use gpui_kit_assets::IconName;
+
+use crate::ui::theme::{Theme, rem_px, theme};
+
+const BARS_HEIGHT: f32 = 40.;
+pub const LANE: f32 = 17.;
+/// The nearest mark within this many pixels of the pointer is the hovered one.
+const REACH: f32 = 6.;
+const MARK_MIN: f32 = 3.;
+/// A drag narrower than this share of the width is a click.
+const MIN_SLICE: f32 = 0.004;
+
+#[derive(Default)]
+pub struct Brush {
+    area: Rc<Cell<Bounds<Pixels>>>,
+    drag: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Brushed {
+    /// From and to, as fractions of the width.
+    Slice(f32, f32),
+    Click,
+    DoubleClick,
+}
+
+impl Brush {
+    pub fn area(&self) -> Bounds<Pixels> {
+        self.area.get()
+    }
+
+    pub fn dragged(&self) -> Option<(f32, f32)> {
+        self.drag.map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    fn fraction(&self, at: Point<Pixels>) -> f32 {
+        let b = self.area.get();
+        if b.size.width <= px(0.) {
+            return 0.;
+        }
+        (f32::from(at.x - b.origin.x) / f32::from(b.size.width)).clamp(0., 1.)
+    }
+
+    fn end(&mut self) -> Option<Brushed> {
+        let (a, b) = self.dragged()?;
+        self.drag = None;
+        Some(if b - a >= MIN_SLICE {
+            Brushed::Slice(a, b)
+        } else {
+            Brushed::Click
+        })
+    }
+}
+
+pub fn brushable<V: 'static>(
+    area: Stateful<Div>,
+    brush: fn(&mut V) -> &mut Brush,
+    on: fn(&mut V, Brushed, &mut Context<V>),
+    cx: &Context<V>,
+) -> Stateful<Div> {
+    let end = move |this: &mut V, cx: &mut Context<V>| {
+        if let Some(brushed) = brush(this).end() {
+            on(this, brushed, cx);
+            cx.notify();
+        }
+    };
+    let measured = cx.weak_entity();
+    area.child(
+        canvas(
+            move |bounds, _, cx| measured.update(cx, |this, _| brush(this).area.set(bounds)).ok(),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    )
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            if e.click_count >= 2 {
+                brush(this).drag = None;
+                on(this, Brushed::DoubleClick, cx);
+                return;
+            }
+            let brush = brush(this);
+            let at = brush.fraction(e.position);
+            brush.drag = Some((at, at));
+            cx.notify();
+        }),
+    )
+    .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+        let brush = brush(this);
+        let Some((start, _)) = brush.drag else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            end(this, cx);
+            return;
+        }
+        brush.drag = Some((start, brush.fraction(e.position)));
+        cx.notify();
+    }))
+    .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| end(this, cx)))
+    .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, _, cx| end(this, cx)))
+}
+
+pub fn bars<const N: usize>(
+    id: impl Into<ElementId>,
+    stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
+    colours: [Hsla; N],
+    cx: &App,
+) -> Stateful<Div> {
+    let total = |stack: &[u64; N]| stack.iter().sum::<u64>();
+    let max = stacks.clone().map(|s| total(&s)).max().unwrap_or(0);
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(rem_px(BARS_HEIGHT))
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(1.))
+        .cursor_col_resize()
+        .children(stacks.map(|stack| {
+            let total = total(&stack) as f32;
+            div()
+                .flex_1()
+                .h(relative(total / max.max(1) as f32))
+                .when(total > 0., |d| d.min_h(px(1.)))
+                .flex()
+                .flex_col_reverse()
+                .rounded_t(px(1.5))
+                .overflow_hidden()
+                .children(
+                    stack
+                        .into_iter()
+                        .zip(colours)
+                        .filter(|(n, _)| *n > 0)
+                        .map(|(n, c)| div().w_full().h(relative(n as f32 / total)).bg(c)),
+                )
+        }))
+        .when(max == 0, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme(cx).hairline),
+            )
+        })
+}
+
+pub fn slice((from, to): (f32, f32)) -> Div {
+    div()
+        .absolute()
+        .left(relative(from))
+        .w(relative((to - from).max(0.002)))
+}
+
+pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .relative()
+        .h(rem_px(11.))
+        .children(at.into_iter().map(|(f, label)| {
+            div()
+                .absolute()
+                .left(relative(f))
+                .top_0()
+                .ml(rem_px(-20.))
+                .w(rem_px(40.))
+                .text_center()
+                .text_size(t.axis)
+                .text_color(t.text_tertiary)
+                .font_features(t.numbers.clone())
+                .child(label)
+        }))
+}
+
+/// Marks by lane, each lane's counts over the same buckets.
+pub struct Lanes<L> {
+    pub lanes: Arc<Vec<L>>,
+    pub colours: Vec<Hsla>,
+    /// Moments across every lane, as fractions of the width.
+    pub rules: Vec<(f32, Hsla)>,
+    pub hover: Option<(usize, usize)>,
+}
+
+impl<L: AsRef<[u32]> + 'static> Lanes<L> {
+    /// `behind` draws under the marks, over the lanes' stripes.
+    pub fn element(self, behind: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static) -> impl IntoElement {
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                let t = theme(cx);
+                let (stripe, hovered) = (t.wash.opacity(0.03), t.text);
+                self.stripes(bounds, stripe, window);
+                behind(bounds, window);
+                self.marks(bounds, hovered, window);
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
+    fn stripes(&self, area: Bounds<Pixels>, colour: Hsla, window: &mut Window) {
+        let height = area.size.height / self.colours.len() as f32;
+        for lane in (0..self.colours.len()).step_by(2) {
+            let top = area.top() + height * lane as f32;
+            let stripe = Bounds::new(point(area.left(), top), size(area.size.width, height));
+            window.paint_quad(fill(stripe, colour));
+        }
+    }
+
+    fn marks(&self, area: Bounds<Pixels>, hovered: Hsla, window: &mut Window) {
+        let (left, top) = (f32::from(area.left()), f32::from(area.top()));
+        let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
+        let lane_height = height / self.colours.len() as f32;
+        let counts = || self.lanes.iter().map(AsRef::as_ref);
+        let max = counts().flatten().copied().max().unwrap_or(0);
+        let scale = ((1 + max) as f32).ln().max(f32::EPSILON);
+        for (li, (counts, base)) in counts().zip(&self.colours).enumerate() {
+            let pitch = width / counts.len().max(1) as f32;
+            let w = mark_width(pitch);
+            for (b, &n) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
+                let x = left + (b as f32 + 0.5) * pitch - w / 2.;
+                let mark = Bounds::new(
+                    point(px(x), px(top + li as f32 * lane_height + 3.)),
+                    size(px(w), px(lane_height - 6.)),
+                );
+                let colour = if self.hover == Some((li, b)) {
+                    hovered
+                } else {
+                    base.opacity(base.a * (0.35 + 0.65 * ((1 + n) as f32).ln() / scale))
+                };
+                window.paint_quad(fill(mark, colour).corner_radii(px(1.)));
+            }
+        }
+        for &(f, colour) in &self.rules {
+            let rule = Bounds::new(point(px(left + width * f), px(top)), size(px(1.), px(height)));
+            window.paint_quad(fill(rule, colour));
+        }
+    }
+}
+
+/// The lane and bucket of the mark under the pointer.
+pub fn mark_at<L: AsRef<[u32]>>(lanes: &[L], area: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, usize)> {
+    let (x, y) = (f32::from(at.x - area.origin.x), f32::from(at.y - area.origin.y));
+    let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+    if !(0. ..h).contains(&y) || !(-REACH..w + REACH).contains(&x) {
+        return None;
+    }
+    let li = (y / (h / lanes.len() as f32)) as usize;
+    nearest(lanes.get(li)?.as_ref(), x, w).map(|b| (li, b))
+}
+
+fn nearest(counts: &[u32], x: f32, width: f32) -> Option<usize> {
+    if counts.is_empty() || width <= 0. {
+        return None;
+    }
+    let pitch = width / counts.len() as f32;
+    let half = mark_width(pitch) / 2.;
+    let centre = |b: usize| (b as f32 + 0.5) * pitch;
+    let span = ((REACH + half) / pitch).ceil() as isize + 1;
+    let at = (x / pitch).floor() as isize;
+    (at - span..=at + span)
+        .filter(|&b| b >= 0 && (b as usize) < counts.len() && counts[b as usize] > 0)
+        .map(|b| (b as usize, (centre(b as usize) - x).abs()))
+        .filter(|&(_, d)| d <= REACH + half)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(b, _)| b)
+}
+
+fn mark_width(pitch: f32) -> f32 {
+    (pitch * 0.8).max(MARK_MIN)
+}
+
+pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .h(rem_px(LANE))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(6.))
+        .pr(rem_px(10.))
+        .text_size(t.caption)
+        .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(
+            div()
+                .text_size(t.small_caption)
+                .text_color(t.text_tertiary)
+                .font_features(t.numbers.clone())
+                .child(n.into()),
+        )
+}
+
+pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    let f = (bucket as f32 + 0.5) / buckets as f32;
+    div()
+        .absolute()
+        .top(rem_px(if lane == 0 { LANE + 3. } else { LANE * lane as f32 - 21. }))
+        .map(|d| {
+            if f > 0.6 {
+                d.right(relative(1. - f)).mr(rem_px(6.))
+            } else {
+                d.left(relative(f)).ml(rem_px(6.))
+            }
+        })
+        .px(rem_px(7.))
+        .py(rem_px(2.))
+        .rounded(rem_px(5.))
+        .bg(t.tooltip)
+        .border_1()
+        .border_color(t.hairline)
+        .text_size(t.small_caption)
+        .font_features(t.numbers.clone())
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hovered_mark_is_the_nearest_one_within_reach() {
+        // 10 buckets over 100 px: centres at 5, 15, 25…; marks 8 px wide
+        let counts = [0, 3, 0, 0, 0, 0, 0, 1, 1, 0];
+        assert_eq!(nearest(&counts, 15., 100.), Some(1));
+        assert_eq!(nearest(&counts, 24., 100.), Some(1));
+        // 10.5 px past bucket 1's edge and far from bucket 7: nothing
+        assert_eq!(nearest(&counts, 29.5, 100.), None);
+        assert_eq!(nearest(&counts, 81., 100.), Some(8));
+    }
+
+    #[test]
+    fn marks_stay_wide_enough_to_hit_on_a_dense_lane() {
+        assert_eq!(mark_width(1.), MARK_MIN);
+        assert!(mark_width(10.) > MARK_MIN);
+    }
+
+    #[test]
+    fn a_drag_either_way_is_the_same_slice_and_a_shaky_click_stays_a_click() {
+        let drawn = |drag| {
+            Brush {
+                drag,
+                ..Brush::default()
+            }
+            .end()
+        };
+        assert_eq!(drawn(Some((0.6, 0.2))), Some(Brushed::Slice(0.2, 0.6)));
+        assert_eq!(drawn(Some((0.5, 0.501))), Some(Brushed::Click));
+        assert_eq!(drawn(None), None, "a release that began elsewhere is not ours");
+    }
+}

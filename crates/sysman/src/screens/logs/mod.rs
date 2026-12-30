@@ -10,16 +10,14 @@ mod sources;
 mod strip;
 pub(crate) mod toolbar;
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, ScrollStrategy, SharedString, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use jiff::tz::TimeZone;
@@ -36,6 +34,7 @@ use crate::ui::context::Link;
 use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
+use crate::ui::widgets::timeline::Brush;
 use kept::{Back, Kept};
 use model::{Controls, FINDINGS_KEY, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved, SavedFilter, Span};
 use recorded::{Ask, Recorded};
@@ -189,8 +188,7 @@ pub struct Logs {
     /// Scroll to the newest row once the next results are in.
     stick: bool,
     keys: FocusHandle,
-    strip: Rc<Cell<Bounds<Pixels>>>,
-    drag: Option<(f32, f32)>,
+    brush: Brush,
     lanes_open: bool,
     /// The lane and bucket of the mark under the pointer.
     lane_hover: Option<(usize, usize)>,
@@ -296,8 +294,7 @@ impl Logs {
             list: UniformListScrollHandle::new(),
             stick: true,
             keys: cx.focus_handle(),
-            strip: Rc::default(),
-            drag: None,
+            brush: Brush::default(),
             lanes_open: lanes.open,
             lane_hover: None,
             entry_rec: None,

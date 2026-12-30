@@ -20,7 +20,6 @@ pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Text another program wrote, such as a log line, a path or a command.
 pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
