@@ -210,7 +210,7 @@ impl Fake {
                 }));
             }
             "crash" => {
-                eprintln!("cannot go on, password=hunter2");
+                writeln!(std::io::stderr(), "cannot go on, password=hunter2").unwrap();
                 std::process::exit(3);
             }
             "hang" => {
