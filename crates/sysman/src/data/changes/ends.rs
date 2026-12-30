@@ -19,8 +19,7 @@ const FIELDS: &[&str] = &[
 const KERNEL_HEAD: usize = 8;
 const JOURNALD_WARNINGS: usize = 200;
 
-/// Starts of the computer that ended without a shutdown, as the journal shows them. sysmand records the same, so
-/// this is for a computer without it.
+/// For a computer without sysmand, which records the same: the starts that ended without a shutdown.
 pub(super) fn unclean(range: Range, stop: &Stop) -> anyhow::Result<Vec<Change>> {
     let mut journal = open_journal()?;
     let boots = journal.boots()?;

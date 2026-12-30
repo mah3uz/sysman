@@ -235,8 +235,7 @@ pub fn on() -> bool {
     std::env::var_os(SCENE).is_some()
 }
 
-/// `SYSMAN_DEV_CAUSE=<case>,<case>…` puts each question to the next of the computers in `cases/`, and
-/// `SYSMAN_DEV_CAUSE_HOLD=1` never finishes reading the log.
+/// `SYSMAN_DEV_CAUSE=<case>,<case>…` puts each question to the next of the computers in `cases/`.
 #[cfg(not(test))]
 pub fn next() -> Option<Arc<dyn Machine>> {
     static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -265,7 +264,7 @@ fn touches(c: &FixtureChange) -> Vec<changes::Thing> {
 pub struct Fixture {
     pub case: Case,
     pub now_us: u64,
-    /// The log is never read to its end.
+    /// `SYSMAN_DEV_CAUSE_HOLD=1`: the log is never read to its end.
     pub hold: bool,
 }
 
