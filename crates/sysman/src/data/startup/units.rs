@@ -17,6 +17,13 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn config_home(home: &Path) -> PathBuf {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+    }
+
     pub fn current(home: &Path) -> Self {
         let list = |var: &str, fallback: &str| -> Vec<String> {
             let value = std::env::var(var).ok().filter(|v| !v.is_empty());
@@ -26,10 +33,7 @@ impl Session {
         Self {
             system: units::connect(false),
             user: units::connect(true),
-            config_home: std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| home.join(".config")),
+            config_home: Self::config_home(home),
             config_dirs: list("XDG_CONFIG_DIRS", "/etc/xdg")
                 .into_iter()
                 .map(PathBuf::from)
@@ -119,6 +123,7 @@ fn unit(found: &mut Found, manager: &dyn Manager, listed: &Path, user_manager: b
     );
     item.user = super::clean(&user);
     item.user_manager = user_manager;
+    item.description = super::clean(&setting(&texts, "Description").unwrap_or_default());
 
     for (path, text) in drop_ins {
         let file = path.file_name().unwrap_or_default().to_string_lossy();

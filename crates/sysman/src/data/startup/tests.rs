@@ -608,11 +608,14 @@ fn new_and_expected_follow_what_an_item_runs_and_survive_a_restart() {
         "a first look has nothing to compare with"
     );
     marks.look(&items);
-    marks.expect(&items[0]);
+    marks.expect(&items[0], true);
     marks.save(&path).unwrap();
     let marks = Marks::load(&path).unwrap();
     assert!(new_since(&items, marks.seen.as_ref()).is_empty());
     assert_eq!(expected(&items, &marks.expected).len(), 1);
+    let mut unmarked = marks.clone();
+    unmarked.expect(&items[0], false);
+    assert!(unmarked.expected.is_empty());
 
     root.write("/etc/modules-load.d/a.conf", "loop\nevil\n");
     root.write("/etc/modules-load.d/b.conf", "loop\n");
@@ -772,7 +775,7 @@ fn a_password_reaches_no_field_of_any_kind_yet_changing_it_is_a_change() {
     let (before, after) = (load("hunter2"), load("hunter3"));
     let mut marks = Marks::default();
     marks.look(&before.items);
-    before.items.iter().for_each(|i| marks.expect(i));
+    before.items.iter().for_each(|i| marks.expect(i, true));
     let everything = format!("{before:?} {}", serde_json::to_string(&marks).unwrap());
     assert!(!everything.contains("hunter"), "{everything}");
 

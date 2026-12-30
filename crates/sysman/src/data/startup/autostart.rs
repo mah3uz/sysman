@@ -11,6 +11,7 @@ use crate::data::units::{ActError, Id, Verb, act};
 #[derive(Default)]
 struct Entry {
     name: Option<String>,
+    comment: Option<String>,
     exec: Option<String>,
     try_exec: Option<String>,
     only: Option<Vec<String>>,
@@ -33,6 +34,7 @@ fn parse(text: &str) -> Entry {
         let list = || value.split(';').filter(|v| !v.is_empty()).map(str::to_owned).collect();
         match key.trim() {
             "Name" => entry.name = Some(value.to_owned()),
+            "Comment" => entry.comment = Some(value.to_owned()),
             "Exec" => entry.exec = Some(value.to_owned()),
             "TryExec" => entry.try_exec = Some(value.to_owned()),
             "OnlyShowIn" => entry.only = Some(list()),
@@ -74,6 +76,7 @@ pub(super) fn load(found: &mut Found, session: &Session) {
             let below = parse(&below);
             entry.exec = below.exec;
             entry.name = entry.name.or(below.name);
+            entry.comment = entry.comment.or(below.comment);
         }
         let shown = entry
             .only
@@ -94,6 +97,7 @@ pub(super) fn load(found: &mut Found, session: &Session) {
             &path,
             fingerprint,
         );
+        item.description = super::clean(&entry.comment.unwrap_or_default());
         // an entry that could not be read may well run
         item.enabled = !read || !entry.hidden && shown && installed && !exec.is_empty();
     }
@@ -109,7 +113,7 @@ fn on_path(found: &Found, program: &str, path: &[PathBuf]) -> bool {
 }
 
 /// Blocking, for as long as polkit's dialog is open.
-pub fn disable(item: &Item, root: &Path, config_home: &Path) -> Result<String, String> {
+pub fn disable(item: &Item, root: &Path, config_home: &Path) -> Result<String, ActError> {
     disable_with(item, root, config_home, &act)
 }
 
@@ -118,37 +122,30 @@ pub(super) fn disable_with(
     root: &Path,
     config_home: &Path,
     act: &dyn Fn(Verb, &Id) -> Result<(), ActError>,
-) -> Result<String, String> {
+) -> Result<String, ActError> {
+    let failed = |why: String| ActError::Failed(why);
     match item.kind {
         Kind::Unit | Kind::Timer => {
-            // the id keeps the unit's own name, which for a linked unit need not be the file's
-            let name = item.id.splitn(3, ':').nth(2).ok_or("The unit has no name")?.to_owned();
-            let id = Id {
-                name: name.clone(),
-                user: item.user_manager,
-            };
-            act(Verb::Disable, &id).map_err(|e| match e {
-                ActError::Protected => format!("{name} is needed by the session and was left on"),
-                ActError::NoAgent { command } => format!("Nothing can ask for a password. Run: {command}"),
-                ActError::Failed(why) => why,
-            })?;
-            Ok(format!("Disabled {name}"))
+            let id = item.unit().ok_or_else(|| failed("The unit has no name".into()))?;
+            act(Verb::Disable, &id)?;
+            Ok(format!("Disabled {}", id.name))
         }
         Kind::Autostart => {
-            let file = item.path.file_name().ok_or("The entry has no file name")?;
+            let file = item.path.file_name();
+            let file = file.ok_or_else(|| failed("The entry has no file name".into()))?;
             let target = config_home.join("autostart").join(file);
             let real = under(root, &target);
             let text = match fs::read_to_string(&real) {
                 Ok(text) => text,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => super::open(root, &item.path)
                     .and_then(|(file, _)| io::read_to_string(io::Read::take(file, super::READ_LIMIT)))
-                    .map_err(|e| format!("{}: {e}", item.path.display()))?,
-                Err(e) => return Err(format!("{}: {e}", target.display())),
+                    .map_err(|e| failed(format!("{}: {e}", item.path.display())))?,
+                Err(e) => return Err(failed(format!("{}: {e}", target.display()))),
             };
-            write_atomic(&real, &hidden(&text)).map_err(|e| format!("{}: {e}", target.display()))?;
+            write_atomic(&real, &hidden(&text)).map_err(|e| failed(format!("{}: {e}", target.display())))?;
             Ok(format!("Wrote {} with Hidden=true", target.display()))
         }
-        _ => Err("This kind of item cannot be turned off here".to_owned()),
+        _ => Err(failed("This kind of item cannot be turned off here".into())),
     }
 }
 

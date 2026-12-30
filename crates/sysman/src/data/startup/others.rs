@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use schema::helper::{Request, SOCKET};
-use schema::startup::Answer;
+use schema::startup::{Answer, Kind as Told};
+
+use super::{Item, Kind, OTHERS, Owner, clean, hash, tell_apart};
 
 use crate::data::open_files::{Cancel, ask};
 
@@ -18,6 +20,42 @@ fn others_of(socket: &Path, own: u32, cancel: &Cancel) -> Result<Answer, String>
     Ok(answer)
 }
 
+/// As the app's own reader would give it. The answer names no package and tells only what was not a password.
+pub fn items(answer: &Answer) -> Vec<Item> {
+    let item = |i: &schema::startup::Item| {
+        let schedule = i.schedule.clone().unwrap_or_default();
+        let what = match i.kind {
+            Told::Cron | Told::SshKey => hash(&[&i.runs]),
+            _ => i.name.clone(),
+        };
+        Item {
+            id: format!("{OTHERS}{}:{:?}:{}:{what}", i.uid, i.kind, i.path.display()),
+            fingerprint: hash(&[&i.runs, &schedule]),
+            kind: match i.kind {
+                Told::Unit => Kind::Unit,
+                Told::Timer => Kind::Timer,
+                Told::DropIn => Kind::DropIn,
+                Told::Cron => Kind::Cron,
+                Told::Autostart => Kind::Autostart,
+                Told::SshKey => Kind::SshKey,
+            },
+            name: clean(&i.name),
+            description: clean(&schedule),
+            runs: clean(&i.runs),
+            user: clean(&i.user),
+            path: i.path.clone(),
+            changed: i.changed,
+            enabled: i.enabled,
+            owner: Owner::Unknown("this is not looked up for other users' files".into()),
+            modified_since_install: None,
+            user_manager: matches!(i.kind, Told::Unit | Told::Timer | Told::DropIn),
+        }
+    };
+    let mut items: Vec<Item> = answer.items.iter().map(item).collect();
+    tell_apart(&mut items);
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
@@ -27,6 +65,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::data::startup::{Marks, new_since};
 
     fn asked(reply: Value) -> Result<Answer, String> {
         let dir = tempfile::tempdir().unwrap();
@@ -69,6 +108,29 @@ mod tests {
             Some("hidden"),
             "never read as nothing found"
         );
+    }
+
+    #[test]
+    fn the_first_answer_about_other_users_is_a_first_look_at_each_part_of_it() {
+        let item = |kind: &str, runs: &str| json!({"kind": kind, "name": "n", "runs": runs, "user": "ana", "uid": 1001, "path": "/p", "enabled": true});
+        let of = |all: Value| items(&serde_json::from_value(json!({"items": all, "unreadable": []})).unwrap());
+        let new = |marks: &Marks, now: &[Item]| new_since(now, marks.seen.as_ref()).len();
+        let mut marks = Marks::default();
+        marks.look(&[]);
+        let tables = of(json!([item("cron", "a")]));
+        assert_eq!(
+            new(&marks, &tables),
+            0,
+            "the helper was switched on, nobody added anything"
+        );
+        marks.look_at_others(&tables, false);
+        let more = of(json!([item("cron", "a"), item("cron", "b"), item("ssh_key", "k")]));
+        assert_eq!(new(&marks, &more), 1, "homes were closed until now, crontabs were not");
+        marks.look_at_others(&more, true);
+        let key = of(json!([item("ssh_key", "k"), item("ssh_key", "k2")]));
+        assert_eq!(new(&marks, &key), 1);
+        let twice = of(json!([item("cron", "a"), item("cron", "a")]));
+        assert_ne!(twice[0].id, twice[1].id);
     }
 
     #[test]
