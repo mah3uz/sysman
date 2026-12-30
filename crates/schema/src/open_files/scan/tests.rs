@@ -121,7 +121,7 @@ fn a_folder_is_used_by_who_works_in_it_or_has_something_below_it_open() {
 #[test]
 fn a_running_program_and_the_libraries_it_maps_count_as_users() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("program");
+    let program = dir.path().join("sleep");
     std::fs::copy("/usr/bin/sleep", &program).unwrap();
     let mut running = None;
     until("the copy starts", || {
@@ -161,7 +161,7 @@ fn a_running_program_and_the_libraries_it_maps_count_as_users() {
 
 #[test]
 fn space_is_held_once_by_files_with_no_name_left_and_only_by_those() {
-    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let dir = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
     let at = |name: &str| dir.path().join(name);
     let full = |name: &str| {
         let mut f = File::options()
@@ -617,7 +617,7 @@ fn in_own_namespace(test: &str) -> bool {
         return true;
     }
     if !Command::new("unshare")
-        .args(["-Urm", "true"])
+        .args(["-Urm", "mount", "--bind", "/tmp", "/tmp"])
         .status()
         .is_ok_and(|s| s.success())
     {
@@ -646,16 +646,16 @@ impl Drop for Dead {
 }
 
 /// Answers what is needed to open and enter the root folder, and never a `stat`.
-fn dead_filesystem(at: &Path) -> Dead {
+fn dead_filesystem(at: &Path) -> Option<Dead> {
     const INIT: u32 = 26;
     const LOOKUP: u32 = 1;
     const GETATTR: u32 = 3;
-    let mut device = File::options().read(true).write(true).open("/dev/fuse").unwrap();
+    let mut device = File::options().read(true).write(true).open("/dev/fuse").ok()?;
     let mut options = String::new();
     let fd = std::os::fd::AsRawFd::as_raw_fd(&device);
     write!(options, "fd={fd},rootmode=40000,user_id=0,group_id=0").unwrap();
     let options = std::ffi::CString::new(options).unwrap();
-    mount("dead", at, "fuse", MountFlags::empty(), options.as_c_str()).unwrap();
+    mount("dead", at, "fuse", MountFlags::empty(), options.as_c_str()).ok()?;
     std::thread::spawn(move || {
         let mut request = vec![0; 1 << 17];
         while device.read(&mut request).is_ok_and(|n| n >= 40) {
@@ -681,7 +681,7 @@ fn dead_filesystem(at: &Path) -> Dead {
             let _ = device.write_all(&reply);
         }
     });
-    Dead(at.to_path_buf())
+    Some(Dead(at.to_path_buf()))
 }
 
 #[test]
@@ -694,7 +694,9 @@ fn a_filesystem_that_never_answers_does_not_stop_the_walk() {
     // a dropped folder would be removed, which asks the dead filesystem
     std::mem::forget(dir);
     let beside = tempfile::NamedTempFile::new().unwrap();
-    let _trap = dead_filesystem(&dead);
+    let Some(_trap) = dead_filesystem(&dead) else {
+        return eprintln!("skipped: this system does not let a user mount a FUSE filesystem");
+    };
     let inside = Running::start(sleep().current_dir(&dead).stdin(File::open(&dead).unwrap()));
     let other = Running::start(sleep().stdin(File::open(beside.path()).unwrap()));
 
