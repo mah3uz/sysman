@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR GPL-2.0
-// What net.bpf.c and flows.bpf.c share: the kernel's socket structs, and what counts as loopback.
 #pragma once
 
 #define AF_INET 2

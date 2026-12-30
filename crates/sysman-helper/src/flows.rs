@@ -10,7 +10,6 @@ use crate::net::{self, Hook};
 
 const OBJECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/flows.bpf.o"));
 
-/// `MAX_FLOWS` in `flows.bpf.c`.
 const MAX_FLOWS: u32 = 16_384;
 
 const TCP: &str = "TCP connections not counted";
@@ -78,21 +77,17 @@ const HOOKS: &[Hook] = &[
     },
 ];
 
-/// Connections and bytes per process and remote, counted by its own eBPF object so that nothing here can disturb
-/// [`net::Net`]. The programs stay attached while this lives.
 pub struct Flows {
     flows: MapHandle,
     created: MapHandle,
     evicted: AtomicU64,
     ticks_per_second: u64,
-    /// What is not counted and why, when some programs could not be loaded or attached.
     pub missing: Option<String>,
     _links: Vec<Link>,
     _object: Object,
 }
 
 impl Flows {
-    /// Loads and attaches every program that works on this kernel; fails when none does.
     pub fn load() -> Result<Self> {
         let btf = libbpf_rs::Btf::from_vmlinux().context("reading the kernel's BTF")?;
         let (mut enabled, mut why) = net::choose(HOOKS, &net::arities(HOOKS, &btf));
@@ -162,7 +157,6 @@ fn load(enabled: &[&str]) -> Result<Object> {
     open.load().context("loading")
 }
 
-/// `struct flow_key` and `struct flow` of `flows.bpf.c`, in native byte order.
 fn parse_flow(k: &[u8], v: &[u8], ticks_per_second: u64) -> Option<Flow> {
     let key_u32 = |at: usize| Some(u32::from_ne_bytes(k.get(at..at + 4)?.try_into().ok()?));
     let count = |i: usize| Some(u64::from_ne_bytes(v.get(i * 8..i * 8 + 8)?.try_into().ok()?));
@@ -214,7 +208,6 @@ mod tests {
 
     #[test]
     fn a_flow_is_read_as_the_program_wrote_it() {
-        // the offsets must match the C structs, or one counter silently becomes another
         let mut k = 2_345_678_901u64.to_ne_bytes().to_vec();
         k.extend(812u32.to_ne_bytes());
         k.extend(1000u32.to_ne_bytes());
@@ -255,7 +248,6 @@ mod tests {
 
     #[test]
     fn one_variant_of_each_hook_follows_the_kernels_argument_count() {
-        // a program declaring the wrong arity reads past the context and the verifier rejects it
         for (accept, recvmsg, chosen) in [
             (
                 2,
@@ -299,7 +291,6 @@ mod tests {
 
     #[test]
     fn the_object_matches_its_hooks_and_size_and_this_kernel() {
-        // a program without a hook would never be enabled, and a batch smaller than the map loses flows unseen
         let mut open = ObjectBuilder::default().open_memory(OBJECT).unwrap();
         let progs: HashSet<String> = open
             .progs_mut()

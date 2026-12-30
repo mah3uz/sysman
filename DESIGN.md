@@ -283,7 +283,7 @@ socket its process has closed may be reported with uid 0 whoever owned it, so it
 has no `user`. Direction is `in` when the local port is one we listen on,
 `unknown` when the remote port could be the service just as well (below 512, or
 one we listen on ourselves), else `out`; a connection that outlives its listener
-therefore reads `out`. `since` is kept per client connection, so a client that
+therefore reads `out`. `since` is Unix seconds, kept per client connection, so a client that
 wants it keeps its connection open. At most 5,000 rows are sent, loopback
 dropped first; `total` counts them all. When only UDP cannot be
 listed (`udp_diag` is a module of its own), TCP is sent and `udp_error` says why. The reply is
@@ -365,10 +365,14 @@ these and nothing else.
   Like `connections` it ties every user's peers to processes, short and past
   connections included, for the same readers. The service port is the remote
   port of an outgoing flow and the local port of an incoming one; the client's
-  own port is not in the answer. Reading resets nothing, so any number of
+  own port is not in the answer. `comm` is the process's name when the flow
+  was first seen, and `remote` is unspecified (`0.0.0.0` or `::`) for UDP
+  received by a program that did not ask who sent it. Reading resets nothing, so any number of
   clients may read. At most 16,384 flows are kept, about 3.5 MB of JSON; beyond
-  that one of the least recently used is dropped and `evicted` counts it. A
-  dropped flow that is used again starts from zero with a new `since_ns`, so a
+  that one of the least recently used is dropped and `evicted` counts it; what
+  it counted after its last reading is lost. A dropped flow that is used again
+  starts from zero with a new `since_ns` (nanoseconds on the kernel's monotonic
+  clock, when the flow's counters started), so a
   reader takes the difference from its last reading only while `since_ns` is
   unchanged and the whole value otherwise, which also covers a restart of the
   helper. When no program works the answer is an error. The types are

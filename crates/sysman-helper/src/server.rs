@@ -23,7 +23,6 @@ const IDLE: Duration = Duration::from_secs(60);
 pub struct Sources {
     pub root: PathBuf,
     pub net: Result<Net, String>,
-    /// Empty until a client asks for `flows`, so its programs cost nothing where nobody does.
     pub flows: OnceLock<Result<Flows, String>>,
     pub smart: Arc<Mutex<smart::Latest>>,
 }
@@ -230,7 +229,6 @@ mod tests {
 
     #[test]
     fn flows_start_on_request_and_say_why_they_are_off() {
-        // status is asked every few seconds by everyone, so it must neither start the programs nor call them broken
         let root = tempfile::tempdir().unwrap();
         let mut s = sources(root.path());
         let status = s.status();

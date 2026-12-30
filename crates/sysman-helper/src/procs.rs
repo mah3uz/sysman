@@ -4,7 +4,6 @@ use std::path::Path;
 
 use schema::helper::{ProcCounters, ProcSockets, Sockets};
 
-/// Inodes in one `connections` answer, a shared one counted for each holder; about 1.5 MB of JSON at the very most.
 const MAX_CONNECTIONS: usize = 20_000;
 
 /// Counters of every process under `root/proc`; one that exits mid-read is skipped.
@@ -41,8 +40,6 @@ pub fn read(root: &Path, net: Option<&HashMap<u32, (u64, u64)>>) -> Vec<ProcCoun
     out
 }
 
-/// The listening sockets each process under `root/proc` holds, as inodes, and no connection. Fails rather than answer
-/// unfiltered when the host's socket tables cannot be read.
 pub fn sockets(root: &Path) -> Result<Vec<ProcSockets>, String> {
     // PID 1's tables, since PrivateNetwork gives the helper an empty network namespace of its own
     let listening: HashSet<u64> = schema::listeners::read_net(&root.join("proc/1/net"))
@@ -54,14 +51,12 @@ pub fn sockets(root: &Path) -> Result<Vec<ProcSockets>, String> {
     Ok(holders(root, &listening))
 }
 
-/// The connected TCP and UDP sockets each process under `root/proc` holds, and no listening one. Joined with the
-/// world-readable tables they tie every user's peers to processes. Fails as [`sockets`] does.
 pub fn connections(root: &Path) -> Result<Sockets, String> {
     let connected = schema::listeners::read_connected(&root.join("proc/1/net")).map_err(|e| e.to_string())?;
     Ok(cut(holders(root, &connected), MAX_CONNECTIONS))
 }
 
-/// At most `max` inodes, by pid. The largest holders lose theirs first, so one busy process cannot hide the others.
+// The largest holders lose theirs first, so one busy process cannot hide the others.
 fn cut(mut processes: Vec<ProcSockets>, max: usize) -> Sockets {
     let total: usize = processes.iter().map(|p| p.inodes.len()).sum();
     if total <= max {
@@ -81,8 +76,6 @@ fn cut(mut processes: Vec<ProcSockets>, max: usize) -> Sockets {
     }
 }
 
-/// The processes holding any of the `wanted` sockets, with those only; one that exits or is replaced mid-read is
-/// skipped.
 fn holders(root: &Path, wanted: &HashSet<u64>) -> Vec<ProcSockets> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(root.join("proc")).into_iter().flatten().flatten() {
@@ -179,8 +172,6 @@ mod tests {
         )
     }
 
-    /// PID 1's tables hold TCP listener 1001, TCP connection 2002, unconnected UDP 3003 and connected UDP 4004, and
-    /// the same over IPv6 as 1006, 2006, 3006 and 4006.
     fn host_tables(root: &Path) {
         let net = root.join("proc/1/net");
         std::fs::create_dir_all(&net).unwrap();
@@ -219,7 +210,6 @@ mod tests {
 
     #[test]
     fn each_request_lists_only_its_own_kind_of_socket_of_processes_holding_any() {
-        // other fd targets are file paths, and only `connections` may tie a user's peers to processes
         let root = tempfile::tempdir().unwrap();
         host_tables(root.path());
         let p = root.path().join("proc");
@@ -276,7 +266,6 @@ mod tests {
 
     #[test]
     fn a_cut_answer_says_so_and_keeps_the_small_holders() {
-        // a server with a low pid and a full table must not leave every other process unnamed, or look complete
         let held = |pid, inodes: std::ops::Range<u64>| ProcSockets {
             pid,
             start_ticks: 1,

@@ -35,7 +35,6 @@ struct flow_key {
 	__u64 start_ns;
 	__u32 pid;
 	__u32 uid;
-	// IPv4 as ::ffff:a.b.c.d
 	__u32 remote[4];
 	__u16 port;
 	__u8 protocol;
@@ -65,7 +64,6 @@ struct {
 	__type(value, struct flow);
 } flows SEC(".maps");
 
-// Entries ever put in flows; nothing deletes one, so those no longer there were evicted.
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, 1);
@@ -73,7 +71,7 @@ struct {
 	__type(value, __u64);
 } created SEC(".maps");
 
-// Open TCP connections by socket address, with the process that made or accepted each: a close runs in any context.
+// A close runs in any context, so the process that made or accepted each connection is kept here.
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, MAX_FLOWS);
@@ -115,7 +113,6 @@ static __always_inline void set_peer(struct flow_key *key, struct sock *sk)
 	key->port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
 }
 
-// comm is null when the current process owns the flow.
 static __always_inline struct flow *get_flow(struct flow_key *key, const char *comm)
 {
 	struct flow *f = bpf_map_lookup_elem(&flows, key);
@@ -241,7 +238,6 @@ static __always_inline bool v4_mapped(const __u32 *a)
 	return !a[0] && !a[1] && a[2] == bpf_htonl(0xffff);
 }
 
-// The peer of one datagram: the address given with it, else the connected one, else unspecified.
 static __always_inline void set_datagram_peer(struct flow_key *key, struct sock *sk, struct msghdr *msg)
 {
 	void *name = BPF_CORE_READ(msg, msg_name);
@@ -313,7 +309,6 @@ int BPF_PROG(flow_udpv6_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64
 	return datagram(sk, msg, false, true, ret);
 }
 
-// The variants of udp_recvmsg that net.bpf.c describes.
 #define RECVMSG(func, variant, ...)                                                                                    \
 	SEC("fexit/" #func)                                                                                            \
 	int BPF_PROG(flow_##func##variant, struct sock *sk, struct msghdr *msg, __u64 len, __VA_ARGS__, int ret)       \

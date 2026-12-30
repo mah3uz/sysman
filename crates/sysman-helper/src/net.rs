@@ -13,7 +13,6 @@ mod skel {
     include!(concat!(env!("OUT_DIR"), "/net.skel.rs"));
 }
 
-/// An eBPF program, and what is lost without it.
 pub struct Hook {
     pub prog: &'static str,
     /// The kernel function it hooks and that function's number of arguments, which the program must match.
@@ -21,7 +20,6 @@ pub struct Hook {
     pub lost: &'static str,
 }
 
-/// What is lost → why.
 pub type Lost = BTreeMap<&'static str, String>;
 
 const TCP_SEND: &str = "TCP send not counted";
@@ -178,7 +176,7 @@ fn load<'obj>(
     open.load().context("loading")
 }
 
-/// Drops the programs this kernel refuses. The verifier rejecting one fails the whole object, so each is loaded alone.
+// The verifier rejecting one program fails the whole object, so each is loaded alone.
 pub fn keep_loadable(
     hooks: &[Hook],
     enabled: &mut Vec<&'static str>,
@@ -194,7 +192,6 @@ pub fn keep_loadable(
     });
 }
 
-/// Attaches the `enabled` programs of a loaded object; they stay attached while their links live.
 pub fn attach(object: &libbpf_rs::Object, hooks: &[Hook], enabled: &[&str], why: &mut Lost) -> Vec<libbpf_rs::Link> {
     let mut links = Vec::new();
     for prog in object.progs_mut() {
