@@ -60,7 +60,6 @@ pub enum Kind {
     Device,
     Pipe,
     Socket,
-    /// `memfd`, System V or anonymous shared memory.
     Memory,
     Anon,
 }
@@ -96,7 +95,6 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Process {
     pub pid: u32,
-    /// As in [`crate::helper::ProcCounters::start_ticks`].
     pub start_ticks: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
@@ -106,12 +104,9 @@ pub struct Process {
     pub total: Option<u64>,
 }
 
-/// What a walk over the processes did not see.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missed {
-    /// Processes this user may not look into.
     pub unread: u64,
-    /// Processes left when the time ran out.
     pub unreached: u64,
     /// Open files whose identity could not be learned without risking a wait for a dead server.
     pub unchecked: u64,
@@ -122,7 +117,6 @@ pub struct Missed {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub processes: Vec<Process>,
-    /// How many entries there were, when the answer was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
     #[serde(flatten)]
@@ -131,9 +125,7 @@ pub struct Answer {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Deleted {
-    /// The largest first.
     pub files: Vec<Held>,
-    /// How many files there were, when the answer was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
     /// Disk space of every file, those cut from `files` included and those in memory left out.
@@ -153,7 +145,6 @@ pub struct Held {
     /// On `tmpfs` or the like: it holds memory, not disk space.
     pub memory: bool,
     pub holders: Vec<Holder>,
-    /// Holders left out of `holders`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_holders: u64,
 }
@@ -170,7 +161,6 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// A path as a string, or as an array of bytes when it is not UTF-8.
 mod raw_path {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};

@@ -21,7 +21,6 @@ const MAX_HOLDERS: usize = 100;
 const DELETED: &[u8] = b" (deleted)";
 const PF_KTHREAD: u32 = 0x0020_0000;
 
-/// Everything one process has open; `NotFound` once that instance has ended.
 pub fn open_of(root: &Path, pid: u32, start_ticks: u64, stop: Stop) -> io::Result<Answer> {
     let ended = || io::Error::new(io::ErrorKind::NotFound, "the process has ended");
     let proc = Proc::open(root, pid)
@@ -57,7 +56,6 @@ pub fn users_of(root: &Path, query: &Query, stop: Stop) -> Result<Answer, String
     Ok(kept.answer(walk.missed))
 }
 
-/// Deleted files that still take space, each once however many descriptors and processes hold it.
 pub fn deleted_held(root: &Path, stop: Stop) -> Deleted {
     let mut walk = Walk::new(root, stop);
     let mut found = Leftovers::default();
@@ -153,7 +151,6 @@ fn read_at(dir: &OwnedFd, name: &str) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// One thing a process holds, before it is known whether anyone wants it.
 struct Seen<'a> {
     used: Use,
     kind: Kind,
@@ -699,7 +696,6 @@ fn number(name: &CStr) -> Option<u32> {
     name.to_str().ok()?.parse().ok()
 }
 
-/// `N` in `socket:[N]`.
 fn number_in(text: &[u8]) -> Option<u64> {
     let from = text.iter().rposition(|b| *b == b'[')? + 1;
     std::str::from_utf8(text[from..].strip_suffix(b"]")?).ok()?.parse().ok()
@@ -717,7 +713,6 @@ fn cost(path: &Path) -> usize {
     }
 }
 
-/// The entries one process adds to an answer.
 struct Taking {
     entries: Vec<Entry>,
     most: usize,
@@ -735,8 +730,7 @@ impl Taking {
     }
 }
 
-/// Entries within the answer's limits. When they are exceeded the processes with the most lose theirs first, so one busy
-/// process cannot hide the others.
+/// Over the limits the processes with the most entries lose theirs first, so one busy process cannot hide the others.
 struct Kept {
     processes: Vec<Process>,
     most: usize,

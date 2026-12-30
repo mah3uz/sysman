@@ -32,16 +32,8 @@ pub enum Request {
     Connections,
     Flows,
     Startup,
-    /// Everything one process has open.
-    Open {
-        pid: u32,
-        start_ticks: u64,
-    },
-    /// Who uses a file, folder, mount or device.
-    Users {
-        of: Query,
-    },
-    /// Deleted files that still take space.
+    Open { pid: u32, start_ticks: u64 },
+    Users { of: Query },
     Deleted,
 }
 

@@ -92,7 +92,6 @@ impl Mount {
     }
 }
 
-/// The part of `path` after the folder `base`, empty for the folder itself.
 pub fn below<'a>(base: &[u8], path: &'a [u8]) -> Option<&'a [u8]> {
     let rest = if base == b"/" { path } else { path.strip_prefix(base)? };
     match rest {
@@ -116,7 +115,6 @@ struct Point {
     local: bool,
 }
 
-/// What one root folder in one mount namespace sees, by mount point.
 #[derive(Debug, Default)]
 struct View(HashMap<Vec<u8>, Point>);
 
@@ -151,7 +149,6 @@ impl Table {
         table
     }
 
-    /// The mounts this process sees, as view 0.
     pub fn own() -> std::io::Result<Self> {
         let mut table = Self::new();
         table.add(File::open("/proc/self/mountinfo")?, b"/", 0, &|| false);
@@ -241,7 +238,6 @@ fn shm_mount() -> Option<(u32, Dev)> {
 pub(super) struct FdInfo {
     pub flags: u32,
     pub mount: u32,
-    /// Absent before Linux 5.14.
     pub ino: Option<u64>,
 }
 

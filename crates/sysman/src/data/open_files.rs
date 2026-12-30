@@ -30,9 +30,7 @@ pub type Cancel = Arc<AtomicBool>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    /// A file, a folder with all below it, a mount point, or a device node.
     Path(PathBuf),
-    /// Every node of a camera, sound card, input or graphics device, or a disk, by device number.
     Device { block: bool, numbers: Vec<Dev> },
 }
 
@@ -52,7 +50,6 @@ pub struct Users {
     pub mounts_inside: Vec<PathBuf>,
 }
 
-/// Everything one process has open; `start_time` as in the process table.
 pub fn open_of(pid: u32, start_time: u64, cancel: &Cancel) -> Result<Found<Answer>, String> {
     let start_ticks = start_ticks(pid, start_time).ok_or("The process has ended")?;
     let own = run(cancel, move |stop| {
@@ -101,7 +98,6 @@ pub fn users_of(target: Target, cancel: &Cancel) -> Result<Users, String> {
     })
 }
 
-/// Deleted files that still take space, the largest first, each once.
 pub fn deleted_held(cancel: &Cancel) -> Result<Found<Deleted>, String> {
     let own = |stop: Stop| Ok(open_files::deleted_held(Path::new(ROOT), stop));
     join_both(Path::new(SOCKET), &Request::Deleted, own, merge_deleted, cancel)
@@ -332,8 +328,7 @@ fn numbers(dev: u64) -> Dev {
     Dev(libc::major(dev), libc::minor(dev))
 }
 
-/// `path` without symbolic links, and whether it may be looked at. Goes no further than the first mount that may not
-/// answer: from there on the name is taken as it is.
+/// Follows links no further than the first mount that may not answer: from there on the name is taken as it is.
 fn follow(mounts: &Table, path: &Path) -> std::io::Result<(PathBuf, bool)> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(ErrorKind::InvalidInput, "not an absolute path"));
@@ -368,7 +363,6 @@ fn follow(mounts: &Table, path: &Path) -> std::io::Result<(PathBuf, bool)> {
                 }
                 parts(&to).into_iter().rev().for_each(|p| left.push_front(p));
             }
-            // not a link
             Err(e) if e.kind() == ErrorKind::InvalidInput => at = next,
             Err(e) => return Err(e),
         }
