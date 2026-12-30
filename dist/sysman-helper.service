@@ -12,7 +12,9 @@ CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_READ_SEARCH CAP_SYS_PT
 AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_BPF CAP_PERFMON
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# The startup request reads crontabs, keys and startup entries of other users; with "yes" it says that it cannot.
+ProtectHome=read-only
+InaccessiblePaths=-/run/user
 PrivateTmp=yes
 # The eBPF programs count traffic in every network namespace, so the helper needs no network of its own.
 PrivateNetwork=yes

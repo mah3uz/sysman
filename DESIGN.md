@@ -399,7 +399,8 @@ these and nothing else.
   "not permitted".
 - **Confinement.** Runs as root, limited by systemd to
   `CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_BPF
-  CAP_PERFMON`, with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+  CAP_PERFMON`, with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`
+  (with `/run/user` still hidden),
   `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `ProtectKernelTunables`,
   `ProtectKernelModules`, `MemoryDenyWriteExecute` and a `@system-service`
   syscall filter plus `bpf`, no writable paths except its runtime directory.
@@ -408,6 +409,12 @@ these and nothing else.
   Device nodes stay visible (no `PrivateDevices`/`DevicePolicy`) because SMART
   opens them. It runs a fixed set of read-only queries; it never executes
   anything a client sends (the only child is `smartctl` with fixed arguments).
+- **Home folders are readable to it.** `ProtectHome` is `read-only` and not `yes`, for the `startup` request
+  alone. The service, and `smartctl` which it runs, can therefore read every file in every home folder, private
+  keys included, where before systemd hid them all; what keeps it from doing so is no longer systemd but
+  the helper's own code, which opens only the names listed under "What starts for others" and
+  sends no file's contents. It still cannot write there. With `ProtectHome=yes` in a drop-in everything else goes on working and
+  `startup` answers with crontabs and `homes_error`.
 - **Access.** Unix socket `/run/sysman-helper/helper.sock`, mode 0660, group
   `wheel` on Arch; under `install.sh` whichever of `wheel` and `sudo` exists
   (`wheel` first); `sudo` in the .deb. The group is given as `--group` and as
