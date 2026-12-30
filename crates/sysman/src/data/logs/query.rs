@@ -1,14 +1,12 @@
-use std::fmt::Write;
 use std::ops::Range;
 
-use jiff::Timestamp;
-use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use journal::categories::Category;
 use journal::reader::valid_field;
 use regex::{Regex, RegexBuilder};
 
 use super::accounts::Accounts;
+use super::time;
 
 const REGEX_LIMIT: usize = 1 << 20;
 const AROUND_US: u64 = 5 * 60 * 1_000_000;
@@ -147,6 +145,7 @@ pub struct Query {
 pub(super) struct Names {
     pub accounts: Accounts,
     asked: Vec<(Range<usize>, Account)>,
+    time: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +194,11 @@ impl Query {
                 let text = input[at.clone()].to_string();
                 q.problems.push(Problem { at, text, why });
             }
+        }
+        if q.window().is_some_and(|(from, to)| to.is_some_and(|to| to < from)) {
+            q.names
+                .time
+                .push("The range ends before it starts, so nothing is in it".into());
         }
         q
     }
@@ -291,28 +295,66 @@ impl Query {
             "boot" => c.boots.push(boot(value).ok_or_else(|| {
                 format!("“{value}” is not a boot. Use 0 for this one, -1 for the one before, or a boot id.")
             })?),
-            "since" => self.since = Some(time(value, now_us, tz).ok_or_else(|| not_a_time(value))?),
-            "until" => self.until = Some(time(value, now_us, tz).ok_or_else(|| not_a_time(value))?),
-            _ => self.around = Some(near(value, now_us, tz).ok_or_else(|| not_a_time(value))?),
+            "since" => self.since = Some(self.time(value, now_us, tz)?),
+            "until" => self.until = Some(self.time(value, now_us, tz)?),
+            _ => {
+                let (at, within_us) = match value.rsplit_once('~') {
+                    Some((at, within)) => (at, time::relative(within).ok_or_else(|| not_a_time(value))?),
+                    None => (value, AROUND_US),
+                };
+                let at = self.time(at, now_us, tz)?;
+                self.around = Some(Near { at, within_us });
+            }
         }
         Ok(())
+    }
+
+    fn time(&mut self, value: &str, now_us: u64, tz: &TimeZone) -> Result<Moment, String> {
+        let read = time::read(value, now_us, tz).ok_or_else(|| not_a_time(value))?;
+        self.names.time.extend(read.note);
+        Ok(read.at)
+    }
+
+    /// What to say about the times asked for: a clock change, or an end before the start.
+    pub fn time_notes(&self) -> &[String] {
+        &self.names.time
+    }
+
+    /// The span `since:`, `until:` and `around:` ask for; an open end is `None`.
+    pub fn window(&self) -> Option<(u64, Option<u64>)> {
+        let near = self
+            .around
+            .map(|n| (n.at.us.saturating_sub(n.within_us), n.at.us.saturating_add(n.within_us)));
+        let from = self.since.map(|m| m.us).max(near.map(|n| n.0));
+        let to = [self.until.map(|m| m.us), near.map(|n| n.1)]
+            .into_iter()
+            .flatten()
+            .min();
+        (from.is_some() || to.is_some()).then(|| (from.unwrap_or(0), to))
+    }
+
+    /// The time tokens alone, as they are written: unchanged while a relative one only moves with the clock.
+    pub fn time_text(&self, tz: &TimeZone) -> String {
+        let mut out = vec![];
+        for (key, m) in [("since", &self.since), ("until", &self.until)] {
+            out.extend(m.as_ref().map(|m| format!("{key}:{}", time::write(m, tz))));
+        }
+        out.extend(self.around.as_ref().map(|n| {
+            let at = time::write(&n.at, tz);
+            if n.within_us == AROUND_US {
+                format!("around:{at}")
+            } else {
+                format!("around:{at}~{}", time::span_text(n.within_us))
+            }
+        }));
+        out.join(" ")
     }
 
     pub fn to_text(&self, tz: &TimeZone) -> String {
         let mut out = vec![];
         self.only.write("", &mut out);
         self.not.write("-", &mut out);
-        for (key, m) in [("since", &self.since), ("until", &self.until)] {
-            out.extend(m.as_ref().map(|m| format!("{key}:{}", moment_text(m, tz))));
-        }
-        out.extend(self.around.as_ref().map(|n| {
-            let at = moment_text(&n.at, tz);
-            if n.within_us == AROUND_US {
-                format!("around:{at}")
-            } else {
-                format!("around:{at}~{}", span_text(n.within_us))
-            }
-        }));
+        out.extend(Some(self.time_text(tz)).filter(|t| !t.is_empty()));
         out.extend(self.problems.iter().map(|p| p.text.clone()));
         out.join(" ")
     }
@@ -354,6 +396,17 @@ impl Query {
             })
             .collect()
     }
+}
+
+/// `input` with its time tokens taken out and the rest as typed.
+pub fn without_times(input: &str) -> String {
+    let timed = |w: &Word| {
+        let plain = &w.text[..w.quoted.unwrap_or(w.text.len())];
+        let key = plain.split_once(':').map(|(k, _)| k.to_ascii_lowercase());
+        w.regex.is_none() && matches!(key.as_deref(), Some("since" | "until" | "around"))
+    };
+    let words = split(input).into_iter().filter(|w| !timed(w));
+    words.map(|w| &input[w.at]).collect::<Vec<_>>().join(" ")
 }
 
 const KEYS: [&str; 15] = [
@@ -515,89 +568,7 @@ fn run(value: &str) -> Option<String> {
 }
 
 fn not_a_time(value: &str) -> String {
-    format!("“{value}” is not a time. Use 1h, 2026-10-15 or \"2026-10-15 20:00\".")
-}
-
-fn near(value: &str, now_us: u64, tz: &TimeZone) -> Option<Near> {
-    let (at, within_us) = match value.rsplit_once('~') {
-        Some((at, within)) => (at, relative(within)?),
-        None => (value, AROUND_US),
-    };
-    let at = time(at, now_us, tz)?;
-    Some(Near { at, within_us })
-}
-
-fn time(value: &str, now_us: u64, tz: &TimeZone) -> Option<Moment> {
-    if let Some(ago) = relative(value) {
-        return Some(Moment {
-            us: now_us.saturating_sub(ago),
-            ago_us: Some(ago),
-        });
-    }
-    let stamp = match value.parse::<Timestamp>() {
-        Ok(t) => t,
-        Err(_) => {
-            let (date, clock) = value.split_once([' ', 'T']).unwrap_or((value, "00:00"));
-            let date: Date = date.parse().ok()?;
-            date.to_datetime(clock_time(clock)?)
-                .to_zoned(tz.clone())
-                .ok()?
-                .timestamp()
-        }
-    };
-    u64::try_from(stamp.as_microsecond()).ok().map(Moment::at)
-}
-
-fn clock_time(clock: &str) -> Option<Time> {
-    let mut parts = clock.split(':');
-    let (h, m) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-    let (s, fraction) = match parts.next() {
-        Some(s) => s.split_once('.').unwrap_or((s, "0")),
-        None => ("0", "0"),
-    };
-    let digits = (1..=9).contains(&fraction.len()) && fraction.bytes().all(|b| b.is_ascii_digit());
-    if parts.next().is_some() || !digits {
-        return None;
-    }
-    Time::new(h, m, s.parse().ok()?, format!("{fraction:0<9}").parse().ok()?).ok()
-}
-
-// UTC for an hour the clock ran through twice, which local time cannot tell apart.
-fn moment_text(m: &Moment, tz: &TimeZone) -> String {
-    if let Some(ago) = m.ago_us {
-        return span_text(ago);
-    }
-    let stamp = i64::try_from(m.us)
-        .ok()
-        .and_then(|us| Timestamp::from_microsecond(us).ok());
-    let stamp = stamp.unwrap_or(Timestamp::MAX);
-    let mut text = stamp.to_zoned(tz.clone()).strftime("%Y-%m-%dT%H:%M:%S").to_string();
-    if !m.us.is_multiple_of(1_000_000) {
-        let _ = write!(text, ".{:06}", m.us % 1_000_000);
-    }
-    if time(&text, 0, tz) == Some(*m) {
-        text
-    } else {
-        stamp.to_string()
-    }
-}
-
-const UNITS: [(char, u64); 5] = [('w', 7 * 86400), ('d', 86400), ('h', 3600), ('m', 60), ('s', 1)];
-
-fn span_text(us: u64) -> String {
-    let secs = us / 1_000_000;
-    let (unit, n) = UNITS
-        .into_iter()
-        .find(|(_, n)| secs > 0 && secs.is_multiple_of(*n))
-        .unwrap_or(('s', 1));
-    format!("{}{unit}", secs / n)
-}
-
-fn relative(value: &str) -> Option<u64> {
-    let unit = value.chars().last()?;
-    let n: u64 = value[..value.len() - unit.len_utf8()].parse().ok()?;
-    let (_, secs) = UNITS.into_iter().find(|(u, _)| *u == unit)?;
-    n.checked_mul(secs * 1_000_000)
+    format!("“{value}” is not a time. Use 1h, 03:00, \"yesterday 03:00\" or \"2026-10-15 20:00\".")
 }
 
 #[cfg(test)]

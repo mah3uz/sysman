@@ -18,7 +18,6 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
@@ -40,6 +39,7 @@ use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::dot;
+use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::key_value;
@@ -853,7 +853,7 @@ impl Explorer {
             Button::new(id).small().icon(Icon::new(icon)).tooltip(tip)
         };
         let me = cx.entity().downgrade();
-        let goto = Popover::new("goto-popover")
+        let goto = popover("goto-popover", t)
             .anchor(gpui::Anchor::TopLeft)
             .open(self.goto_open)
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
@@ -864,13 +864,6 @@ impl Explorer {
                 }
             }))
             .when_some(self.goto.as_ref(), |p, g| p.track_focus(&g.input.focus_handle(cx)))
-            .bg(t.tooltip)
-            .text_color(t.text)
-            .border_1()
-            .border_color(t.control_border)
-            .rounded(t.card_radius)
-            .shadow_lg()
-            .p(rem_px(14.))
             .trigger(tool("goto", IconName::Calendar, "Go to time"))
             .content(move |_, _, cx| {
                 me.upgrade()

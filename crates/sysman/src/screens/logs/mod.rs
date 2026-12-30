@@ -5,6 +5,7 @@ mod kept;
 mod lanes;
 mod list;
 mod model;
+mod picker;
 mod recorded;
 mod sources;
 mod strip;
@@ -27,7 +28,7 @@ use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::{
     self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, Query, Scan, ScanState, Search,
-    Status, now_us,
+    Status, now_us, without_times,
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
@@ -46,6 +47,7 @@ const LANE_BUCKETS: usize = 240;
 const POLL: Duration = Duration::from_millis(200);
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const AROUND: usize = 6;
+const HOUR_US: u64 = 3600 * 1_000_000;
 const LINE_CACHE: usize = 4096;
 const LINE_CHARS: usize = 400;
 
@@ -96,6 +98,8 @@ struct View {
     tallies: Vec<(FindingKind, usize, usize)>,
     packages: Option<&'static str>,
     problem: Option<SharedString>,
+    /// Where the journal starts, when that is after the range does.
+    starts_us: Option<u64>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
     scanned: bool,
 }
@@ -118,6 +122,8 @@ struct Dev {
     select: Option<String>,
     finding: Option<usize>,
     hover: Option<usize>,
+    /// `open`, `from|to` or `around|moment`, as typed into the range picker.
+    picker: Option<String>,
     /// `backtrace` opens the selected crash's sheet; `restart` shows the restart confirmation, never running it;
     /// `nopolkit` shows what a restart without a polkit agent says.
     action: Option<String>,
@@ -151,6 +157,16 @@ pub struct Logs {
     scan_gen: u64,
     query_gen: u64,
     span: Span,
+    /// What was picked before the query's times took over.
+    before: Span,
+    /// [`Query::time_text`] of the times the span follows.
+    times: String,
+    /// Clock-change notes of the times the picker wrote, which the written text no longer shows.
+    picked: Vec<String>,
+    /// Set when a jump landed away from the time asked for.
+    nearest: Option<SharedString>,
+    picker: Option<picker::Picker>,
+    picker_open: bool,
     /// Where a [`Span::Last`] scope starts, fixed when its scan began.
     from_us: u64,
     text: String,
@@ -179,8 +195,8 @@ pub struct Logs {
     saved: Vec<SavedFilter>,
     naming: Option<Entity<InputState>>,
     input: Option<Entity<InputState>>,
-    /// Empty the search field on the next frame, which has the window that takes.
-    clear_input: bool,
+    /// Put [`Logs::text`] in the search field on the next frame, which has the window that takes.
+    fill_input: bool,
     message: Option<Entity<TextareaState>>,
     message_row: Option<u32>,
     typed: u64,
@@ -247,7 +263,14 @@ impl Logs {
         #[cfg(debug_assertions)]
         let fresh = kept.is_none();
         let kept = kept.unwrap_or_default().at(link);
-        let scope = kept.span.scope(now);
+        let tz = TimeZone::system();
+        let parsed = Query::parse(&kept.text, now, &tz);
+        let before = match kept.span {
+            Span::Exact { .. } => Span::ThisBoot,
+            ref s => s.clone(),
+        };
+        let span = model::span_for(&parsed, &kept.span, &before, now);
+        let scope = span.scope(now);
         let controls = kept.controls(&scope);
         let from_us = start(&scope, now);
         let scan = logs.scan(scope);
@@ -261,10 +284,16 @@ impl Logs {
             held: None,
             scan_gen: 0,
             query_gen: 0,
-            span: kept.span,
+            span,
+            before,
+            times: parsed.time_text(&tz),
+            picked: vec![],
+            nearest: None,
+            picker: None,
+            picker_open: false,
             from_us,
             text: kept.text,
-            parsed: Query::default(),
+            parsed,
             controls,
             query: Query::default(),
             view: View::default(),
@@ -287,7 +316,7 @@ impl Logs {
             saved,
             naming: None,
             input: None,
-            clear_input: false,
+            fill_input: false,
             message: None,
             message_row: None,
             typed: 0,
@@ -307,7 +336,7 @@ impl Logs {
             restart: None,
             no_agent: false,
             dropped: 0,
-            tz: TimeZone::system(),
+            tz,
             #[cfg(debug_assertions)]
             dev: Dev::default(),
         };
@@ -315,7 +344,6 @@ impl Logs {
         if fresh {
             this.dev_setup(cx);
         }
-        this.parsed = Query::parse(&this.text, now, &this.tz);
         this.refilter(cx);
         if let Some(t_us) = kept.at_us {
             this.open_at(t_us, cx);
@@ -331,7 +359,7 @@ impl Logs {
     /// Screenshot aids: `SYSMAN_DEV_LOGS_QUERY` (search text), `_RANGE` (`5min` … `7day`), `_BOOT` (`-1`, …),
     /// `_FINDING` (the nth card, once the scan ends), `_SELECT` (`error`, or rows back from the newest),
     /// `_ACCESS=own` (read as if only the user's own journal were readable), `_COREDUMP=missing`, `_JOURNAL=none`,
-    /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_AT` (open at the entry this many seconds
+    /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
     /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
     #[cfg(debug_assertions)]
@@ -367,6 +395,7 @@ impl Logs {
         self.dev.finding = var("FINDING").and_then(|f| f.parse().ok());
         self.dev.hover = var("HOVER").and_then(|l| l.parse().ok());
         self.dev.action = var("ACTION");
+        self.dev.picker = var("PICKER");
         if let Some(ago) = var("AT").and_then(|s| s.parse::<u64>().ok()) {
             self.open_at(now_us().saturating_sub(ago * 1_000_000), cx);
         }
@@ -427,6 +456,12 @@ impl Logs {
 
     #[cfg(debug_assertions)]
     fn dev_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.key.settled
+            && let Some(typed) = self.dev.picker.take()
+        {
+            self.open_picker(window, cx);
+            self.type_in_picker(&typed, window, cx);
+        }
         let Some(i) = self.inspected.as_ref().filter(|i| Some(i.row) == self.selected) else {
             return;
         };
@@ -467,11 +502,13 @@ impl Logs {
             .detach();
             self.input = Some(input);
         }
-        if std::mem::take(&mut self.clear_input)
+        if std::mem::take(&mut self.fill_input)
             && let Some(input) = &self.input
         {
-            input.update(cx, |s, cx| s.set_value("", window, cx));
+            let text = self.text.clone();
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
+        self.ensure_picker(window, cx);
         if self.message.is_none() {
             self.message = Some(cx.new(|cx| {
                 let mut s = TextareaState::new(window, cx).auto_grow(1, 40);
@@ -515,10 +552,53 @@ impl Logs {
     fn apply_text(&mut self, cx: &mut Context<Self>) {
         self.typed += 1;
         let parsed = Query::parse(&self.text, now_us(), &self.tz);
-        if parsed != self.parsed {
-            self.parsed = parsed;
-            self.refilter(cx);
+        if parsed == self.parsed && parsed.time_notes() == self.parsed.time_notes() {
+            return;
         }
+        let times = parsed.time_text(&self.tz);
+        self.parsed = parsed;
+        if times == self.times {
+            self.refilter(cx);
+            return;
+        }
+        self.times = times;
+        self.picked.clear();
+        self.nearest = None;
+        let span = model::span_for(&self.parsed, &self.span, &self.before, now_us());
+        if !matches!(self.span, Span::Exact { .. }) {
+            self.before = self.span.clone();
+        }
+        self.span = span;
+        self.pending = self.parsed.around.map(|n| Pending::Row(n.at.us));
+        self.rescan(cx);
+    }
+
+    /// Puts `times` in the query in place of any it had.
+    fn use_times(&mut self, times: &str, notes: Vec<String>, cx: &mut Context<Self>) {
+        let rest = without_times(&self.text);
+        self.text = format!("{rest} {times}").trim_start().to_string();
+        self.fill_input = true;
+        self.apply_text(cx);
+        self.picked = notes;
+        cx.notify();
+    }
+
+    /// The time the cap banner offers the hour around: the oldest entry kept, unless the range is that narrow.
+    fn hour_around(&self) -> Option<u64> {
+        let (from, to) = self.view.range;
+        let oldest = self.scan.index().rows().first().map(|r| r.t_us);
+        oldest.filter(|_| to.saturating_sub(from) > HOUR_US)
+    }
+
+    fn show_hour_around(&mut self, us: u64, cx: &mut Context<Self>) {
+        let us = us - us % 1_000_000;
+        let bound = |us| data::time::write(&data::Moment::at(us), &self.tz);
+        let times = format!(
+            "since:{} until:{}",
+            bound(us.saturating_sub(HOUR_US / 2)),
+            bound(us + HOUR_US / 2)
+        );
+        self.use_times(&times, vec![], cx);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -666,6 +746,8 @@ impl Logs {
         };
         if let Some(row) = nearest {
             self.pending = None;
+            let got = self.scan.index().row(row).map(|r| r.t_us);
+            self.nearest = got.and_then(|got| model::nearest_note(t_us, got)).map(Into::into);
             self.select(Some(row), cx);
             self.reveal(row);
         } else if !running {
@@ -706,7 +788,15 @@ impl Logs {
     }
 
     fn set_span(&mut self, span: Span, cx: &mut Context<Self>) {
-        if span == self.span {
+        self.nearest = None;
+        // picking a range takes the place of the query's times
+        if !self.times.is_empty() {
+            self.text = without_times(&self.text);
+            self.parsed = Query::parse(&self.text, now_us(), &self.tz);
+            self.times.clear();
+            self.picked.clear();
+            self.fill_input = true;
+        } else if span == self.span {
             return;
         }
         self.span = span;
@@ -1175,7 +1265,16 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
             .iter()
             .find(|b| &b.id == id)
             .map_or((first, now), |b| (b.first_us, b.last_us + 1)),
+        &Span::Exact { from_us, to_us } => (if from_us == 0 { first } else { from_us }, to_us.unwrap_or(now)),
     };
+    let asked_from = match span {
+        Span::Last(_) | Span::Exact { .. } => Some(range.0),
+        _ => None,
+    };
+    let starts_us = boots
+        .first()
+        .map(|b| b.first_us)
+        .filter(|&s| scanned && asked_from.is_some_and(|from| s > from));
     let buckets = index.histogram(q, hits, range.0, range.1.max(range.0 + 1), BUCKETS);
     let lanes = if key.lanes {
         Arc::new(index.lanes(q, hits, range.0, range.1.max(range.0 + 1), LANE_BUCKETS))
@@ -1218,6 +1317,7 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         singles,
         packages,
         problem: problem.map(|p| p.why.into()),
+        starts_us,
         scanned,
     }
 }

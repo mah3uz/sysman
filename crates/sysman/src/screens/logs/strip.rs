@@ -20,6 +20,7 @@ impl Logs {
             Span::Last(r) => format!("the last {}", r.label()),
             Span::ThisBoot => "this boot".into(),
             Span::Boot(id) => self.boot_name(id).to_lowercase(),
+            Span::Exact { .. } => "the chosen range".into(),
         }
     }
 
@@ -59,20 +60,29 @@ impl Logs {
             .relative()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .flex_shrink_0()
-            .gap(rem_px(12.))
-            .h(rem_px(38.))
+            .gap_x(rem_px(12.))
+            .gap_y(rem_px(4.))
+            .min_h(rem_px(38.))
             .px(rem_px(14.))
-            .child(segmented(
-                "logs-range",
-                options,
-                &self.span,
-                move |span, _, cx| {
-                    this.update(cx, |this, cx| this.set_span(span, cx)).ok();
-                },
-                cx,
-            ))
+            .py(rem_px(4.))
+            .child(
+                segmented(
+                    "logs-range",
+                    options,
+                    &self.span,
+                    move |span, _, cx| {
+                        this.update(cx, |this, cx| this.set_span(span, cx)).ok();
+                    },
+                    cx,
+                )
+                // beside an open inspector the ranges do not fit one line
+                .flex_wrap()
+                .min_w_0(),
+            )
+            .child(self.picker_button(cx))
             .children(progress.map(|_| spinner(cx)))
             .child(
                 div()
@@ -110,6 +120,7 @@ impl Logs {
                 .iter()
                 .find(|b| &b.id == id)
                 .map_or((0, now), |b| (b.first_us, b.last_us + 1)),
+            Span::Exact { from_us, to_us } => (*from_us, to_us.unwrap_or(now)),
         }
     }
 
@@ -125,7 +136,7 @@ impl Logs {
         } else {
             let total = self.view.key.rows as u64;
             let shown = self.view.entries;
-            let mut s = if self.query.is_empty() {
+            let mut s = if self.query.is_empty() || shown == total {
                 format!("{} entries in {}", thousands(shown), self.scope_name())
             } else {
                 format!(

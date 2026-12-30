@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Disableable, Icon, Selectable, Sizable};
@@ -79,7 +79,7 @@ impl Logs {
                     .selected(self.following())
                     .disabled(!follows || self.follow_capped())
                     .tooltip(match (follows, self.following()) {
-                        (false, _) => "This boot has ended; following needs a range that reaches now",
+                        (false, _) => "This range has ended; following needs one that reaches now",
                         _ if self.follow_capped() => {
                             "Stopped: the list holds as many entries as it keeps; narrow the range"
                         }
@@ -135,31 +135,44 @@ impl Logs {
         })
     }
 
+    /// What was not understood, and what was taken or is missing where the answer differs from what was asked.
     pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
+        let starts = self.view.starts_us.map(|us| {
+            let at = model::clock(us, "%-d %b %Y %H:%M:%S", &self.tz);
+            format!("The journal starts at {at}, after this range begins")
+        });
+        let notes: Vec<SharedString> = self
+            .view
+            .problem
+            .clone()
+            .into_iter()
+            .chain(
+                self.parsed
+                    .time_notes()
+                    .iter()
+                    .chain(&self.picked)
+                    .map(|n| n.clone().into()),
+            )
+            .chain(self.nearest.clone())
+            .chain(starts.map(Into::into))
+            .collect();
         let line = div()
+            .flex()
+            .flex_col()
             .flex_shrink_0()
             .px(rem_px(14.))
             .py(rem_px(4.))
             .text_size(t.caption)
             .text_color(t.text_secondary);
-        self.view.problem.clone().map(|why| hairline_bottom(line, t).child(why))
+        (!notes.is_empty()).then(|| hairline_bottom(line, t).children(notes))
     }
 
     /// The access banner, or the note that no journal reader works, and the note that the list holds only the
     /// newest entries.
     pub(super) fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let capped = self.scan.index().dropped() > 0;
-        let cap = capped.then(|| {
-            banner(
-                IconName::Info,
-                format!(
-                    "Showing the latest {} entries — narrow the range to see older ones.",
-                    model::thousands(self.scan.row_cap() as u64)
-                ),
-                cx,
-            )
-        });
+        let cap = capped.then(|| self.cap_banner(cx));
         let status = self.status;
         let own_only = status.is_some_and(|s| s.access == Access::OwnOnly);
         let (icon, text) = match status.map(|s| (s.backend, own_only)) {
@@ -176,6 +189,30 @@ impl Logs {
         };
         let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP, cx)));
         Some(div().flex().flex_col().child(access).children(cap).into_any_element())
+    }
+
+    fn cap_banner(&self, cx: &Context<Self>) -> Div {
+        let text = format!(
+            "Showing the latest {} entries. For older ones, narrow the range.",
+            model::thousands(self.scan.row_cap() as u64)
+        );
+        let around = self.hour_around().map(|us| {
+            let at = model::clock(us, "%b %-d %H:%M", &self.tz);
+            Button::new("logs-cap-hour")
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .label(format!("Show the hour around {at}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_hour_around(us, cx)))
+        });
+        banner(IconName::Info, text, cx).children(around).child(
+            Button::new("logs-cap-custom")
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .label("Custom range…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
+        )
     }
 
     pub(super) fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
