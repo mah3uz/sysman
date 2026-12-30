@@ -114,7 +114,7 @@ fn nothing_is_restarted_before_the_user_agrees(cx: &mut TestAppContext) {
     open(question("there is no sound"), cx);
     click("help-try-0", cx);
     assert_eq!(asked(&shell, cx)[0].tried, None);
-    assert!(cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)));
+    assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
 }
 
 #[gpui::test]

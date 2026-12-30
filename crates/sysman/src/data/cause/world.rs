@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use super::areas::Areas;
@@ -352,8 +353,8 @@ impl World {
         let mut queue: VecDeque<usize> = from.iter().copied().collect();
         while let Some(i) = queue.pop_front().filter(|_| !came.contains_key(&to)) {
             for &(next, _) in &self.near[i] {
-                if !came.contains_key(&next) {
-                    came.insert(next, Some(i));
+                if let Entry::Vacant(way) = came.entry(next) {
+                    way.insert(Some(i));
                     queue.push_back(next);
                 }
             }
