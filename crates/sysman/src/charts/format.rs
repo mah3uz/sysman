@@ -81,7 +81,6 @@ pub fn temperature(celsius: f64, decimals: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Percent,
-    /// A percentage that matters below one.
     SmallPercent,
     /// A 0–100 score shown without a sign, as on the pressure axis.
     Index,

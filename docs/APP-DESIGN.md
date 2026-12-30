@@ -364,7 +364,8 @@ data supports one.
   a minute and 100 segments a point; no verdict below 1,000 segments. Loopback
   counts in, as the kernel has one counter.
 - **Failed connections**: never opened, cut off by a reset, and turned away by a
-  busy service here, the last only when there were any.
+  busy service here, the last only when there were any. The counts are summed from
+  averages, so they carry a `~`.
 - **Cable and Wi-Fi errors**: what the adapters' error counters gained. Bridges and
   VPNs are left out. A counter that restarts, and a time without readings, add
   nothing. Dropped packets are not shown: a healthy adapter drops what it

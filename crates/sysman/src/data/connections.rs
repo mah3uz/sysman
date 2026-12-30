@@ -106,7 +106,6 @@ impl Client {
         })
     }
 
-    /// The connections alone, for who needs neither names nor listeners.
     pub fn table(&mut self, path: Option<&Path>) -> Result<Table, Problem> {
         self.request(path.ok_or(Problem::NoDaemon)?, "connections")
     }

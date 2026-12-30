@@ -193,7 +193,6 @@ fn card(line: &str) -> Option<Event> {
     drive(host.to_owned(), model)
 }
 
-/// The adapter whose link a kernel line reports, and its speed while it is up.
 pub(in crate::data) fn link(line: &str) -> Option<(String, Option<u32>)> {
     static UP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:link (?:is )?|nic )up\b[^\d]{0,16}(\d+(?:\.\d+)?) ?([gm])b(?:ps|it)").expect("valid")

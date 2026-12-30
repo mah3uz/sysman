@@ -107,7 +107,6 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
 
 pub const RESTART: &str = "systemctl --user restart sysmand";
 
-/// Why something is missing with the collector that runs now; [`RESTART`] goes after it, as a [`command`].
 pub fn needs_newer(what: &str) -> String {
     format!(
         "{what} need the sysmand that comes with sysman {}. After an update it keeps running as it was until it is \

@@ -179,7 +179,6 @@ pub fn median(values: &mut [f64]) -> Option<f64> {
     }
 }
 
-/// How much a series of rates adds up to, over the time its buckets cover.
 pub fn amount(rates: &[Bucket], width_s: i64, to: f64) -> f64 {
     rates
         .iter()
@@ -187,7 +186,6 @@ pub fn amount(rates: &[Bucket], width_s: i64, to: f64) -> f64 {
         .sum()
 }
 
-/// Percent of the segments sent that were sent again, each over at least a minute and only where enough were sent.
 pub fn sent_again(again: &[Bucket], sent: &[Bucket], width_s: i64) -> Vec<Bucket> {
     let again: HashMap<i64, f64> = again.iter().map(|b| (b.t, b.avg)).collect();
     let both: Vec<(i64, f64, f64)> = sent

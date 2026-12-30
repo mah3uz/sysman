@@ -146,7 +146,6 @@ impl Health {
     }
 }
 
-/// Ends with the screen, and with it the daemon's work for it and the pings.
 fn watch(cx: &mut Context<Network>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         let (mut client, mut delays) = (Client::default(), Delays::default());
@@ -509,7 +508,7 @@ impl Network {
         ];
         let mut value = Vec::new();
         let mut chart = self
-            .range_chart(&self.health.failed, |v| Unit::Count.format(v))
+            .range_chart(&self.health.failed, |v| format!("{}/min", Unit::Count.format(v)))
             .unit(Unit::Count);
         for (key, label, color, always) in lines {
             let data = self.data(&key);
@@ -518,7 +517,13 @@ impl Network {
                 continue;
             }
             chart = chart.line(a_minute(&data), color, format!("{label}, a minute"));
-            value.push(tally(n, label, color, cx));
+            // summed from averages, so only none is exact
+            let about = if n == 0 {
+                "0".into()
+            } else {
+                format!("~{}", thousands(n as i64))
+            };
+            value.push(tally(about, label, color, cx));
         }
         let body = if value.is_empty() {
             Err(match older(sample) {
@@ -555,14 +560,24 @@ impl Network {
             })
         } else {
             Ok(self
-                .range_chart(&h.wire, |v| Unit::Count.format(v))
+                .range_chart(&h.wire, |v| format!("{}/min", Unit::Count.format(v)))
                 .line(h.errors.clone(), t.purple, "Errors, a minute")
                 .unit(Unit::Count))
         };
         let value = if body.is_ok() {
             vec![
-                tally(errors, if errors == 1 { "error" } else { "errors" }, t.purple, cx),
-                tally(drops, if drops == 1 { "link drop" } else { "link drops" }, t.orange, cx),
+                tally(
+                    errors.to_string(),
+                    if errors == 1 { "error" } else { "errors" },
+                    t.purple,
+                    cx,
+                ),
+                tally(
+                    drops.to_string(),
+                    if drops == 1 { "link drop" } else { "link drops" },
+                    t.orange,
+                    cx,
+                ),
             ]
         } else {
             Vec::new()
@@ -571,7 +586,6 @@ impl Network {
         cell("Cable and Wi-Fi errors", None, value, None, body, normal, cx)
     }
 
-    /// Why a series of the collector's is empty: not here yet, or never.
     fn nothing(&self, sample: Option<&Sample>, never: &str, cx: &App) -> String {
         if sample.is_some_and(|s| s.net.is_some()) {
             never.to_owned()
@@ -687,13 +701,13 @@ fn big(value: Option<String>, cx: &App) -> Vec<AnyElement> {
     value.into_iter().map(|v| number(v, cx).into_any_element()).collect()
 }
 
-fn tally(n: u64, label: &str, color: Hsla, cx: &App) -> AnyElement {
+fn tally(n: impl Into<SharedString>, label: &str, color: Hsla, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(rem_px(5.))
-        .child(number(thousands(n as i64), cx))
+        .child(number(n, cx))
         .child(caption(label.to_owned(), cx).text_color(color))
         .into_any_element()
 }

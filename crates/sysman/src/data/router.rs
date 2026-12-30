@@ -170,7 +170,6 @@ pub enum Refusal {
     Failed(String),
 }
 
-/// Asks once a second until dropped; nothing is sent after that.
 pub struct Pinger {
     pub router: Router,
     replies: Receiver<Result<Ping, Refusal>>,
@@ -455,7 +454,6 @@ mod tests {
         ));
     }
 
-    /// A pair of plain sockets stands in for the ping socket, and the test for the router.
     fn pair() -> (UdpSocket, UdpSocket) {
         let (a, b) = (
             UdpSocket::bind("127.0.0.1:0").unwrap(),

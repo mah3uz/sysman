@@ -29,7 +29,6 @@ pub struct LinkDrop {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
-    /// Oldest first.
     pub drops: Vec<LinkDrop>,
     pub unread: Option<String>,
 }
@@ -171,7 +170,6 @@ fn once(found: Vec<LinkDrop>) -> Vec<LinkDrop> {
     out
 }
 
-/// The journal's drops, and those only the adapter's counter saw. `counted` may be as old as `slack_s` before its time.
 pub fn joined(mut drops: Vec<LinkDrop>, counted: Vec<LinkDrop>, slack_s: u64) -> Vec<LinkDrop> {
     let slack = slack_s * 1_000_000;
     let told = drops.len();
@@ -187,7 +185,6 @@ pub fn joined(mut drops: Vec<LinkDrop>, counted: Vec<LinkDrop>, slack_s: u64) ->
     drops
 }
 
-/// Without the drops around a sleep; `events` hold when the machine slept and woke.
 pub fn awake(drops: Vec<LinkDrop>, events: &[Event]) -> Vec<LinkDrop> {
     let mut asleep = None;
     let mut sleeps = Vec::new();

@@ -25,7 +25,6 @@ pub fn panel(
     )
 }
 
-/// The arrow that opens a chart's larger view.
 pub fn expand(
     id: impl Into<ElementId>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
