@@ -171,7 +171,20 @@ proc_points    (proc_id, t, cpu_pct, rss_bytes, threads, fds, read_bps, write_bp
 proc_rollup_1m (proc_id, t, cpu_avg, cpu_max, rss_avg, rss_max, threads_max, fds_max, read_bps_avg, write_bps_avg, count)
 events     (t, kind, key, boot_id, summary, data)        PK (t, kind, key)
 events_state (name PRIMARY KEY, value)
+programs   (id, exe, comm)                               UNIQUE (exe, comm)
+units      (id, name UNIQUE)
+execs      (t_us, pid, ppid, uid, program_id, parent_id, unit_id, cmdline, t_end_us, status)  PK (t_us, pid)
+exec_hourly (t, uid, program_id, parent_id, unit_id, count, failed, first_us, last_us)  PK (t, uid, program_id, parent_id, unit_id)
+remotes    (id, addr UNIQUE)
+conn_1m    (t, owner_id, dir, proto, remote_id, port, count, failed, rx, tx, retransmits, rtt_min_us)  PK (t, owner_id, dir, proto, remote_id, port)
+conn_hourly (same)
+conn_owners (id, uid, unit_id, program_id)               UNIQUE (uid, unit_id, program_id)
 ```
+
+The tables from `programs` on are created empty; nothing writes them yet. In
+them `status` is the raw wait status, `port` is the service's port and never the
+ephemeral one, and an unknown unit, program or parent is id 0, so primary keys
+hold no nulls.
 
 - `t` is integer Unix seconds.
 - **Series** are the numeric (and boolean) leaves of a sample, named by JSON
@@ -224,6 +237,8 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"subscribe"}` | meta, then every record as produced; a client 32 lines behind is disconnected |
 | `{"cmd":"processes"}` | full process table now, CPU relative to this client's previous request (first answer takes ~0.5 s) |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now: protocol, local address and port, owning uid, and the holding processes (pid, start time, comm) where known |
+| `{"cmd":"connections"}` | `{"error":"not collected yet"}` |
+| `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 
 `listeners` is answered on request only, never per tick. Sockets come from

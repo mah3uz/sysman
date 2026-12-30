@@ -151,6 +151,7 @@ fn answer(line: &str, sources: &Sources) -> String {
             Ok(s) => serde_json::to_value(s),
             Err(e) => Ok(json!({ "error": e })),
         },
+        Ok(Request::Connections | Request::Flows | Request::Startup) => Ok(json!({"error": "not collected yet"})),
         Err(_) => Ok(json!({"error": r#"expected {"cmd":"status"}, {"cmd":"read"} or {"cmd":"sockets"}"#})),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()

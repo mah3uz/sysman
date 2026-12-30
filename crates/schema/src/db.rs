@@ -37,6 +37,33 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     PRIMARY KEY (t, kind, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events_state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS programs (
+    id INTEGER PRIMARY KEY, exe TEXT NOT NULL, comm TEXT NOT NULL, UNIQUE (exe, comm));
+CREATE TABLE IF NOT EXISTS units (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS execs (
+    t_us INTEGER NOT NULL, pid INTEGER NOT NULL, ppid INTEGER NOT NULL, uid INTEGER NOT NULL,
+    program_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, unit_id INTEGER NOT NULL, cmdline TEXT,
+    t_end_us INTEGER, status INTEGER,
+    PRIMARY KEY (t_us, pid)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS exec_hourly (
+    t INTEGER NOT NULL, uid INTEGER NOT NULL, program_id INTEGER NOT NULL, parent_id INTEGER NOT NULL,
+    unit_id INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL, first_us INTEGER NOT NULL,
+    last_us INTEGER NOT NULL,
+    PRIMARY KEY (t, uid, program_id, parent_id, unit_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS remotes (id INTEGER PRIMARY KEY, addr TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS conn_1m (
+    t INTEGER NOT NULL, owner_id INTEGER NOT NULL, dir TEXT NOT NULL, proto TEXT NOT NULL,
+    remote_id INTEGER NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
+    rx INTEGER NOT NULL, tx INTEGER NOT NULL, retransmits INTEGER NOT NULL, rtt_min_us INTEGER,
+    PRIMARY KEY (t, owner_id, dir, proto, remote_id, port)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conn_hourly (
+    t INTEGER NOT NULL, owner_id INTEGER NOT NULL, dir TEXT NOT NULL, proto TEXT NOT NULL,
+    remote_id INTEGER NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
+    rx INTEGER NOT NULL, tx INTEGER NOT NULL, retransmits INTEGER NOT NULL, rtt_min_us INTEGER,
+    PRIMARY KEY (t, owner_id, dir, proto, remote_id, port)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conn_owners (
+    id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, unit_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
+    UNIQUE (uid, unit_id, program_id));
 CREATE INDEX IF NOT EXISTS procs_comm ON procs (comm);
 CREATE INDEX IF NOT EXISTS procs_last ON procs (last_t);
 ";
