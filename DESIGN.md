@@ -35,6 +35,7 @@ Cargo.toml                 workspace
 crates/schema              record types (serde), shared by daemon and app
 crates/config              config.toml types, paths, and comment-preserving edits, shared by daemon and app
 crates/journal             systemd journal reader, log categories and findings, package history parsers, log files
+crates/store               readings in `history.db`: the block format, packing, conversion and reading, shared by daemon and app
 crates/sysmand             daemon: config, collectors, scheduler, JSONL, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/sysman              GPUI app
@@ -72,7 +73,7 @@ malformed process, a vanished device) is skipped, never a module failure.
 | Module | Interval | Snapshot | Notes |
 | --- | --- | --- | --- |
 | system, cpu, memory, pressure, hwmon, gpu, disk, net | 2 s | | |
-| processes, cgroups | 10 s | yes | `processes.table` (all rows) is not logged to JSONL |
+| processes, cgroups | 10 s | | `processes.table` (all rows) is not logged to JSONL |
 | helper | 10 s | | |
 | fs | 30 s | | |
 | netinfo, storage, power | 60 s | yes | |
@@ -155,46 +156,43 @@ a day (≈1.3 per 10 s tick).
    counted, so the database never delays the crash log). WAL,
    `synchronous=NORMAL`. Events, alerts and meta records are written at once,
    each record in its own transaction. Samples are held in memory and written
-   in one transaction by the first sample of the next minute, with the rollups
-   that minute closes.
+   in one transaction by the first sample of the next minute, with the 1-minute
+   rollups that minute closes.
 
-Samples are held because `points`, `proc_points` and the rollups are ordered by
-series or process, then time: a transaction changes about one 4 KB page per
-series and per process in each table, however many samples it brings, and each
-page is written twice (WAL, then database). Measured at the default
-interval with 377 series and 750 processes: 130 MB a minute written at every tick,
-24 MB held. The hourly prune adds about 30 MB each time.
+A minute is written as one compressed record for each kind of reading (see
+Packed readings), so it changes a few pages rather than one per series and per
+process. A process's row is written with its first readings, and its `last_t`
+only once it is gone, as each would otherwise change a page per process.
 
 - **Written earlier**: the first sample after a start, on a `suspend` event, on
   SIGTERM or SIGINT, before a prune, when more than 8 MB is held, and on the
-  socket's `flush`. New `series` and `procs` rows are written at once, so the app
-  finds a new process by name straight away and the held rows only need its id.
+  socket's `flush`.
 - **A write that fails** (a full disk) keeps what is held for the next try, and
-  drops it past 8 MB.
+  drops it past 8 MB. A process first seen in what was dropped is new again.
 - **A kill or a power cut** loses what is held, never the database's
   integrity; a power cut also what the kernel had not written yet. At the next
   start the samples newer than the newest stored one are read back from the last
-  4 MB of that day's crash log. It has no process table, so `proc_points` and
-  its rollup keep a gap of up to a minute there. A sample is read back only when
+  4 MB of that day's crash log. It has no process table, so the processes
+  keep a gap of up to a minute there. A sample is read back only when
   its time is past everything stored, so none is counted twice.
-- **Checkpoints** run every 12,000 WAL pages (48 MB) rather than SQLite's 1,000,
-  which one minute exceeds: a page changed in four minutes is then copied to the
-  database once.
+- **Checkpoints** run every 4,000 WAL pages (16 MB) rather than SQLite's 1,000,
+  which writes about a seventh less; more pages save little beyond that.
 
 ### Database
 
 ```sql
 series     (id, path UNIQUE)
-points     (series_id, t, value)                         PK (series_id, t)
-rollup_1m  (series_id, t, min, avg, max, count)          PK (series_id, t)
-rollup_15m (same)
+recent     (n, kind, first_t, last_t, data)              PK (n)
+packed_points, packed_rollup_1m, packed_rollup_15m, packed_proc_points, packed_proc_rollup_1m
+           (key, data)                                   PK (key)
+packing    (kind, upto_n, before_t, next_group)          PK (kind)
+converting (kind, next_key)                              PK (kind)
+alive      (one, data)                                   a single row
 snapshots  (module, t, data)                             PK (module, t)
 errors     (t, module, message)                          PK (t, module)
 meta       (t, data)
 procs      (id, pid, start_time, comm, cmdline, user, first_t, last_t, ppid, cgroup_id)  UNIQUE (pid, start_time)
 cgroups    (id, path UNIQUE)
-proc_points    (proc_id, t, cpu_pct, rss_bytes, threads, fds, read_bps, write_bps)
-proc_rollup_1m (proc_id, t, cpu_avg, cpu_max, rss_avg, rss_max, threads_max, fds_max, read_bps_avg, write_bps_avg, count)
 events     (t, kind, key, boot_id, summary, data)        PK (t, kind, key)
 events_state (name PRIMARY KEY, value)
 programs   (id, exe, comm)                               UNIQUE (exe, comm)
@@ -219,11 +217,15 @@ writer looks their ids up in each transaction and never remembers them.
   an array of objects are not series (a ranked list's index has no identity), so
   devices are keyed by stable id in maps, never in arrays. `null` is skipped.
 - **Rollups**: 1-minute buckets accumulate in memory and are written when the
-  minute closes, then merged into their 15-minute bucket with an upsert that
-  combines min/max/avg/count. On startup, minutes a previous run left open are
+  minute closes. Their 15-minute buckets are made when the minutes are packed,
+  and worked out from the minutes by the reader until then. On startup, minutes a previous run left open are
   rebuilt from raw points, so a restart loses nothing.
 - **Processes**: one `procs` row per process instance (pid + start time, so a
-  reused pid is a new process), one `proc_points` row per process per 10 s.
+  reused pid is a new process), one reading per process per 10 s. `alive` holds
+  the newest scan written, as (id, time): `procs.last_t` is behind for a process
+  in it, so the app reads `procs` through `History::seen()` wherever `last_t`
+  matters. The next daemon settles what a killed one left there. There is no
+  index on the name: a search looks inside names, so it reads them all anyway.
   `ppid` and `cgroup_id` are the parent and the cgroup when the instance was
   first seen, which is when its row is first in `processes.table` (at least one
   tick after it started), and are never updated. The `processes` collector reads
@@ -241,24 +243,79 @@ writer looks their ids up in each transaction and never remembers them.
   creates missing tables, then each of `ADDED_COLUMNS` missing from its table is
   added with `ALTER TABLE … ADD COLUMN`. New databases take the same path, so a
   new and an upgraded database have the same shape. An existing database is
-  never rebuilt, except that connection tables in the layout of a development
-  build (a `remote_id` column) are dropped and created anew.
-- **Retention** runs hourly as per-key range deletes on primary keys. When it
+  never rebuilt, except by the conversion below, and that connection tables in
+  the layout of a development build (a `remote_id` column) are dropped and
+  created anew. `ALTER TABLE … RENAME` fails while the views below exist; adding
+  a column does not.
+- **Retention** runs hourly. Readings go by whole blocks, so they stay up to one
+  block span longer; a process stays as long as its last block. When it
   deletes `procs` rows, `cgroups` rows no process refers to go with them.
 Connection history is pruned in a transaction of its own, so a failure there
 costs no sample; it runs with the recording off as well.
 
 | Data | Default retention | Key |
 | --- | --- | --- |
-| `points`, `snapshots`, `errors`, `proc_points` | 48 h | `raw_hours` |
-| `rollup_1m` | 90 days | `rollup_1m_days` |
-| `rollup_15m` | 730 days | `rollup_15m_days` |
-| `proc_rollup_1m`, `procs`, `cgroups` | 7 days | `proc_rollup_days` |
+| points, process points, `snapshots`, `errors` | 48 h | `raw_hours` |
+| 1-minute rollups | 90 days | `rollup_1m_days` |
+| 15-minute rollups | 730 days | `rollup_15m_days` |
+| process 1-minute rollups, `procs`, `cgroups` | 7 days | `proc_rollup_days` |
 | `events` | 90 days | `events_days` |
 | `conn_1m` | 24 h, and within `max_mb` | |
 | `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
 | JSONL | 2 days | `log_days` |
 | `meta`, `events_state` | forever | |
+
+### Packed readings
+
+The `store` crate is the only code that reads or writes readings. Five kinds are
+kept, each value by its series or process and time:
+
+- points: the value;
+- 1-minute and 15-minute rollups: min, avg, max and count;
+- process points: `cpu_pct`, `rss_bytes`, `threads`, `fds`, `read_bps`, `write_bps`;
+- process 1-minute rollups: avg and max of CPU and memory, max of threads and
+  files, avg of the rates, and count.
+
+How they are stored:
+
+- **A block** holds one kind for 16 neighbouring series or processes over 1 hour
+  (points), 6 hours (1-minute rollups) or 1 day (15-minute rollups). Its key is
+  `slot << 32 | id / 16`, so blocks are appended in time order and old ones are
+  deleted from one end. Blocks of one series are 10 to 60 % larger; 64 to a block
+  gain little and cost a chart more.
+- **Its bytes** are a version (1) and one zstd frame with a checksum. Inside are
+  the ids, the times as changes of their step, then the values column by column:
+  decimals as whole numbers of their last digit, averages as what is left of
+  `max * count - sum`, and anything else as the changed bits of the number.
+- **Nothing is rounded**: every value comes back bit for bit, NaN and infinities
+  included. An average joined from the same parts in another order (a clock set
+  back, two writes of one minute) can differ in its last bits.
+- **A damaged block** fails its checksum and is a gap where it was, with a message;
+  the blocks beside it still read.
+- **Recent readings** wait in `recent`, a record for each write. Once an hour has
+  ended ten minutes ago it is packed: `Db::step` moves about 16,000 rows in a
+  transaction, then rests 19 times as long as that took and at least a second.
+  `packing` says how far it has come, in the same transaction: a reader takes
+  groups below `next_group` from the blocks and the rest from `recent`. So each
+  reading is there exactly once wherever a kill or a power cut comes.
+- **A reader** keeps one transaction open for all its queries, as rows move
+  between tables; `Reader` refuses to run without one. The app opens a `History`
+  for each load rather than keeping it, as a long read holds up the WAL's reuse.
+
+**A history from before blocks** is converted in the background. `migrate` renames
+its tables to `old_*` at once and creates the new ones; readings are then packed
+a few groups at a time, oldest first, with the same rest between steps.
+`converting` marks how far each table is, and readers use the old rows from
+there on, so charts are whole all the while and a kill costs one step. A
+finished table is emptied 20,000 rows at a time. Then one `VACUUM` rewrites the
+database, which also turns on incremental vacuum, so that space can later be
+given back. It waits while less than 256 MB is free (for the `VACUUM`, twice the
+packed size more), says so once, and tries again every ten minutes. New readings
+are written and packed meanwhile.
+
+Views with the old tables' names select from a table called "a newer sysman
+wrote this history; update sysman to use it", which is the error an older app or
+daemon then shows. A later format raises `user_version`, which this one refuses.
 
 ### Connection history
 
