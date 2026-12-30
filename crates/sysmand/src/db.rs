@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result};
@@ -230,9 +229,6 @@ impl Db {
     }
 
     pub fn write(&mut self, record: &Value) -> Result<()> {
-        if record["type"] == "delete_connections" {
-            return self.delete_connections();
-        }
         let t = record["t"].as_f64().context("record has no t")?.round() as i64;
         let tx = self.conn.transaction()?;
         match record["type"].as_str() {
@@ -316,29 +312,44 @@ impl Db {
         Ok(())
     }
 
-    fn delete_connections(&mut self) -> Result<()> {
+    /// From `from` until just before `to`. An hour cut in two keeps what its remaining minutes say, and nothing once
+    /// they have expired: better too much deleted than an address left behind.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the storage page"))]
+    pub fn delete_connections(&mut self, from: Option<i64>, to: Option<i64>) -> Result<()> {
         // otherwise the addresses stay readable in the file's free pages
         self.conn.pragma_update(None, "secure_delete", true)?;
-        let result = self.delete_connections_in_steps();
+        let result = self.delete_connections_in_steps(from.unwrap_or(i64::MIN), to.unwrap_or(i64::MAX));
         self.conn.pragma_update(None, "secure_delete", false)?;
         result
     }
 
     // small transactions, as each overwritten page goes through the write-ahead log, on a disk that may be full
-    fn delete_connections_in_steps(&mut self) -> Result<()> {
+    fn delete_connections_in_steps(&mut self, from: i64, to: i64) -> Result<()> {
         let hours: Vec<i64> = self
             .conn
-            .prepare("SELECT DISTINCT t - t % 3600 AS hour FROM conn_hourly ORDER BY hour")?
-            .query_map([], |r| r.get(0))?
+            .prepare("SELECT DISTINCT t FROM conn_hourly WHERE t > ?1 AND t < ?2")?
+            .query_map([from.saturating_sub(3600), to], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for end in hours.into_iter().map(|t| t + 3600).chain([i64::MAX]) {
+        for hour in hours {
             let tx = self.conn.transaction()?;
-            tx.execute("DELETE FROM conn_1m WHERE t < ?1", [end])?;
-            tx.execute("DELETE FROM conn_hourly WHERE t < ?1", [end])?;
+            let end = hour + 3600;
+            tx.execute(
+                "DELETE FROM conn_1m WHERE t >= ?1 AND t < ?2",
+                [hour.max(from), end.min(to)],
+            )?;
+            tx.execute("DELETE FROM conn_hourly WHERE t = ?1", [hour])?;
+            tx.execute(
+                "INSERT INTO conn_hourly
+                 SELECT ?1, owner_id, dir, proto, remote_id, port, sum(count), sum(failed), sum(rx), sum(tx),
+                   sum(retransmits), min(rtt_min_us)
+                 FROM conn_1m WHERE t >= ?1 AND t < ?2 GROUP BY owner_id, dir, proto, remote_id, port",
+                [hour, end],
+            )?;
             tx.commit()?;
         }
         while self.conn.execute(
-            "DELETE FROM remotes WHERE id IN (SELECT id FROM remotes LIMIT 20000)",
+            "DELETE FROM remotes WHERE id IN
+               (SELECT id FROM remotes WHERE id NOT IN (SELECT remote_id FROM conn_hourly) LIMIT 20000)",
             [],
         )? > 0
         {}
@@ -467,8 +478,6 @@ fn forget_unused(tx: &Transaction) -> Result<()> {
     )?;
     Ok(())
 }
-
-pub type Deletions = Arc<Mutex<VecDeque<SyncSender<Result<(), String>>>>>;
 
 fn write_sample(
     tx: &Transaction,
@@ -891,27 +900,16 @@ fn prune_procs(tx: &Transaction, r: &Retention, now: i64) -> Result<()> {
 pub struct Writer {
     tx: SyncSender<Value>,
     dropped: u64,
-    deletions: Deletions,
 }
 
 impl Writer {
     pub fn spawn(db: Db) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
-        let deletions = Deletions::default();
-        let replies = deletions.clone();
         thread::Builder::new()
             .name("db".into())
-            .spawn(move || serve(db, rx, &replies))
+            .spawn(move || serve(db, rx))
             .expect("spawning the db thread");
-        Self {
-            tx,
-            dropped: 0,
-            deletions,
-        }
-    }
-
-    pub fn deletions(&self) -> Deletions {
-        self.deletions.clone()
+        Self { tx, dropped: 0 }
     }
 
     /// For a producer that may wait for room in the queue rather than drop.
@@ -942,16 +940,10 @@ impl Writer {
     }
 }
 
-fn serve(mut db: Db, rx: Receiver<Value>, deletions: &Deletions) {
+fn serve(mut db: Db, rx: Receiver<Value>) {
     let mut last_error = None;
     for record in rx {
-        let result = db.write(&record);
-        if record["type"] == "delete_connections"
-            && let Some(reply) = deletions.lock().expect("deletions lock").pop_front()
-        {
-            let _ = reply.send(result.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")));
-        }
-        if let Err(e) = result {
+        if let Err(e) = db.write(&record) {
             let msg = format!("{e:#}");
             if last_error.as_ref() != Some(&msg) {
                 eprintln!("db: {msg}");
@@ -1622,5 +1614,52 @@ mod tests {
         assert!(db.write(&conns(86400, vec![conn(1, 1)])).is_err());
         db.write(&sample(90000, 1.0)).unwrap();
         assert_eq!(count(&db, "points"), 2);
+    }
+
+    #[test]
+    fn conn_history_deleted_for_a_range_leaves_nothing_of_it_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let day = 86400;
+        // the first of these hours has lost its minutes to age by the time the others are written
+        for (t, remote) in [(0, 1), (day * 2, 2), (day * 2 + 1800, 3), (day * 2 + 3600, 4)] {
+            db.write(&conns(t, vec![conn(remote, 9), conn(200, 1)])).unwrap();
+        }
+        let mut db = {
+            drop(db);
+            open(&dir)
+        };
+        let remotes = |db: &Db| -> Vec<String> {
+            db.conn
+                .prepare("SELECT addr FROM remotes ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let on_disk = |addr: &str| {
+            ["h.db", "h.db-wal"].iter().any(|f| {
+                let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+                bytes.windows(addr.len()).any(|w| w == addr.as_bytes())
+            })
+        };
+        assert!(on_disk("0.0.0.3"));
+        db.delete_connections(Some(day * 2 + 1800), Some(day * 2 + 3600))
+            .unwrap();
+        assert_eq!(remotes(&db), ["0.0.0.1", "0.0.0.200", "0.0.0.2", "0.0.0.4"]);
+        assert!(!on_disk("0.0.0.3"), "nor in free pages or the log");
+        let half: Vec<_> = stored(&db, "conn_hourly")
+            .into_iter()
+            .filter(|r| r.0 == day * 2)
+            .collect();
+        assert_eq!(half.iter().map(|r| r.2).sum::<i64>(), 10, "the half hour that stays");
+
+        db.delete_connections(None, Some(1)).unwrap();
+        assert_eq!(remotes(&db).len(), 3, "an hour whose minutes are gone goes whole");
+        db.delete_connections(None, None).unwrap();
+        for table in ["conn_1m", "conn_hourly", "remotes", "conn_owners", "units", "programs"] {
+            assert_eq!(count(&db, table), 0, "{table}");
+        }
     }
 }

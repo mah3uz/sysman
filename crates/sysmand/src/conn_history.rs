@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::IpAddr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,6 @@ use crate::connections::{
     self, Cgroups, Listening, NLMSG_HDRLEN, SOCK_DIAG_BY_FAMILY, SYN_SENT, Sock, TcpInfo, process_unit,
 };
 use crate::daemon::unix_now;
-use crate::db::Deletions;
 use crate::listeners::{Instance, held, identity};
 use crate::sys::Sys;
 
@@ -37,7 +36,6 @@ const MAX_UNSENT: usize = 10;
 const MAX_OPEN: usize = 20_000;
 // a connection reset while its process keeps it open leaves the table long before its notice comes
 const MAX_GONE: usize = 4096;
-const DELETE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const SKNLGRP_INET_TCP_DESTROY: libc::c_int = 1;
 const SKNLGRP_INET6_TCP_DESTROY: libc::c_int = 3;
@@ -142,32 +140,28 @@ impl Minutes {
     }
 }
 
-#[derive(Clone)]
-pub struct History {
-    minutes: Arc<Mutex<Minutes>>,
+struct History {
+    minutes: Minutes,
     db: SyncSender<Value>,
-    deletions: Deletions,
 }
 
 impl History {
-    pub fn new(db: SyncSender<Value>, deletions: Deletions) -> Self {
+    fn new(db: SyncSender<Value>) -> Self {
         Self {
-            minutes: Arc::default(),
+            minutes: Minutes::default(),
             db,
-            deletions,
         }
     }
 
-    fn add(&self, now: f64, found: Vec<(Key, Sum)>) {
-        let mut m = self.minutes.lock().expect("connection history lock");
-        m.turn(now);
+    fn add(&mut self, now: f64, found: Vec<(Key, Sum)>) {
+        self.minutes.turn(now);
         for (key, sum) in found {
-            m.add(key, &sum);
+            self.minutes.add(key, &sum);
         }
     }
 
-    fn send(&self, now: f64) -> bool {
-        let mut m = self.minutes.lock().expect("connection history lock");
+    fn send(&mut self, now: f64) -> bool {
+        let m = &mut self.minutes;
         m.turn(now);
         while let Some(record) = m.unsent.pop_front() {
             match self.db.try_send(record) {
@@ -188,31 +182,16 @@ impl History {
         }
         true
     }
-
-    pub fn delete(&self) -> Result<(), String> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        {
-            // locked until the request is queued, so that no older minute can follow it
-            let mut m = self.minutes.lock().expect("connection history lock");
-            *m = Minutes::default();
-            self.deletions.lock().expect("deletions lock").push_back(reply);
-            let request = json!({"type": "delete_connections"});
-            self.db.send(request).map_err(|_| "the database has stopped")?;
-        }
-        answer
-            .recv_timeout(DELETE_TIMEOUT)
-            .unwrap_or_else(|_| Err(format!("not finished within {} s", DELETE_TIMEOUT.as_secs())))
-    }
 }
 
-pub fn spawn(history: History, sys: Sys) {
+pub fn spawn(db: SyncSender<Value>, sys: Sys) {
     thread::Builder::new()
         .name("conns".into())
-        .spawn(move || run(&history, sys))
+        .spawn(move || run(History::new(db), sys))
         .expect("spawning the conns thread");
 }
 
-fn run(history: &History, sys: Sys) {
+fn run(mut history: History, sys: Sys) {
     let mut notices = Notices::open()
         .inspect_err(|e| eprintln!("connections: no close notices ({e:#}); connections shorter than 10 s are missed"))
         .ok();
@@ -835,7 +814,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::os::unix::fs::{MetadataExt, symlink};
     use std::os::unix::net::UnixDatagram;
-    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::{self, Receiver};
 
     use schema::connections::Endpoint;
 
@@ -1254,7 +1233,7 @@ mod tests {
     #[test]
     fn conn_rows_of_a_port_scan_stay_within_its_share() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let h = History::new(tx, Deletions::default());
+        let mut h = History::new(tx);
         let hosts = (1..=1000).map(|n| (key(n), ONE)).collect();
         let ports = (1..=1000).map(|port| (Key { port, ..key(1) }, ONE)).collect();
         for (minute, scan) in [(60.0, hosts), (120.0, ports)] {
@@ -1281,7 +1260,7 @@ mod tests {
     #[test]
     fn conn_minutes_close_at_midnight_and_when_the_clock_is_set() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let h = History::new(tx, Deletions::default());
+        let mut h = History::new(tx);
         let midnight = 86_400.0 * 20_000.0;
         for offset in [-5.0, -0.1, 0.0, -3600.0, 1.0] {
             h.add(midnight + offset, vec![(key(1), ONE)]);
@@ -1295,35 +1274,17 @@ mod tests {
     #[test]
     fn conn_history_never_waits_for_a_database_that_is_behind() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let h = History::new(tx, Deletions::default());
+        let mut h = History::new(tx);
         for n in 1..=20 {
             h.add(f64::from(n) * 60.0, vec![(key(1), ONE)]);
             assert!(h.send(f64::from(n) * 60.0));
         }
         assert_eq!(rows(&rx)[0].0, 60);
-        assert_eq!(h.minutes.lock().unwrap().unsent.len(), MAX_UNSENT);
+        assert_eq!(h.minutes.unsent.len(), MAX_UNSENT);
         h.send(1200.0);
         assert_eq!(rows(&rx)[0].0, 600, "the newest are kept, and sent once there is room");
         drop(rx);
         assert!(!h.send(1260.0), "the thread ends with the database");
-    }
-
-    #[test]
-    fn conn_deletion_takes_what_is_not_yet_written() {
-        let (tx, rx) = mpsc::sync_channel(8);
-        let deletions = Deletions::default();
-        let h = History::new(tx, deletions.clone());
-        h.add(60.0, vec![(key(1), ONE)]);
-        let db = thread::spawn(move || {
-            let request = rx.recv().unwrap();
-            deletions.lock().unwrap().pop_front().unwrap().send(Ok(())).unwrap();
-            (request, rx)
-        });
-        assert_eq!(h.delete(), Ok(()));
-        let (request, rx) = db.join().unwrap();
-        assert_eq!(request["type"], "delete_connections");
-        h.send(120.0);
-        assert!(rows(&rx).is_empty(), "the open minute would bring the addresses back");
     }
 
     fn unfiltered() -> Notices {

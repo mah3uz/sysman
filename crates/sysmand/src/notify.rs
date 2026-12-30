@@ -1228,8 +1228,7 @@ mod tests {
         let rig = Rig::start(&bus);
         let path = bus.dir.path().join("s.sock");
         let hub = Arc::new(crate::socket::Hub::default());
-        let history = crate::conn_history::History::new(mpsc::sync_channel(1).0, Default::default());
-        crate::socket::serve(&path, hub, crate::sys::Sys::host(), rig.handle.clone(), history).unwrap();
+        crate::socket::serve(&path, hub, crate::sys::Sys::host(), rig.handle.clone()).unwrap();
         assert_eq!(
             ask(&path),
             json!({"error": "no notification server is running in this session"})
