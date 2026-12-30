@@ -455,11 +455,9 @@ fn name(devices: &mut [Change]) {
     }
 }
 
-/// The kernel's lines of one start.
 #[derive(Debug, Default)]
 pub(in crate::data) struct Lines(Boot);
 
-/// The most of a device that were there at one time, and when it was first seen.
 struct Seen<'a> {
     device: &'a Device,
     most: usize,
@@ -524,8 +522,6 @@ impl Lines {
         differ.collect()
     }
 
-    /// Devices one start saw and the other did not, each at the moment it was seen. `told` says whether the start
-    /// without it (this one or the one before) was read far enough to know.
     pub fn devices_since(&self, before: &Lines, told: impl Fn(Kind, u64) -> bool) -> Vec<Change> {
         let (was, is) = (before.seen(), self.seen());
         let mut out = Vec::new();

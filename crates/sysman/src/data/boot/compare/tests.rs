@@ -316,3 +316,22 @@ fn without_a_journal_two_starts_in_the_kernels_log_file_are_compared() {
     assert_eq!(devices, [(Kind::DeviceLost, "Gaming Mouse")]);
     assert!(found.not_compared[0].contains("Only the kernel's messages"));
 }
+
+#[test]
+fn a_kernel_warning_is_one_message_without_its_registers() {
+    let mut this = Made::usual(NOW, LINUX);
+    this.kernel(4_000, 4, "------------[ cut here ]------------");
+    this.kernel(
+        4_000,
+        4,
+        "WARNING: drm/crtc.c:371 at flip_event+0x1f8/0x210, CPU#9: modeset/385",
+    );
+    this.kernel(4_001, 4, "RIP: 0010:flip_event+0x1f8/0x210");
+    this.kernel(4_001, 4, "Call Trace:");
+    this.kernel(4_002, 4, "---[ end trace 0000000000000000 ]---");
+    this.kernel(4_003, 4, "nvme0: controller is down");
+    let found = plain(this, Made::usual(THEN, LINUX));
+    let said: Vec<&str> = found.said.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().any(|s| s.starts_with("WARNING")) && said.contains(&"nvme0: controller is down"));
+}

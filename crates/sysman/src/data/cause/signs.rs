@@ -5,7 +5,7 @@ use super::facts::*;
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
 use super::{Action, Evidence, Source, Thing, Try};
-use crate::data::changes::{self, Change, Kind as ChangeKind, PackageChange, Role};
+use crate::data::changes::{self, Change, Kind as ChangeKind, Role};
 use crate::data::events::Kind as EventKind;
 use crate::data::hardware::gib;
 use crate::data::startup::clean;
@@ -1055,32 +1055,7 @@ impl Scope<'_> {
         if matches!(c.kind, ChangeKind::Event(_)) {
             return format!("{name}, {when}");
         }
-        let versions = match (&c.before, &c.after) {
-            (Some(b), Some(a)) if a == b => format!(" ({a})"),
-            (Some(b), Some(a)) => format!(" from {b} to {a}"),
-            (None, Some(a)) => format!(" ({a})"),
-            _ => String::new(),
-        };
-        let what = match c.kind {
-            ChangeKind::Package(PackageChange::Installed) => "was installed",
-            ChangeKind::Package(PackageChange::Removed) => "was removed",
-            ChangeKind::Package(PackageChange::Downgraded) => "went back to an older version",
-            ChangeKind::Package(PackageChange::Reinstalled) => "was installed again",
-            ChangeKind::Package(_) | ChangeKind::Kernel | ChangeKind::Firmware => "was updated",
-            ChangeKind::FileWritten => "was changed",
-            ChangeKind::FileMovedOrPermissions => "was moved, or its permissions changed",
-            ChangeKind::UnitEnabled => "was set to start by itself",
-            ChangeKind::UnitMasked => "was forbidden to start",
-            ChangeKind::UnitLinkRemoved => "no longer starts by itself",
-            ChangeKind::BeganFailing => "began to fail",
-            ChangeKind::StoppedFailing => "works again",
-            ChangeKind::DeviceAdded => "was connected",
-            ChangeKind::DeviceLost => "was disconnected",
-            ChangeKind::LinkSpeed => "changed its link speed",
-            ChangeKind::LinkLost => "lost its link",
-            ChangeKind::Event(_) => "",
-        };
-        format!("{name} {what}{versions} {when}")
+        format!("{name} {} {when}", c.what())
     }
 
     fn is_edit(c: &Change) -> bool {

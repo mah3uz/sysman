@@ -9,7 +9,6 @@ use crate::data::changes::{self, Stop, kernel};
 use crate::data::logs::{access, current_boot_id, open_journal};
 
 const LINES: usize = 20_000;
-/// So many starts before the earlier one tell what comes and goes.
 const HABIT: usize = 4;
 const MAX_BYTES: usize = 4096;
 const UNIT_FIELDS: &[&str] = &[
@@ -44,7 +43,6 @@ pub enum With {
     Start(String),
     /// The first of these with the kernel that runs now, else the first.
     Usual(Vec<String>),
-    /// The start before this one in the kernel's own log file, where the journal has only this one or is missing.
     Before,
 }
 
@@ -59,7 +57,6 @@ impl Drop for Reading {
 }
 
 impl Reading {
-    /// Blocks until both starts are read; the answer is of no use once this `Reading` is dropped.
     pub fn job(&self, with: With) -> impl FnOnce() -> Result<Comparison, String> + Send + 'static {
         let stop = self.0.clone();
         move || read(&with, &stop)

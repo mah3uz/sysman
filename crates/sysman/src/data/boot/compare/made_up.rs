@@ -1,6 +1,7 @@
 use journal::packages::{self, Action};
 
 use super::*;
+use crate::data::boot::{Activation, Boot, Phase, PhaseKind};
 use crate::data::changes::{Check, PackageChange, Source, Subject};
 use crate::data::logs::now_us;
 
@@ -47,7 +48,6 @@ impl Made {
         made
     }
 
-    /// An ordinary start of a desktop, from power on until its user is signed in.
     pub fn usual(at_us: u64, kernel: &str) -> Self {
         let mut made = Self::start(at_us, kernel);
         made.kernel(1, 6, "DMI: Maker Board/X670, BIOS F31 09/02/2026");
@@ -176,7 +176,6 @@ impl Made {
         self.0.user_finished = Some(since_ms * MS);
     }
 
-    /// The log holds no more than this of it, as after a power cut.
     pub fn ends(&mut self, since_ms: u64) {
         self.0.to_us = since_ms * MS;
     }
@@ -241,7 +240,6 @@ fn update(us: u64) -> Vec<Change> {
     ]
 }
 
-/// Earlier starts, oldest first, and then this one, whose last part took `userspace_ms`.
 pub fn trend(userspace_ms: u64) -> Vec<Recorded> {
     let now = now_us();
     let days = 24u64;
@@ -277,8 +275,7 @@ pub fn case(what: &str) -> Option<Comparison> {
     let between = then + 8 * 3_600 * SECOND;
     let mut earlier = Made::usual(then, OLD_KERNEL);
     let mut this = Made::usual(now, OLD_KERNEL);
-    let changed;
-    match what {
+    let changed = match what {
         "slow" => {
             this = Made::usual(now, NEW_KERNEL);
             this.unit("NetworkManager-wait-online.service", false, 6_100, 60_000);
@@ -304,7 +301,7 @@ pub fn case(what: &str) -> Option<Comparison> {
                 "NetworkManager.service",
                 "<warn>  [1810.4] dhcp4 (enp10s0): request timed out",
             );
-            changed = update(between);
+            update(between)
         }
         "device" => {
             this.without_device("usb 1-6");
@@ -318,26 +315,58 @@ pub fn case(what: &str) -> Option<Comparison> {
                 "bluetooth.service",
                 "Failed to start: no adapter was found on this computer",
             );
-            changed = vec![
+            vec![
                 package("bluez", "5.84-1", "5.85-1", Some(Role::Bluetooth), between),
                 package("firefox", "148.0-1", "148.0.1-1", None, between),
                 file("/home/alex/.config/btop/btop.conf", between),
-            ];
+            ]
         }
-        "same" => changed = vec![package("ripgrep", "15.0.0-1", "15.1.0-1", None, between)],
+        "same" => vec![package("ripgrep", "15.0.0-1", "15.1.0-1", None, between)],
         "incomplete" => {
             earlier.unfinished();
             earlier.ends(14_000);
             earlier.kernel(12_500, 2, "mce: [Hardware Error]: Machine check events logged");
             this.fail("docker.service", false, 9_000, "exit-code");
-            changed = update(between);
+            update(between)
         }
         _ => return None,
-    }
+    };
     Some(compare(
         &this.side(),
         &earlier.side(),
         &Habit::default(),
         changes(changed),
     ))
+}
+
+pub fn boot(userspace_ms: u64) -> Boot {
+    let phases = [
+        (PhaseKind::Firmware, -19_576, 14_219),
+        (PhaseKind::Loader, -5_357, 5_357),
+        (PhaseKind::Kernel, 0, 5_200),
+        (PhaseKind::Userspace, 5_200, userspace_ms),
+    ];
+    let slow = userspace_ms > 20_000;
+    let units = UNITS.iter().map(|&(name, began, took)| Activation {
+        name: name.into(),
+        start_us: (began * MS) as i64,
+        length_us: Some(if slow && name.contains("wait-online") {
+            60_000 * MS
+        } else {
+            took * MS
+        }),
+        waited_for: None,
+    });
+    Boot {
+        phases: phases
+            .map(|(kind, start, length)| Phase {
+                kind,
+                start_us: start * MS as i64,
+                length_us: Some(length * MS),
+            })
+            .into(),
+        starting: false,
+        units: units.collect(),
+        chain: Vec::new(),
+    }
 }

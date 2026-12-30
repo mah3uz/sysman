@@ -7,6 +7,7 @@ use gpui::{
     MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -180,10 +181,11 @@ pub fn columns<const N: usize>(
     colours: [Hsla; N],
     usual: Option<u64>,
     on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+    menu: impl Fn(usize, PopupMenu) -> PopupMenu + 'static,
     cx: &App,
 ) -> Div {
     let t = theme(cx);
-    let on_click = Rc::new(on_click);
+    let (on_click, menu) = (Rc::new(on_click), Rc::new(menu));
     let highest = columns.iter().map(|c| c.parts.iter().sum()).max().unwrap_or(0);
     let top = cut_above(usual, highest);
     let line = usual.map(|usual| {
@@ -199,7 +201,7 @@ pub fn columns<const N: usize>(
     let drawn = columns.into_iter().enumerate().map(|(i, column)| {
         let Column { parts, marked, tip } = column;
         let cut = parts.iter().sum::<u64>() > top;
-        let on_click = Rc::clone(&on_click);
+        let (on_click, menu) = (Rc::clone(&on_click), Rc::clone(&menu));
         div()
             .id((id, i))
             .relative()
@@ -235,6 +237,7 @@ pub fn columns<const N: usize>(
                 Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
             })
             .on_click(move |_, window, cx| on_click(i, window, cx))
+            .context_menu(move |shown, _, _| menu(i, shown))
     });
     div()
         .relative()

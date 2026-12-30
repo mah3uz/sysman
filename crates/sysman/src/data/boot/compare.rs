@@ -23,13 +23,11 @@ use crate::data::units::log::{START_FAILED, STARTED, STARTING, why};
 pub use read::{Reading, With};
 
 const SECOND: u64 = 1_000_000;
-/// As much of each start is read, counted from the kernel's first line.
 pub const WITHIN_US: u64 = 10 * 60 * SECOND;
-/// What one start did may come this much later in the other.
-const LATER_US: u64 = 60 * SECOND;
+const COMES_LATER_US: u64 = 60 * SECOND;
 const USER_FINISHED: &str = "eed00a68ffd84e31882105fd973abdd1";
 const WARNING: u8 = 4;
-/// Folders and files of `/etc` that say how the computer starts, by how their names begin.
+const LONGEST: usize = 400;
 const START_FILES: &[&str] = &[
     "X11",
     "alsa",
@@ -102,7 +100,6 @@ pub struct Failed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub which: Which,
-    /// The starts before them had it now and then, so it says little.
     pub passing: bool,
     pub source: String,
     pub text: String,
@@ -115,17 +112,16 @@ pub struct Said {
 pub struct Comparison {
     pub this: Start,
     pub earlier: Start,
-    /// The first `near` have to do with starting the computer or with something that differs, nearest first.
     pub changes: Vec<Change>,
     pub near: usize,
     pub units: Vec<UnitTime>,
-    /// Units of one start only that come and go by themselves.
     pub minor: Vec<UnitTime>,
     pub alike: usize,
     pub failed: Vec<Failed>,
     pub said: Vec<Said>,
     pub devices: Vec<Change>,
     pub not_compared: Vec<String>,
+    pub changes_unread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -147,8 +143,7 @@ struct Line {
     since_us: u64,
 }
 
-/// What was read of one start. Times called `since` count from the kernel's first line, so a clock that was set
-/// meanwhile does not matter.
+/// Times are since the kernel began, because the clock of day may be set in the middle of a start.
 #[derive(Default)]
 pub struct Side {
     pub at_us: u64,
@@ -159,14 +154,13 @@ pub struct Side {
     user_finished: Option<u64>,
     patterns: Patterns,
     lines: HashMap<TemplateId, Line>,
+    dump_us: Option<u64>,
     pub(in crate::data) from_us: u64,
     pub(in crate::data) to_us: u64,
-    /// Read from the kernel's log file, which knows no units.
     kernel_only: bool,
     cut: bool,
 }
 
-/// What the few starts before both said and started, to tell what is new from what comes and goes.
 #[derive(Default)]
 pub struct Habit {
     pub starts: usize,
@@ -174,7 +168,6 @@ pub struct Habit {
 }
 
 impl Habit {
-    /// What only this start has is new when none before had it; what only the earlier has is missed when they had it.
     fn notable(&self, which: Which, had: bool) -> bool {
         self.starts == 0 || had == (which == Which::Earlier)
     }
@@ -236,6 +229,9 @@ impl Side {
             return;
         }
         let kernel = e.get("_TRANSPORT") == Some("kernel");
+        if kernel && self.within_dump(e.message(), since_us) {
+            return;
+        }
         let source = categories::source(e);
         let id = self.patterns.add(source, None, e.message(), e.priority(), e.t_us);
         if id == TemplateId::EVERYTHING_ELSE {
@@ -243,18 +239,33 @@ impl Side {
         }
         self.lines.entry(id).or_insert_with(|| Line {
             source: if kernel { "kernel".into() } else { clean(source) },
-            text: clean(e.message().trim().lines().next().unwrap_or_default()),
+            text: clean(e.message().trim().lines().next().unwrap_or_default())
+                .chars()
+                .take(LONGEST)
+                .collect(),
             priority: e.priority(),
             at_us: e.t_us,
             since_us,
         });
     }
 
-    /// Whether this side would show it by now if it had it, `other` having shown it at `since`.
+    /// The registers and calls that follow a kernel warning are other ones each time; its first line says what it was.
+    fn within_dump(&mut self, line: &str, since_us: u64) -> bool {
+        let within = self.dump_us.is_some_and(|began| since_us < began + SECOND);
+        if line.contains("[ cut here ]") || line.contains("[ end trace") {
+            self.dump_us = None;
+            return true;
+        }
+        if !within && ["WARNING: ", "BUG: ", "Oops: "].iter().any(|word| line.contains(word)) {
+            self.dump_us = Some(since_us);
+        }
+        within
+    }
+
     fn would_tell(&self, since: u64, other: &Side) -> bool {
         let ended = |s: &Side| s.finished.filter(|f| *f <= s.to_us);
         let both_ended = ended(self).is_some() && ended(other).is_some_and(|f| since <= f);
-        since >= self.from_us && (since + LATER_US <= self.to_us || both_ended)
+        since >= self.from_us && (since + COMES_LATER_US <= self.to_us || both_ended)
     }
 
     /// systemd writes to the kernel's log until the journal takes its lines, and which come before that is chance.
@@ -267,14 +278,12 @@ impl Side {
         !key.user && taken.is_some_and(|(taken, _)| since <= taken)
     }
 
-    /// Whether it belongs to the start itself, and not to what was used or came due later.
     fn at_start(&self, key: &Key, since: u64) -> bool {
         let end = if key.user { self.user_finished } else { self.finished };
         end.is_some_and(|end| since <= end)
     }
 }
 
-// Found by their devices, or made anew under another name at each start.
 fn passing(name: &str) -> bool {
     name.ends_with(".device") || name.ends_with(".slice") || name.starts_with("dbus-:")
 }
@@ -306,7 +315,8 @@ pub fn compare(this: &Side, earlier: &Side, habit: &Habit, changes: Changes) -> 
         failed: Vec::new(),
         said: Vec::new(),
         devices: Vec::new(),
-        not_compared: not_compared(this, earlier, &changes),
+        not_compared: not_compared(this, earlier),
+        changes_unread: unread(&changes),
     };
     units(this, earlier, habit, &mut out);
     failed(this, earlier, &mut out);
@@ -536,7 +546,7 @@ fn starts_something(c: &Change) -> bool {
         })
 }
 
-fn not_compared(this: &Side, earlier: &Side, changes: &Changes) -> Vec<String> {
+fn not_compared(this: &Side, earlier: &Side) -> Vec<String> {
     let mut out = Vec::new();
     let seconds = |us: u64| crate::charts::format::span(us as f64 / 1e6);
     for (side, name) in [(earlier, "The earlier start"), (this, "This start")] {
@@ -554,11 +564,19 @@ fn not_compared(this: &Side, earlier: &Side, changes: &Changes) -> Vec<String> {
             });
         }
         if side.timed.is_none() {
-            out.push(format!("{name} did not finish, so it has no times."));
+            out.push(match std::ptr::eq(side, this) {
+                true => "This start is not finished yet, so it has no times.".into(),
+                false => format!("{name} did not finish, so it has no times."),
+            });
         }
         if side.cut {
             out.push(format!(
                 "The log of {of} was too long to read whole: only the first {} are compared.",
+                seconds(side.to_us)
+            ));
+        } else if std::ptr::eq(side, this) && side.to_us < WITHIN_US {
+            out.push(format!(
+                "This start is only {} old, so what came later at the earlier one can't be compared yet.",
                 seconds(side.to_us)
             ));
         } else if side.to_us < WITHIN_US {
@@ -577,10 +595,11 @@ fn not_compared(this: &Side, earlier: &Side, changes: &Changes) -> Vec<String> {
     } else if this.user_finished.is_some() != earlier.user_finished.is_some() {
         out.push("You were signed in at only one of them, so your own services are not compared.".into());
     }
-    let unread = changes.checked.iter().filter_map(|c| c.unread.as_deref());
-    let unread: Vec<&str> = unread.collect();
-    if !unread.is_empty() {
-        out.push(format!("Not all changes could be read: {}.", unread.join("; ")));
-    }
     out
+}
+
+fn unread(changes: &Changes) -> Option<String> {
+    let mut out: Vec<&str> = changes.checked.iter().filter_map(|c| c.unread.as_deref()).collect();
+    out.dedup();
+    (!out.is_empty()).then(|| format!("Not all changes could be read. {}.", out.join(". ")))
 }

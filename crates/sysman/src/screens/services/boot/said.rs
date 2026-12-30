@@ -157,20 +157,19 @@ fn middle(mut all: Vec<u64>) -> u64 {
     all.get(all.len() / 2).copied().unwrap_or(0)
 }
 
+/// The latest starts timed in the same parts as `like`, newest first, and what they usually took.
+fn typical<'a>(like: &Recorded, before: &'a [Recorded]) -> Option<(Vec<&'a Recorded>, u64)> {
+    let timed = |r: &Recorded| parts(r).map(|(_, us)| us.is_some());
+    let same = before.iter().rev().filter(|r| timed(r) == timed(like));
+    let same: Vec<&Recorded> = same.take(RECENT).collect();
+    let total_us = middle(same.iter().map(|r| r.total_us()).collect());
+    (same.len() >= ENOUGH).then_some((same, total_us))
+}
+
 /// What the starts before the last one took. One that was timed in other parts can't be compared with it.
 pub fn usual(boots: &[Recorded]) -> Option<Usual> {
     let (last, before) = boots.split_last()?;
-    let timed = |r: &Recorded| parts(r).map(|(_, us)| us.is_some());
-    let before: Vec<&Recorded> = before
-        .iter()
-        .rev()
-        .filter(|r| timed(r) == timed(last))
-        .take(RECENT)
-        .collect();
-    if before.len() < ENOUGH {
-        return None;
-    }
-    let total_us = middle(before.iter().map(|r| r.total_us()).collect());
+    let (before, total_us) = typical(last, before)?;
     let longer = clearly_longer(last.total_us(), total_us);
     let grew = parts(last).into_iter().enumerate().filter_map(|(i, (kind, us))| {
         let usually = middle(before.iter().filter_map(|r| parts(r)[i].1).collect());
@@ -183,6 +182,16 @@ pub fn usual(boots: &[Recorded]) -> Option<Usual> {
             .max_by_key(|(_, now, usually)| now.saturating_sub(*usually))
             .filter(|_| longer),
     })
+}
+
+/// Newest first, those of the starts before this one that took about as long as is usual.
+pub fn usual_ones(before: &[Recorded]) -> Vec<String> {
+    let typical = before.last().and_then(|last| typical(last, before));
+    let Some((same, usual)) = typical else {
+        return Vec::new();
+    };
+    let close = |r: &&&Recorded| !clearly_longer(r.total_us(), usual) && !clearly_longer(usual, r.total_us());
+    same.iter().filter(close).map(|r| r.id.clone()).collect()
 }
 
 /// The log's last start is this one only when both took as long: it may have been cleared, or this is a soft restart.

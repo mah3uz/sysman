@@ -26,9 +26,7 @@ pub(super) fn read(stop: &Stop) -> Result<(Side, Side), String> {
                 "Earlier starts could only be read from {}, which this user may not read.",
                 log.path.display()
             ),
-            None => {
-                "This computer keeps no log of earlier starts: no journal, and no kernel log file in /var/log.".into()
-            }
+            None => "No earlier start is in the journal, and there is no kernel log file in /var/log.".into(),
         });
     };
     let mut file = FileLog::open(log).map_err(|e| failed(log.path.as_path(), &e))?;
@@ -45,7 +43,6 @@ fn failed(path: &Path, e: &io::Error) -> String {
     format!("{} could not be read ({e}).", path.display())
 }
 
-/// The kernel's lines since the start before the last one, oldest first.
 pub(super) fn last_two(file: &mut FileLog, stop: &Stop) -> io::Result<Vec<Entry>> {
     let mut lines: Vec<Entry> = Vec::new();
     let mut starts = 0;
@@ -96,7 +93,6 @@ pub(super) fn split(lines: Vec<Entry>) -> Option<(Side, Side)> {
     Some((this, sides.pop()?))
 }
 
-/// `[   12.345678] text`, where the kernel's clock is kept.
 fn text(line: &str) -> (Option<u64>, &str) {
     let stamped = line.strip_prefix('[').and_then(|l| l.split_once("] "));
     let Some((stamp, rest)) = stamped else {

@@ -152,6 +152,37 @@ impl Change {
         self
     }
 
+    /// What happened to it, to follow its name.
+    pub fn what(&self) -> String {
+        let versions = match (&self.before, &self.after) {
+            (Some(b), Some(a)) if a == b => format!(" ({a})"),
+            (Some(b), Some(a)) => format!(" from {b} to {a}"),
+            (None, Some(a)) => format!(" ({a})"),
+            _ => String::new(),
+        };
+        let what = match self.kind {
+            Kind::Package(PackageChange::Installed) => "was installed",
+            Kind::Package(PackageChange::Removed) => "was removed",
+            Kind::Package(PackageChange::Downgraded) => "went back to an older version",
+            Kind::Package(PackageChange::Reinstalled) => "was installed again",
+            Kind::Package(_) => "was updated",
+            Kind::Kernel | Kind::Firmware => "changed",
+            Kind::FileWritten => "was changed",
+            Kind::FileMovedOrPermissions => "was moved, or its permissions changed",
+            Kind::UnitEnabled => "was set to start by itself",
+            Kind::UnitMasked => "was forbidden to start",
+            Kind::UnitLinkRemoved => "no longer starts everything it did",
+            Kind::BeganFailing => "began to fail",
+            Kind::StoppedFailing => "works again",
+            Kind::DeviceAdded => "was connected",
+            Kind::DeviceLost => "was disconnected",
+            Kind::LinkSpeed => "changed its link speed",
+            Kind::LinkLost => "lost its link",
+            Kind::Event(_) => "",
+        };
+        format!("{what}{versions}")
+    }
+
     fn touching(mut self, thing: Thing) -> Self {
         self.touches.push(thing);
         self
@@ -296,7 +327,6 @@ pub fn load(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     load_steps(&STEPS, from_us, to_us, cancel)
 }
 
-/// What somebody or a program made different, without what the computer then did.
 pub fn made(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     load_steps(&STEPS[..MADE], from_us, to_us, cancel)
 }
