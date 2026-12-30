@@ -191,6 +191,18 @@ impl Logs {
             )
     }
 
+    /// What the search text says that is not a filter.
+    pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
+        let t = theme(cx);
+        let line = div()
+            .flex_shrink_0()
+            .px(rem_px(14.))
+            .py(rem_px(4.))
+            .text_size(t.caption)
+            .text_color(t.text_secondary);
+        self.view.problem.clone().map(|why| hair_b(line, t).child(why))
+    }
+
     /// The access banner, or the note that no journal reader works, and the note that the list holds only the
     /// newest entries.
     pub(super) fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {

@@ -93,6 +93,8 @@ struct View {
     singles: Vec<Card>,
     tallies: Vec<(FindingKind, usize, usize)>,
     packages: Option<&'static str>,
+    /// What is wrong with the first part of the query that filters nothing.
+    problem: Option<SharedString>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
     scanned: bool,
 }
@@ -510,8 +512,8 @@ impl Logs {
         }
     }
 
-    /// Recomposes the query from the text and the controls; a change in its free text or pids restarts the
-    /// message search, anything else is answered from the index.
+    /// Recomposes the query from the text and the controls; a change in what only the entries answer restarts the
+    /// search through them, anything else is answered from the index.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.controls.apply(self.parsed.clone());
         if query == self.query {
@@ -1191,6 +1193,11 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         Manager::Dpkg => "dpkg.log",
         Manager::Apt => "apt history",
     });
+    let problem = q
+        .problems
+        .first()
+        .cloned()
+        .or_else(|| q.unknown_names().into_iter().next());
     View {
         key,
         items: Arc::new(items),
@@ -1204,6 +1211,7 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         cards,
         singles,
         packages,
+        problem: problem.map(|p| p.why.into()),
         scanned,
     }
 }
@@ -1420,6 +1428,7 @@ impl Render for Logs {
                 cx.stop_propagation();
             }))
             .child(toolbar)
+            .children(self.problem_line(cx))
             .children(banner)
             .child(
                 div()

@@ -6976,6 +6976,7 @@ dependencies = [
  "gpui-pre-platform",
  "jiff",
  "libc",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

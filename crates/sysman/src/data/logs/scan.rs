@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 use std::thread;
@@ -11,8 +12,8 @@ use journal::findings::{Detector, FindingKind};
 use journal::packages::{self, Manager, Transaction};
 use journal::reader::{Access, Backend, Boot, Change, Fields, Filter, Journal, Seek};
 
-use super::index::{Batch, Coverage, Index, Row};
-use super::query::{Query, SearchSpec};
+use super::index::{Batch, Coverage, Index, Origin, Row};
+use super::query::{Query, SearchSpec, Streamed};
 
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const CHECK_EVERY: u64 = 512;
@@ -21,15 +22,26 @@ const FOLLOW_WAIT: Duration = Duration::from_millis(250);
 /// a huge journal or one followed for days cannot grow memory without bound.
 pub const ROW_CAP: usize = 2_000_000;
 const FIELD_LIMIT: usize = 2048;
+/// How much of a message the search looks through.
+const SEARCH_LIMIT: usize = 64 * 1024;
 const HASH_BYTES: usize = 1024;
 const LOCATE_WINDOW: usize = 64;
-const PID_FIELDS: &[&str] = &["_PID", "COREDUMP_PID", "OBJECT_PID"];
-const SOURCE_FIELDS: &[&str] = &[
+const UNIT_FIELDS: &[&str] = &[
+    "_SYSTEMD_UNIT",
+    "_SYSTEMD_USER_UNIT",
+    "UNIT",
+    "USER_UNIT",
+    "COREDUMP_UNIT",
+    "COREDUMP_USER_UNIT",
+];
+/// What [`identity`] is made of.
+const IDENTITY_FIELDS: &[&str] = &[
     "_TRANSPORT",
     "_SYSTEMD_USER_UNIT",
     "_SYSTEMD_UNIT",
     "SYSLOG_IDENTIFIER",
     "_COMM",
+    "_PID",
     "MESSAGE",
 ];
 
@@ -48,7 +60,7 @@ pub enum Span {
     Boot(String),
 }
 
-/// Journal-side narrowing from the query's `unit:`, `source:` and `prio:`. With any of it, the index holds only
+/// Journal-side narrowing from the query's own `unit:`, `source:` and `prio:`. With any of it, the index holds only
 /// those entries, no package rows are added and findings are incomplete, so changing it means a new scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
@@ -60,9 +72,9 @@ pub struct Narrow {
 impl Narrow {
     pub fn from_query(q: &Query) -> Narrow {
         Narrow {
-            units: q.units.clone(),
-            sources: q.sources.clone(),
-            max_priority: q.max_priority,
+            units: q.only.units.clone(),
+            sources: q.only.sources.clone(),
+            max_priority: q.only.max_priority,
         }
     }
 
@@ -74,9 +86,9 @@ impl Narrow {
         if !self.units.is_empty() {
             let terms = self.units.iter().flat_map(|u| {
                 let u = u.strip_suffix(".service").unwrap_or(u);
-                ["_SYSTEMD_UNIT", "_SYSTEMD_USER_UNIT", "UNIT"]
-                    .into_iter()
-                    .flat_map(move |field| [(field, format!("{u}.service")), (field, u.to_string())])
+                UNIT_FIELDS
+                    .iter()
+                    .flat_map(move |&field| [(field, format!("{u}.service")), (field, u.to_string())])
             });
             f = f.any(terms);
         }
@@ -188,6 +200,17 @@ pub(super) fn entry_hash(e: &Entry) -> u64 {
     row_hash(source(e), e.message())
 }
 
+fn pid(e: &Entry) -> u32 {
+    e.get("_PID").and_then(|p| p.parse().ok()).unwrap_or(0)
+}
+
+/// What ties an entry to its row: time, hash and pid.
+type Identity = (u64, u64, u32);
+
+fn identity(e: &Entry) -> Identity {
+    (e.t_us, entry_hash(e), pid(e))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanState {
     Running,
@@ -256,13 +279,31 @@ impl Resume {
 }
 
 /// Turns entries into rows, interning strings; its output is published to the shared index in batches.
-#[derive(Default)]
 pub(super) struct Builder {
     names: HashMap<String, u32>,
+    origins: HashMap<Origin, u32>,
     boots: HashMap<String, u16>,
     out: Batch,
     published: usize,
     transactions: usize,
+}
+
+impl Default for Builder {
+    /// Id 0 is the empty name and the origin with nothing known, so either reads as "none".
+    fn default() -> Self {
+        Builder {
+            names: HashMap::from([(String::new(), 0)]),
+            origins: HashMap::from([(Origin::NONE, 0)]),
+            boots: HashMap::new(),
+            out: Batch {
+                names: vec![String::new()],
+                origins: vec![Origin::NONE],
+                ..Batch::default()
+            },
+            published: 0,
+            transactions: 0,
+        }
+    }
 }
 
 impl Builder {
@@ -286,6 +327,17 @@ impl Builder {
         o
     }
 
+    fn origin(&mut self, e: &Entry) -> u32 {
+        let origin = Origin::read(e, |name| self.intern(name));
+        if let Some(id) = self.origins.get(&origin) {
+            return *id;
+        }
+        let id = self.origins.len() as u32;
+        self.origins.insert(origin, id);
+        self.out.origins.push(origin);
+        id
+    }
+
     fn next_id(&self) -> usize {
         self.published + self.out.rows.len()
     }
@@ -297,6 +349,8 @@ impl Builder {
             hash: row_hash(src, e.message()),
             source: self.intern(src),
             extra: self.intern(e.get("SYSLOG_IDENTIFIER").unwrap_or_default()),
+            origin: self.origin(e),
+            pid: pid(e),
             categories: categorize(e),
             boot: self.boot(e.get("_BOOT_ID").unwrap_or_default()),
             priority: e.priority(),
@@ -325,6 +379,8 @@ impl Builder {
             hash: self.transactions as u64,
             source: self.intern(manager),
             extra: self.transactions as u32,
+            origin: 0,
+            pid: 0,
             categories,
             boot: self.boot(&boot_id),
             priority: 6,
@@ -505,18 +561,18 @@ impl Scan {
         self.index.write().unwrap().append(batch);
     }
 
-    fn open(&self) -> Result<(Journal, Vec<Boot>, Seek)> {
+    fn open(&self, filter: &Filter, field_limit: usize) -> Result<Journal> {
         let mut j = super::open_journal()?;
-        *self.backend.lock().unwrap() = Some(j.backend());
-        // A journalctl too old to list boots costs the boot timeline, not the whole scan.
-        let boots = j.boots().unwrap_or_default();
-        j.set_filter(&self.scope.filter())?;
-        j.set_data_threshold(FIELD_LIMIT)?;
-        let seek = match &self.scope.span {
+        j.set_filter(filter)?;
+        j.set_data_threshold(field_limit)?;
+        Ok(j)
+    }
+
+    fn start_point(&self) -> Seek {
+        match &self.scope.span {
             Span::Range { from_us, .. } if *from_us > 0 => Seek::Realtime(*from_us),
             _ => Seek::Head,
-        };
-        Ok((j, boots, seek))
+        }
     }
 
     fn upper_bound(&self) -> Option<u64> {
@@ -527,7 +583,10 @@ impl Scan {
     }
 
     fn run(&self) -> Result<ScanState> {
-        let (mut j, boots, seek) = self.open()?;
+        let mut j = self.open(&self.scope.filter(), FIELD_LIMIT)?;
+        *self.backend.lock().unwrap() = Some(j.backend());
+        // A journalctl too old to list boots costs the boot timeline, not the whole scan.
+        let boots = j.boots().unwrap_or_default();
         let current = current_boot_id();
         let own_only = super::access() == Access::OwnOnly;
         let (pkg_from, pkg_to, mut coverage) = self.bounds(&boots, &current);
@@ -547,7 +606,7 @@ impl Scan {
         .into_iter()
         .peekable();
 
-        j.seek(seek)?;
+        j.seek(self.start_point())?;
         let to = self.upper_bound();
         let mut b = Builder::default();
         let mut detector = Detector::new();
@@ -643,20 +702,20 @@ enum Locate {
     NeedMore,
 }
 
-/// Finds the row for an entry read in index order: from `from`, the first journal row with the same time and
-/// hash. Looking only a short way ahead, and in order, is what keeps entries with equal timestamps matched to
-/// their own rows: the n-th identical (time, hash) entry read is the n-th such row.
-fn locate(rows: &[Row], from: usize, t_us: u64, hash: u64) -> Locate {
+/// Finds the row for an entry read in index order: from `from`, the first journal row with the same identity.
+/// Looking only `window` rows ahead, and in order, is what keeps entries with equal timestamps matched to their own
+/// rows: the n-th identical entry read is the n-th such row.
+fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     let mut seen = 0;
     for (i, r) in rows.iter().enumerate().skip(from) {
         if r.package {
             continue;
         }
-        if r.t_us == t_us && r.hash == hash {
+        if (r.t_us, r.hash, r.pid) == entry {
             return Locate::Found(i);
         }
         seen += 1;
-        if seen >= LOCATE_WINDOW {
+        if seen >= window {
             return Locate::Missing;
         }
     }
@@ -664,11 +723,15 @@ fn locate(rows: &[Row], from: usize, t_us: u64, hash: u64) -> Locate {
 }
 
 /// A streaming search over the scan's scope: it re-reads the journal in the same order as the scan, checks each
-/// message (and pid) against the query's free text and records the ids of matching rows. Hits arrive in
-/// ascending row order about every 100 ms; package rows whose package names match are added when it ends.
+/// entry against the query's text, patterns and fields and records the ids of matching rows. Hits arrive in
+/// ascending row order about every 100 ms; package rows whose package names match are added when the first pass ends.
+/// While the scan follows, the search does too, and covers the rows it adds.
 ///
-/// A message is tied to its index row by (timestamp, hash of source and message), walking both in the same
-/// order, so equal timestamps resolve by position.
+/// Fields an entry must have are matched by the journal itself, so only entries with them are read. An excluded
+/// field is compared with the first value an entry gives it.
+///
+/// An entry is tied to its index row by [`identity`], walking both in the same order, so equal timestamps resolve by
+/// position; the pid tells equal messages apart when the journal leaves some of them out.
 pub struct Search {
     hits: RwLock<Vec<u32>>,
     rows_done: AtomicU64,
@@ -690,8 +753,7 @@ impl Search {
             let result = worker.run(&scan, &spec);
             let state = match result {
                 Err(e) => ScanState::Failed(format!("{e:#}")),
-                Ok(()) if worker.cancelled() => ScanState::Cancelled,
-                Ok(()) => ScanState::Done,
+                Ok(end) => end,
             };
             *worker.state.lock().unwrap() = state;
         });
@@ -723,80 +785,177 @@ impl Search {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn run(&self, scan: &Scan, spec: &SearchSpec) -> Result<()> {
-        let (mut j, _, seek) = scan.open()?;
-        let mut base = scan.index().dropped();
-        match scan.index().rows().first() {
-            Some(r) if base > 0 => j.seek(Seek::Realtime(r.t_us))?,
-            _ => j.seek(seek)?,
-        }
+    fn run(&self, scan: &Scan, spec: &SearchSpec) -> Result<ScanState> {
+        let mut j = scan.open(&spec.add_to(scan.scope.filter()), SEARCH_LIMIT)?;
+        let fields = spec.reads();
+        let window = spec.window();
+        let mut c = Cursor {
+            base: scan.index().dropped(),
+            ..Cursor::default()
+        };
+        let first = scan.index().rows().first().filter(|_| c.base > 0).map(|r| r.t_us);
+        j.seek(first.map_or_else(|| scan.start_point(), Seek::Realtime))?;
         let to = scan.upper_bound();
-        let mut fields: Vec<&str> = SOURCE_FIELDS.to_vec();
-        if !spec.pids.is_empty() {
-            fields.extend(PID_FIELDS);
-        }
-        let mut pending = vec![];
         let mut last = Instant::now();
-        let mut at = 0usize;
         let mut n = 0u64;
         while let Some(e) = j.next(Fields::Only(&fields))? {
             if self.cancelled() || to.is_some_and(|t| e.t_us > t) {
                 break;
             }
-            let hash = entry_hash(&e);
-            let dropped = scan.index().dropped();
-            if dropped > base {
-                let shift = dropped - base;
-                at = at.saturating_sub(shift);
-                for hits in [&mut pending, &mut *self.hits.write().unwrap()] {
-                    hits.retain(|&i| i as usize >= shift);
-                    hits.iter_mut().for_each(|i| *i -= shift as u32);
-                }
-                base = dropped;
-            }
-            let row = loop {
+            let entry = identity(&e);
+            c.from = c.at;
+            loop {
+                // asked before the index is read: a scan that has ended by then has published every row
                 let finished = !scan.state().is_running();
-                let found = locate(scan.index().rows(), at, e.t_us, hash);
-                match found {
-                    Locate::Found(i) => break Some(i),
-                    Locate::Missing => break None,
-                    Locate::NeedMore if finished || self.cancelled() => break None,
-                    Locate::NeedMore => thread::sleep(Duration::from_millis(20)),
+                {
+                    let index = scan.index();
+                    self.keep_up(&index, &mut c);
+                    // dropped before it was looked for, which with no window would take a walk over every row to see
+                    let gone = c.base > 0 && index.rows().first().is_some_and(|r| e.t_us < r.t_us);
+                    if gone && window == usize::MAX {
+                        break;
+                    }
+                    match locate(index.rows(), c.from, window, entry) {
+                        Locate::Found(i) => {
+                            c.at = i + 1;
+                            if spec.matches(&e) {
+                                c.pending.push(i as u32);
+                            }
+                            break;
+                        }
+                        Locate::Missing => break,
+                        Locate::NeedMore if finished || self.cancelled() => break,
+                        Locate::NeedMore if window == usize::MAX => c.from = index.len(),
+                        Locate::NeedMore => {}
+                    }
                 }
-            };
-            if let Some(i) = row {
-                at = i + 1;
-                if spec.matches(&e) {
-                    pending.push(i as u32);
-                }
+                self.flush(&mut c.pending, c.at);
+                thread::sleep(Duration::from_millis(20));
             }
             n += 1;
             if n.is_multiple_of(CHECK_EVERY) && last.elapsed() >= PUBLISH_EVERY {
-                self.flush(&mut pending, at);
+                self.flush(&mut c.pending, c.at);
                 last = Instant::now();
             }
-            if at >= scan.index().len() && !scan.state().is_running() {
+            if !scan.state().is_running() && c.at >= scan.index().len() {
                 break;
             }
         }
-        if self.cancelled() {
-            return Ok(());
+        while scan.state().is_running() && !self.cancelled() {
+            thread::sleep(Duration::from_millis(20));
         }
-        if spec.pids.is_empty() {
+        if self.cancelled() {
+            return Ok(ScanState::Cancelled);
+        }
+        {
             let index = scan.index();
-            pending.extend(
-                index
-                    .rows()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.package)
+            self.keep_up(&index, &mut c);
+            let packages = (0..).zip(index.rows()).filter(|(_, r)| r.package);
+            c.pending.extend(
+                packages
                     .filter(|(_, r)| index.transaction(r).is_some_and(|t| spec.matches_package(t)))
-                    .map(|(i, _)| i as u32),
+                    .map(|(i, _)| i),
             );
         }
-        self.flush(&mut pending, scan.index().len());
+        self.flush(&mut c.pending, c.at);
         self.hits.write().unwrap().sort_unstable();
+        if !scan.state().is_following() {
+            self.rows_done.store(scan.index().len() as u64, Ordering::Relaxed);
+            return Ok(ScanState::Done);
+        }
+        self.follow(scan, spec, j, &fields, c.at)
+    }
+
+    /// Searches the rows from `done` on as the scan adds them, until it stops. Each time the journal is read again
+    /// from the first of them, so a rotation in between changes nothing.
+    fn follow(
+        &self,
+        scan: &Scan,
+        spec: &SearchSpec,
+        mut j: Journal,
+        fields: &[&str],
+        mut done: usize,
+    ) -> Result<ScanState> {
+        loop {
+            // asked before the index is read, so the rows published before following ended are not left out
+            let live = scan.state().is_following();
+            let target = scan.index().len();
+            if target > done {
+                self.catch_up(scan, spec, &mut j, fields, done..target)?;
+                done = target;
+            }
+            if self.cancelled() {
+                return Ok(ScanState::Cancelled);
+            }
+            if !live {
+                return Ok(ScanState::Done);
+            }
+            *self.state.lock().unwrap() = ScanState::Following;
+            thread::sleep(FOLLOW_WAIT);
+        }
+    }
+
+    fn catch_up(
+        &self,
+        scan: &Scan,
+        spec: &SearchSpec,
+        j: &mut Journal,
+        fields: &[&str],
+        new: Range<usize>,
+    ) -> Result<()> {
+        let (t_us, mut at) = {
+            let index = scan.index();
+            let rows = index.rows();
+            let Some(first) = new.clone().find(|&i| !rows[i].package) else {
+                return Ok(());
+            };
+            let t_us = rows[first].t_us;
+            (
+                t_us,
+                first - rows[..first].iter().rev().take_while(|r| r.t_us == t_us).count(),
+            )
+        };
+        // journalctl starts anew at every seek; libsystemd has to be told to look for new files
+        if j.backend() == Backend::Libsystemd {
+            j.wait(Duration::ZERO)?;
+        }
+        j.seek(Seek::Realtime(t_us))?;
+        let mut pending = vec![];
+        while at < new.end
+            && !self.cancelled()
+            && let Some(e) = j.next(Fields::Only(fields))?
+        {
+            let index = scan.index();
+            if let Locate::Found(i) = locate(&index.rows()[..new.end], at, spec.window(), identity(&e)) {
+                at = i + 1;
+                if i >= new.start && spec.matches(&e) {
+                    pending.push(i as u32);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let mut hits = self.hits.write().unwrap();
+            hits.append(&mut pending);
+            // a package row past the first pass's last entry is in there already
+            hits.sort_unstable();
+        }
+        self.rows_done.store(new.end as u64, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Moves everything held as row ids along with rows dropped from the front of the index.
+    fn keep_up(&self, index: &Index, c: &mut Cursor) {
+        let shift = index.dropped() - c.base;
+        if shift == 0 {
+            return;
+        }
+        c.at = c.at.saturating_sub(shift);
+        c.from = c.from.saturating_sub(shift);
+        for hits in [&mut c.pending, &mut *self.hits.write().unwrap()] {
+            hits.retain(|&i| i as usize >= shift);
+            hits.iter_mut().for_each(|i| *i -= shift as u32);
+        }
+        c.base = index.dropped();
     }
 
     fn flush(&self, pending: &mut Vec<u32>, done: usize) {
@@ -805,33 +964,80 @@ impl Search {
     }
 }
 
+/// Where a search stands in the index, as row ids.
+#[derive(Default)]
+struct Cursor {
+    /// [`Index::dropped`] when the ids were taken.
+    base: usize,
+    /// The row after the last one found.
+    at: usize,
+    /// Where to look for the entry in hand: rows before it are known not to be its.
+    from: usize,
+    pending: Vec<u32>,
+}
+
 impl SearchSpec {
-    /// Every term in the message, case-insensitively, and, when pids are given, one of them in a pid field.
+    /// The scope's filter with the fields an entry must have.
+    fn add_to(&self, mut f: Filter) -> Filter {
+        let mut names: Vec<&str> = self.only.fields.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            f = f.any(self.only.fields.iter().filter(|(n, _)| n == name).cloned());
+        }
+        f
+    }
+
+    fn reads(&self) -> Vec<&str> {
+        let mut fields: Vec<&str> = IDENTITY_FIELDS.to_vec();
+        fields.extend(self.not.fields.iter().map(|(n, _)| n.as_str()));
+        fields.sort_unstable();
+        fields.dedup();
+        fields
+    }
+
+    /// How far ahead an entry's row may be. With fields matched by the journal the entries in between are not read,
+    /// so it can be anywhere.
+    fn window(&self) -> usize {
+        if self.only.fields.is_empty() {
+            LOCATE_WINDOW
+        } else {
+            usize::MAX
+        }
+    }
+
+    /// Whether an entry the journal passed is one the query shows: every term and pattern in the message, and
+    /// nothing that is excluded.
     pub fn matches(&self, e: &Entry) -> bool {
         let message = e.message();
-        let found = |term: &String| {
-            if term.is_ascii() {
-                contains_ascii_nocase(message, term)
-            } else {
-                message.to_lowercase().contains(term.as_str())
-            }
-        };
-        self.terms.iter().all(found)
-            && (self.pids.is_empty()
-                || PID_FIELDS
-                    .iter()
-                    .filter_map(|f| e.get(f)?.parse::<u32>().ok())
-                    .any(|p| self.pids.contains(&p)))
+        self.only.all_in(message)
+            && !self.not.any_in(message)
+            && !self.not.fields.iter().any(|(f, v)| e.get(f) == Some(v))
     }
 
     fn matches_package(&self, t: &Transaction) -> bool {
-        let names: String = t
-            .changes
-            .iter()
-            .map(|c| c.name.to_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        !self.terms.is_empty() && self.terms.iter().all(|term| names.contains(term.as_str()))
+        let names: Vec<&str> = t.changes.iter().map(|c| c.name.as_str()).collect();
+        let names = names.join(" ");
+        self.only.fields.is_empty() && self.only.all_in(&names) && !self.not.any_in(&names)
+    }
+}
+
+impl Streamed {
+    fn all_in(&self, message: &str) -> bool {
+        self.terms.iter().all(|t| contains(message, t)) && self.patterns.iter().all(|p| p.matches(message))
+    }
+
+    fn any_in(&self, message: &str) -> bool {
+        self.terms.iter().any(|t| contains(message, t)) || self.patterns.iter().any(|p| p.matches(message))
+    }
+}
+
+/// `term` is lower case.
+fn contains(message: &str, term: &str) -> bool {
+    if term.is_ascii() {
+        contains_ascii_nocase(message, term)
+    } else {
+        message.to_lowercase().contains(term)
     }
 }
 
@@ -845,30 +1051,68 @@ mod tests {
     use super::super::index::tests::{entry, kernel};
     use super::*;
 
-    fn spec(terms: &[&str], pids: &[u32]) -> SearchSpec {
-        SearchSpec {
-            terms: terms.iter().map(|t| t.to_string()).collect(),
-            pids: pids.to_vec(),
-        }
+    fn spec(text: &str) -> SearchSpec {
+        let q = Query::parse(text, 0, &jiff::tz::TimeZone::UTC);
+        assert_eq!(q.problems, []);
+        q.search().unwrap()
     }
 
     #[test]
     fn free_text_matches_every_term_ignoring_case() {
         let e = kernel(1, 6, "Disk Error on /dev/sda");
-        assert!(spec(&["disk", "error"], &[]).matches(&e));
-        assert!(!spec(&["disk", "warning"], &[]).matches(&e));
+        assert!(spec("disk error").matches(&e));
+        assert!(!spec("disk warning").matches(&e));
         assert!(
-            spec(&["\u{e9}t\u{e9}"], &[]).matches(&kernel(1, 6, "\u{c9}T\u{c9} started")),
+            spec("\u{e9}t\u{e9}").matches(&kernel(1, 6, "\u{c9}T\u{c9} started")),
             "non-ASCII too"
         );
     }
 
     #[test]
-    fn a_pid_may_be_any_of_the_pid_fields() {
-        let e = entry(1, 6, "x", "m", &[("COREDUMP_PID", "42")]);
-        assert!(spec(&[], &[7, 42]).matches(&e));
-        assert!(!spec(&[], &[7]).matches(&e));
-        assert!(spec(&["m"], &[42]).matches(&e) && !spec(&["zzz"], &[42]).matches(&e));
+    fn any_excluded_term_pattern_or_field_hides_an_entry_and_a_missing_one_does_not() {
+        let e = entry(1, 6, "x", "Disk Error 42", &[("_UID", "1000")]);
+        for (text, shown) in [
+            ("-disk", false),
+            ("-disk -tape", false),
+            ("-tape", true),
+            ("error -disk", false),
+            ("error -tape", true),
+            ("-/error/", true),
+            ("-/error/i", false),
+            (r"/Error \d+$/ -tape", true),
+            ("-_UID=1000", false),
+            ("-_UID=100", true),
+            ("-_GID=1000", true),
+        ] {
+            assert_eq!(spec(text).matches(&e), shown, "{text}");
+        }
+        assert!(
+            spec("-disk -_UID=1000").matches(&kernel(1, 6, "m")),
+            "the kernel has no uid"
+        );
+        assert!(spec("-disk").matches(&Entry::default()));
+    }
+
+    #[test]
+    fn fields_an_entry_must_have_go_to_the_journal_and_excluded_ones_are_read() {
+        let s = spec("_UID=0 _UID=1000 _TRANSPORT=kernel -_GID=5 -MESSAGE=x");
+        let f = s.add_to(Scope::boot("abc").filter());
+        assert_eq!(f.0.len(), 3, "the boot, and one group for each field");
+        assert_eq!(f.0[1], [("_TRANSPORT".to_string(), "kernel".to_string())]);
+        assert_eq!(f.0[2].len(), 2, "one field's values are alternatives");
+        assert!(s.reads().contains(&"_GID"));
+        assert_eq!(s.reads().iter().filter(|f| **f == "MESSAGE").count(), 1);
+    }
+
+    #[test]
+    fn a_package_is_searched_by_its_names_and_has_no_fields() {
+        let log = "[2026-10-15T10:00:00+0000] [ALPM] transaction started\n\
+                   [2026-10-15T10:00:01+0000] [ALPM] upgraded firefox (1-1 -> 2-1)\n\
+                   [2026-10-15T10:00:02+0000] [ALPM] transaction completed\n";
+        let t = &packages::parse_pacman(log)[0];
+        assert!(spec("FireFox").matches_package(t) && !spec("mesa").matches_package(t));
+        assert!(!spec("-firefox").matches_package(t) && spec("-mesa").matches_package(t));
+        assert!(!spec("_UID=0").matches_package(t) && spec("-_UID=0").matches_package(t));
     }
 
     fn rows_of(entries: &[Entry]) -> Vec<Row> {
@@ -888,7 +1132,7 @@ mod tests {
         let mut at = 0;
         let mut found = vec![];
         for e in &entries {
-            let Locate::Found(i) = locate(&rows, at, e.t_us, entry_hash(e)) else {
+            let Locate::Found(i) = locate(&rows, at, LOCATE_WINDOW, identity(e)) else {
                 panic!()
             };
             found.push(i);
@@ -902,11 +1146,14 @@ mod tests {
         let rows = rows_of(&[entry(1, 6, "a", "x", &[]), entry(3, 6, "a", "z", &[])]);
         let ghost = entry(2, 6, "a", "new", &[]);
         assert!(matches!(
-            locate(&rows, 1, ghost.t_us, entry_hash(&ghost)),
+            locate(&rows, 1, LOCATE_WINDOW, identity(&ghost)),
             Locate::NeedMore
         ));
         let z = entry(3, 6, "a", "z", &[]);
-        assert!(matches!(locate(&rows, 1, z.t_us, entry_hash(&z)), Locate::Found(1)));
+        assert!(matches!(
+            locate(&rows, 1, LOCATE_WINDOW, identity(&z)),
+            Locate::Found(1)
+        ));
     }
 
     #[test]
@@ -1001,6 +1248,83 @@ mod tests {
         let e = entry(5, 6, "a", "x", &[]);
         resume.note(&e, entry_hash(&e));
         assert_eq!(replay(&mut resume, &[e.clone(), e]), ["x", "x"]);
+    }
+
+    /// A scan that has read `entries` and follows.
+    #[cfg(debug_assertions)]
+    fn following(entries: &[Entry]) -> Scan {
+        let mut b = Builder::default();
+        entries.iter().for_each(|e| b.add_entry(e));
+        let scan = Scan {
+            scope: Scope::since(0),
+            index: RwLock::default(),
+            entries: AtomicU64::new(0),
+            at_us: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            state: Mutex::new(ScanState::Following),
+            backend: Mutex::new(None),
+            follow: AtomicBool::new(true),
+            started: Instant::now(),
+            elapsed_ms: AtomicU64::new(0),
+            cap: ROW_CAP,
+        };
+        scan.publish(&mut b);
+        scan
+    }
+
+    // only debug builds can write a journal file
+    #[cfg(debug_assertions)]
+    #[test]
+    fn rows_added_while_following_are_searched_each_as_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.journal");
+        // the third and fourth are the same message in the same microsecond, from two processes
+        let lines = [
+            (10, "old error", "1"),
+            (20, "error", "1"),
+            (30, "error", "1"),
+            (30, "error", "2"),
+            (40, "fine", "2"),
+            (50, "an Error", "2"),
+        ];
+        let mut export = String::new();
+        let mut entries = vec![];
+        for (i, (t, msg, tag)) in lines.into_iter().enumerate() {
+            let t = 1_700_000_000_000_000 + t;
+            let boot = "a".repeat(32);
+            export += &format!(
+                "__REALTIME_TIMESTAMP={t}\n__MONOTONIC_TIMESTAMP={}\n_BOOT_ID={boot}\nSYSLOG_IDENTIFIER=a\n\
+                 MESSAGE={msg}\n_PID={tag}\n\n",
+                1000 + i
+            );
+            entries.push(entry(t, 6, "a", msg, &[("_PID", tag)]));
+        }
+        if let Err(e) = super::super::demo::write_journal(&path, export.as_bytes()) {
+            eprintln!("not tested: {e:#}");
+            return;
+        }
+        let scan = following(&entries);
+        for (text, want) in [
+            ("error", vec![3, 5]),
+            ("-error", vec![4]),
+            ("_PID=2 error", vec![3, 5]),
+            ("_PID=1", vec![]),
+            ("-_PID=2", vec![]),
+        ] {
+            let spec = spec(text);
+            let mut j = Journal::open_files(std::slice::from_ref(&path)).unwrap();
+            j.set_filter(&spec.add_to(scan.scope.filter())).unwrap();
+            let search = Search {
+                hits: RwLock::default(),
+                rows_done: AtomicU64::new(0),
+                cancel: AtomicBool::new(false),
+                state: Mutex::new(ScanState::Running),
+            };
+            // the first pass had read three rows; its place in the journal is somewhere else entirely
+            search.catch_up(&scan, &spec, &mut j, &spec.reads(), 3..6).unwrap();
+            assert_eq!(*search.hits(), want, "{text}");
+            assert_eq!(search.rows_done(), 6);
+        }
     }
 
     fn write(msg: &str) {

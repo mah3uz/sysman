@@ -260,7 +260,8 @@ pub fn unit_and_run(e: &Entry) -> (Option<&str>, Option<&str>) {
             return (Some(unit), e.get("USER_INVOCATION_ID"));
         }
     } else if e.get("MESSAGE_ID") == Some(ids::COREDUMP)
-        && e.get("_SYSTEMD_UNIT").is_some_and(|u| u.starts_with("systemd-coredump@"))
+        && e.get("_SYSTEMD_UNIT")
+            .is_some_and(|u| u.starts_with("systemd-coredump@"))
         && let Some(unit) = e.get("COREDUMP_USER_UNIT").or_else(|| e.get("COREDUMP_UNIT"))
     {
         return (Some(unit), object_run);

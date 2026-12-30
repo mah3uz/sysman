@@ -3638,8 +3638,11 @@ mod tests {
             r"systemd-fsck@dev-disk-by\x2duuid-1.service",
         ] {
             let q = Query::parse(&unit_logs_query(unit), 0, &jiff::tz::TimeZone::UTC);
-            assert_eq!(q.units, [unit], "{unit}");
-            assert!(q.text.is_empty(), "{unit} must not become a free-text search");
+            assert_eq!(q.only.units, [unit], "{unit}");
+            assert!(
+                q.only.text.is_empty() && q.problems.is_empty(),
+                "{unit} must not become a free-text search"
+            );
         }
     }
 

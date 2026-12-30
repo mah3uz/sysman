@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use journal::categories::INDEX_FIELDS;
+
 use super::*;
 
 fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
@@ -10,13 +12,14 @@ fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-#[ignore = "scans this machine's journal; run with CARGO_PROFILE_DEV_OPT_LEVEL=2 and --nocapture"]
+#[ignore = "scans this machine's journal; run with --release and --nocapture"]
 fn measure_scans_queries_and_fetches_on_the_local_journal() {
     println!("status: {:?}", status());
     let week = 7 * 86_400 * 1_000_000;
     for (name, scope) in [
         ("this boot", Scope::this_boot()),
         ("7 days", Scope::since(now_us() - week)),
+        ("everything", Scope::since(0)),
     ] {
         let mut logs = Logs::default();
         let t = Instant::now();
@@ -82,6 +85,19 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
             }
         }
 
+        for field in [
+            Field::Unit,
+            Field::App,
+            Field::Exe,
+            Field::User,
+            Field::Source,
+            Field::Priority,
+        ] {
+            let index = scan.index();
+            let top = timed(&format!("top 10 by {field:?}"), || index.top(field, &empty, None, 10));
+            println!("    {} different", top.distinct);
+        }
+
         let q = parse("error");
         let t = Instant::now();
         let search = logs.search(&q).unwrap();
@@ -99,4 +115,60 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
         let shown = timed("matching with hits", || scan.index().matching(&q, Some(&hits)));
         println!("    {} visible", shown.rows.len());
     }
+}
+
+#[test]
+#[ignore = "reads this machine's journal"]
+fn both_readers_give_the_same_rows_and_origins() {
+    let to = now_us() - 60_000_000;
+    let [a, b] = [Backend::Libsystemd, Backend::Journalctl].map(|backend| {
+        let mut j = Journal::open_with(backend).unwrap();
+        j.set_data_threshold(2048).unwrap();
+        j.seek(reader::Seek::Realtime(to - 6 * 3600 * 1_000_000)).unwrap();
+        let mut b = super::scan::Builder::default();
+        while let Some(e) = j
+            .next(reader::Fields::Only(INDEX_FIELDS))
+            .unwrap()
+            .filter(|e| e.t_us <= to)
+        {
+            b.add_entry(&e);
+        }
+        b.take()
+    });
+    println!(
+        "{} rows, {} origins, {} names",
+        a.rows.len(),
+        a.origins.len(),
+        a.names.len()
+    );
+    assert!(!a.rows.is_empty());
+    assert!(a.rows == b.rows && a.origins == b.origins && a.names == b.names);
+}
+
+/// Waits for the machine to log something by itself.
+#[test]
+#[ignore = "follows this machine's journal for up to two minutes"]
+fn a_search_keeps_up_with_the_rows_added_while_following() {
+    let mut logs = Logs::default();
+    let scan = logs.scan(Scope::since(now_us() - 3600 * 1_000_000));
+    let q = Query::parse("-\"a phrase nothing logs\"", now_us(), &jiff::tz::TimeZone::system());
+    let search = logs.search(&q).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while search.state().is_running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(search.state(), ScanState::Following);
+    let first = scan.index().len();
+    while scan.index().len() < first + 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    scan.set_follow(false);
+    std::thread::sleep(Duration::from_secs(1));
+    let (rows, hits) = (scan.index().len(), search.hits().len());
+    println!("{first} rows at first, {rows} in the end, {hits} hits");
+    assert!(rows > first, "nothing was logged meanwhile");
+    assert_eq!(hits, rows);
+    logs.cancel();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(search.state(), ScanState::Cancelled, "its thread ends with the scan");
 }

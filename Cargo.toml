@@ -23,6 +23,7 @@ gpui-kit-assets = "=0.7.0"
 libc = "0.2"
 libloading = "0.8"
 nvml-wrapper = "0.13"
+regex = "1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
