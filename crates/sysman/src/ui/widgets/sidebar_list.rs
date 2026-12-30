@@ -34,6 +34,41 @@ pub fn group(title: &str, cx: &App) -> Div {
         .child(title.to_uppercase())
 }
 
+/// A [`group`] title that folds what is under it; `note` stands at its end.
+pub fn fold(id: &'static str, title: &str, open: bool, note: Option<&'static str>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    let chevron = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    group(title, cx)
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(4.))
+        .cursor_pointer()
+        .hover(|d| d.text_color(t.text))
+        .child(Icon::new(chevron).xsmall().text_color(t.text_tertiary))
+        .child(div().flex_1())
+        .children(note.map(|note| div().font_weight(t.weight_body).text_color(t.text_tertiary).child(note)))
+}
+
+/// The line under a shortened list that shows the rest.
+pub fn more(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .px(rem_px(8.))
+        .py(rem_px(4.))
+        .text_size(t.small_caption)
+        .text_color(t.blue)
+        .cursor_pointer()
+        .hover(|d| d.underline())
+        .child(text.into())
+}
+
 pub fn item(
     id: impl Into<SharedString>,
     icon: IconName,
@@ -41,6 +76,32 @@ pub fn item(
     selected: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    let t = theme(cx);
+    line(id, selected, cx)
+        .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+}
+
+/// An [`item`] of a [`fold`]ed group, whose title says what it is; `hidden` strikes it out.
+pub fn value_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    hidden: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    line(id, selected, cx).pl(rem_px(24.)).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .when(hidden, |d| d.line_through().text_color(t.text_secondary))
+            .child(label.into()),
+    )
+}
+
+fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     div()
         .id(gpui::ElementId::Name(id.into()))
@@ -56,8 +117,6 @@ pub fn item(
         .cursor_pointer()
         .when(selected, |d| d.bg(t.selection))
         .when(!selected, |d| d.hover(|d| d.bg(t.card)))
-        .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
 pub fn item_count(n: impl Into<SharedString>, cx: &App) -> Div {

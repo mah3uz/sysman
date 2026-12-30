@@ -60,14 +60,6 @@ pub(super) fn has_other(text: &str, part: &Part, value: &str) -> bool {
         .any(|t| !t.not && t.part == *part && !same_value(part, &t.value, value))
 }
 
-/// Whether the text asks for the value (`Some(false)`), hides it (`Some(true)`) or does not name it.
-pub(super) fn state_of(text: &str, part: &Part, value: &str) -> Option<bool> {
-    let named = tokens(text)
-        .into_iter()
-        .find(|t| t.part == *part && same_value(part, &t.value, value));
-    named.map(|t| t.not)
-}
-
 /// The text as finished conditions, shown as chips, and the plain words and problems left in the field.
 pub(super) fn parted(text: &str, tz: &TimeZone) -> (String, String) {
     let (chips, rest) = part(text, true, tz);
@@ -197,6 +189,7 @@ impl Logs {
     pub(super) fn typed(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = value;
         self.finish(false, window, cx);
+        self.open_suggestions(true, cx);
         self.debounce(cx);
     }
 
@@ -334,7 +327,6 @@ mod tests {
             "both name the same unit, and showing and hiding it leaves nothing"
         );
         assert!(has_other(text, &APP, "a") && !has_other("app:a -app:b", &APP, "a"));
-        assert_eq!(state_of("-app:c", &APP, "c"), Some(true));
     }
 
     #[test]

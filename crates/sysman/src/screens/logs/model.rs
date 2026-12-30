@@ -15,6 +15,7 @@ use crate::ui::widgets::range::Range;
 pub const SAVED_KEY: &str = "logs.saved";
 pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
+pub const FACETS_KEY: &str = "logs.facets";
 
 /// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,6 +511,20 @@ pub struct Saved {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingsPref {
     pub collapsed: bool,
+}
+
+/// The groups of values left open in the sidebar, by their filter key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetsPref {
+    pub open: Vec<String>,
+}
+
+impl Default for FacetsPref {
+    fn default() -> Self {
+        Self {
+            open: ["unit", "user"].map(String::from).to_vec(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

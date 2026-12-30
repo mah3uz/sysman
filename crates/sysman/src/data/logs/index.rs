@@ -1433,6 +1433,16 @@ pub(super) mod tests {
         );
         query.names.accounts = accounts.clone();
         assert_eq!(ids(&idx, &query), [1, 2], "alice is a listed member, through sudo too");
+        let mut query = q("");
+        query.names.accounts = accounts.clone();
+        let groups = idx.top(Field::Group, &query, None, 9);
+        assert_eq!(groups.distinct, 4);
+        for c in groups.values {
+            let mut one = q(&format!("group:{}", c.value));
+            one.names.accounts = accounts.clone();
+            let shown = idx.matching(&one, None).entries;
+            assert_eq!(u64::from(c.by_priority.total()), shown, "group:{}", c.value);
+        }
         let mut query = q("-group:wheel -group:bob");
         query.names.accounts = accounts.clone();
         assert_eq!(ids(&idx, &query), [0, 4, 5, 6, 7]);

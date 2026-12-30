@@ -13,7 +13,7 @@ use super::model::{self, SavedFilter, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, sidebar_list};
 
 const RECENT_BOOTS: usize = 5;
 const RAIL: f32 = 16.;
@@ -75,6 +75,7 @@ impl Logs {
         sidebar_list("logs-sources", cx)
             .child(group("Sources", cx))
             .children(categories)
+            .children(self.facets(cx))
             .child(group("Boots", cx))
             .child(boots)
             .child(group("Saved filters", cx))
@@ -123,22 +124,15 @@ impl Logs {
             .children(rows);
         let hidden = boots.len() - shown;
         let toggle = (boots.len() > RECENT_BOOTS).then(|| {
-            div()
-                .id("logs-boots-more")
-                .px(rem_px(8.))
+            let text = if self.boots_all {
+                "Show recent boots only".to_string()
+            } else if hidden == 1 {
+                "Show 1 earlier boot".to_string()
+            } else {
+                format!("Show {hidden} earlier boots")
+            };
+            more("logs-boots-more", text, cx)
                 .pl(rem_px(8. + RAIL + 8.))
-                .py(rem_px(4.))
-                .text_size(t.small_caption)
-                .text_color(t.blue)
-                .cursor_pointer()
-                .hover(|d| d.underline())
-                .child(if self.boots_all {
-                    "Show recent boots only".to_string()
-                } else if hidden == 1 {
-                    "Show 1 earlier boot".to_string()
-                } else {
-                    format!("Show {hidden} earlier boots")
-                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.boots_all = !this.boots_all;
                     cx.notify();

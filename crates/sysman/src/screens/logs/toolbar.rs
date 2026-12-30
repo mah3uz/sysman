@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::Backspace;
+use gpui_component::input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::{FindingKind, Severity};
@@ -37,7 +37,7 @@ pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
 }
 
 impl Logs {
-    pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (selected, open) = (self.selected.is_some(), self.inspector_open());
         let follows = self.span.reaches_now();
@@ -58,7 +58,7 @@ impl Logs {
         toolbar(cx)
             .child(views.unwrap_or_else(title))
             .child(sidebar_button(&self.left, cx))
-            .child(self.search(cx))
+            .child(self.search(window, cx))
             .child(segmented(
                 "logs-level",
                 model::Level::ALL,
@@ -101,7 +101,7 @@ impl Logs {
             )
     }
 
-    fn search(&self, cx: &Context<Self>) -> Div {
+    fn search(&self, window: &Window, cx: &Context<Self>) -> Div {
         let mut chips: Vec<AnyElement> = self.finding_chip(cx).into_iter().collect();
         chips.extend(self.chips(cx));
         let clear = (!chips.is_empty()).then(|| {
@@ -112,7 +112,36 @@ impl Logs {
         });
         search_field(self.input.as_ref(), chips, clear, cx)
             .on_action(cx.listener(|this, _: &Backspace, window, cx| this.edit_last_chip(window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.step_suggestion(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if !this.suggesting() {
+                    this.open_suggestions(true, cx);
+                } else if this.step_suggestion(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.take_suggestion(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.take_suggestion(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.suggesting() {
+                    this.open_suggestions(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.underlines(cx))
+            .children(self.suggestions(window, cx))
     }
 
     /// Under the parts of the field that filter nothing.
@@ -145,7 +174,7 @@ impl Logs {
 
     /// What of the text cannot be used, except a value that is still to be typed.
     fn problems(&self) -> impl Iterator<Item = &Problem> {
-        let typing = |p: &Problem| p.at.end == self.text.len() && p.text.ends_with([':', '=']);
+        let typing = |p: &Problem| self.suggesting() && p.at.end == self.text.len() && p.text.ends_with([':', '=']);
         self.parsed.problems.iter().filter(move |p| !typing(p))
     }
 

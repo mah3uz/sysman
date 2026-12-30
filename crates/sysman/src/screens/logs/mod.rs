@@ -1,5 +1,6 @@
 pub(crate) mod actions;
 mod chips;
+mod facets;
 mod findings;
 mod inspector;
 mod kept;
@@ -11,6 +12,7 @@ mod picker;
 mod recorded;
 mod sources;
 mod strip;
+mod suggest;
 #[cfg(test)]
 mod testing;
 pub(crate) mod toolbar;
@@ -40,9 +42,14 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
+use facets::Facets;
 use kept::{Back, Kept};
-use model::{Controls, FINDINGS_KEY, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved, SavedFilter, Span};
+use model::{
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved,
+    SavedFilter, Span,
+};
 use recorded::{Ask, Recorded};
+use suggest::Suggest;
 
 const SIDEBAR: Widths = Widths::new(224., 184., 340.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
@@ -214,6 +221,8 @@ pub struct Logs {
     message_row: Option<u32>,
     typed: u64,
     people: Arc<People>,
+    facets: Facets,
+    suggest: Suggest,
     list: UniformListScrollHandle,
     /// Scroll to the newest row once the next results are in.
     stick: bool,
@@ -254,12 +263,13 @@ impl Logs {
             }
         })
         .detach();
-        let (saved, findings, lanes) = {
+        let (saved, findings, lanes, facets) = {
             let p = prefs().lock().unwrap_or_else(PoisonError::into_inner);
             (
                 p.get::<Saved>(SAVED_KEY).unwrap_or_default().filters,
                 p.get::<FindingsPref>(FINDINGS_KEY).unwrap_or_default(),
                 p.get::<LanesPref>(LANES_KEY).unwrap_or_default(),
+                p.get::<FacetsPref>(FACETS_KEY).unwrap_or_default(),
             )
         };
         let status = cx.background_executor().spawn(async { data::status() });
@@ -267,6 +277,8 @@ impl Logs {
             let status = status.await;
             this.update(cx, |this, cx| {
                 this.status = Some(status);
+                // its banner takes room from the list, which would no longer be at its end
+                this.stick |= this.list.is_scrolled_to_end() == Some(true);
                 cx.notify();
             })
             .ok();
@@ -339,6 +351,8 @@ impl Logs {
             message_row: None,
             typed: 0,
             people: Arc::default(),
+            facets: Facets::load(&facets),
+            suggest: Suggest::default(),
             list: UniformListScrollHandle::new(),
             stick: true,
             keys: cx.focus_handle(),
@@ -532,10 +546,11 @@ impl Logs {
                         this.typed(value, window, cx);
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.open_suggestions(false, cx);
                         this.finish(true, window, cx);
                         this.apply_text(cx);
                     }
-                    InputEvent::Focus => {}
+                    InputEvent::Focus => this.open_suggestions(true, cx),
                 },
             )
             .detach();
@@ -579,7 +594,7 @@ impl Logs {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
             this.update(cx, |this, cx| {
-                if this.typed == typed {
+                if this.typed == typed && !this.half_typed(cx) {
                     this.apply_text(cx);
                 }
             })
@@ -1077,6 +1092,8 @@ impl Logs {
         }
         self.settle_pending(cx);
         self.put_back(cx);
+        self.count_facets(cx);
+        self.count_suggestions(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
         cx.notify();
@@ -1270,7 +1287,7 @@ impl Logs {
     }
 
     fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.input, &self.naming]
+        [self.input.as_ref(), self.naming.as_ref(), self.facets.search()]
             .into_iter()
             .flatten()
             .any(|i| i.read(cx).focus_handle(cx).contains_focused(window, cx))
@@ -1589,7 +1606,7 @@ impl Render for Logs {
         self.ensure_widgets(window, cx);
         #[cfg(debug_assertions)]
         self.dev_action(window, cx);
-        let toolbar = self.toolbar(cx).into_any_element();
+        let toolbar = self.toolbar(window, cx).into_any_element();
         let banner = self.banner(cx);
         let sources = sidebar::showing(&self.left, cx).then(|| self.sources(cx).into_any_element());
         let sources = sidebar::sidebar(&self.left, sources, window, cx);
