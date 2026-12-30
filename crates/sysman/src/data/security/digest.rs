@@ -9,7 +9,7 @@ use schema::startup::clean;
 
 use super::{Book, Field, Group, Outcome, Part, Short, Text, Time, UNIT_STARTED};
 use crate::data::connections::{Network, network};
-use crate::data::logs::{self, People, Part as Word, written};
+use crate::data::logs::{self, Part as Word, People, written};
 
 const NAME_CHARS: usize = 64;
 const COMMAND_CHARS: usize = 400;
@@ -67,10 +67,7 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn new(
-        name: impl Fn(u32) -> Option<String> + 'static,
-        exists: impl Fn(&str) -> bool + 'static,
-    ) -> Self {
+    pub fn new(name: impl Fn(u32) -> Option<String> + 'static, exists: impl Fn(&str) -> bool + 'static) -> Self {
         Self {
             name: Box::new(name),
             exists: Box::new(exists),
@@ -180,10 +177,7 @@ fn from_values(e: &AuthEvent, how: &str) -> (Text, Option<Network>) {
     match &e.from {
         Some(From::Address(ip)) => (ip.to_string().into(), Some(network(*ip))),
         // the other side chooses this name, so it says nothing about where that is
-        Some(From::Host(host)) => (
-            name(host).unwrap_or_else(|| NOT_LOGGED.into()),
-            Some(Network::Internet),
-        ),
+        Some(From::Host(host)) => (name(host).unwrap_or_else(|| NOT_LOGGED.into()), Some(Network::Internet)),
         Some(From::Local) => here(true),
         None => here(how.starts_with("Login") || how.starts_with("Text") || how.starts_with("Automatic")),
     }
@@ -205,6 +199,7 @@ fn sign_in(e: &AuthEvent, names: &Names) -> Act {
         Kind::SignedIn => SIGNED_IN.into(),
         Kind::Locked => "Locked for a while".into(),
         Kind::Refused => match e.detail.as_deref().and_then(name) {
+            Some(why) if why.contains("MaxStartups") => "Refused: too many connections at once".into(),
             Some(why) => format!("Refused: {why}").into(),
             None => "Refused".into(),
         },
@@ -293,12 +288,21 @@ fn rights(e: &AuthEvent, through: &'static str, names: &Names) -> Line {
             query.extend(e.by.as_deref().and_then(name).map(|by| text(&format!("{by} : "))));
         }
         ("doas", _) => query.push(written(false, &Word::Key("source"), "doas")),
-        _ => query.extend(e.user.as_deref().and_then(name).map(|user| text(&format!("(to {user})")))),
+        _ => query.extend(
+            e.user
+                .as_deref()
+                .and_then(name)
+                .map(|user| text(&format!("(to {user})"))),
+        ),
     }
     let mut values = Vec::new();
     put(&mut values, Field::User, who);
     put(&mut values, Field::As, target);
-    put(&mut values, Field::Command, command.or_else(|| e.detail.as_deref().filter(|_| through == "polkit").and_then(name)));
+    put(
+        &mut values,
+        Field::Command,
+        command.or_else(|| e.detail.as_deref().filter(|_| through == "polkit").and_then(name)),
+    );
     put(&mut values, Field::Result, Some(result));
     let tty = e.tty.as_deref().map(|t| t.strip_prefix("/dev/").unwrap_or(t));
     put(&mut values, Field::Terminal, tty.and_then(name));
@@ -523,10 +527,12 @@ fn wrong_times(groups: &[Group], part: Part, by: Field) -> HashMap<(Text, Text),
     out
 }
 
+type Pair = (Text, Text);
+
 /// Tells each success how many wrong passwords came before it, since the success before that and within `within_us`.
-fn after(groups: &mut [Group], part: Part, by: Field, within_us: u64) -> HashMap<(Text, Text), Vec<(u64, u64)>> {
+fn after(groups: &mut [Group], part: Part, by: Field, within_us: u64) -> HashMap<Pair, Vec<(u64, u64)>> {
     let wrong = wrong_times(groups, part, by);
-    let mut ends: HashMap<(Text, Text), Vec<(u64, usize, usize)>> = HashMap::new();
+    let mut ends: HashMap<Pair, Vec<(u64, usize, usize)>> = HashMap::new();
     for (gi, g) in groups.iter().enumerate() {
         let ends_it = g.outcome == Outcome::Allowed || part == Part::Rights && g.outcome == Outcome::Refused;
         if g.part == part
@@ -540,7 +546,7 @@ fn after(groups: &mut [Group], part: Part, by: Field, within_us: u64) -> HashMap
             }
         }
     }
-    let mut taken: HashMap<(Text, Text), Vec<(u64, u64)>> = HashMap::new();
+    let mut taken: HashMap<Pair, Vec<(u64, u64)>> = HashMap::new();
     for (key, mut ends) in ends {
         ends.sort_unstable();
         let mut last = 0;

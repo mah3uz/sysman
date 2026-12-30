@@ -10,7 +10,8 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 fn chosen() -> Option<String> {
-    std::env::var("SYSMAN_DEV_SECURITY").ok()
+    let none = || cfg!(test).then(|| "server".to_owned());
+    std::env::var("SYSMAN_DEV_SECURITY").ok().or_else(none)
 }
 
 pub fn names() -> Names {
@@ -23,8 +24,16 @@ pub fn names() -> Names {
 
 type Writer = &'static [(&'static str, &'static str)];
 
-const SSHD: Writer = &[("_UID", "0"), ("_EXE", "/usr/lib/ssh/sshd-session"), ("_COMM", "sshd-session")];
-const SDDM: Writer = &[("_UID", "0"), ("_EXE", "/usr/lib/sddm/sddm-helper"), ("_COMM", "sddm-helper")];
+const SSHD: Writer = &[
+    ("_UID", "0"),
+    ("_EXE", "/usr/lib/ssh/sshd-session"),
+    ("_COMM", "sshd-session"),
+];
+const SDDM: Writer = &[
+    ("_UID", "0"),
+    ("_EXE", "/usr/lib/sddm/sddm-helper"),
+    ("_COMM", "sddm-helper"),
+];
 const LOCK: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/swaylock"), ("_COMM", "swaylock")];
 const SUDO: Writer = &[
     ("_UID", "1000"),
@@ -40,8 +49,16 @@ const SUDO_SAM: Writer = &[
 ];
 const USERADD: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/useradd"), ("_AUDIT_LOGINUID", "1000")];
 const USERMOD: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/usermod"), ("_AUDIT_LOGINUID", "1000")];
-const PASSWD: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/passwd"), ("_AUDIT_LOGINUID", "1000")];
-const POLKIT: Writer = &[("_UID", "102"), ("_SYSTEMD_UNIT", "polkit.service"), ("_COMM", "polkitd")];
+const PASSWD: Writer = &[
+    ("_UID", "1000"),
+    ("_EXE", "/usr/bin/passwd"),
+    ("_AUDIT_LOGINUID", "1000"),
+];
+const POLKIT: Writer = &[
+    ("_UID", "102"),
+    ("_SYSTEMD_UNIT", "polkit.service"),
+    ("_COMM", "polkitd"),
+];
 const KEYRING: Writer = &[
     ("_UID", "1000"),
     ("_EXE", "/usr/bin/gnome-keyring-daemon"),
@@ -72,38 +89,91 @@ impl Lines {
     }
 
     fn home(&mut self, now: u64) {
-        const WRONG: &str = "authentication failure; logname=alex uid=1000 euid=0 tty=/dev/pts/1 ruser=alex rhost=  user=alex";
+        const WRONG: &str =
+            "authentication failure; logname=alex uid=1000 euid=0 tty=/dev/pts/1 ruser=alex rhost=  user=alex";
         for day in 0..6 {
             let start = now - day * DAY - 5 * HOUR - day * 17 * MINUTE;
-            self.at(start, SDDM, "pam_unix(sddm:session): session opened for user alex(uid=1000) by (uid=0)");
-            self.at(start + SECOND, KEYRING, "couldn't access control socket: /run/user/1000/keyring/control");
+            self.at(
+                start,
+                SDDM,
+                "pam_unix(sddm:session): session opened for user alex(uid=1000) by (uid=0)",
+            );
+            self.at(
+                start + SECOND,
+                KEYRING,
+                "couldn't access control socket: /run/user/1000/keyring/control",
+            );
             self.sudo(start + HOUR, SUDO, "alex", "/usr/bin/pacman -Syu");
-            self.at(start + 4 * HOUR, SDDM, "pam_unix(sddm:session): session closed for user alex");
+            self.at(
+                start + 4 * HOUR,
+                SDDM,
+                "pam_unix(sddm:session): session closed for user alex",
+            );
         }
         let local = "authentication failure; logname= uid=0 euid=0 tty=:0 ruser= rhost=  user=alex";
         for i in 0..3 {
-            self.at(now - 5 * HOUR - MINUTE + i * 9 * SECOND, SDDM, format!("pam_unix(sddm:auth): {local}"));
+            self.at(
+                now - 5 * HOUR - MINUTE + i * 9 * SECOND,
+                SDDM,
+                format!("pam_unix(sddm:auth): {local}"),
+            );
         }
         self.at(now - 2 * HOUR, LOCK, "pam_unix(swaylock:auth): authentication failure; logname=alex uid=1000 euid=1000 tty= ruser= rhost=  user=alex");
         self.at(now - 3 * HOUR, SUDO, format!("pam_unix(sudo:auth): {WRONG}"));
-        self.sudo(now - 3 * HOUR + 6 * SECOND, SUDO, "alex", "/usr/bin/systemctl restart cups.service");
-        self.sudo(now - 26 * HOUR, SUDO, "alex", "/usr/bin/mount -t cifs //192.0.2.4/photos /mnt/photos -o username=alex,password=made-up-secret");
-        self.at(now - 50 * HOUR, PASSWD, "pam_unix(passwd:chauthtok): password changed for alex");
+        self.sudo(
+            now - 3 * HOUR + 6 * SECOND,
+            SUDO,
+            "alex",
+            "/usr/bin/systemctl restart cups.service",
+        );
+        self.sudo(
+            now - 26 * HOUR,
+            SUDO,
+            "alex",
+            "/usr/bin/mount -t cifs //192.0.2.4/photos /mnt/photos -o username=alex,password=made-up-secret",
+        );
+        self.at(
+            now - 50 * HOUR,
+            PASSWD,
+            "pam_unix(passwd:chauthtok): password changed for alex",
+        );
         self.at(now - 49 * HOUR, POLKIT, "Operator of unix-session:2 FAILED to authenticate to gain authorization for action org.freedesktop.packagekit.system-update for unix-process:900:12 [/usr/bin/software-center --updates] (owned by unix-user:alex)");
     }
 
     fn server(&mut self, now: u64) {
         for i in 0..6200u64 {
             let ip = Ipv4Addr::new(203, 0, 113, (i * i % 251) as u8);
-            let ip = if i % 3 == 0 { Ipv4Addr::new(198, 51, 100, (i * 7 % 241) as u8) } else { ip };
+            let ip = if i % 3 == 0 {
+                Ipv4Addr::new(198, 51, 100, (i * 7 % 241) as u8)
+            } else {
+                ip
+            };
             let t = now - (i * 97 * SECOND) % (7 * DAY) - (i % 13) * SECOND;
             if i % 4 == 0 {
-                self.at(t, SSHD, format!("Failed password for root from {ip} port {} ssh2", 30000 + i));
+                self.at(
+                    t,
+                    SSHD,
+                    format!("Failed password for root from {ip} port {} ssh2", 30000 + i),
+                );
             } else {
-                self.at(t, SSHD, format!("Failed password for invalid user hunter{i} from {ip} port {} ssh2", 30000 + i));
+                self.at(
+                    t,
+                    SSHD,
+                    format!(
+                        "Failed password for invalid user hunter{i} from {ip} port {} ssh2",
+                        30000 + i
+                    ),
+                );
             }
             if i % 40 == 0 {
-                self.at(t + SECOND, SSHD, format!("drop connection #11 from [{ip}]:{} on [192.0.2.1]:22 past MaxStartups", 30000 + i));
+                self.at(
+                    t + SECOND,
+                    SSHD,
+                    format!(
+                        "drop connection #11 from [{ip}]:{} on [192.0.2.1]:22 past MaxStartups",
+                        30000 + i
+                    ),
+                );
             }
         }
         for day in 0..7u64 {
@@ -112,19 +182,52 @@ impl Lines {
                 let line = "Accepted publickey for deploy from 192.0.2.44 port 40022 ssh2: ED25519 SHA256:made-up";
                 self.at(t - run * HOUR, SSHD, line);
             }
-            self.at(t, SSHD, "Accepted publickey for alex from 192.168.1.20 port 50122 ssh2: ED25519 SHA256:made-up");
+            self.at(
+                t,
+                SSHD,
+                "Accepted publickey for alex from 192.168.1.20 port 50122 ssh2: ED25519 SHA256:made-up",
+            );
             self.sudo(t + MINUTE, SUDO, "alex", "/usr/bin/apt-get upgrade");
-            self.sudo(t + 2 * MINUTE, SUDO, "alex", "/usr/bin/journalctl -u nginx.service --since today --no-pager --output=short-iso-precise");
+            self.sudo(
+                t + 2 * MINUTE,
+                SUDO,
+                "alex",
+                "/usr/bin/journalctl -u nginx.service --since today --no-pager --output=short-iso-precise",
+            );
         }
         for i in 0..3 {
-            self.at(now - 5 * HOUR + i * 8 * SECOND, SSHD, "Failed password for sam from 2001:db8:4f:12::9a port 52110 ssh2");
+            self.at(
+                now - 5 * HOUR + i * 8 * SECOND,
+                SSHD,
+                "Failed password for sam from 2001:db8:4f:12::9a port 52110 ssh2",
+            );
         }
-        self.at(now - 5 * HOUR + MINUTE, SSHD, "Accepted password for sam from 2001:db8:4f:12::9a port 52110 ssh2");
-        self.at(now - 30 * HOUR, SSHD, "User sam from 198.51.100.77 not allowed because not listed in AllowUsers");
-        self.at(now - 4 * HOUR, SUDO_SAM, "sam : user NOT in sudoers ; TTY=pts/2 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow");
-        self.at(now - 9 * HOUR, USERADD, "new user: name=deploy, UID=1002, GID=1002, home=/home/deploy, shell=/bin/bash, from=/dev/pts/1");
+        self.at(
+            now - 5 * HOUR + MINUTE,
+            SSHD,
+            "Accepted password for sam from 2001:db8:4f:12::9a port 52110 ssh2",
+        );
+        self.at(
+            now - 30 * HOUR,
+            SSHD,
+            "User sam from 198.51.100.77 not allowed because not listed in AllowUsers",
+        );
+        self.at(
+            now - 4 * HOUR,
+            SUDO_SAM,
+            "sam : user NOT in sudoers ; TTY=pts/2 ; PWD=/home/sam ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow",
+        );
+        self.at(
+            now - 9 * HOUR,
+            USERADD,
+            "new user: name=deploy, UID=1002, GID=1002, home=/home/deploy, shell=/bin/bash, from=/dev/pts/1",
+        );
         self.at(now - 9 * HOUR + MINUTE, USERMOD, "add 'sam' to group 'docker'");
-        self.at(now - 9 * HOUR + 2 * MINUTE, USERMOD, "change user 'sam' shell from '/bin/bash' to '/usr/bin/zsh'");
+        self.at(
+            now - 9 * HOUR + 2 * MINUTE,
+            USERMOD,
+            "change user 'sam' shell from '/bin/bash' to '/usr/bin/zsh'",
+        );
     }
 }
 
@@ -179,7 +282,12 @@ pub fn sessions() -> Option<Result<Vec<Session>, String>> {
         "server" => Ok(vec![
             remote(8, "sam", "2001:db8:4f:12::9a", Some(212)),
             remote(4, "alex", "192.168.1.20", None),
-            remote(3, "alex", "a-very-long-host-name.of-the-other-side.example.org", Some(3)),
+            remote(
+                3,
+                "alex",
+                "a-very-long-host-name.of-the-other-side.example.org",
+                Some(3),
+            ),
             remote(1, "deploy", "192.0.2.44", None),
         ]),
         _ => Ok(vec![here]),

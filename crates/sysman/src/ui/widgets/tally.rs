@@ -25,12 +25,7 @@ pub fn tallies(cx: &App) -> Div {
 }
 
 /// `colour` marks the number as the one drawn in that colour below.
-pub fn tally(
-    value: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    colour: Option<Hsla>,
-    cx: &App,
-) -> Div {
+pub fn tally(value: impl Into<SharedString>, label: impl Into<SharedString>, colour: Option<Hsla>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex()

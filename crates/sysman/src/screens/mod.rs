@@ -13,6 +13,5 @@ pub mod insights;
 pub mod logs;
 pub mod network;
 pub mod processes;
-#[cfg(debug_assertions)]
 pub mod security;
 pub mod services;

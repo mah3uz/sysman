@@ -8,7 +8,7 @@ mod kept;
 mod lanes;
 mod list;
 mod menu;
-mod model;
+pub(crate) mod model;
 mod picker;
 mod recorded;
 mod sources;

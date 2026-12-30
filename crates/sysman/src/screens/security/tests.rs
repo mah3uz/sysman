@@ -1,0 +1,275 @@
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::*;
+use crate::data::logs::Query;
+use crate::data::security::tests as logged;
+use crate::ui::context::Link;
+use crate::ui::shell::{Shell, navigate, settle, test_window};
+use crate::ui::views::View;
+use crate::ui::widgets::table::Rows;
+
+fn go(tab: Tab, view: View, link: Link, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| navigate(tab, view, link, cx));
+    settle(cx);
+}
+
+fn group(part: Part, outcome: Outcome, network: Option<Network>, values: &[(Field, &str)], ago_s: &[u64]) -> Group {
+    let mut times: Vec<_> = ago_s
+        .iter()
+        .map(|s| crate::data::security::Time {
+            t_us: now_us() - s * SECOND,
+            n: 1,
+            wrong: 0,
+        })
+        .collect();
+    times.sort_by_key(|t| t.t_us);
+    Group {
+        part,
+        outcome,
+        network,
+        values: values.iter().map(|(f, v)| (*f, Text::from(*v))).collect(),
+        times,
+        query: "source:sshd".into(),
+    }
+}
+
+fn sign_in(outcome: Outcome, network: Network, user: &str, from: &str, ago_s: &[u64]) -> Group {
+    let result = if outcome == Outcome::Allowed {
+        "Signed in"
+    } else {
+        "Wrong password"
+    };
+    let values = [
+        (Field::User, user),
+        (Field::From, from),
+        (Field::How, "SSH password"),
+        (Field::Result, result),
+    ];
+    group(Part::SignIns, outcome, Some(network), &values, ago_s)
+}
+
+fn right(outcome: Outcome, command: &str, ago_s: u64) -> Group {
+    let values = [(Field::User, "alex"), (Field::Command, command), (Field::Result, "x")];
+    group(Part::Rights, outcome, None, &values, &[ago_s])
+}
+
+fn list(part: Part, groups: Vec<Group>) -> List {
+    let mut list = List {
+        part,
+        groups,
+        ..List::default()
+    };
+    list.rebuild();
+    list
+}
+
+fn shown(list: &List, field: Field) -> Vec<&str> {
+    list.lines.iter().map(|l| l.get(field).map_or("", |v| v)).collect()
+}
+
+#[test]
+fn the_internets_noise_is_one_line_with_its_total_below_the_people() {
+    let mut l = list(
+        Part::SignIns,
+        vec![
+            sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.1", &[1, 2, 3]),
+            sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.2", &[4, 5]),
+            sign_in(Outcome::Failed, Network::Local, "alex", "192.168.1.20", &[600]),
+            sign_in(Outcome::Allowed, Network::Local, "alex", "192.168.1.20", &[900]),
+        ],
+    );
+    let from = ["192.168.1.20", "192.168.1.20", "2 addresses on the internet"];
+    assert_eq!(shown(&l, Field::From), from);
+    assert_eq!(l.lines[2].count, 5);
+    l.open = true;
+    l.rebuild();
+    assert_eq!(shown(&l, Field::From)[3..], ["203.0.113.1", "203.0.113.2"]);
+}
+
+#[test]
+fn an_address_that_failed_and_then_got_in_is_never_folded_away() {
+    let l = list(
+        Part::SignIns,
+        vec![
+            sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.1", &[1]),
+            sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.2", &[2]),
+            sign_in(Outcome::Failed, Network::Internet, "sam", "203.0.113.9", &[3]),
+            sign_in(Outcome::Allowed, Network::Internet, "sam", "203.0.113.9", &[4]),
+        ],
+    );
+    let from = shown(&l, Field::From);
+    assert_eq!(from.iter().filter(|a| **a == "203.0.113.9").count(), 2, "{from:?}");
+}
+
+#[test]
+fn what_was_refused_comes_before_newer_use_that_was_allowed() {
+    let l = list(
+        Part::Rights,
+        vec![
+            right(Outcome::Allowed, "/usr/bin/ls", 1),
+            right(Outcome::Refused, "/usr/bin/cat", 9000),
+        ],
+    );
+    assert_eq!(shown(&l, Field::Command), ["/usr/bin/cat", "/usr/bin/ls"]);
+}
+
+#[test]
+fn values_of_one_kind_widen_and_of_two_kinds_narrow() {
+    let mut l = list(
+        Part::SignIns,
+        vec![
+            sign_in(Outcome::Allowed, Network::Local, "alex", "192.168.1.20", &[1]),
+            sign_in(Outcome::Allowed, Network::Local, "sam", "192.168.1.21", &[2]),
+            sign_in(Outcome::Failed, Network::Local, "sam", "192.168.1.21", &[3]),
+        ],
+    );
+    let mut with = |cond| {
+        l.filters.toggle(cond);
+        l.rebuild();
+        l.lines.len()
+    };
+    assert_eq!(with(Cond::Value(Field::User, "sam".into())), 2);
+    assert_eq!(with(Cond::Value(Field::User, "alex".into())), 3);
+    assert_eq!(with(Cond::Outcome(Outcome::Failed)), 1);
+}
+
+#[test]
+fn a_search_is_plain_text_so_a_hostile_name_is_no_pattern() {
+    let mut l = list(
+        Part::SignIns,
+        vec![
+            sign_in(Outcome::Failed, Network::Local, "a.*(", "192.168.1.20", &[1]),
+            sign_in(Outcome::Failed, Network::Local, "abc", "192.168.1.21", &[2]),
+        ],
+    );
+    l.words = search_words("A.*(");
+    l.rebuild();
+    assert_eq!(shown(&l, Field::User), ["a.*("]);
+}
+
+#[test]
+fn a_narrowed_time_counts_only_what_is_in_it() {
+    let mut l = list(
+        Part::SignIns,
+        vec![sign_in(
+            Outcome::Allowed,
+            Network::Local,
+            "alex",
+            "192.168.1.20",
+            &[10, 5000, 9000],
+        )],
+    );
+    l.filters.window = Some((now_us() - 6000 * SECOND, now_us() - 1000 * SECOND));
+    l.rebuild();
+    assert_eq!((l.lines[0].count, l.lines[0].first_us == l.lines[0].last_us), (1, true));
+}
+
+#[test]
+fn saving_writes_every_folded_address_and_not_the_line_that_stands_for_them() {
+    let groups = vec![
+        sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.1", &[1]),
+        sign_in(Outcome::Failed, Network::Internet, "root", "203.0.113.2", &[2]),
+    ];
+    let mut l = list(Part::SignIns, groups);
+    assert_eq!(l.lines.len(), 1);
+    let closed = l.export().rows;
+    l.open = true;
+    l.rebuild();
+    assert_eq!(closed.len(), 2);
+    assert_eq!(l.export().rows, closed);
+}
+
+#[test]
+fn a_long_history_never_draws_more_bars_than_fit() {
+    let now = now_us();
+    for days in [1, 7, 30, 400] {
+        let (bars, _) = bars(Part::SignIns, &[], now - days * DAY, now);
+        assert!(
+            (14..=BARS_MOST as usize).contains(&bars.len()),
+            "{days}: {}",
+            bars.len()
+        );
+    }
+}
+
+fn screen(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Security> {
+    shell.read_with(cx, |shell, _| shell.screen().expect("Security is open"))
+}
+
+#[gpui::test]
+fn no_password_is_in_a_line_a_copy_a_file_or_a_way_to_logs(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    let s = screen(&shell, cx);
+    s.update(cx, |this, cx| {
+        let secret = "correct-horse-battery";
+        let ran = format!("    alex : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql --password={secret}");
+        this.apply(Ok(logged::read(vec![logged::line(9, logged::SUDO, &ran)])), cx);
+        this.set_part(Part::Rights, cx);
+        let l = this.list.read(cx);
+        assert_eq!(l.lines.len(), 1);
+        let line = &l.lines[0];
+        let all = format!(
+            "{line:?} {} {} {}",
+            list::details(line, l.part),
+            l.logs_query(line),
+            l.export().csv()
+        );
+        assert!(all.contains("mysql") && !all.contains(secret), "{all}");
+    });
+}
+
+#[gpui::test]
+fn every_line_opens_logs_with_a_question_logs_understands(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    let s = screen(&shell, cx);
+    for part in [Part::SignIns, Part::Rights, Part::Accounts] {
+        s.update(cx, |this, cx| {
+            this.set_part(part, cx);
+            let l = this.list.read(cx);
+            assert!(!l.lines.is_empty());
+            for line in &l.lines {
+                let query = l.logs_query(line);
+                assert!(
+                    Query::parse(&query, now_us(), &TimeZone::UTC).problems.is_empty(),
+                    "{query}"
+                );
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn coming_back_keeps_the_part_its_filters_and_the_selection(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    screen(&shell, cx).update(cx, |this, cx| {
+        this.set_part(Part::Rights, cx);
+        this.filter(|f| f.only(Cond::Outcome(Outcome::Allowed)), cx);
+        let first = this.list.read(cx).key(0);
+        this.select(first, cx);
+    });
+    let kept = |cx: &VisualTestContext| screen(&shell, cx).read_with(cx, |this, cx| this.keep(cx));
+    let left = kept(cx);
+    assert!(left.selected.is_some());
+    go(Tab::Gpu, View::Main, Link::default(), cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    assert_eq!(kept(cx), left);
+}
+
+#[gpui::test]
+fn nothing_is_asked_once_the_view_is_left(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    let gone = screen(&shell, cx).downgrade();
+    go(Tab::Gpu, View::Main, Link::default(), cx);
+    cx.executor().advance_clock(SESSIONS_EVERY * 3);
+    cx.run_until_parked();
+    assert!(gone.upgrade().is_none(), "the poll ends with the screen");
+}

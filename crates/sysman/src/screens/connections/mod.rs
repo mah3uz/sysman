@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
@@ -495,10 +495,7 @@ impl Connections {
             Show::Listening => ("ports", self.listening.read(cx).export()),
         };
         let now = self.talking.read(cx).model.now;
-        (
-            format!("sysman-{what}-{}.csv", clock(now, "%Y%m%d-%H%M%S")),
-            export,
-        )
+        (format!("sysman-{what}-{}.csv", clock(now, "%Y%m%d-%H%M%S")), export)
     }
 
     fn header(&self, cx: &App) -> Div {
@@ -521,25 +518,25 @@ impl Connections {
         let incoming = counts.directions.get(&Direction::In).copied().unwrap_or_default();
         let reachable = ports.listening().filter(|p| p.reach() != Reach::Machine).count();
         tallies(cx)
-        .child(tally(thousands(counts.all as i64), "connections"))
-        .child(tally(thousands(incoming as i64), "incoming"))
-        .child(tally(port_count(ports.listening().count()), "TCP ports listening"))
-        .child(tally(port_count(reachable), "reachable from the network"))
-        .child(
-            div()
-                .id("connections-rate")
-                .ml_auto()
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .gap(rem_px(12.))
-                .child(rate(IconName::ArrowDown, t.green, counts.sum.down))
-                .child(rate(IconName::ArrowUp, t.red, counts.sum.up))
-                .tooltip(|window, cx| {
-                    Tooltip::new("Of the TCP connections counted here; the kernel counts no bytes for UDP")
-                        .build(window, cx)
-                }),
-        )
+            .child(tally(thousands(counts.all as i64), "connections"))
+            .child(tally(thousands(incoming as i64), "incoming"))
+            .child(tally(port_count(ports.listening().count()), "TCP ports listening"))
+            .child(tally(port_count(reachable), "reachable from the network"))
+            .child(
+                div()
+                    .id("connections-rate")
+                    .ml_auto()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(rem_px(12.))
+                    .child(rate(IconName::ArrowDown, t.green, counts.sum.down))
+                    .child(rate(IconName::ArrowUp, t.red, counts.sum.up))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Of the TCP connections counted here; the kernel counts no bytes for UDP")
+                            .build(window, cx)
+                    }),
+            )
     }
 
     fn filters(&self, cx: &Context<Self>) -> AnyElement {

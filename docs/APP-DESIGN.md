@@ -73,7 +73,8 @@ crates/sysman/src/
   span again; Processes its filter and the selected process by pid and start
   time (sort, columns and tree are preferences); Explorer its window, pin,
   charts and compared processes; Connections its filters, grouping, selection
-  and which of its two lists showed. The rest open fresh. Kept state lives for the
+  and which of its two lists showed; Security its range, search, selection and
+  the filters and order of each part. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -133,9 +134,10 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest |
-| A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them |
+| A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
+| Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
@@ -157,7 +159,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
-| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
+| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export` |
 
 ## 5. Charts
 
@@ -558,6 +560,27 @@ scan.
 `systemd-journal`, `adm` or, on Arch, `wheel`), a banner says only this user's
 entries are shown and gives `sudo usermod -aG systemd-journal $USER`. Without
 libsystemd the page falls back to `journalctl`; without either, it says so.
+
+**Security** (`screens/security/`, facts in `data/security/`) answers who has
+been on this computer and who used administrator rights. Three parts share one
+list, sidebar, search and inspector:
+
+- *Sign-ins*: who is signed in now (logind, asked every 15 s while the view is
+  open), then every user, address and way in with its count. Failures from the
+  internet are one line with their total, at the foot until a column is sorted;
+  an address that also got in is never folded.
+- *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
+  before a command are told on its line.
+- *Accounts*: accounts, groups, shells and passwords that were changed.
+
+The journal is read once per range, newest first, at most 500,000 lines or
+100,000 events; past that a banner says from when. Commands pass through
+`redact` before they are kept, so no list, copy, file or filter holds a
+password. A name that is no account here is "Unknown user" and is only
+counted, since people type passwords into the name field. Words stay factual:
+no score, and no alarm for a mistyped password. Programs whose lines are not
+understood are listed with their number under Not recognised. Each line opens
+its entries in Logs.
 
 ### 6.12 Services
 Is something broken, and what is this service? systemd's units, the system's

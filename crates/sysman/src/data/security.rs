@@ -213,4 +213,4 @@ pub fn between(query: &str, first_us: u64, last_us: u64, tz: &TimeZone) -> Strin
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

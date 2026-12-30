@@ -25,7 +25,7 @@ use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 const STATUS_HEIGHT: f32 = 26.;
 const PROBLEMS_SHOWN: usize = 3;
-const JOIN_GROUP: &str = "sudo usermod -aG systemd-journal $USER";
+pub(crate) const JOIN_GROUP: &str = "sudo usermod -aG systemd-journal $USER";
 
 pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
     match s {
