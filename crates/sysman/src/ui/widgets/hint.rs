@@ -1,4 +1,4 @@
-use gpui::{App, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui::{App, ElementId, IntoElement, ParentElement, SharedString, Styled, div};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -7,7 +7,11 @@ use crate::ui::settings;
 use crate::ui::theme::{rem_px, theme};
 
 /// One line saying the privileged helper would provide this, and a button that opens Settings.
-pub fn helper_hint<T: Into<SharedString>>(id: &'static str, text: T, cx: &App) -> impl IntoElement + use<T> {
+pub fn helper_hint<I: Into<ElementId>, T: Into<SharedString>>(
+    id: I,
+    text: T,
+    cx: &App,
+) -> impl IntoElement + use<I, T> {
     let t = theme(cx);
     div()
         .flex()

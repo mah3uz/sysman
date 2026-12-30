@@ -261,7 +261,7 @@ pub fn program(
 }
 
 /// Why a list may be short. Empty only when everything was read.
-pub fn limits(id: &'static str, missed: &Missed, others: Option<&str>, cx: &App) -> Vec<AnyElement> {
+pub fn limits(id: impl Into<ElementId>, missed: &Missed, others: Option<&str>, cx: &App) -> Vec<AnyElement> {
     let mut out = Vec::new();
     let (line, asks) = unread(missed, others);
     match line {
@@ -275,13 +275,11 @@ pub fn limits(id: &'static str, missed: &Missed, others: Option<&str>, cx: &App)
     }
     if missed.unchecked > 0 {
         let left = plural(missed.unchecked as usize, "open file", "open files");
-        out.push(
-            caption(
-                format!("{left} could not be checked, such as one on a server that may not answer."),
-                cx,
-            )
-            .into_any_element(),
-        );
+        let why = match others {
+            Some(_) => "only the privileged helper may look at them, or they are on a server that may not answer",
+            None => "they are on a server that may not answer",
+        };
+        out.push(caption(format!("{left} could not be checked: {why}."), cx).into_any_element());
     }
     out
 }
@@ -304,7 +302,12 @@ fn unread(missed: &Missed, others: Option<&str>) -> (Option<String>, bool) {
 }
 
 /// The end of an answer that is not kept up to date: when it was true, and the button that asks once more.
-pub fn look_again(id: &'static str, at: f64, on_click: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> Div {
+pub fn look_again(
+    id: impl Into<ElementId>,
+    at: f64,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     actions()
         .child(action(id, IconName::RefreshCw, "Look again").on_click(move |_, window, cx| on_click(window, cx)))
         .child(div().flex_1())

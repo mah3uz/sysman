@@ -1098,6 +1098,23 @@ pub(crate) struct Icons(pub(crate) Arc<IconIndex>);
 
 impl Global for Icons {}
 
+impl Icons {
+    pub(crate) fn want(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async { IconIndex::load() });
+        cx.spawn(async move |cx| {
+            let icons = Self(Arc::new(task.await));
+            cx.update(|cx| {
+                cx.set_global(icons);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Card {
     Cpu,
