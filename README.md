@@ -12,9 +12,9 @@ your machine is doing, and a native app that shows it live and as history.
   Unix socket.
 - **`sysman`** is a GPUI desktop app that reads that data.
 
-No root is needed for either. The app has ten tabs: Dashboard, Processes
-(with Groups), Logs, Network, Disk (with a Disk Map), Explorer, Insights, GPU,
-Energy and Hardware.
+No root is needed for either. The app has eleven tabs: Dashboard, Processes
+(with Groups), Services, Logs, Network, Disk (with a Disk Map), Explorer,
+Insights, GPU, Energy and Hardware.
 
 ## Hardware support
 
@@ -125,7 +125,7 @@ sysmand --once                       # print one meta and one sample, write noth
 | --- | --- |
 | Config | `~/.config/sysman/config.toml` (optional; defaults apply without it) |
 | History | `~/.local/share/sysman/history.db` |
-| Crash log | `~/.local/share/sysman/log/YYYY-MM-DD.jsonl` |
+| Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` |
 | Service | `~/.config/systemd/user/sysmand.service` |
 
@@ -141,10 +141,11 @@ silently switch something off. Apply changes with
 ```toml
 [general]
 interval = 2            # base tick in whole seconds; no module runs more often
-fsync = true            # force each crash-log line to disk
+fsync = true            # force the crash log to disk: at once in danger, else every 30 s
+fsync_every_sample = false  # true: force every sample, to hunt a crash; more disk wear
 
 [retention]
-log_days = 2            # crash log: today and yesterday
+log_days = 2            # crash log: 32 MB for each, about a day of calm samples
 raw_hours = 48          # full-resolution history
 rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
@@ -208,15 +209,25 @@ Measured cost with defaults: about 2% of one core.
 
 ## After a crash or power cut
 
-The crash log is plain JSON Lines, one record per tick, written before the next
-tick starts. Open the file for that day and read the last lines before the gap:
+The crash log holds one record per tick, about a day or two of them.
+`sysmand --log` prints it as JSON Lines, oldest first. Read the last lines
+before the gap:
 
 ```bash
-f=~/.local/share/sysman/log/$(date +%F).jsonl
-tail -1 "$f" | jq .                                          # latest sample
-jq -c 'select(.type=="sample") | [.time, .cpu.temp_c, .gpu.devices[]?.temp_c]' "$f"
-jq -c 'select(.errors) | [.time, .errors]' "$f"              # collector failures
+sysmand --log > log.jsonl
+tail -1 log.jsonl | jq .                                          # latest sample
+jq -c 'select(.type=="sample") | [.time, .cpu.temp_c, .gpu.devices[]?.temp_c]' log.jsonl
+jq -c 'select(.errors) | [.time, .errors]' log.jsonl              # collector failures
 ```
+
+For the log of another disk, set `XDG_DATA_HOME` to its `.local/share`. To
+follow new samples, use `subscribe` on the socket (below).
+
+While anything looks dangerous (heat, heavy load, little memory, a stall, a
+voltage outside its limits, a drive or kernel error, an almost empty battery)
+and for two minutes after, each sample is on disk before the next is taken.
+Otherwise a power cut can take up to 30 s of calm readings. To hunt a crash
+that comes out of nowhere, set `fsync_every_sample = true`.
 
 - Temperatures climbing, or fan/pump RPM falling: cooling.
 - Everything flat and normal to the last line: power supply or cabling.
@@ -251,14 +262,16 @@ and `crates/schema`.
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'
 processes, per-process network traffic, which of another user's processes
-holds a listening port or a connection, and which process made a connection too
-short to be seen open. The app shows them as "not permitted" rather than as
+holds a listening port or a connection, which process made a connection too
+short to be seen open, and what starts by itself for other users. The app shows them as "not permitted" rather than as
 zero.
 
 The optional privileged helper, `sysman-helper`, reads exactly these and
 nothing else. For connections that is the process, its user, the remote address,
 the port and byte counts, never what was sent; it starts counting them when first
-asked. It is installed as a system service but not enabled; turn it on
+asked. For other users it lists their scheduled jobs, startup programs and
+services, and the fingerprints of the keys that may sign in to their accounts.
+It is installed as a system service but not enabled; turn it on
 in the app's Settings, or:
 
 ```bash
@@ -308,6 +321,9 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
+| `SYSMAN_DEV_HELP=<scene>` | show the unfinished Help tab with made-up data, such as `noticed`, `sound` or `agent` |
+| `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
+| `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
 | `SYSMAN_DEV_APP_ID=<id>` | use another Wayland app id |
 
 Design: [DESIGN.md](DESIGN.md) (collector) and

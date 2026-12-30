@@ -1,0 +1,5 @@
+words = "no sound from my speakers"
+[expect]
+outcome = "nothing"
+outside = ["standby"]
+looked_at = ["device:sound:output", "device:pci:0000:00:1f.3", "user:pipewire.service"]

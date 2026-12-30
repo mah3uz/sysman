@@ -4,6 +4,8 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
 pub mod context;
+pub mod keys_sheet;
+pub mod palette;
 pub mod places;
 pub mod settings;
 pub mod shell;
@@ -41,6 +43,7 @@ gpui_kit_assets::icon_assets!(
         ChevronDown,
         MemoryStick,
         FileText,
+        Folder,
         AppWindow,
         SquareTerminal,
         Wifi,
@@ -108,6 +111,12 @@ gpui_kit_assets::icon_assets!(
         Columns3,
         CircleStop,
         CircleSlash,
+        LifeBuoy,
+        Hand,
+        Router,
+        User,
+        KeyRound,
+        Unplug,
     ]
 );
 

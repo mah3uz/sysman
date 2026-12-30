@@ -1,12 +1,15 @@
 //! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
 
-mod accounts;
+pub mod accounts;
 #[cfg(debug_assertions)]
 mod demo;
 mod fetch;
+pub mod files;
 mod index;
+mod journalctl;
 mod query;
 mod scan;
+pub mod session;
 pub mod time;
 
 use std::path::Path;
@@ -15,16 +18,20 @@ use std::sync::Arc;
 use anyhow::Result;
 use journal::reader::{self, Access, Backend, Journal};
 
-pub use accounts::user_name;
-pub use fetch::{Around, Fetcher};
+pub use accounts::{People, group_name, is_user, user_name};
+pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
 pub use index::{
-    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,
-    end_note,
+    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, PARTS, Row, Split, Tally,
+    Top, Visible, bucket_span, buckets_in, end_note, same_value,
 };
-pub use query::{BootRef, Conditions, Moment, Near, Pattern, Problem, Query, SearchSpec, without_times};
+pub use journalctl::{Command, journalctl};
+pub use query::{
+    BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
+    without_times, written,
+};
 #[cfg(test)]
 pub use scan::fake;
-pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, now_us};
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +145,7 @@ impl Logs {
     /// A reader for whole entries over the current scan's index.
     pub fn fetcher(&self) -> Result<Fetcher> {
         match &self.scan {
-            Some(scan) => Fetcher::new(scan.clone()),
+            Some(scan) => Ok(Fetcher::new(scan.clone())),
             None => anyhow::bail!("no scan has been started"),
         }
     }

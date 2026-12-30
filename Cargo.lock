@@ -7126,8 +7126,10 @@ dependencies = [
  "libbpf-cargo",
  "libbpf-rs",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
+ "sysman-redact",
  "sysman-schema",
  "tempfile",
 ]
@@ -7143,9 +7145,14 @@ dependencies = [
  "libloading",
  "lzma-rust2",
  "serde_json",
+ "sysman-redact",
  "tempfile",
  "zstd",
 ]
+
+[[package]]
+name = "sysman-redact"
+version = "0.3.0"
 
 [[package]]
 name = "sysman-schema"
@@ -7154,6 +7161,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 
@@ -7173,6 +7181,7 @@ name = "sysmand"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "jiff",
  "libc",
  "nvml-wrapper",
@@ -7187,6 +7196,7 @@ dependencies = [
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "zbus",
+ "zstd",
 ]
 
 [[package]]

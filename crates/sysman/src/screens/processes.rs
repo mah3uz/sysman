@@ -1,9 +1,10 @@
+mod files;
+
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
@@ -11,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Global, Hsla,
+    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Global, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
@@ -24,10 +25,11 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::cpu::CpuMeta;
-use schema::listeners::{Holder, Listener, Listeners, Protocol};
+use schema::listeners::{Holder, Listener, Listeners};
 use schema::processes::Process;
 use serde::{Deserialize, Serialize};
 
+use self::files::{Of, OpenFiles};
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
@@ -42,6 +44,7 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
+use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
@@ -53,10 +56,12 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
-    Outcome, action, actions, copyable, fact, facts_card, inspector, outcome, section, sections, title,
+    Outcome, action, actions, chart_section, copyable, fact, facts_card, inspector, outcome, section, sections, title,
 };
+use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
+use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
@@ -77,7 +82,6 @@ const QUICK_AFTER: Duration = Duration::from_millis(150);
 const PORT_DEBOUNCE: Duration = Duration::from_millis(300);
 const TOOLBAR_HEIGHT: f32 = 46.;
 const CHART_HEIGHT: f32 = 110.;
-const INDENT: f32 = 14.;
 const TRAIL_S: f64 = 30. * 60.;
 /// The daemon records processes every 10 s.
 const RECORD_INTERVAL_S: f64 = 10.;
@@ -424,37 +428,18 @@ struct Listening {
     answer: Option<Result<Listeners, String>>,
 }
 
-fn ask_listeners() -> Result<Listeners, String> {
+pub(crate) fn ask_listeners() -> Result<Listeners, String> {
     let path = socket_path().ok_or("XDG_RUNTIME_DIR is not set")?;
     listeners(&path).map_err(|e| format!("{e:#}"))
 }
 
-/// Who can reach a socket, by its bound address. A bound UDP socket is often a client's (DNS, QUIC), so it is not
-/// called a service.
-fn reach(protocol: Protocol, address: IpAddr) -> &'static str {
-    if address.to_canonical().is_loopback() {
-        "this machine only"
-    } else if is_tcp(protocol) {
-        "reachable from the network"
-    } else {
-        "can receive from the network"
-    }
-}
-
-fn is_tcp(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Tcp | Protocol::Tcp6)
-}
-
-/// The sockets this instance holds, by port; sockets that read the same (one per interface, or IPv4 in both
-/// tables) are listed once.
 fn held_by(l: &Listeners, selected: Key) -> Vec<&Listener> {
     let mut held: Vec<&Listener> = l
         .listeners
         .iter()
         .filter(|s| s.holders.iter().any(|h| (h.pid, h.start_time) == selected))
         .collect();
-    held.sort_by_key(|s| (s.port, !is_tcp(s.protocol), s.address));
-    held.dedup_by_key(|s| (s.port, is_tcp(s.protocol), s.address));
+    in_order(&mut held);
     held
 }
 
@@ -691,7 +676,7 @@ pub fn cpu_time(seconds: f64) -> String {
 }
 
 /// The time of day for a process started in the last day, else the date.
-fn started(start: u64, now: f64) -> String {
+pub(crate) fn started(start: u64, now: f64) -> String {
     if now - (start as f64) < 86_400. {
         clock(start as f64, "%H:%M:%S")
     } else {
@@ -956,6 +941,13 @@ pub struct ProcessRows {
     comes_back: Option<(Key, String)>,
 }
 
+impl ProcessRows {
+    fn returns(&self, p: &Process) -> Option<String> {
+        let line = self.comes_back.as_ref().filter(|(k, _)| *k == key(p));
+        line.map(|(_, line)| line.clone())
+    }
+}
+
 impl table::Rows for ProcessRows {
     type Col = Col;
     type Key = Key;
@@ -998,42 +990,27 @@ impl table::Rows for ProcessRows {
         match col {
             Col::Process => {
                 let row_key = key(p);
-                let open = !self.model.collapsed.contains(&row_key);
-                let disclosure = if line.children {
-                    div()
-                        .id(("disclose", row_ix))
-                        .flex_shrink_0()
-                        .child(
-                            Icon::new(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(rem_px(12.))
-                            .text_color(t.text_secondary),
-                        )
-                        .on_click(cx.listener(move |state, _, _, cx| {
-                            cx.stop_propagation();
-                            let model = &mut state.delegate_mut().rows.model;
-                            if !model.collapsed.remove(&row_key) {
-                                model.collapsed.insert(row_key);
-                            }
-                            model.rebuild();
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                } else {
-                    div().w(rem_px(12.)).flex_shrink_0().into_any_element()
+                let open = line.children.then(|| !self.model.collapsed.contains(&row_key));
+                let toggle = move |rows: &mut Self| {
+                    let model = &mut rows.model;
+                    if !model.collapsed.remove(&row_key) {
+                        model.collapsed.insert(row_key);
+                    }
+                    model.rebuild();
                 };
+                let icon = app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx);
+                let disclosure = self
+                    .model
+                    .hierarchy
+                    .then(|| table::disclosure(row_ix, line.depth, open, toggle, cx));
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
                     .min_w_0()
-                    .pl(rem_px(f32::from(line.depth) * INDENT))
-                    .when(self.model.hierarchy, |d| d.child(disclosure))
-                    .child(app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx))
+                    .children(disclosure)
+                    .child(icon)
                     .child(
                         div()
                             .min_w_0()
@@ -1085,11 +1062,7 @@ impl table::Rows for ProcessRows {
             return menu;
         };
         let allowed = may_signal(&p, self.me.as_deref());
-        let returns = self
-            .comes_back
-            .as_ref()
-            .filter(|(k, _)| *k == key(&p))
-            .map(|(_, line)| line.clone());
+        let returns = self.returns(&p);
         let copy = |label: &'static str, text: String| {
             PopupMenuItem::new(label)
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
@@ -1124,6 +1097,23 @@ impl Global for HierarchyMode {}
 pub(crate) struct Icons(pub(crate) Arc<IconIndex>);
 
 impl Global for Icons {}
+
+impl Icons {
+    pub(crate) fn want(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async { IconIndex::load() });
+        cx.spawn(async move |cx| {
+            let icons = Self(Arc::new(task.await));
+            cx.update(|cx| {
+                cx.set_global(icons);
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Card {
@@ -1254,10 +1244,15 @@ fn field_value(p: &Process, field: ProcField) -> Option<f64> {
     }
 }
 
-fn wall_clock() -> f64 {
+pub(crate) fn wall_clock() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64())
+}
+
+/// The filter that shows the processes of one name; a name with a colon in it could read as `port:`.
+fn named(comm: &str) -> String {
+    port_query(comm).map_or_else(|| comm.to_owned(), |_| String::new())
 }
 
 /// A kept selection has no `comm`: it must not fall to another process once its own is gone.
@@ -1279,6 +1274,7 @@ impl Kept {
     fn at(self, link: &Link) -> Self {
         match &link.subject {
             Some(Subject::Process { comm, instance }) => Self {
+                filter: instance.map_or_else(|| named(comm), |_| String::new()),
                 wanted: Some(Wanted {
                     instance: *instance,
                     comm: Some(comm.clone()),
@@ -1337,6 +1333,7 @@ pub struct Processes {
     /// A unit action succeeded: explain this process again once the next scan is in.
     rerun: Option<Key>,
     inspector: Entity<Sidebar>,
+    files: Entity<OpenFiles>,
     keys: FocusHandle,
     #[cfg(debug_assertions)]
     dev_select: Option<String>,
@@ -1353,6 +1350,10 @@ pub fn toggle_column(cols: &[Col], col: Col) -> Vec<Col> {
 
 impl Keep for Processes {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let model = &self.rows(cx).model;
@@ -1439,6 +1440,7 @@ impl Processes {
             unit_action: None,
             rerun: None,
             inspector,
+            files: cx.new(|_| OpenFiles::new()),
             keys: cx.focus_handle(),
             search: None,
             range: remembered(Tab::Processes, cx),
@@ -1623,6 +1625,13 @@ impl Processes {
         self.sync_inspector(cx);
         self.explain(cx);
         self.listen(cx);
+        let me = self.rows(cx).me.clone();
+        let of = self.inspected.as_ref().map(|p| Of {
+            key: key(p),
+            comm: p.comm.clone(),
+            theirs: p.user.is_none() || p.user != me,
+        });
+        self.files.update(cx, |files, cx| files.aim(of, cx));
         self.refresh(cx);
     }
 
@@ -1822,6 +1831,33 @@ impl Processes {
         self.sync_selection(cx);
     }
 
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.files.read(cx).typing(window, cx)
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(table) = &self.table {
+            table::step(table, by, cx);
+        }
+    }
+
+    fn copy_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &self.inspected {
+            let row = format!("{}\t{}\t{}", p.comm, p.pid, p.cmdline);
+            cx.write_to_clipboard(ClipboardItem::new_string(row));
+        }
+    }
+
+    fn ask_to_end(&mut self, signal: Signal, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(p) = rows.model.selected_process().cloned() {
+            let returns = rows.returns(&p);
+            confirm(p, signal, returns, window, cx);
+        }
+    }
+
     fn set_proc_range(&mut self, range: Range, cx: &mut Context<Self>) {
         if range != self.proc_range {
             self.proc_range = range;
@@ -2010,7 +2046,7 @@ impl Processes {
 
 /// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
 /// why.rs words its notes as clauses; they stand alone here.
-fn sentence_case(s: &str) -> String {
+pub(crate) fn sentence_case(s: &str) -> String {
     let mut chars = s.chars();
     chars
         .next()
@@ -2225,6 +2261,7 @@ impl Processes {
         let this = cx.entity().downgrade();
         let search = self.search.as_ref().map(|search| {
             div()
+                .relative()
                 .w(rem_px(380.))
                 .min_w(rem_px(160.))
                 .h(CONTROL_HEIGHT)
@@ -2241,6 +2278,7 @@ impl Processes {
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
                 )
+                .child(field_ring(search, rem_px(8.)))
         });
         let button = |id: &'static str| pill(Button::new(id).ghost().small(), t).font_weight(t.weight_medium);
         toolbar(cx)
@@ -2294,41 +2332,6 @@ impl Processes {
                     .when(open, |b| b.bg(t.strip_active).border_color(t.strip_border))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn chart_section(
-        &self,
-        icon: IconName,
-        title: &str,
-        chart: TrendChart,
-        legend: Option<AnyElement>,
-        note: &str,
-        cx: &App,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(6.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(7.))
-                    .child(Icon::new(icon).small().text_color(t.text_secondary))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child(title.to_owned()),
-                    )
-                    .child(div().flex_1())
-                    .children(legend),
-            )
-            .child(chart)
-            .child(caption(note.to_owned(), cx))
     }
 
     fn chart(&self, i: usize) -> TrendChart {
@@ -2482,7 +2485,6 @@ impl Processes {
         let Some(Ok(answer)) = &l.answer else {
             return None;
         };
-        let t = theme(cx);
         let section = section(IconName::Radio, "Listening on", cx);
         let held = held_by(answer, l.key);
         if held.is_empty() {
@@ -2494,40 +2496,7 @@ impl Processes {
                 cx,
             )));
         }
-        let rows = held.into_iter().enumerate().map(|(i, s)| {
-            let protocol = if is_tcp(s.protocol) { "TCP" } else { "UDP" };
-            let address = SharedString::from(SocketAddr::new(s.address, s.port).to_string());
-            div()
-                .id(("listening", i))
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(rem_px(8.))
-                .text_size(t.caption)
-                .child(
-                    div()
-                        .w(rem_px(30.))
-                        .flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(protocol),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(t.mono.clone())
-                        .child(address.clone()),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(reach(s.protocol, s.address)),
-                )
-                .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx))
-        });
-        Some(section.child(facts_card(cx).children(rows)))
+        Some(section.child(sockets(held, cx)))
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2633,6 +2602,7 @@ impl Processes {
         .children(why)
         .child(details)
         .children(self.listening_section(p, cx))
+        .child(self.files.clone())
         .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.orange)))
         .child(range_picker(
             self.proc_range,
@@ -2652,66 +2622,58 @@ impl Processes {
                 cx,
             ))
         })
-        .child(
-            self.chart_section(
-                IconName::MemoryStick,
-                "Memory (RSS)",
-                self.chart(0)
-                    .dashed(earlier(ProcField::Rss), t.blue.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Rss), t.blue, "RSS")
-                    .unit(Unit::Bytes),
-                None,
-                "Resident set size: pages in RAM, shared pages counted in full.",
-                cx,
+        .child(chart_section(
+            IconName::MemoryStick,
+            "Memory (RSS)",
+            self.chart(0)
+                .dashed(earlier(ProcField::Rss), t.blue.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Rss), t.blue, "RSS")
+                .unit(Unit::Bytes),
+            None,
+            "Resident set size: pages in RAM, shared pages counted in full.",
+            cx,
+        ))
+        .child(chart_section(
+            IconName::Cpu,
+            "CPU",
+            self.chart(1)
+                .dashed(earlier(ProcField::Cpu), t.green.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Cpu), t.green, "CPU")
+                .unit(Unit::Percent),
+            None,
+            "Percent of one core, from the CPU-time delta between scans; can exceed 100%.",
+            cx,
+        ))
+        .child(chart_section(
+            IconName::FileText,
+            "File descriptors",
+            self.chart(2)
+                .dashed(earlier(ProcField::Fds), t.purple.opacity(0.5), "Earlier runs")
+                .line(field(ProcField::Fds), t.purple, "FDs")
+                .unit(Unit::Index),
+            None,
+            fds_note,
+            cx,
+        ))
+        .child(chart_section(
+            IconName::HardDrive,
+            "Disk I/O",
+            self.chart(3)
+                .line(field(ProcField::Read), t.blue, "Read")
+                .line(field(ProcField::Write), t.orange, "Write")
+                .unit(Unit::BytesPerSec),
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(rem_px(10.))
+                    .child(swatch(t.blue, "Read"))
+                    .child(swatch(t.orange, "Write"))
+                    .into_any_element(),
             ),
-        )
-        .child(
-            self.chart_section(
-                IconName::Cpu,
-                "CPU",
-                self.chart(1)
-                    .dashed(earlier(ProcField::Cpu), t.green.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Cpu), t.green, "CPU")
-                    .unit(Unit::Percent),
-                None,
-                "Percent of one core, from the CPU-time delta between scans; can exceed 100%.",
-                cx,
-            ),
-        )
-        .child(
-            self.chart_section(
-                IconName::FileText,
-                "File descriptors",
-                self.chart(2)
-                    .dashed(earlier(ProcField::Fds), t.purple.opacity(0.5), "Earlier runs")
-                    .line(field(ProcField::Fds), t.purple, "FDs")
-                    .unit(Unit::Index),
-                None,
-                fds_note,
-                cx,
-            ),
-        )
-        .child(
-            self.chart_section(
-                IconName::HardDrive,
-                "Disk I/O",
-                self.chart(3)
-                    .line(field(ProcField::Read), t.blue, "Read")
-                    .line(field(ProcField::Write), t.orange, "Write")
-                    .unit(Unit::BytesPerSec),
-                Some(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(rem_px(10.))
-                        .child(swatch(t.blue, "Read"))
-                        .child(swatch(t.orange, "Write"))
-                        .into_any_element(),
-                ),
-                io_note,
-                cx,
-            ),
-        )
+            io_note,
+            cx,
+        ))
         .into_any_element()
     }
 
@@ -2767,6 +2729,9 @@ impl Render for Processes {
                 .into_any_element()
         });
         let inspector = sidebar::sidebar(&self.inspector, inspector, window, cx);
+        let rows = self.rows(cx);
+        let selected = rows.model.selected_process();
+        let endable = selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
         div()
@@ -2774,11 +2739,30 @@ impl Render for Processes {
             .flex()
             .flex_row()
             .track_focus(&self.keys)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if list_key(e) == Some(ListKey::Close) && this.inspected.is_some() {
-                    this.deselect(cx);
-                    cx.stop_propagation();
+            .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
+            .when(self.inspected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+                    .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_row(cx)))
+            })
+            .when(endable, |d| {
+                d.on_action(cx.listener(|this, _: &EndProcess, window, cx| this.ask_to_end(Signal::Term, window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &KillProcess, window, cx| this.ask_to_end(Signal::Kill, window, cx)),
+                    )
+            })
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let selected = this.inspected.is_some();
+                // a button in the screen has Enter for itself
+                let on_list = this.keys.is_focused(window);
+                match list_key(e) {
+                    Some(ListKey::Close) if selected => this.deselect(cx),
+                    _ if this.typing(window, cx) => return,
+                    Some(ListKey::Step(by)) => this.step(by, cx),
+                    Some(ListKey::Open) if on_list && selected && !this.inspector_open() => this.toggle_inspector(cx),
+                    Some(ListKey::Copy) if on_list && selected => this.copy_row(cx),
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(
                 div()
@@ -2825,9 +2809,11 @@ impl Render for Processes {
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
+    use schema::listeners::Protocol;
+
     use super::*;
     use crate::ui::shell::{Shell, settle, test_window};
-    use crate::ui::widgets::table::{toggle_sort, widths};
+    use crate::ui::widgets::table::{Rows, toggle_sort, widths};
 
     #[test]
     fn a_small_process_on_a_large_machine_still_shows_its_memory_share() {
@@ -3169,20 +3155,6 @@ mod tests {
                 })
                 .collect(),
         }
-    }
-
-    #[test]
-    fn loopback_stays_on_this_machine_and_udp_is_never_called_a_service() {
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        for local in ["127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1"] {
-            assert_eq!(reach(Protocol::Tcp6, ip(local)), "this machine only", "{local}");
-            assert_eq!(reach(Protocol::Udp6, ip(local)), "this machine only", "{local}");
-        }
-        for open in ["0.0.0.0", "::", "192.168.1.5", "::ffff:192.168.1.5", "fe80::1"] {
-            assert_eq!(reach(Protocol::Tcp, ip(open)), "reachable from the network", "{open}");
-        }
-        // a DNS or QUIC client's ephemeral socket is bound like a server's: say only what the address allows
-        assert_eq!(reach(Protocol::Udp, ip("0.0.0.0")), "can receive from the network");
     }
 
     #[test]
@@ -3532,6 +3504,53 @@ mod tests {
         assert_eq!(on_screen(&shell, cx), left);
         assert_eq!(left.0.wanted.unwrap().instance, Some((2, 1002)));
         store(|p| p.retain(|k| k != SORT_KEY));
+    }
+
+    #[gpui::test]
+    fn the_list_is_worked_without_the_mouse(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, (1..=60).map(|pid| proc(pid, 0, "fire", 1)).collect(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        let screen = shell.read_with(cx, |s, _| s.screen::<Processes>().unwrap());
+        let row = |cx: &mut VisualTestContext| {
+            screen.read_with(cx, |this, cx| {
+                let rows = &this.table.as_ref().unwrap().read(cx).delegate().rows;
+                let selected = rows.selected().unwrap();
+                (0..rows.count())
+                    .position(|i| rows.key(i).as_ref() == Some(&selected))
+                    .unwrap()
+            })
+        };
+        for (keys, at) in [
+            ("down", 0),
+            ("down", 1),
+            ("up", 0),
+            ("end", 59),
+            ("pageup", 39),
+            ("home", 0),
+            ("pagedown", 20),
+        ] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            assert_eq!(row(cx), at, "{keys}");
+        }
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert!(copied.starts_with("fire\t"), "{copied}");
+        screen.update(cx, |this, cx| {
+            if this.inspector_open() {
+                this.toggle_inspector(cx);
+            }
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        screen.read_with(cx, |this, _| assert!(this.inspector_open()));
+        cx.simulate_keystrokes("/ home down");
+        settle(cx);
+        assert_eq!(row(cx), 20, "these belong to the field while it has the keys");
+        cx.simulate_keystrokes("escape escape");
+        settle(cx);
+        screen.read_with(cx, |this, _| assert!(this.inspected.is_none()));
     }
 
     #[gpui::test]

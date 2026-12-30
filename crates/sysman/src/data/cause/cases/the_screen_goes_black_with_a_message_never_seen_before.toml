@@ -1,0 +1,13 @@
+words = "screen goes black"
+log = [
+  { t_ago = "14m", kernel = true, priority = 3, text = "acmegpu 0000:01:00.0: link training failed on DP-1" },
+  { t_ago = "6m", kernel = true, priority = 3, text = "acmegpu 0000:01:00.0: link training failed on DP-1" },
+]
+change = [{ at_ago = "2h", kind = "upgraded", name = "acme-graphics", before = "1.0", after = "1.1", role = "graphics" }]
+[expect]
+thing = "device:pci:0000:01:00.0"
+sure = "possible"
+says = ["Acme Graphics 90"]
+evidence = ["link training failed"]
+why = ["acme-graphics"]
+at_most = 1

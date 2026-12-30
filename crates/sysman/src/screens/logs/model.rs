@@ -1,5 +1,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -10,11 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::charts::format;
 use crate::data::logs::{BootEnd, BootSummary, Moment, Query, Scope, Visible};
+use crate::data::why::unescape;
 use crate::ui::widgets::range::Range;
 
 pub const SAVED_KEY: &str = "logs.saved";
 pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
+pub const FACETS_KEY: &str = "logs.facets";
+pub const GAPS_KEY: &str = "logs.gaps";
+pub const LOG_FILES_KEY: &str = "logs.files";
 
 /// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +82,8 @@ pub enum Level {
     Notice,
     Warning,
     Errors,
+    /// A level only the text can ask for, such as `prio:crit`.
+    Typed,
 }
 
 impl Level {
@@ -87,21 +94,29 @@ impl Level {
         (Level::Errors, "Errors"),
     ];
 
-    fn max_priority(self) -> Option<u8> {
+    pub fn of(max_priority: Option<u8>) -> Level {
+        match max_priority {
+            None | Some(7..) => Level::All,
+            Some(5) => Level::Notice,
+            Some(4) => Level::Warning,
+            Some(3) => Level::Errors,
+            Some(_) => Level::Typed,
+        }
+    }
+
+    pub fn key(self) -> Option<&'static str> {
         match self {
-            Level::All => None,
-            Level::Notice => Some(5),
-            Level::Warning => Some(4),
-            Level::Errors => Some(3),
+            Level::All | Level::Typed => None,
+            Level::Notice => Some("notice"),
+            Level::Warning => Some("warning"),
+            Level::Errors => Some("err"),
         }
     }
 }
 
-/// The controls around the search field, layered over what the field's text parsed to.
+/// What narrows the list beside the field's text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Controls {
-    pub level: Level,
-    pub category: Option<Category>,
     /// The findings of the card the list is narrowed to.
     pub finding: Option<Vec<usize>>,
     /// The strip's dragged-out slice.
@@ -111,12 +126,6 @@ pub struct Controls {
 impl Controls {
     /// Each control narrows what the text asked for and never widens it.
     pub fn apply(&self, mut q: Query) -> Query {
-        if let Some(p) = self.level.max_priority() {
-            q.only.max_priority = Some(q.only.max_priority.map_or(p, |m| m.min(p)));
-        }
-        if let Some(c) = self.category {
-            q.only.categories = vec![c];
-        }
         q.findings = self.finding.clone();
         if let Some((from, to)) = self.window {
             q.since = q.since.filter(|m| m.us > from).or(Some(Moment::at(from)));
@@ -394,10 +403,48 @@ pub fn plain(message: &str) -> String {
     out
 }
 
+const ALIKE_WORDS: usize = 14;
+const ANY_WORD: &str = r"\S+";
+
+/// A pattern for messages like this one, open where the numbers, paths and ids stand that make each copy differ.
+pub fn alike(line: &str) -> Option<String> {
+    let varies = |w: &&str| w.contains(|c: char| c.is_ascii_digit() || matches!(c, '/' | '…'));
+    let words: Vec<&str> = line.split_whitespace().take(ALIKE_WORDS).collect();
+    let fixed = words.iter().filter(|w| !varies(w)).flat_map(|w| w.chars());
+    if fixed.filter(|c| c.is_alphabetic()).count() < 4 {
+        return None;
+    }
+    let word = |w: &&str| {
+        if varies(w) {
+            ANY_WORD.to_string()
+        } else {
+            regex::escape(w)
+        }
+    };
+    Some(format!("/{}/", words.iter().map(word).collect::<Vec<_>>().join(r"\s+")))
+}
+
+/// How a pattern from [`alike`] reads; any other is left as it was typed.
+pub fn pattern_words(pattern: &str) -> String {
+    let inner = pattern.strip_prefix('/').and_then(|p| p.strip_suffix('/'));
+    let Some(inner) = inner.filter(|p| p.contains(r"\s+") || p.contains(ANY_WORD)) else {
+        return pattern.to_string();
+    };
+    let words = inner.split(r"\s+").map(|w| match w {
+        ANY_WORD => "…".to_string(),
+        w => w.replace('\\', ""),
+    });
+    format!("“{}”", words.collect::<Vec<_>>().join(" "))
+}
+
 pub fn clock(us: u64, pattern: &str, tz: &TimeZone) -> String {
     Timestamp::from_microsecond(us as i64)
         .map(|t| t.to_zoned(tz.clone()).strftime(pattern).to_string())
         .unwrap_or_default()
+}
+
+pub fn short_unit(unit: &str) -> String {
+    unescape(unit.strip_suffix(".service").unwrap_or(unit))
 }
 
 /// Whether two instants fall on the same local day.
@@ -407,8 +454,22 @@ pub fn same_day(a: u64, b: u64, tz: &TimeZone) -> bool {
 
 /// Axis labels for `from..to`: about six, on round times, as fractions of the span.
 pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
-    const MIN: u64 = 60_000_000;
-    const STEPS: [u64; 12] = [
+    const MS: u64 = 1000;
+    const S: u64 = 1000 * MS;
+    const MIN: u64 = 60 * S;
+    const STEPS: [u64; 24] = [
+        MS,
+        2 * MS,
+        10 * MS,
+        20 * MS,
+        50 * MS,
+        200 * MS,
+        S,
+        2 * S,
+        5 * S,
+        10 * S,
+        15 * S,
+        30 * S,
         MIN,
         5 * MIN,
         10 * MIN,
@@ -437,12 +498,42 @@ pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
         .unwrap_or(0);
     let local = from as i64 + offset;
     let first = (local.div_euclid(step as i64) + 1) * step as i64 - offset;
-    let pattern = if days { "%b %-d" } else { "%H:%M" };
+    let pattern = match step {
+        _ if days => "%b %-d",
+        MIN.. => "%H:%M",
+        S.. => "%H:%M:%S",
+        _ => "%H:%M:%S.%3f",
+    };
+    // the longer ones would be cut off at the ends
+    let room = if step < MIN { 0.04..=0.96 } else { 0. ..=1. };
     (0..)
         .map(|i| first as u64 + i * step)
         .take_while(|&t| t < to)
         .map(|t| ((t - from) as f32 / len as f32, clock(t, pattern, tz)))
+        .filter(|(f, _)| room.contains(f))
         .collect()
+}
+
+/// Two ends of a span, only as fine as its length is worth.
+pub fn between(from: u64, to: u64, tz: &TimeZone) -> String {
+    const SECOND: u64 = 1_000_000;
+    let time = match to.saturating_sub(from) {
+        ..10_000_000 => "%H:%M:%S.%3f",
+        len if len < 3600 * SECOND => "%H:%M:%S",
+        _ => "%H:%M",
+    };
+    let dated = format!("%b %-d {time}");
+    let end = if same_day(from, to, tz) { time } else { &dated };
+    format!("{} – {}", clock(from, &dated, tz), clock(to, end, tz))
+}
+
+/// For the end of an axis, where the last digits say nothing.
+pub fn rough(n: u64) -> String {
+    match n {
+        ..10_000 => thousands(n),
+        10_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
 }
 
 pub fn thousands(n: u64) -> String {
@@ -462,6 +553,36 @@ pub fn thousands(n: u64) -> String {
 pub struct SavedFilter {
     pub name: String,
     pub query: String,
+    /// Not there when the query's own times are the range, and in filters saved before ranges were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<SavedRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedRange {
+    LastSecs(u64),
+    ThisBoot,
+    Boot(String),
+}
+
+impl SavedRange {
+    pub fn of(span: &Span) -> Option<SavedRange> {
+        match span {
+            Span::Last(r) => Some(SavedRange::LastSecs(r.span_s() as u64)),
+            Span::ThisBoot => Some(SavedRange::ThisBoot),
+            Span::Boot(id) => Some(SavedRange::Boot(id.clone())),
+            Span::Exact { .. } => None,
+        }
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            SavedRange::LastSecs(s) => Range::ALL.into_iter().find(|r| r.span_s() as u64 == *s).map(Span::Last),
+            SavedRange::ThisBoot => Some(Span::ThisBoot),
+            SavedRange::Boot(id) => Some(Span::Boot(id.clone())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,9 +595,63 @@ pub struct FindingsPref {
     pub collapsed: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Files and folders the user put in the list of log files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogFilesPref {
+    pub added: Vec<PathBuf>,
+}
+
+/// The groups of values left open in the sidebar, by their filter key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetsPref {
+    pub open: Vec<String>,
+}
+
+impl Default for FacetsPref {
+    fn default() -> Self {
+        Self {
+            open: ["unit", "user"].map(String::from).to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanesPref {
     pub open: bool,
+    /// The filter key of what the strip is split by; by level where there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    #[serde(default)]
+    pub panel: Panel,
+    /// The filter key of what the largest writers are counted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+}
+
+/// What opens with the strip, one at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    #[default]
+    Lanes,
+    Who,
+    Repeats,
+    Compared,
+}
+
+impl Panel {
+    pub const ALL: [(Panel, &'static str); 4] = [
+        (Panel::Lanes, "Lanes"),
+        (Panel::Who, "Who"),
+        (Panel::Repeats, "When it repeats"),
+        (Panel::Compared, "Compared with before"),
+    ];
+}
+
+/// The column of times between rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapsPref {
+    pub shown: bool,
 }
 
 #[cfg(test)]
@@ -509,26 +684,17 @@ mod tests {
     #[test]
     fn the_controls_only_ever_narrow_the_typed_query() {
         let mut typed = Query::default();
-        typed.only.max_priority = Some(3);
         typed.since = Some(Moment::at(100));
         let controls = Controls {
-            level: Level::Warning,
             window: Some((50, 200)),
             ..Controls::default()
         };
         let q = controls.apply(typed);
-        assert_eq!(q.only.max_priority, Some(3), "prio:err stays stricter than Warning+");
         assert_eq!(
             (q.since, q.until),
             (Some(Moment::at(100)), Some(Moment::at(200))),
             "the slice intersects since:"
         );
-        let q = Controls {
-            level: Level::Notice,
-            ..Controls::default()
-        }
-        .apply(Query::default());
-        assert_eq!(q.only.max_priority, Some(5));
     }
 
     #[test]
@@ -554,6 +720,39 @@ mod tests {
             Some(&Item::BootEnd(0)),
             "a past boot read alone still says how it ended"
         );
+    }
+
+    #[test]
+    fn similar_text_is_open_only_where_copies_differ() {
+        for (line, other, reads) in [
+            (
+                "Supervising 8 threads of 5 processes of 1 users.",
+                "Supervising 12 threads of 7 processes of 2 users.",
+                "“Supervising … threads of … processes of … users.”",
+            ),
+            (
+                "usb 1-2:  device descriptor read/64, error -71",
+                "usb 3-1: device descriptor read/8, error -110",
+                "“usb … device descriptor … error …”",
+            ),
+            (
+                "Failed (a+b) [x] for 10.0.0.7",
+                "Failed (a+b) [x] for ::1",
+                "“Failed (a+b) [x] for …”",
+            ),
+        ] {
+            let pattern = alike(line).unwrap();
+            let q = Query::parse(&pattern, 0, &TimeZone::UTC);
+            assert_eq!(q.problems, [], "{pattern}");
+            assert!(
+                q.only.patterns[0].matches(line) && q.only.patterns[0].matches(other),
+                "{pattern}"
+            );
+            assert!(!q.only.patterns[0].matches("Failed for another reason"), "{pattern}");
+            assert_eq!(pattern_words(&pattern), reads);
+        }
+        assert_eq!(alike("12:30 0x7f"), None, "it would match every message");
+        assert_eq!(pattern_words("/a b|c/"), "/a b|c/");
     }
 
     #[test]
@@ -845,12 +1044,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui.toml");
         let saved = Saved {
-            filters: vec![SavedFilter {
-                name: "Errors this boot".into(),
-                query: "prio:err boot:0".into(),
-            }],
+            filters: [
+                Some(Span::Last(Range::H6)),
+                Some(Span::ThisBoot),
+                Some(Span::Boot("a1".into())),
+                None,
+            ]
+            .map(|span| SavedFilter {
+                name: "Errors".into(),
+                query: "prio:err -\"two words\"".into(),
+                range: span.as_ref().and_then(SavedRange::of),
+            })
+            .to_vec(),
         };
         Prefs::load(path.clone()).set(SAVED_KEY, &saved);
-        assert_eq!(Prefs::load(path).get::<Saved>(SAVED_KEY), Some(saved));
+        assert_eq!(Prefs::load(path.clone()).get::<Saved>(SAVED_KEY), Some(saved));
+
+        let old = "[[filters]]\nname = \"Errors\"\nquery = \"prio:err\"\n";
+        let old: Saved = toml::from_str(old).unwrap();
+        assert_eq!(
+            old.filters[0].range, None,
+            "a filter saved before ranges were kept still loads"
+        );
     }
 }

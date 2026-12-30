@@ -6,7 +6,7 @@ use regex::Regex;
 
 use super::{Change, Changes, JournalState, Kind, Range, Role, Source, Stop, Subject, Thing, When, clean};
 use crate::data::hardware::Ids;
-use crate::data::logs::open_journal;
+use crate::data::logs::{current_boot_id, open_journal};
 
 const FIELDS: &[&str] = &["_BOOT_ID", "_SOURCE_MONOTONIC_TIMESTAMP", "MESSAGE"];
 const MAX_BOOTS: usize = 500;
@@ -77,7 +77,7 @@ impl Boot {
             .or_else(|| ata(line))
             .or_else(|| self.scsi(line))
             .or_else(|| card(line))
-            .or_else(|| link(line))
+            .or_else(|| link(line).map(|(name, speed)| Event::Link(name, speed)))
         {
             self.events.push((t_us, since_boot_us, event));
         }
@@ -193,7 +193,7 @@ fn card(line: &str) -> Option<Event> {
     drive(host.to_owned(), model)
 }
 
-fn link(line: &str) -> Option<Event> {
+pub(in crate::data) fn link(line: &str) -> Option<(String, Option<u32>)> {
     static UP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:link (?:is )?|nic )up\b[^\d]{0,16}(\d+(?:\.\d+)?) ?([gm])b(?:ps|it)").expect("valid")
     });
@@ -217,7 +217,7 @@ fn link(line: &str) -> Option<Event> {
     let other = ["ata", "pcie", "pci", "nvme", "usb"]
         .iter()
         .any(|p| name.starts_with(p));
-    (!other).then(|| Event::Link(name.to_owned(), speed))
+    (!other).then(|| (name.to_owned(), speed))
 }
 
 fn speed(mbps: u32) -> String {
@@ -455,9 +455,114 @@ fn name(devices: &mut [Change]) {
     }
 }
 
+#[derive(Debug, Default)]
+pub(in crate::data) struct Lines(Boot);
+
+struct Seen<'a> {
+    device: &'a Device,
+    most: usize,
+    t_us: u64,
+    since_us: u64,
+}
+
+impl Lines {
+    pub fn read(journal: &mut Journal, id: &str, within_us: u64, stop: &Stop) -> anyhow::Result<(Lines, bool)> {
+        let all = Range { from: 0, to: u64::MAX };
+        journal.set_data_threshold(MAX_BYTES)?;
+        let (boot, read) = boot(journal, id, all, within_us, stop)?;
+        Ok((Lines(boot), read))
+    }
+
+    pub fn note(&mut self, t_us: u64, since_us: u64, line: &str) {
+        self.0.note(t_us, since_us, line);
+    }
+
+    pub fn whole(&self) -> bool {
+        self.0.whole()
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        self.0.kernel.as_deref()
+    }
+
+    fn seen(&self) -> BTreeMap<&str, Seen<'_>> {
+        let mut slots = BTreeMap::new();
+        let mut seen: BTreeMap<&str, Seen> = BTreeMap::new();
+        for (t_us, since_us, event) in &self.0.events {
+            apply(&mut slots, event);
+            let Event::On(_, device) = event else { continue };
+            let count = slots.values().filter(|d: &&&Device| d.id == device.id).count();
+            let known = seen.entry(&device.id).or_insert(Seen {
+                device,
+                most: 0,
+                t_us: *t_us,
+                since_us: *since_us,
+            });
+            known.most = known.most.max(count);
+            if known.device.name.is_none() {
+                known.device = device;
+            }
+        }
+        seen
+    }
+
+    pub fn versions_since(&self, before: &Lines, at: When) -> Vec<Change> {
+        let kinds = [
+            (Kind::Kernel, Role::Kernel, "Linux", &before.0.kernel, &self.0.kernel),
+            (Kind::Firmware, Role::Firmware, "BIOS", &before.0.bios, &self.0.bios),
+        ];
+        let differ = kinds.into_iter().filter_map(|(kind, role, name, old, new)| {
+            let (old, new) = (old.as_ref()?, new.as_ref()?);
+            (old != new).then(|| {
+                let mut change = Change::new(at, kind, name, Source::Journal).versions(Some(old), Some(new));
+                change.role = Some(role);
+                change
+            })
+        });
+        differ.collect()
+    }
+
+    pub fn devices_since(&self, before: &Lines, told: impl Fn(Kind, u64) -> bool) -> Vec<Change> {
+        let (was, is) = (before.seen(), self.seen());
+        let mut out = Vec::new();
+        for (kind, has, lacks) in [(Kind::DeviceLost, &was, &is), (Kind::DeviceAdded, &is, &was)] {
+            for (id, seen) in has {
+                if lacks.get(id).is_some_and(|l| l.most >= seen.most) || !told(kind, seen.since_us) {
+                    continue;
+                }
+                let name = seen.device.name.as_deref().unwrap_or(id);
+                let mut change = Change::new(When::at(seen.t_us), kind, name, Source::Journal);
+                change.role = seen.device.role;
+                out.push(change.touching(Thing::Device((*id).to_owned())));
+            }
+        }
+        name(&mut out);
+        out
+    }
+}
+
+pub(in crate::data) fn version_of(journal: &mut Journal, id: &str) -> anyhow::Result<Option<String>> {
+    const FIRST_LINES: usize = 20;
+    let start = Filter::default()
+        .any([("_BOOT_ID", id)])
+        .any([("_TRANSPORT", "kernel")]);
+    journal.set_filter(&start)?;
+    journal.seek(Seek::Head)?;
+    let mut lines = Lines::default();
+    for _ in 0..FIRST_LINES {
+        let Some(e) = journal.next(Fields::Only(FIELDS))? else {
+            break;
+        };
+        lines.note(e.t_us, 0, e.message());
+        if lines.whole() {
+            break;
+        }
+    }
+    Ok(lines.0.kernel)
+}
+
 fn boots(range: Range, stop: &Stop) -> anyhow::Result<(Vec<Boot>, bool)> {
-    let current = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    let current = current.trim().replace('-', "");
+    let current = current_boot_id();
     let kernel = Filter::default().any([("_TRANSPORT", "kernel")]);
     let mut journal = open_journal()?;
     journal.set_data_threshold(MAX_BYTES)?;
@@ -478,7 +583,7 @@ fn boots(range: Range, stop: &Stop) -> anyhow::Result<(Vec<Boot>, bool)> {
             return Ok((boots, true));
         }
         let id = e.get("_BOOT_ID").unwrap_or_default().to_owned();
-        let (mut boot, whole) = boot(&mut journal, &id, range, stop)?;
+        let (mut boot, whole) = boot(&mut journal, &id, range, u64::MAX, stop)?;
         boot.ended = id != current;
         let end = boot.last_us;
         boots.push(boot);
@@ -501,7 +606,7 @@ fn boots(range: Range, stop: &Stop) -> anyhow::Result<(Vec<Boot>, bool)> {
     Ok((boots, false))
 }
 
-fn boot(journal: &mut Journal, id: &str, range: Range, stop: &Stop) -> anyhow::Result<(Boot, bool)> {
+fn boot(journal: &mut Journal, id: &str, range: Range, within_us: u64, stop: &Stop) -> anyhow::Result<(Boot, bool)> {
     let own = Filter::default().any([("_BOOT_ID", id)]);
     let mut boot = Boot::default();
     journal.set_filter(&own)?;
@@ -534,6 +639,9 @@ fn boot(journal: &mut Journal, id: &str, range: Range, stop: &Stop) -> anyhow::R
                 .get("_SOURCE_MONOTONIC_TIMESTAMP")
                 .and_then(|m| m.parse().ok())
                 .unwrap_or(e.t_us.saturating_sub(boot.first_us));
+            if since_boot > within_us {
+                return Ok((boot, true));
+            }
             boot.note(e.t_us, since_boot, e.message());
             last = e.t_us;
             lines += 1;

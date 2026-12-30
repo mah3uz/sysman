@@ -608,11 +608,14 @@ fn new_and_expected_follow_what_an_item_runs_and_survive_a_restart() {
         "a first look has nothing to compare with"
     );
     marks.look(&items);
-    marks.expect(&items[0]);
+    marks.expect(&items[0], true);
     marks.save(&path).unwrap();
     let marks = Marks::load(&path).unwrap();
     assert!(new_since(&items, marks.seen.as_ref()).is_empty());
     assert_eq!(expected(&items, &marks.expected).len(), 1);
+    let mut unmarked = marks.clone();
+    unmarked.expect(&items[0], false);
+    assert!(unmarked.expected.is_empty());
 
     root.write("/etc/modules-load.d/a.conf", "loop\nevil\n");
     root.write("/etc/modules-load.d/b.conf", "loop\n");
@@ -707,4 +710,114 @@ fn what_a_generator_wrote_at_start_up_is_not_called_unpackaged() {
     );
     assert_eq!(named(&items, "var.mount").owner, Owner::Generator(None));
     assert!(not_packaged(&items.items).iter().all(|i| i.name == "web.service"));
+}
+
+#[test]
+fn a_password_reaches_no_field_of_any_kind_yet_changing_it_is_a_change() {
+    let load = |secret: &str| {
+        let root = Root::new();
+        let units = "/usr/lib/systemd/system";
+        root.write(
+            &format!("{units}/web.service"),
+            format!("[Service]\nExecStartPre=/bin/true\nExecStart=-/usr/bin/mysql -p{secret} \\\n  --token {secret}\n"),
+        );
+        root.write(
+            &format!("{units}/web.service.d/local.conf"),
+            format!("[Service]\nExecStart=\nExecStart=!/usr/bin/curl -u bo:{secret} x\nExecStart=/usr/bin/mysql -p{secret}\n"),
+        );
+        root.write(&format!("{units}/dump.timer"), "[Timer]\nOnCalendar=daily\n");
+        root.write(
+            &format!("{units}/dump.service"),
+            format!("[Service]\nExecStart=@/usr/bin/mysqldump mysqldump -p{secret}\n"),
+        );
+        root.write(
+            "/etc/crontab",
+            format!("5 4 * * * root mysql -p{secret} shop%{secret}\n"),
+        );
+        root.write(
+            "/etc/xdg/autostart/chat.desktop",
+            format!("[Desktop Entry]\nName=Chat\nExec=chat --password={secret}\n"),
+        );
+        root.write(
+            "/etc/udev/rules.d/90-disk.rules",
+            format!("RUN+=\"/bin/sh -c \\\"mysql -p{secret}\\\"\", RUN+=\"/usr/bin/mysql -p{secret}\"\n"),
+        );
+        root.write(
+            "/home/u/.ssh/authorized_keys",
+            format!(
+                "command=\"sh -c \\\"mysql -p{secret}\\\"\",environment=\"DB_PASSWORD={secret}\" {} bo\n",
+                key("ssh-ed25519")
+            ),
+        );
+        let bus = Bus {
+            files: vec![
+                ("/usr/lib/systemd/system/web.service", "enabled"),
+                ("/usr/lib/systemd/system/dump.timer", "enabled"),
+            ],
+            loaded: vec![
+                (
+                    "web.service",
+                    "/usr/lib/systemd/system/web.service",
+                    vec!["/usr/lib/systemd/system/web.service.d/local.conf"],
+                    "",
+                ),
+                (
+                    "dump.timer",
+                    "/usr/lib/systemd/system/dump.timer",
+                    vec![],
+                    "dump.service",
+                ),
+                ("dump.service", "/usr/lib/systemd/system/dump.service", vec![], ""),
+            ],
+        };
+        root.load(&session(bus))
+    };
+    let (before, after) = (load("hunter2"), load("hunter3"));
+    let mut marks = Marks::default();
+    marks.look(&before.items);
+    before.items.iter().for_each(|i| marks.expect(i, true));
+    let everything = format!("{before:?} {}", serde_json::to_string(&marks).unwrap());
+    assert!(!everything.contains("hunter"), "{everything}");
+
+    let planted = [
+        ("web.service", "!/usr/bin/curl -u bo:*** x; /usr/bin/mysql -p***"),
+        (
+            "web.service: local.conf",
+            "!/usr/bin/curl -u bo:*** x; /usr/bin/mysql -p***",
+        ),
+        ("dump.timer", "dump.service: @/usr/bin/mysqldump mysqldump -p***"),
+        ("crontab", "mysql -p*** shop"),
+        ("Chat", "chat --password=***"),
+        ("90-disk.rules", "/bin/sh -c \\\"mysql -p***\\\"; /usr/bin/mysql -p***"),
+    ];
+    for (name, runs) in planted {
+        assert_eq!(named(&before, name).runs, runs, "{name}");
+    }
+    let options = "command=\"sh -c \\\"mysql -p***\\\"\",environment=\"DB_PASSWORD=***\"";
+    assert!(
+        named(&before, "bo").runs.ends_with(options),
+        "{}",
+        named(&before, "bo").runs
+    );
+    let fingerprint = |items: &Items, name: &str| named(items, name).fingerprint.clone();
+    for name in planted.iter().map(|p| p.0).chain(["bo"]) {
+        assert_ne!(fingerprint(&before, name), fingerprint(&after, name), "{name}");
+    }
+}
+
+#[test]
+fn a_command_over_several_lines_is_shown_whole() {
+    let root = Root::new();
+    root.write(
+        "/usr/lib/systemd/system/web.service",
+        "[Service]\nExecStart=/usr/bin/web \\\n  # why\n  --password hunter2 \\\n  --port 80\n",
+    );
+    let bus = Bus {
+        files: vec![("/usr/lib/systemd/system/web.service", "enabled")],
+        loaded: vec![("web.service", "/usr/lib/systemd/system/web.service", vec![], "")],
+    };
+    let items = root.load(&session(bus));
+    let runs = &named(&items, "web.service").runs;
+    let words: Vec<&str> = runs.split_whitespace().collect();
+    assert_eq!(words, ["/usr/bin/web", "--password", "***", "--port", "80"]);
 }

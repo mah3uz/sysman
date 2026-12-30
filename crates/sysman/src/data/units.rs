@@ -1,6 +1,11 @@
+pub mod about;
 mod bus;
 #[cfg(test)]
+pub mod fake;
+pub mod log;
+#[cfg(test)]
 mod tests;
+pub mod usage;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -10,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use zbus::zvariant::OwnedValue;
 
-use super::systemd::{Runner, System};
+use super::systemd::Runner;
 use super::why::Props;
 use crate::screens::logs::actions::restartable_unit;
 use crate::screens::processes::unit_args;
@@ -103,8 +108,9 @@ pub fn rank(u: &Unit) -> u8 {
     match (u.active.as_str(), u.sub.as_str()) {
         ("failed", _) => 0,
         ("activating", _) => 1,
-        ("active" | "reloading", "running") => 2,
-        _ => 3,
+        ("active", "exited") => 3,
+        ("active" | "reloading" | "deactivating", _) => 2,
+        _ => 4,
     }
 }
 
@@ -225,7 +231,26 @@ pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
     bus::connect(user)()
 }
 
+pub fn list(manager: &dyn Manager, user: bool) -> Result<Vec<Unit>, String> {
+    let listed = manager.list_units()?;
+    let files = manager.list_unit_files().map(unit_files).unwrap_or_default();
+    Ok(merge_listed(&BTreeMap::new(), listed, &files, user)
+        .into_values()
+        .collect())
+}
+
+pub fn read(manager: &dyn Manager, id: &Id) -> Result<(Unit, Props), ReadError> {
+    let props = manager.properties(&id.name)?;
+    let mut unit = Unit::new(&id.name, id.user);
+    apply(&mut unit, &props);
+    unit.details = Details::Read;
+    Ok((unit, props))
+}
+
 pub fn subscribe() -> (Handle, Receiver<Event>) {
+    #[cfg(test)]
+    return fake::subscribe();
+    #[cfg(not(test))]
     subscribe_with(bus::connect(false), bus::connect(true))
 }
 
@@ -534,7 +559,7 @@ fn merge_listed(
     let mut units = BTreeMap::new();
     for row in listed {
         let mut unit = kept(&row.name);
-        unit.description = row.description;
+        unit.description = described(&row.name, row.description);
         unit.load = row.load;
         unit.active = row.active;
         unit.sub = row.sub;
@@ -568,6 +593,15 @@ pub(super) fn get<T: TryFrom<OwnedValue>>(props: &Props, key: &str) -> Option<T>
     props.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
+/// systemd-run describes what it starts by the whole command, passwords and all.
+fn described(name: &str, text: String) -> String {
+    if name.starts_with("run-") || text.starts_with("[systemd-run]") {
+        journal::redact::line(&text)
+    } else {
+        text
+    }
+}
+
 /// systemd's "not set" (`u64::MAX`, zero, an empty string) clears the value.
 fn apply(unit: &mut Unit, props: &Props) {
     let text = |key, into: &mut String| {
@@ -576,6 +610,7 @@ fn apply(unit: &mut Unit, props: &Props) {
         }
     };
     text("Description", &mut unit.description);
+    unit.description = described(&unit.name, std::mem::take(&mut unit.description));
     text("ActiveState", &mut unit.active);
     text("SubState", &mut unit.sub);
     text("LoadState", &mut unit.load);
@@ -709,7 +744,10 @@ fn changes_machine_state(name: &str) -> bool {
 
 /// Blocking, for as long as polkit's dialog is open; call it off the UI thread.
 pub fn act(verb: Verb, id: &Id) -> Result<(), ActError> {
-    act_with(&System, bus::connect(id.user), verb, id)
+    #[cfg(test)]
+    return fake::act(verb, id);
+    #[cfg(not(test))]
+    act_with(&super::systemd::System, bus::connect(id.user), verb, id)
 }
 
 fn act_with(runner: &dyn Runner, connect: Connect, verb: Verb, id: &Id) -> Result<(), ActError> {

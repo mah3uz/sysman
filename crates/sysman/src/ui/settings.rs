@@ -21,6 +21,7 @@ use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
 use crate::ui::theme::{self, Appearance, TextSize, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
+use crate::ui::widgets::sheet::sheet;
 
 mod collector;
 
@@ -35,9 +36,10 @@ const FILE_POLL: Duration = Duration::from_secs(2);
 const ROW_LABEL: f32 = 13.;
 const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU package power is readable only by root, \
                                other users' disk I/O and open files need root, and per-app traffic needs an eBPF \
-                               program in the kernel. The optional sysman-helper reads only these. It runs as a \
-                               confined system service, is off by default, and only administrators can read its \
-                               data. Turning it on or off asks for authentication.";
+                               program in the kernel. What starts by itself for other users is in their home \
+                               folders and crontabs. The optional sysman-helper reads only these and changes \
+                               nothing. It runs as a confined system service, is off by default, and only \
+                               administrators can read its data. Turning it on or off asks for authentication.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -78,6 +80,33 @@ impl Tab {
     }
 }
 
+/// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
+const PLACES: [(&str, &str, Tab); 14] = [
+    ("Appearance", "dark light theme colours", Tab::General),
+    ("Text size", "font bold bigger zoom", Tab::General),
+    ("Temperature", "celsius fahrenheit units", Tab::General),
+    ("Refresh interval", "redraw speed update", Tab::General),
+    ("Pause when not focused", "idle background battery", Tab::General),
+    ("Drag window from title bar", "move tiled", Tab::General),
+    ("Reset layout", "sidebar widths columns defaults", Tab::General),
+    ("Start at login", "collector sysmand autostart", Tab::Collector),
+    ("Sampling", "collector interval seconds", Tab::Collector),
+    ("History", "collector keep days storage retention", Tab::Collector),
+    ("Connection history", "collector network keep days", Tab::Collector),
+    ("Modules", "collector what is read", Tab::Modules),
+    ("Alerts", "rules notifications limits", Tab::Alerts),
+    ("Read privileged data", "helper root administrator", Tab::Advanced),
+];
+
+/// The label, other words for it and the page of each place `open_place` goes to.
+pub fn places() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    PLACES.iter().map(|(name, also, page)| (*name, *also, page.label()))
+}
+
+pub fn open_place(place: usize, cx: &mut App) {
+    open_at(PLACES.get(place).map(|(_, _, page)| Target::Page(*page)), cx);
+}
+
 /// What opening Settings needs from anywhere in the app, and the dialog once open.
 struct Host {
     live: Entity<Live>,
@@ -99,6 +128,7 @@ pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Run
 
 /// A place in Settings to go to once it is open.
 enum Target {
+    Page(Tab),
     Helper,
     NewAlert(String),
 }
@@ -153,26 +183,7 @@ fn show(
     cx.global_mut::<Host>().open = Some(view.downgrade());
     let content = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        let t = theme(cx);
-        let view = content.clone();
-        let rem = window.rem_size();
-        let height = rem_px(HEIGHT)
-            .to_pixels(rem)
-            .min(window.viewport_size().height - px(32.));
-        let top = ((window.viewport_size().height - height) / 2.).max(px(16.));
-        dialog
-            .w(rem_px(WIDTH).to_pixels(rem))
-            .h(height)
-            .margin_top(top)
-            .close_button(false)
-            // Enter in a field adds an entry; it must not also close the dialog
-            .on_ok(|_, _, _| false)
-            .p_0()
-            .gap_0()
-            .bg(t.window)
-            .border_color(t.control_border)
-            .rounded(rem_px(12.))
-            .content(move |content, _, _| content.min_h_0().child(view.clone()))
+        sheet(dialog, content.clone(), (WIDTH, HEIGHT), window, cx)
     });
     view
 }
@@ -280,6 +291,7 @@ impl Settings {
 
     fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
+            Target::Page(tab) => self.tab = tab,
             Target::Helper => self.tab = Tab::Advanced,
             Target::NewAlert(series) => {
                 self.tab = Tab::Alerts;

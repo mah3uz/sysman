@@ -498,7 +498,7 @@ pub(crate) fn get_all(bus: &zbus::blocking::Connection, dest: &str, path: &str, 
     .map_err(|e| e.to_string())
 }
 
-fn take<T: TryFrom<zbus::zvariant::OwnedValue>>(props: &mut Props, key: &str) -> Option<T> {
+pub(crate) fn take<T: TryFrom<zbus::zvariant::OwnedValue>>(props: &mut Props, key: &str) -> Option<T> {
     props.remove(key).and_then(|v| T::try_from(v).ok())
 }
 
@@ -1091,7 +1091,7 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
-fn tilde(path: &str) -> String {
+pub fn tilde(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&format!("{home}/")) => format!("~{}", &path[home.len()..]),
         _ => path.to_owned(),

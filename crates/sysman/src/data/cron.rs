@@ -3,14 +3,23 @@ use std::io;
 use std::iter;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp, Zoned};
 use journal::Entry;
 use journal::categories::CRON_IDENTIFIERS;
+use journal::reader::{Access, Fields as Read, Filter, Seek};
 
+use super::logs::{access, open_journal};
 use super::systemd::Runner;
+use super::units::log::LogError;
+
+/// Cron on a busy machine writes several lines a minute.
+const LOG_DAYS: u64 = 31;
+const LOG_ENTRIES: usize = 20_000;
+const LOG_TIME: Duration = Duration::from_secs(3);
 
 /// Long enough for any date that exists to come round (29 February can be 8 years away).
 const SEARCH_DAYS: u32 = 366 * 9;
@@ -362,9 +371,20 @@ pub struct Job {
     pub command: String,
     pub stdin: Option<String>,
     pub zone: Option<String>,
+    /// What anacron calls the job in the log.
+    pub name: Option<String>,
 }
 
 impl Job {
+    /// Whether a planned run or a start in the log is this job's: cron logs the line as it stands in the file.
+    pub fn is(&self, user: &str, command: &str) -> bool {
+        self.user == user
+            && match &self.name {
+                Some(name) => name == command,
+                None => self.command == command || percent(command) == (self.command.clone(), self.stdin.clone()),
+            }
+    }
+
     pub fn words(&self) -> Option<String> {
         match self.when {
             When::Cron(f) => f.words(),
@@ -494,6 +514,7 @@ pub fn parse(text: &str, file: &Path, user: Option<&str>) -> Table {
                     command,
                     stdin,
                     zone,
+                    name: None,
                 });
             }
             Err(why) => table.bad.push(Bad {
@@ -544,7 +565,7 @@ pub fn parse_anacron(text: &str, file: &Path) -> Table {
     for (number, line, _) in entries(text) {
         let (period, rest) = word(line);
         let (delay, rest) = word(rest);
-        let (_, command) = word(rest);
+        let (name, command) = word(rest);
         let days = match period {
             "@daily" => Some(Some(1)),
             "@weekly" => Some(Some(7)),
@@ -562,6 +583,7 @@ pub fn parse_anacron(text: &str, file: &Path) -> Table {
                 command: command.to_owned(),
                 stdin: None,
                 zone: None,
+                name: Some(name.to_owned()),
             }),
             _ => table.bad.push(Bad {
                 file: file.to_owned(),
@@ -618,6 +640,7 @@ pub fn load(root: &Path, user: &str, runner: &dyn Runner) -> Table {
                 original: format!("cron.{period}"),
                 stdin: None,
                 zone: None,
+                name: None,
             });
         }
     }
@@ -707,6 +730,50 @@ impl Started {
         let clock = at.map_or_else(|_| "at an unknown time".to_owned(), |z| z.strftime("%H:%M").to_string());
         format!("started {clock}, no result is recorded")
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Starts {
+    /// Oldest first.
+    pub started: Vec<Started>,
+    /// How far back the log was read.
+    pub since_us: u64,
+}
+
+/// Blocking; call it off the UI thread.
+pub fn starts(now_us: u64) -> Result<Starts, LogError> {
+    if access() == Access::OwnOnly {
+        return Err(LogError::NotPermitted);
+    }
+    let failed = |e: anyhow::Error| LogError::Failed(format!("{e:#}"));
+    let horizon = now_us.saturating_sub(LOG_DAYS * 24 * 3600 * 1_000_000);
+    let mut journal = open_journal().map_err(failed)?;
+    journal.seek(Seek::Head).map_err(failed)?;
+    let oldest = journal.next(Read::Only(&[])).map_err(failed)?;
+    let mut since_us = oldest.map_or(now_us, |e| e.t_us).max(horizon);
+    let filter = Filter::default()
+        .any(CRON_IDENTIFIERS.iter().map(|i| ("SYSLOG_IDENTIFIER", *i)))
+        .any([("_UID", "0")]);
+    journal.set_filter(&filter).map_err(failed)?;
+    journal.seek(Seek::Tail).map_err(failed)?;
+    let wanted = Read::Only(&["SYSLOG_IDENTIFIER", "_UID", "MESSAGE"]);
+    let began = Instant::now();
+    let mut entries = Vec::new();
+    while let Some(e) = journal.previous(wanted).map_err(failed)? {
+        if e.t_us < horizon {
+            break;
+        }
+        entries.push(e);
+        if entries.len() == LOG_ENTRIES || began.elapsed() > LOG_TIME {
+            since_us = entries.last().map_or(since_us, |e| e.t_us);
+            break;
+        }
+    }
+    entries.reverse();
+    Ok(Starts {
+        started: started(&entries),
+        since_us,
+    })
 }
 
 /// Cron's and anacron's start lines. Only root's are taken: any program can write under their name.

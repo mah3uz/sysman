@@ -441,7 +441,13 @@ impl CollectorForm {
                 window,
                 cx,
             ),
-            self.toggle("Sync each write to disk", p("general", "fsync"), g.fsync, cx),
+            self.toggle("Force the crash log to disk", p("general", "fsync"), g.fsync, cx),
+            self.toggle(
+                "Force every sample (to hunt a crash)",
+                p("general", "fsync_every_sample"),
+                g.fsync_every_sample,
+                cx,
+            ),
         ];
         let retention = vec![
             self.number(
@@ -517,8 +523,9 @@ impl CollectorForm {
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
             footnote(
-                "Every module samples on a multiple of this interval. Syncing keeps the crash log intact through a \
-                 power loss, at the cost of a disk write each sample. An empty field uses the default shown.",
+                "Every module samples on a multiple of this interval. The crash log is forced to disk \
+             every 30 seconds, and at every reading while something looks risky, so a power cut loses \
+             little. An empty field uses the default shown.",
                 cx,
             )
             .into_any_element(),
@@ -732,6 +739,7 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
+            .relative()
             .w(rem_px(width))
             .px(rem_px(4.))
             .rounded(rem_px(6.))
@@ -740,6 +748,7 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
         t.hairline_width,
     )
     .child(Input::new(state).small().appearance(false).disabled(disabled))
+    .child(crate::ui::widgets::ring::field_ring(state, rem_px(6.)))
 }
 
 fn stored_label(stored: Stored, limit_mb: i64) -> String {

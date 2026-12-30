@@ -20,6 +20,11 @@ pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// A sentence to be read, not scanned.
+pub fn body(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(theme(cx).panel_title).child(text.into())
+}
+
 pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()

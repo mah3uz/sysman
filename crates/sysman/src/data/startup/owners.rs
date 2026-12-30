@@ -85,7 +85,7 @@ pub(super) fn fill(root: &Path, runner: &dyn Runner, out: &mut Items) {
     };
     if let Some(why) = &answers.broken {
         out.unreadable.push(Unreadable {
-            what: "package ownership".to_owned(),
+            what: super::OWNERSHIP.to_owned(),
             why: super::clean(why),
         });
     }

@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use gpui::{App, Global, IntoElement, Styled};
 
+#[cfg(debug_assertions)]
+use crate::screens::help;
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::widgets::segmented::segmented;
@@ -12,10 +14,15 @@ pub enum View {
     Main,
     Groups,
     DiskMap,
-    #[cfg(debug_assertions)]
+    Scheduled,
+    Startup,
+    Boot,
     Security,
-    #[cfg(debug_assertions)]
     Connections,
+    #[cfg(debug_assertions)]
+    Findings,
+    #[cfg(debug_assertions)]
+    Cases,
 }
 
 impl View {
@@ -23,10 +30,11 @@ impl View {
         match tab {
             Tab::Processes => &[Self::Main, Self::Groups],
             Tab::Disk => &[Self::Main, Self::DiskMap],
-            #[cfg(debug_assertions)]
+            Tab::Services => &[Self::Main, Self::Scheduled, Self::Startup, Self::Boot],
             Tab::Logs => &[Self::Main, Self::Security],
-            #[cfg(debug_assertions)]
             Tab::Network => &[Self::Main, Self::Connections],
+            #[cfg(debug_assertions)]
+            Tab::Insights if help::on() => &[Self::Main, Self::Findings, Self::Cases],
             _ => &[Self::Main],
         }
     }
@@ -34,13 +42,20 @@ impl View {
     pub fn label(self, tab: Tab) -> &'static str {
         match self {
             Self::Main if tab == Tab::Disk => "Overview",
+            #[cfg(debug_assertions)]
+            Self::Main if tab == Tab::Insights && help::on() => "Ask",
             Self::Main => tab.label(),
             Self::Groups => "Groups",
             Self::DiskMap => "Disk Map",
-            #[cfg(debug_assertions)]
+            Self::Scheduled => "Scheduled",
+            Self::Startup => "Startup",
+            Self::Boot => "Boot Time",
             Self::Security => "Security",
-            #[cfg(debug_assertions)]
             Self::Connections => "Connections",
+            #[cfg(debug_assertions)]
+            Self::Findings => "Findings",
+            #[cfg(debug_assertions)]
+            Self::Cases => "Cases",
         }
     }
 }
@@ -86,33 +101,6 @@ pub fn switch(tab: Tab, cx: &App) -> Option<impl IntoElement + use<>> {
     })
 }
 
-#[cfg(debug_assertions)]
-pub fn unbuilt(icon: gpui_kit_assets::IconName, name: &'static str, cx: &App) -> impl IntoElement + use<> {
-    use gpui::{ParentElement, div};
-    use gpui_component::Icon;
-
-    use crate::ui::theme::{rem_px, theme};
-    use crate::ui::widgets::text::caption;
-
-    let t = theme(cx);
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(rem_px(6.))
-        .child(Icon::new(icon).size(rem_px(28.)).text_color(t.text_tertiary))
-        .child(
-            div()
-                .text_size(t.panel_title)
-                .font_weight(t.weight_semibold)
-                .child(name),
-        )
-        .child(caption("Not built yet", cx))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,7 +126,6 @@ mod tests {
     #[test]
     fn a_release_offers_no_unbuilt_screen() {
         let views: usize = Tab::ALL.iter().map(|&t| View::of(t).len() - 1).sum();
-        let expected = if cfg!(debug_assertions) { (11, 4) } else { (10, 2) };
-        assert_eq!((Tab::ALL.len(), views), expected);
+        assert_eq!((Tab::ALL.len(), views), (11, 7));
     }
 }

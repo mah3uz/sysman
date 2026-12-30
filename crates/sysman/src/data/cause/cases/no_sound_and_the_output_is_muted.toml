@@ -1,0 +1,8 @@
+words = "no sound"
+sound_output = { id = "sound:output", label = "Built-in Audio Speakers", kind = "sound output", off = "it is muted", turn_on = "pactl set-sink-mute @DEFAULT_SINK@ 0" }
+[expect]
+thing = "device:sound:output"
+sure = "likely"
+says = ["Built-in Audio Speakers", "muted"]
+tries = ["pactl set-sink-mute"]
+at_most = 1

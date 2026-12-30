@@ -3,10 +3,12 @@ use std::time::SystemTime;
 
 use jiff::tz::TimeZone;
 
-use super::Packing;
 use super::find::{Part, Source, modified_us};
+use super::parse::read_any;
 use super::read::{Follow, Reader, Restart};
 use super::records::{Record, Records};
+use super::stamp::{Stamp, complete};
+use super::{Format, Packing};
 use crate::categories::INDEX_FIELDS;
 use crate::entry::Entry;
 
@@ -116,8 +118,30 @@ impl FileLog {
         })
     }
 
+    pub fn part(&self) -> &Part {
+        &self.source.parts[self.opened - 1]
+    }
+
     pub fn next_part(&self) -> Option<&Part> {
         self.source.parts.get(self.opened)
+    }
+
+    pub fn skip_after(&mut self, us: u64) -> io::Result<()> {
+        let parts = &self.source.parts;
+        // the last of them was written to after `us`, but begun before it
+        self.opened += parts[self.opened..].iter().take_while(|p| p.modified_us > us).count();
+        let part = &parts[self.opened - 1];
+        let mut reading = Reading::open(part, &self.source, false, &self.tz)?;
+        let format = reading.records.format().unwrap_or(Format::Plain);
+        let is_later = |line: &str| match read_any(format, line, &self.tz)?.stamp? {
+            Stamp::NoDate(_) | Stamp::Uptime(_) => None,
+            stamp => Some(complete(stamp, part.modified_us, &self.tz)? > us),
+        };
+        if let Some(reader) = &mut reading.reader {
+            reader.pass_over(is_later)?;
+        }
+        self.older = Some(reading);
+        Ok(())
     }
 
     pub fn open_older(&mut self) -> io::Result<bool> {
@@ -321,6 +345,60 @@ mod tests {
             ["six"],
             "reading old parts does not stop the new"
         );
+    }
+
+    #[test]
+    fn parts_from_after_the_time_asked_for_are_not_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            fs::write(dir.path().join(name), text).unwrap();
+            dir.path().join(name)
+        };
+        let at = |path: &Path, packing, modified_us| Part {
+            modified_us,
+            ..part(path, packing)
+        };
+        let parts = vec![
+            at(&file("a", "2026-12-30 10:00:09 INFO new\n"), Packing::None, 90),
+            at(&file("a.1.gz", "this would fail to unpack"), Packing::Gzip, 80),
+            at(&file("a.2", "2026-12-30 10:00:01 INFO asked for\n"), Packing::None, 70),
+            at(&file("a.3", "2026-12-30 10:00:00 INFO older\n"), Packing::None, 40),
+        ];
+        let mut log = FileLog::open_in(&source(parts), TimeZone::UTC).unwrap();
+        log.skip_after(50).unwrap();
+        assert_eq!(messages(&log.older(10).unwrap().entries), ["asked for"]);
+        assert_eq!(log.next_part().unwrap().modified_us, 40);
+        assert!(log.open_older().unwrap(), "nothing more was passed over");
+        assert_eq!(messages(&log.older(10).unwrap().entries), ["older"]);
+    }
+
+    #[test]
+    fn an_hour_long_ago_in_a_large_file_is_reached_without_reading_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.log");
+        let at = |i: i64| jiff::Timestamp::from_second(1_798_624_800 + i).unwrap();
+        let line = |i: i64| format!("{} INFO {i} {}\n", at(i), "x".repeat(200));
+        let text: String = (0..60_000).map(line).collect();
+        fs::write(&path, &text).unwrap();
+        let mut log = FileLog::open_in(&source(vec![part(&path, Packing::None)]), TimeZone::UTC).unwrap();
+        log.skip_after((1_798_624_800 + 500) * 1_000_000).unwrap();
+        let mut read = Vec::new();
+        loop {
+            let page = log.older(2_000).unwrap();
+            read.splice(0..0, page.entries);
+            if page.start {
+                break;
+            }
+        }
+        assert!(read.len() < 12_000, "{} of 60000 were read", read.len());
+        let wanted = messages(&read[..501]);
+        assert!(
+            wanted[0].starts_with("0 x") && wanted[500].starts_with("500 x"),
+            "and none is missing"
+        );
+        add(&path, &line(60_000));
+        log.newer().unwrap();
+        assert_eq!(log.newer().unwrap().entries.len(), 1, "it is still followed");
     }
 
     #[test]

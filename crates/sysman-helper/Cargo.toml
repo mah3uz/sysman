@@ -13,6 +13,8 @@ static-libbpf = ["libbpf-rs/static", "libbpf-rs/vendored"]
 schema.workspace = true
 anyhow.workspace = true
 libc.workspace = true
+redact.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # default-features off links the system libbpf instead of building a vendored copy

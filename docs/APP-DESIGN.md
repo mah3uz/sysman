@@ -53,9 +53,9 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
-- Side panes (Explorer, Hardware, Groups, Logs, Disk Map rail, the process inspector)
-  are resizable by dragging their edge and collapsible; widths and collapsed
-  state are remembered.
+- Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
+  process inspector) are resizable by dragging their edge and collapsible;
+  widths and collapsed state are remembered.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
   Explorer `activity`, Insights `lightbulb`, GPU `monitor`, Energy `zap`,
@@ -72,7 +72,9 @@ crates/sysman/src/
   controls, finding, selected entry and scroll position, and scans the same
   span again; Processes its filter and the selected process by pid and start
   time (sort, columns and tree are preferences); Explorer its window, pin,
-  charts and compared processes. The rest open fresh. Kept state lives for the
+  charts and compared processes; Connections its filters, grouping, selection
+  and which of its two lists showed; Security its range, search, selection and
+  the filters and order of each part, with the check that was open. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -83,12 +85,23 @@ crates/sysman/src/
   state: the title-bar buttons, Alt+Left and Alt+Right, or a mouse's side
   buttons. No key is the only way, as a desktop may take it for itself. Going
   somewhere new clears Forward; staying put adds nothing.
-- Services, Security and Connections are not built yet: debug builds show an
-  empty screen for each, release builds leave them out.
+- Security is not built yet: debug builds show an empty screen, release
+  builds leave it out.
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
-  Settings. A key that types text is never bound
-  where a field can have the focus, and none acts behind an open dialog.
+  Settings, Ctrl+K the palette, `/` or Ctrl+F go to the search field (the
+  palette where a screen has none), `t` goes to a time in Explorer, and `?`
+  lists them all, drawn from the same table. A key that types text does
+  nothing while a field has the focus, and none acts behind an open dialog.
+- The palette (`ui/palette.rs`) finds screens and their views, actions,
+  settings, services and other units, processes, users, disks, adapters,
+  metrics and saved filters by name, and offers to search the logs for the
+  rest. It asks when it opens and keeps nothing running once closed. What was
+  chosen last wins a tie; the last 20 choices are in `recent.json` in the data
+  folder. An action goes through the same question as its button.
+- The list of a screen has the keys when the screen opens (`Keep::keys`), and
+  Escape in a search field returns there. Tab goes through the controls; the
+  one it stops at has a blue ring.
 - When the window is narrower than the strip, labels collapse to icons with
   tooltips.
 - Default 1280×720, minimum 860×520.
@@ -129,20 +142,46 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 
 | For | Use |
 | --- | --- |
-| The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last |
+| The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
-| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead |
+| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
+| A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read |
-| Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
-| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
+| Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
+| Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
+| A control that Tab stops at and the library does not draw | `ring::ring`, and `ring::field_ring` for a field with a border of its own; the library's own have one |
+| A view of the Services tab | `screens/services/frame.rs`: `Frame` holds the rows, search field, both panes and the list's focus; `Framed` gives the toolbar's start, the panes and the layout around them, the list's keys and the details button |
+| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
+| The arrow to a chart's larger view, where the chart has no `panel` of its own | `panel::expand` |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
+| Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
+| Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `data::lookup::Lookup` runs the search and stops it when dropped |
+| What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
-| A limit on everything below it | `state::banner`, with `state::command` when a command lifts it |
+| A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
+| Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
-| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
-| Text another program wrote | `text::mono` |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. Event marks on a chart come from `TrendChart` |
+| What the parts of a chart are | `legend::item`: a swatch (`square`, `band` or `line`), then the name, in the order they are stacked from the top. The rest is "Other", in grey, and last |
+| The largest of many, by name | `charts::bars::bar`: name, a bar made of parts, the count. Ten at most, all against the largest of them; the note says how many there are |
+| When in the day something happens | `charts::heatmap::heatmap`: a row for each day, a cell for each hour, one hue, darker is more, with `shades` as its scale. An hour that was not measured is blank, not a zero |
+| Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
+| One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
+| What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
+| Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
+| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted |
+| Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
+| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
+| A line to type in | `toolbar::field`, which `search_field` is made of |
+| Sentences to read | `text::body`; `footnote` for what explains them |
+| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
+| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
+| Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
+| A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
+| The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
+| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export` |
 
 ## 5. Charts
 
@@ -158,9 +197,11 @@ One `TrendChart` element used everywhere:
 - reduction per metric: mean for rates and utilisation, max for temperatures
   and fans, last for states and counters;
 - paths are cached per (data version, size), so a 2 s tick rebuilds only the
-  charts whose data changed.
+  charts whose data changed;
+- `compact_axis` for small charts side by side. A tooltip never starts left of
+  its plot, and an event's text may have a second line for its reason.
 
-Sparkline (card strip, 57 px, 1.5 px line, end dot), core bars, stacked bar,
+Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap and energy flow are separate small elements.
 
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
@@ -181,6 +222,18 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 - Header: CPU model; "16 cores · 32 threads · 2 CCDs · 128 GB"; uptime and boot
   time. Range picker 5 min / 30 min / 1 hr / 6 hr / 24 hr / 7 day, remembered
   per tab.
+- Under the header, one line that answers "is everything all right?" from
+  `data/now.rs`: failed units, active alerts, memory pressure within the last 15
+  minutes that was Critical or stayed at Warning for a minute, programs killed for lack of
+  memory (one kill counted once, whoever reported it), crashes and failed
+  sign-ins of the last 24 hours, disks that will be full within 14 days, a restart that is
+  needed, a clock that is not synchronised. Each leads to the screen that
+  explains it; with more than one, "All 6" lists them. With none, "Nothing
+  needs attention", with a green mark only when everything could be read.
+  Hovering says what was checked and what could not be. The line has the same
+  height in every state. One reading, shared with Insights, is taken when
+  either screen opens if the last is over a minute old, and every 5 minutes
+  while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
   (`anon_bytes`), CACHED (`cache_bytes`), COMPRESSED (zram `compressed_bytes`
   when zram exists, else KERNEL = slab + stacks + page tables), SWAP.
@@ -283,6 +336,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   socket request (DESIGN.md, "Privileged helper"), once per selection. For
   another user's process with no sockets matched while `holders_error` is set,
   one line gives the reason with the "Enable…" hint. Hidden when it has none.
+- **Open files**: what the selected process has open, folded at first and read
+  when it is opened: files and folders, deleted files that still take space,
+  devices, connections (a count, with the way to them on Network), loaded
+  libraries, pipes and memory. A long list gets a filter. "Look again" repeats
+  it; nothing repeats it by itself.
 - The search field also takes exactly `port:<n>`: the table lists every
   process, `listeners` is asked once typing pauses, and one line under the
   field names the holder, which is selected (a process other than PID 1 or a
@@ -320,12 +378,75 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 ### 6.5 Network
 Header with the Network · Connections switch over "Primary: <iface> · Router
 <gateway>"; big DOWNLOAD/UPLOAD; range picker, on a second line in a narrow
-window; throughput chart; session totals; Per-app traffic (needs the helper's
+window; throughput chart; session totals; "Is it slow, and where?" (below); Per-app traffic (needs the helper's
 eBPF counters, else a helper hint); Adapters (glyph, name, Primary/Connected/No
 address capsules, IPv4/IPv6, MAC, rates, Wi-Fi signal; the chevron expands MTU,
 link speed, packets, errors, drops, state and the adapter's own chart, whose
 arrow opens its detail sheet); Configuration (host name, primary interface,
 default routes, DNS); rail with TCP and Sockets charts.
+
+**Is it slow, and where?** (`screens/network/health.rs`) follows the way out:
+this computer, its router, the internet, then what went wrong over the chosen
+range. Each chart has one line on what is normal, and a state word only where the
+data supports one.
+
+- **Delay to your router**: one unprivileged ping a second from the app, only
+  while the page is open and not paused. The socket is tied to the router's
+  adapter, looks no route up and has a time to live of one hop, so nothing beyond
+  the local network is reached. The router comes from the kernel's route tables,
+  IPv6 too; a gateway on a VPN, dial-up or mobile adapter is not asked. Judged
+  from 20 pings on: over 20 ms by cable or 50 ms on Wi-Fi is "Slow", one in ten
+  without an answer is said. A router that never answers is "No answer" and
+  nothing more, unless the kernel cannot find its address on the network.
+- **Delay to the internet**: the middle of the round trips TCP measured on open
+  connections to public addresses that moved data within the last minute, asked of
+  the daemon every 5 s at most. Nothing is sent, and no verdict is given, since it
+  depends on how far the servers are.
+- These two are not recorded, so they show the last 5 minutes and not the range.
+- **Lost and sent again**: retransmits as a share of segments sent, over at least
+  a minute and 100 segments a point; no verdict below 1,000 segments. Loopback
+  counts in, as the kernel has one counter.
+- **Failed connections**: never opened, cut off by a reset, and turned away by a
+  busy service here, the last only when there were any. The counts are summed from
+  averages, so they carry a `~`.
+- **Cable and Wi-Fi errors**: what the adapters' error counters gained. Bridges and
+  VPNs are left out. A counter that restarts, and a time without readings, add
+  nothing. Dropped packets are not shown: a healthy adapter drops what it
+  does not know.
+- **Marks** where a link went down, on all three: from the kernel's and
+  `wpa_supplicant`'s lines in the journal, with the reason in words, and from
+  `link_drops` where the journal says nothing. Drops around a sleep are left out.
+  The journal is read newest first, at most 20,000 lines or 3 s, and the line under
+  the charts says when that was not all or not permitted.
+
+**Connections** (`screens/connections/`) answers which program talks to whom.
+The daemon is asked only while the view shows, at the user's refresh interval
+and never sooner than the last answer took; nothing is recorded.
+
+- Header line: connections, incoming, TCP ports listening, how many of those
+  the network can reach, and the rates of all. A bound UDP port is as often a
+  client's as a service's, so it is not counted as listening.
+- Talking: program, then remote address, then connection, or flat. A group of
+  one is shown as its connection. Columns: App, Remote, Down, Up, Total,
+  Direction, State, User, Round trip, Resent, Open for. A new row is tinted
+  and a closed one stays dimmed for one reading.
+- Listening: a row for each port and program, whatever number of sockets it
+  has, with how far it can be reached and who is connected now.
+- Left pane: direction, state and user, or reach and protocol, with counts.
+  Connections within this machine are hidden, with their number beside the
+  switch that shows them. The search field takes a word, an address, or
+  `app:`, `user:`, `unit:`, `port:`, `address:`, `state:`, `direction:` and
+  `protocol:`.
+- A program that cannot be named shows its service, else "Unknown program",
+  and one line above the table says why. A connection that winds down keeps the program it
+  had, which the kernel no longer tells.
+- "Open for" has a plus, or "over" in the inspector, for what was open before
+  the first reading. UDP bytes are not counted by the kernel and show a dash.
+- Inspector: remote address with "Look up name", which asks DNS only when
+  clicked; facts; rates since the page opened; why the program runs; links to
+  its process and logs; its other connections. It stays when the
+  connection closes. Nothing here closes a connection.
+- An older daemon, no daemon, no match and a list cut at 5,000 each say so.
 
 ### 6.6 Disk and Disk Map
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,
@@ -334,6 +455,16 @@ default routes, DNS); rail with TCP and Sockets charts.
   hwmon, controller state, btrfs error counters and missing devices; SMART
   health through the privileged helper), Free space per filesystem with the
   used-space chart, Top disk processes (other users' I/O through the helper).
+- **In use by**: the programs that use the filesystem selected under Free space,
+  each leading to Processes. For a drive that can be taken out it is the first
+  panel and is asked at once; for others it is folded after Free space. A list
+  from which programs are missing says "At least", never "No program".
+- **Deleted files that still take space**: looked for from Free space. From
+  500 MB (`WORTH_TELLING`) it is a panel with the programs that hold them; below
+  that, one line. An update leaves up to a few hundred MB of old libraries in
+  running programs, which explain no full disk. It never offers to end a program.
+- **Who uses a file or folder**: a path that is typed or picked, and "Who uses
+  this…" for the item selected in Disk Map.
 - Overview / Disk Map view switch in the header.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
   one filesystem, skips unreadable directories and counts them); squarified
@@ -371,9 +502,11 @@ Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
 ### 6.9 Insights
-"What's happening" callouts from rules over recent history: swap climbing,
-sustained high CPU process, memory growth (from `proc_rollup_1m` slope), OOM
-kills (`oom_kills_total` rising), thermal throttling (GPU throttle reasons).
+"What's happening" lists the same items as the Dashboard's line, and says
+under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
+sustained high CPU process, memory growth (from `proc_rollup_1m` slope),
+thermal throttling (GPU throttle reasons). Memory pressure and out-of-memory
+kills are judged only by that list.
 Pressure events chart (last 2 h). Top consumers by average or peak over
 1h/6h/24h/7d from `proc_rollup_1m`, grouped by command.
 
@@ -423,16 +556,27 @@ what sysman recorded at the same moment. Reading and the index live in
      source, message in monospace, ellipsised). Identical consecutive
      messages from the same source fold into one row with a "×N" pill. A
      boot boundary is a full-width divider row; a boot that ended without
-     shutdown says so on its divider in red.
+     shutdown says so on its divider in red. A column with the time since the
+     row above is off until its button turns it on; "Measure from here" in a
+     row's menu counts from that row instead. Within a boot the times come from
+     the boot's own clock, so setting the clock does not change them; across
+     boots, and for packages, they come from the computer's clock and say
+     "clock".
 - *Inspector* (resizable, collapsible, shown only for a selection, like the
-  process inspector): priority, source and time; the full message
-  (multi-line, selectable); the finding the entry belongs to, if any;
+  process inspector): the finding the entry belongs to, if any; priority,
+  source and time; the full message (multi-line, selectable); the time to the
+  microsecond, with when it was sent if that differs by over 1 ms, and since
+  the boot; the unit's state now, which leads to it in Services;
+  **Around this entry** — the nearest 6 each way, or ±2 s, ±10 s or ±1 min (60
+  entries and 2 s of reading at most each way), each with its offset, no filter
+  applied, the same unit in bold; **Explanation** — the message catalog's text;
+  **This run** and **This session** — start, end, how it ended, entries and
+  worst level, with a button that filters to it, and the unit's other runs;
   **What sysman recorded** — CPU, memory and CPU temperature around the entry
   from history (±10 min, the entry's time as a rule), plus the process's own
   memory history when the entry names a pid sysman recorded (crashes, OOM
-  victims) and its **Why it ran** line (below); "Open in Explorer at HH:MM"; **Around this entry** — the 6 entries
-  before and after it with no filter applied; every journal field as a
-  key/value list. Actions: Copy (entry as text), Copy fields (JSON), Show
+  victims) and its **Why it ran** line (below); "Open in Explorer at HH:MM"; every journal field as a
+  key/value list. A block with nothing to say is absent. Actions: Copy (entry as text), Copy fields (JSON), Show
   backtrace (crashes: the stack trace from the coredump's MESSAGE, else
   `coredumpctl info <pid>` output, in a sheet), Restart unit (failed units,
   through the same systemctl runner Settings uses, confirmed first).
@@ -503,6 +647,149 @@ scan.
 `systemd-journal`, `adm` or, on Arch, `wheel`), a banner says only this user's
 entries are shown and gives `sudo usermod -aG systemd-journal $USER`. Without
 libsystemd the page falls back to `journalctl`; without either, it says so.
+
+**Security** (`screens/security/`, facts in `data/security/`) answers who has
+been on this computer, who used administrator rights, and whether something is
+worth changing. Its parts share one sidebar, search and inspector:
+
+- *Sign-ins*: who is signed in now (logind, asked every 15 s while the view is
+  open), then every user, address and way in with its count. Failures from the
+  internet are one line with their total, at the foot until a column is sorted;
+  an address that also got in is never folded.
+- *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
+  before a command are told on its line.
+- *Accounts*: accounts, groups, shells and passwords that were changed.
+- *Checks* (`data/checks.rs`): what a careful person would look at, in three
+  states, worst first: Look at this, Can't tell, Fine. Read when the section is
+  opened and on reload, without administrator rights and without changing
+  anything. What could not be read is Can't tell, never Fine, and what is
+  normal on this distribution is Fine. The details give the evidence, what was
+  not looked at, why it matters and how to change it, with a command only where
+  the distribution is known. Ignore moves a line to the end; it comes back when
+  something else is found (`app.security.ignored` in `ui.toml`).
+
+The journal is read once per range, newest first, at most 500,000 lines or
+100,000 events; past that a banner says from when. Commands pass through
+`redact` before they are kept, so no list, copy, file or filter holds a
+password. A name that is no account here is "Unknown user" and is only
+counted, since people type passwords into the name field. Words stay factual:
+no score, and no alarm for a mistyped password. Programs whose lines are not
+understood are listed with their number under Not recognised. Each line opens
+its entries in Logs.
+
+### 6.12 Services
+Is something broken, and what is this service? systemd's units, the system's
+and the user's in one list, live from both managers (`data/units.rs`); the
+screen is `screens/services/`.
+
+- *Sidebar*: State (Failed, Starting, Running, Changed since boot), Kind and
+  Run by, each with counts. The list opens on services, and a failed unit of
+  any kind is always among them. The devices and mounts a user's manager
+  repeats are listed once.
+- *Failures strip*: 6 hr, 24 hr or 7 day, a track for each of the latest four
+  units that failed or kept restarting, from the recorded events. A click
+  selects the unit.
+- *List*: what failed first, then starting, running, done and the rest. Columns
+  leave by need when it is narrow; the state and the name stay. "Reading…"
+  stands where a value has not been read. A unit with only a file is not read
+  until it is selected, because reading it makes systemd load it.
+- *Inspector*: the state as a sentence, the last lines of a run that failed,
+  the actions and what came of them, the facts, the latest runs, errors in its
+  log, CPU and memory from the recorded processes, listening ports, what
+  starts it and what it needs, and the unit file as text. It links to its log,
+  to one run's log and to its process.
+- *Actions* are always confirmed. The question names what stops with the unit
+  and warns when it carries the network, the display or the sign-in. What the
+  session or the system rests on has no Stop.
+- Without systemd the page says so; without a user manager it lists the
+  system's units and says why the others are missing.
+
+**Scheduled** (`screens/services/scheduled/`) is the tab's second view: what
+does this computer do by itself, and did last night's backup run? systemd's
+timers and cron's jobs in one list, read again every 30 s and after a run asked
+for here (`data/timers.rs`, `data/cron.rs`).
+
+- *Sidebar*: State (Failed, Overdue, Never runs, Switched off), Kind (Timers,
+  Cron jobs, Folder scripts, Anacron jobs) and Run by. "Never runs" holds bad
+  lines, dates that never come and files cron skips.
+- *Day strip*: yesterday, today or tomorrow, a track for each job, the failed
+  and the overdue first, then those that run at the same time as another, which
+  have an orange edge. The colour of a mark is its result; planned is blue.
+  Marks that would touch become one bar. Lengths are known for timers only, so
+  two cron jobs meet when they start in the same minute. A job that runs oftener
+  than hourly is not compared. In a small window beside the inspector only the
+  tracks stay.
+- *List*: failed, overdue, never runs, running, then by the next run. The
+  schedule is in words, as it is written beside it.
+- *Inspector*: the state as a sentence, Run now (confirmed; it starts the unit,
+  not the timer), the schedules, the next and last run, what runs at the same
+  time, the runs or starts in the log, and where it is set.
+- What is not recorded is said: cron keeps no result, folder scripts and anacron
+  jobs have no set times, systemd forgets results at a restart, other users'
+  crontabs can't be read, and whether a cron daemon runs is not checked.
+
+**Startup** (`screens/services/startup/`) is the tab's third view: what starts
+with this computer, do I need it, and is anything there that I didn't put
+there? Services, timers, cron, desktop autostart, shell start-up files,
+preloaded libraries, device rules, kernel modules and SSH keys in one list
+(`data/startup.rs`), read when the view opens and with its reload button.
+
+- *Sidebar*: Show (New, Not from a package, Changed, Expected, Off, Not read),
+  Kind and Run by. Other users are listed only when the helper answers; else a
+  line at the foot says why not, with the way to its switch.
+- *New* is compared with what was seen before the app was started, so it stays
+  marked until "Mark as seen" or the next start. The first look at a source has
+  nothing to compare with and marks nothing.
+- *No alarm*: only New is blue and Not read is orange. An item that is not from
+  a package stays grey, and the text says that own scripts count as that. Where
+  no package manager is known, the owner is "not known".
+- *Inspector*: what starts it and where it came from in words, Turn off
+  (services, timers and autostart entries, confirmed), Mark as expected, what it
+  runs with passwords removed, and its file. After turning one off the list is
+  read again; what is still on is said to be.
+
+**Boot Time** (`screens/services/boot/`) is the fourth view: why does this computer
+take so long to start, and did an update make it slower? It is read once when it
+opens and again on request (`data/boot.rs`).
+
+- *Sentence*: how long it took, the part that took longest, the slowest service
+  that was ready before the end, and what the latest 30 starts before it, timed
+  in the same parts, usually took. It names the part that grew only when this
+  start took a fifth and 5 s longer. It never says what turning a unit off would
+  save.
+- *Bar and list*: the parts of the start as one bar, and under it each unit on
+  the same axis, longest first. "Services only" leaves out what came before
+  them. The critical chain is blue and has a word beside it; teal is not
+  finished.
+- *Inspector*: when it began, what it started right after, the critical chain,
+  its log at that moment and the unit in Services.
+- *Earlier starts*: a column for each of the latest 60 at most, in the colours of
+  the bar, with a dot over those that followed a package change. A click opens
+  the log of that start, and its menu (right-click) compares this start with it.
+  It is folded in a low window; "Compare with a usual start" stays. That takes
+  the latest start whose total is within a fifth or 5 s of the usual, with the
+  same kernel if there is one. With fewer than 3 to judge by it takes the start
+  before.
+- *Comparison* (`compare.rs`, read by `data/boot/compare`): takes the place of the
+  list until "Back to this start" or Esc. One sentence says what differs most.
+  Under it are what else changed between the two (nearest to a slow unit or a
+  missing device first, the rest folded), both starts on one axis with the units
+  that took much longer or ran at one only, units that failed at one only,
+  warnings of one only, and devices of one only. A line opens its place in Logs.
+  - Messages are compared as patterns, so other numbers, ids and addresses make
+    no difference. What the 4 starts before the earlier one also had now and then
+    is folded, as are units that timers and sockets start.
+  - A change is only ever "also changed", never the cause.
+  - A start that was cut short, pruned, not finished or without a sign-in is
+    never said to lack something it had no time for; a banner says what can't be
+    compared.
+  - The first 10 minutes of each are read, off the UI thread, and stopped when
+    left. Without a journal the kernel's log file gives devices, warnings and
+    kernel versions of the last two starts.
+- What is not known is said: no firmware or loader times, a container or a soft
+  restart (services only), a machine still starting (no total, and what is not
+  finished), one start in the log, or a log this user may not read. A unit
+  started again since is not listed: systemd keeps only its latest start.
 
 ## 7. Memory pressure index
 

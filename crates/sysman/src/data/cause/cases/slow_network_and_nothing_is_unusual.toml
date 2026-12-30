@@ -1,0 +1,4 @@
+words = "slow network"
+[expect]
+outcome = "nothing"
+outside = ["router"]

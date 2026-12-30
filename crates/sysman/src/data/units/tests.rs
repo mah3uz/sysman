@@ -181,8 +181,8 @@ fn failed_units_come_first_and_their_details_are_read_unasked() {
             "d-bad.service",
             "c-start.service",
             "b-run.service",
-            "a-idle.service",
-            "e-done.service"
+            "e-done.service",
+            "a-idle.service"
         ]
     );
     let bad = w.unit("d-bad.service");
@@ -500,4 +500,18 @@ fn nothing_that_switches_the_machine_off_can_be_started() {
         offered(Verb::Enable, "nvidia-suspend.service"),
         "enabling does not start it"
     );
+}
+
+#[test]
+fn a_command_that_stands_as_a_description_loses_its_password() {
+    let shown = |name, text: &str| described(name, text.into());
+    let typed = "/usr/bin/mysql --password=hunter2 shop";
+    for (name, text) in [
+        ("run-p1-i2.scope", typed.to_owned()),
+        ("backup.service", format!("[systemd-run] {typed}")),
+    ] {
+        let said = shown(name, &text);
+        assert!(!said.contains("hunter2") && said.contains("mysql"), "{said}");
+    }
+    assert_eq!(shown("a.service", "Password = prompts"), "Password = prompts");
 }

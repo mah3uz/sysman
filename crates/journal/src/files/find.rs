@@ -148,13 +148,16 @@ impl Options {
     }
 }
 
+pub fn one(path: &Path, options: &Options) -> Option<Source> {
+    let mut s = Search::new(options);
+    s.added(path);
+    s.known(KNOWN);
+    let found = s.finish().sources;
+    found.into_iter().find(|s| s.found.contains(&Found::Added))
+}
+
 pub fn sources(options: &Options) -> Listing {
-    let mut s = Search {
-        walk: Walk::new(options),
-        places: &options.places,
-        logs: Vec::new(),
-        by_key: HashMap::new(),
-    };
+    let mut s = Search::new(options);
     for path in &options.added {
         s.added(path);
     }
@@ -403,7 +406,16 @@ struct Search<'a> {
     by_key: HashMap<String, usize>,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    fn new(options: &'a Options) -> Search<'a> {
+        Search {
+            walk: Walk::new(options),
+            places: &options.places,
+            logs: Vec::new(),
+            by_key: HashMap::new(),
+        }
+    }
+
     fn added(&mut self, path: &Path) {
         let path = match path.to_str() {
             Some(p) if p.starts_with("~/") => self.places.at(p),

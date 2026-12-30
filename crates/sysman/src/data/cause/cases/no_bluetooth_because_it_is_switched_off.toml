@@ -1,0 +1,8 @@
+words = "bluetooth is not working"
+device = [{ id = "bt:hci0", label = "Acme Bluetooth radio", kind = "bluetooth adapter", names = ["hci0", "btusb"], driver = "btusb", needs_driver = true, off = "it is switched off", turn_on = "rfkill unblock bluetooth" }]
+[expect]
+thing = "device:bt:hci0"
+sure = "likely"
+says = ["Acme Bluetooth radio", "switched off"]
+tries = ["rfkill unblock bluetooth"]
+at_most = 1

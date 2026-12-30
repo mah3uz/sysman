@@ -1,6 +1,7 @@
 mod autostart;
 mod cron;
 mod other;
+mod others;
 mod owners;
 mod shell;
 #[cfg(test)]
@@ -18,12 +19,19 @@ use sha2::{Digest, Sha256};
 use sysman_config::edit::write_atomic;
 
 pub use autostart::disable;
+pub use others::{items as items_of, others};
+pub(crate) use schema::startup::clean;
 pub use units::Session;
 
 use super::systemd::Runner;
+use super::units::Id;
 
 const READ_LIMIT: u64 = 1024 * 1024;
-const TEXT_LIMIT: usize = 2000;
+/// Named among what could not be read when no package manager could say whose a file is.
+pub const OWNERSHIP: &str = "package ownership";
+const OTHERS: &str = "other:";
+const OTHERS_TABLES: &str = "other:tables";
+const OTHERS_HOMES: &str = "other:homes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -53,6 +61,8 @@ pub struct Item {
     pub fingerprint: String,
     pub kind: Kind,
     pub name: String,
+    /// What its file says it is for, or when it runs.
+    pub description: String,
     pub runs: String,
     pub user: String,
     /// The file that makes it start; not cleaned, so a view must clean it before drawing it.
@@ -62,6 +72,21 @@ pub struct Item {
     pub owner: Owner,
     pub modified_since_install: Option<bool>,
     pub user_manager: bool,
+}
+
+impl Item {
+    pub fn unit(&self) -> Option<Id> {
+        // the id keeps the unit's own name, which for a linked unit need not be the file's
+        let name = self.id.strip_prefix("unit:")?.split_once(':')?.1;
+        Some(Id {
+            name: name.to_owned(),
+            user: self.user_manager,
+        })
+    }
+
+    pub fn of_others(&self) -> bool {
+        self.id.starts_with(OTHERS)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,14 +112,32 @@ pub fn load(root: &Path, home: &Path, uid: u32, runner: &dyn Runner, session: &S
     owners::fill(root, runner, &mut out);
     out.items
         .sort_by(|a, b| (a.kind, &a.name, &a.id).cmp(&(b.kind, &b.name, &b.id)));
-    // identical cron lines and repeated keys would otherwise share an id
+    tell_apart(&mut out.items);
+    out
+}
+
+/// Identical cron lines and repeated keys would otherwise share an id.
+fn tell_apart(items: &mut [Item]) {
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-    for item in &mut out.items {
+    for item in items {
         let n = seen.entry(item.id.clone()).or_insert(0);
         *n += 1;
         if *n > 1 {
             item.id = format!("{}#{n}", item.id);
         }
+    }
+}
+
+/// What `/etc/ld.so.preload` names, each with the package its library belongs to.
+pub fn preloaded(root: &Path, runner: &dyn Runner) -> Items {
+    let mut found = Found::new(root, 0);
+    other::preload(&mut found);
+    let mut out = found.out;
+    for item in &mut out.items {
+        item.path = PathBuf::from(&item.name);
+    }
+    if !out.items.is_empty() {
+        owners::fill(root, runner, &mut out);
     }
     out
 }
@@ -134,8 +177,24 @@ impl Marks {
         }
     }
 
-    pub fn expect(&mut self, item: &Item) {
-        self.expected.insert(item.id.clone(), item.fingerprint.clone());
+    /// Other users' items come only with the helper's answer, so its first one is a first look too.
+    pub fn look_at_others(&mut self, items: &[Item], homes: bool) {
+        self.look(items);
+        let first = [true, homes].into_iter().zip([OTHERS_TABLES, OTHERS_HOMES]);
+        let seen = self.seen.get_or_insert_default();
+        seen.extend(
+            first
+                .filter(|(read, _)| *read)
+                .map(|(_, id)| (id.to_owned(), String::new())),
+        );
+    }
+
+    pub fn expect(&mut self, item: &Item, expected: bool) {
+        if expected {
+            self.expected.insert(item.id.clone(), item.fingerprint.clone());
+        } else {
+            self.expected.remove(&item.id);
+        }
     }
 }
 
@@ -147,7 +206,13 @@ pub fn new_since<'a>(items: &'a [Item], seen: Option<&Set>) -> Vec<&'a Item> {
     let Some(seen) = seen else {
         return Vec::new();
     };
-    items.iter().filter(|i| i.enabled && !holds(seen, i)).collect()
+    let compared = |i: &Item| match i.kind {
+        _ if !i.id.starts_with(OTHERS) => true,
+        Kind::Cron => seen.contains_key(OTHERS_TABLES),
+        _ => seen.contains_key(OTHERS_HOMES),
+    };
+    let new = |i: &&Item| i.enabled && compared(i) && !holds(seen, i);
+    items.iter().filter(new).collect()
 }
 
 pub fn expected<'a>(items: &'a [Item], expected: &Set) -> Vec<&'a Item> {
@@ -156,17 +221,6 @@ pub fn expected<'a>(items: &'a [Item], expected: &Set) -> Vec<&'a Item> {
 
 fn holds(set: &Set, item: &Item) -> bool {
     set.get(&item.id) == Some(&item.fingerprint)
-}
-
-pub(super) fn clean(text: &str) -> String {
-    text.chars()
-        .take(TEXT_LIMIT)
-        .map(|c| match c {
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect()
 }
 
 fn hash(parts: &[&str]) -> String {
@@ -359,6 +413,7 @@ impl<'a> Found<'a> {
             fingerprint,
             kind,
             name: clean(name),
+            description: String::new(),
             runs: clean(runs),
             user: self.user.clone(),
             path: path.to_owned(),

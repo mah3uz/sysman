@@ -1,0 +1,7 @@
+words = "wifi"
+log = [
+  { t_ago = "5m", kernel = true, priority = 3, text = "[BLOCK] IN=wlan0 OUT= SRC=192.0.2.1 DST=192.0.2.9" },
+  { t_ago = "4m", kernel = true, priority = 3, text = "[BLOCK] IN=wlan0 OUT= SRC=192.0.2.1 DST=192.0.2.9" },
+]
+[expect]
+outcome = "nothing"

@@ -1,0 +1,13 @@
+words = "computer is slow"
+process = [{ pid = 2100, ppid = 1500, start_time = 1759990000, name = "webfox", command = "/usr/lib/webfox/webfox", state = "S", cpu_pct = 12.0, memory = 14000000000, mine = true, net_bps = 20000 }]
+measure = [
+  { of = "computer", what = "memory_available_pct", label = "Free memory", now = 2, usual = { low = 35, typical = 60, high = 80, days = 14 } },
+  { of = "computer", what = "memory_stall", label = "Waiting for memory", now = 38 },
+  { of = "program:webfox", what = "memory", label = "webfox", now = 14000000000, usual = { low = 900000000, typical = 1800000000, high = 3500000000, days = 14 } },
+]
+[expect]
+thing = "program:webfox"
+sure = "likely"
+says = ["webfox", "memory"]
+why = ["memory"]
+at_most = 1

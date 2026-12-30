@@ -24,10 +24,36 @@
   filesystem until the next refresh.
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
+- **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
+- **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
+- **Collector memory:** it no longer grows with every program that asks it something. After hours of use it could hold more than 200 MB; now it stays near what it needs.
+- **Charts** of something recorded for less than their whole span are no longer drawn too coarsely.
+- **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.
+- **Scheduled jobs:** in Services, everything that runs by itself at a set time, from systemd timers and cron: when it last ran and how that went, when it runs next, what is overdue, and which jobs run at the same time.
+- **Startup:** in Services, everything that starts by itself: services, timers, cron jobs, desktop autostart, shell start-up files, kernel modules and SSH keys, with what each is for, which package it came from, and what is new since you last looked. Services, timers and autostart entries can be turned off there.
+- **Boot Time:** in Services, how long this computer took to start and what took the time, step by step, with the services that held up the start marked, and every recorded start beside the usual one, with package changes marked.
+- **Compare two starts:** in Boot Time, this start beside a usual one or any earlier one: what was changed in between, what took longer, and which services failed, messages appeared or devices were missing at only one of them.
+- **Dashboard:** one line says what needs attention now: failed services, crashes, programs killed for lack of memory, wrong passwords, a disk that will be full within two weeks, a restart that is due, a clock that is off. Each item opens the place that explains it, and the line says when something could not be checked. Insights shows the same list.
+- **Logs:** filters are now chips you can add, change and remove. Right-click a line to show only that program, service or user, or to hide it. The search field suggests names as you type, the side list counts them, and any filter can be copied as a `journalctl` command.
+- **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
+- **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
+- **Security:** in Logs, who signed in to this computer, from where and how, who is signed in now, what ran with administrator rights and what was refused, and changes to accounts. Passwords are taken out of commands. The many failed tries a server on the internet gets are one line.
+- **Security, Checks:** is this computer reasonably safe? Open ports, the firewall, SSH, administrators, updates, disk encryption and more, each marked fine, look at this or can't tell, with what was found, why it matters and how to change it. A row can be ignored. Nothing is changed from there.
+- **Logs, charts:** drag across the bars to zoom in, as deep as you like, with a way back. Split them by level, service, app or user. Beside them: who writes the most, at which hours it repeats, and what changed since the time before, which it only compares when it is fair to.
+- **Log files in Logs:** programs that write their own log file, such as a compositor, a game launcher or a web server, are listed by program with their size. They open in the same list, search and chart as the journal, alone or together with it in order of time. Older, compressed parts are read too, and any file or folder can be added. Files are read where they are and never copied.
+- **Logs, details of an entry:** what everything else logged just before and after it, the other runs of the same service and how each ended, the session it belongs to, and the catalog's explanation where there is one. A failed service's card shows its own error and whether it is still broken. The list can show the time between lines.
+- **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
+  its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also
   from a pasted timestamp. When there are too many entries to show, the hour that was cut off is one click away.
 - **Connection history:** the collector records which programs and services connected where, how often and how much they
   sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
+- **Crash log:** it is forced to disk at every reading only while something looks risky (heat, heavy load, low memory, drive or
+  kernel errors, low battery) and for two minutes after; in calm times every 30 seconds. A power cut in a calm moment can
+  lose up to 30 seconds of readings. *Force every sample* in Settings, Collector brings the old behaviour back.
+- **Changed:** the crash log is now one file of fixed size, not a text file for each day. `sysmand --log` prints it as JSON
+  lines for `jq` and `tail`; text files of earlier versions are still read, and deleted after `log_days`.
 - **The collector writes about five times less to disk:** samples are saved once a minute instead of at every reading.
   After a crash, the last minute is read back from the crash log.
 - The history database's write-ahead file is cut back to 64 MB after a large write.

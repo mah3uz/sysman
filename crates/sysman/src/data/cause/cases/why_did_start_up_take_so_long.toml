@@ -1,0 +1,10 @@
+words = "start up takes long"
+unit = [{ name = "wait-online.service", description = "Wait for Network", load = "loaded", active = "active", sub = "exited", one_shot = true, since_ago = "5h" }]
+start_up = { total_s = 112, usual_s = 20, longest_usual_s = 26, starts = 12, units = [{ name = "wait-online.service", took_s = 90, on_path = true }, { name = "NetworkManager.service", took_s = 2, on_path = true }, { name = "man-index.service", took_s = 60 }] }
+[expect]
+thing = "system:wait-online.service"
+sure = "likely"
+says = ["wait-online.service", "90 s"]
+why = ["20 s"]
+not_blamed = ["system:man-index.service"]
+at_most = 1

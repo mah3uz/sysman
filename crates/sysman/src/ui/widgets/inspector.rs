@@ -1,15 +1,17 @@
 use gpui::{
-    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::charts::trend::TrendChart;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::state;
 use crate::ui::widgets::text::caption;
 
 pub fn inspector(id: &'static str, cx: &App) -> Stateful<Div> {
@@ -31,6 +33,24 @@ pub fn sections() -> Div {
 
 pub fn section(icon: IconName, title: &'static str, cx: &App) -> Div {
     div().flex().flex_col().gap(rem_px(8.)).child(heading(icon, title, cx))
+}
+
+pub fn chart_section(
+    icon: IconName,
+    title: &'static str,
+    chart: TrendChart,
+    legend: Option<AnyElement>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let head = heading(icon, title, cx).child(div().flex_1()).children(legend);
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem_px(6.))
+        .child(head)
+        .child(chart)
+        .child(caption(note, cx))
 }
 
 pub fn title(
@@ -190,14 +210,22 @@ pub fn actions() -> Div {
         .ml(rem_px(-6.))
 }
 
-pub fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
+pub fn action(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Button {
     Button::new(id).ghost().xsmall().icon(Icon::new(icon)).label(label)
 }
 
 pub enum Outcome {
     Running(String),
     Done(String),
-    Failed { title: String, error: String },
+    Failed {
+        title: String,
+        error: String,
+    },
+    /// Nothing on the desktop asks for a password, so the user is given the command.
+    NoAgent {
+        title: String,
+        command: String,
+    },
 }
 
 pub fn outcome_box(cx: &App) -> Div {
@@ -230,5 +258,20 @@ pub fn outcome(outcome: Outcome, cx: &App) -> Div {
             .gap(rem_px(2.))
             .child(div().text_color(t.red).font_weight(t.weight_semibold).child(title))
             .child(caption(error, cx)),
+        Outcome::NoAgent { title, command } => line
+            .flex_col()
+            .items_start()
+            .gap(rem_px(4.))
+            .child(div().font_weight(t.weight_semibold).child(title))
+            .child(caption("No polkit agent is running to ask for your password. Run:", cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(4.))
+                    .children(state::command(command, cx)),
+            ),
     }
 }

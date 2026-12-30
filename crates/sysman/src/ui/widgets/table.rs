@@ -10,11 +10,14 @@ use gpui_component::{Icon, Sizable, Size};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::rows;
 
 const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
 const LEAD_PAD: f32 = 12.;
 const TEXT: f32 = 14.;
+const INDENT: f32 = 14.;
+const GONE: f32 = 0.4;
 
 pub trait Col: Copy + PartialEq + 'static {
     fn key(self) -> &'static str;
@@ -36,10 +39,18 @@ pub trait Col: Copy + PartialEq + 'static {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Age {
+    New,
+    #[default]
+    Steady,
+    Gone,
+}
+
 pub trait Rows: Sized + 'static {
     type Col: Col;
     /// Outlives a refresh and a new sort, so the selection stays with its subject and not with a line number.
-    type Key: Copy + PartialEq + 'static;
+    type Key: Clone + PartialEq + 'static;
 
     fn count(&self) -> usize;
 
@@ -54,6 +65,11 @@ pub trait Rows: Sized + 'static {
     fn set_sort(&mut self, sort: (Self::Col, bool));
 
     fn cell(&self, row: usize, col: Self::Col, cx: &mut Context<State<Self>>) -> AnyElement;
+
+    /// A new row stands out and one that has ended stays dimmed for as long as the screen says so.
+    fn age(&self, _row: usize) -> Age {
+        Age::Steady
+    }
 
     fn menu(&self, _row: usize, menu: PopupMenu) -> PopupMenu {
         menu
@@ -84,6 +100,44 @@ impl<R: Rows> Table<R> {
     }
 }
 
+/// The rows of a table, which cannot be made before the first render has a window.
+pub struct Held<R: Rows> {
+    pub state: Option<Entity<State<R>>>,
+    pub pending: Option<R>,
+}
+
+impl<R: Rows> Held<R> {
+    pub fn new(rows: R) -> Self {
+        Self {
+            state: None,
+            pending: Some(rows),
+        }
+    }
+
+    pub fn read<'a>(&'a self, cx: &'a App) -> &'a R {
+        match &self.state {
+            Some(state) => &state.read(cx).delegate().rows,
+            None => self.pending.as_ref().expect("pending until the table exists"),
+        }
+    }
+
+    pub fn with<T>(&mut self, cx: &mut App, f: impl FnOnce(&mut R) -> T) -> T {
+        match &self.state {
+            Some(state) => state.update(cx, |state, cx| {
+                cx.notify();
+                f(&mut state.delegate_mut().rows)
+            }),
+            None => f(self.pending.as_mut().expect("pending until the table exists")),
+        }
+    }
+
+    pub fn step(&mut self, by: isize, cx: &mut App) {
+        if let Some(state) = &self.state {
+            step(state, by, cx);
+        }
+    }
+}
+
 pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window, cx: &mut App) -> Entity<State<R>> {
     cx.new(|cx| {
         let mut state = TableState::new(table, window, cx)
@@ -95,6 +149,21 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
         }
         state
     })
+}
+
+/// Moves the selection as `rows::step` does and keeps it in sight.
+pub fn step<R: Rows>(state: &Entity<State<R>>, by: isize, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        let rows = &mut state.delegate_mut().rows;
+        let count = rows.count();
+        let from = rows.selected();
+        let from = from.and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
+        if let Some(to) = rows::step(from, count, by, |_| true) {
+            rows.select(rows.key(to));
+            state.scroll_to_row(to, cx);
+            cx.notify();
+        }
+    });
 }
 
 pub fn fit<R: Rows>(state: &Entity<State<R>>, cols: Vec<R::Col>, room: Pixels, window: &Window, cx: &mut App) {
@@ -126,16 +195,48 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
         )
 }
 
-pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
-    let shares: f32 = cols.iter().map(|c| c.share()).sum();
-    let fixed: f32 = cols.iter().filter(|c| c.share() == 0.).map(|c| c.width() * scale).sum();
-    let spare = (total - fixed).max(0.);
-    cols.iter()
-        .map(|c| match c.share() {
-            0. => c.width() * scale,
-            share => (spare * (share / shares)).max(c.width() * scale).floor(),
+/// The columns of `all` that have room, given up from the end of `needed`, of which the first `least` always stay.
+pub fn fitting<C: Col>(all: &[C], needed: &[C], least: usize, room: f32) -> Vec<C> {
+    let mut left = room;
+    let kept: Vec<C> = needed
+        .iter()
+        .enumerate()
+        .take_while(|(i, c)| {
+            left -= c.width();
+            *i < least || left >= 0.
         })
-        .collect()
+        .map(|(_, c)| *c)
+        .collect();
+    all.iter().copied().filter(|c| kept.contains(c)).collect()
+}
+
+pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
+    let mut held: Vec<bool> = cols.iter().map(|c| c.share() == 0.).collect();
+    loop {
+        let (kept, free): (Vec<_>, Vec<_>) = cols.iter().zip(&held).partition(|(_, held)| **held);
+        let spare = (total - kept.iter().map(|(c, _)| c.width() * scale).sum::<f32>()).max(0.);
+        let shares: f32 = free.iter().map(|(c, _)| c.share()).sum();
+        let width = |c: &C| spare * (c.share() / shares);
+        // a column held at its least leaves less for the others
+        match (0..cols.len()).find(|&i| !held[i] && width(&cols[i]) < cols[i].width() * scale) {
+            Some(i) => held[i] = true,
+            None => {
+                return cols
+                    .iter()
+                    .zip(&held)
+                    .map(|(c, held)| if *held { c.width() * scale } else { width(c).floor() })
+                    .collect();
+            }
+        }
+    }
+}
+
+pub fn place<C: Col>(cols: &[C], of: C, room: f32, scale: f32) -> (f32, f32) {
+    let widths = widths(cols, room - SCROLLBAR, scale);
+    let at = cols.iter().position(|c| *c == of).unwrap_or(0);
+    let before: f32 = widths[..at].iter().sum();
+    let pad = CELL_PAD * scale;
+    (before + pad, room - before - widths[at] + pad)
 }
 
 pub fn toggle_sort<C: Col>((sort, descending): (C, bool), clicked: C) -> (C, bool) {
@@ -176,12 +277,49 @@ pub fn absent(col: impl Col, cx: &App) -> Div {
         .child("–")
 }
 
-/// A dash with its reason, since a value that may not be read is not a zero.
 pub fn not_permitted(row: usize, col: impl Col, cx: &App) -> AnyElement {
+    absent_because(row, col, "not permitted", cx)
+}
+
+/// A dash with its reason, since a value that was not read is not a zero.
+pub fn absent_because(row: usize, col: impl Col, why: &'static str, cx: &App) -> AnyElement {
     absent(col, cx)
         .id((col.key(), row))
-        .tooltip(|window, cx| Tooltip::new("not permitted").build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
         .into_any_element()
+}
+
+/// The room a tree's first cell starts with: its depth, then the arrow of a row that opens.
+pub fn disclosure<R: Rows>(
+    row: usize,
+    depth: u16,
+    open: Option<bool>,
+    toggle: impl Fn(&mut R) + 'static,
+    cx: &mut Context<State<R>>,
+) -> Div {
+    let t = theme(cx);
+    let arrow = div().w(rem_px(12.)).flex_shrink_0();
+    let arrow = match open {
+        None => arrow.into_any_element(),
+        Some(open) => arrow
+            .id(("disclose", row))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(rem_px(12.))
+                .text_color(t.text_secondary),
+            )
+            .on_click(cx.listener(move |state, _, _, cx| {
+                cx.stop_propagation();
+                toggle(&mut state.delegate_mut().rows);
+                cx.notify();
+            }))
+            .into_any_element(),
+    };
+    div().flex_shrink_0().pl(rem_px(f32::from(depth) * INDENT)).child(arrow)
 }
 
 impl<R: Rows> TableDelegate for Table<R> {
@@ -246,14 +384,18 @@ impl<R: Rows> TableDelegate for Table<R> {
     }
 
     fn render_tr(&mut self, row: usize, _: &mut Window, cx: &mut Context<State<R>>) -> Stateful<Div> {
-        let tint = theme(cx).row_selected;
+        let t = theme(cx);
+        let (tint, new) = (t.row_selected, t.green.opacity(0.14));
+        let age = self.rows.age(row);
         let key = self.rows.key(row);
         let selected = key.is_some() && key == self.rows.selected();
         div()
             .id(("row", row))
+            .when(age == Age::New, |d| d.bg(new))
+            .when(age == Age::Gone, |d| d.opacity(GONE))
             .when(selected, |d| d.bg(tint))
             .on_click(cx.listener(move |state, _, _, cx| {
-                state.delegate_mut().rows.select(key.filter(|_| !selected));
+                state.delegate_mut().rows.select(key.clone().filter(|_| !selected));
                 cx.notify();
             }))
     }
@@ -285,5 +427,49 @@ impl<R: Rows> TableDelegate for Table<R> {
             .text_size(t.caption)
             .text_color(t.text_secondary)
             .child(self.rows.empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Of {
+        Name,
+        Bar,
+        Took,
+    }
+
+    impl Col for Of {
+        fn key(self) -> &'static str {
+            ""
+        }
+
+        fn label(self) -> &'static str {
+            ""
+        }
+
+        fn width(self) -> f32 {
+            [200., 100., 80.][self as usize]
+        }
+
+        fn share(self) -> f32 {
+            [0.4, 1., 0.][self as usize]
+        }
+    }
+
+    const COLS: [Of; 3] = [Of::Name, Of::Bar, Of::Took];
+
+    #[test]
+    fn a_column_at_its_least_does_not_push_the_last_one_out_of_sight() {
+        assert_eq!(widths(&COLS, 480., 1.), [200., 200., 80.]);
+        assert_eq!(widths(&COLS, 1480., 1.), [400., 1000., 80.]);
+    }
+
+    #[test]
+    fn what_stands_above_a_column_lines_up_with_its_text() {
+        let (before, after) = place(&COLS, Of::Bar, 480. + SCROLLBAR, 1.);
+        assert_eq!((before, after), (206., 80. + SCROLLBAR + 6.));
     }
 }

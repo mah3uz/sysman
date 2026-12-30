@@ -6,9 +6,11 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::menu::choice_menu;
 use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
 use crate::data::logs::{BootEnd, BootSummary};
@@ -26,6 +28,7 @@ const FADE: Duration = Duration::from_millis(160);
 const TIME_WIDTH: f32 = 56.;
 const DATED_TIME_WIDTH: f32 = 96.;
 const SOURCE_WIDTH: f32 = 120.;
+const GAP_WIDTH: f32 = 82.;
 
 /// Info and debug stay unmarked so the eye goes to what matters.
 pub(super) fn priority_tone(p: u8) -> Tone {
@@ -70,7 +73,10 @@ impl Logs {
         let items = self.view.items.clone();
         if items.is_empty() || self.first {
             if !self.view.key.settled || self.first {
-                return reading("Reading the journal…", cx).into_any_element();
+                return reading(format!("Reading {}…", self.sources_name()), cx).into_any_element();
+            }
+            if let Some(why) = self.empty_files(cx) {
+                return why;
             }
             if !self.query.is_empty() {
                 return state(
@@ -108,11 +114,9 @@ impl Logs {
         .into_any_element()
     }
 
-    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.controls = Default::default();
-        self.text.clear();
-        self.fill_input = true;
-        self.apply_text(cx);
+        self.edit(String::new(), cx);
         self.refilter(cx);
     }
 
@@ -143,17 +147,27 @@ impl Logs {
                 })
                 .collect()
         };
-        let wanted = lines
+        let mut wanted: Vec<(u32, (u64, u64))> = lines
             .iter()
             .filter_map(|l| match l.item {
                 Item::Entry(v) => Some((v.row, l.key)),
                 Item::BootEnd(_) => None,
             })
             .collect();
+        if self.gaps {
+            let index = self.scan.index();
+            let above = Self::above(items, range.start.min(items.len()));
+            let last = lines.iter().filter_map(|l| match l.item {
+                Item::Entry(v) if v.count > 1 => Some(v.last),
+                _ => None,
+            });
+            let more = above.into_iter().chain(last);
+            wanted.extend(more.filter_map(|row| Some((row, line_key(index.row(row)?)))));
+        }
         self.want_lines(wanted, cx);
         let fading = lines
             .iter()
-            .any(|l| self.lines.get(&l.key).is_some_and(|(_, at)| at.elapsed() < FADE));
+            .any(|l| self.lines.get(&l.key).is_some_and(|text| text.at.elapsed() < FADE));
         if fading && !paused(cx) {
             window.request_animation_frame();
         }
@@ -161,25 +175,26 @@ impl Logs {
             .into_iter()
             .enumerate()
             .map(|(i, line)| match line.item {
-                Item::Entry(_) => self.entry_row(range.start + i, line, dated, cx),
+                Item::Entry(_) => self.entry_row(items, range.start + i, line, dated, cx),
                 Item::BootEnd(b) => self.boot_divider(b, cx),
             })
             .collect()
     }
 
-    fn entry_row(&self, ix: usize, line: Line, dated: bool, cx: &Context<Self>) -> AnyElement {
+    fn entry_row(&self, items: &[Item], ix: usize, line: Line, dated: bool, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let Item::Entry(v) = line.item else {
             unreachable!("called for entries")
         };
         let selected = self.selected == Some(v.row);
-        let message = self.lines.get(&line.key).map(|(m, at)| {
+        let gap = self.gaps.then(|| self.gap(items, ix, v.row).unwrap_or_default());
+        let message = self.lines.get(&line.key).map(|text| {
             let shown = if paused(cx) {
                 1.
             } else {
-                (at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
+                (text.at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
             };
-            (m.clone(), shown)
+            (text.line.clone(), shown)
         });
         let entry = v.row;
         let time = model::clock(line.t_us, if dated { "%b %-d %H:%M:%S" } else { "%H:%M:%S" }, &self.tz);
@@ -187,6 +202,7 @@ impl Logs {
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(entry), cx)))
             .child(row_mark(priority_tone(line.priority), t))
             .child(cell(time, if dated { DATED_TIME_WIDTH } else { TIME_WIDTH }, cx))
+            .children(gap.map(|gap| cell(gap, GAP_WIDTH, cx).text_right().whitespace_nowrap()))
             .child(cell(line.source, SOURCE_WIDTH, cx).truncate())
             .child(match message {
                 Some((m, shown)) => {
@@ -209,6 +225,13 @@ impl Logs {
                         .px(rem_px(5.))
                         .font_weight(t.weight_medium),
                 )
+            })
+            .context_menu({
+                let logs = cx.entity().downgrade();
+                move |menu, window, cx| {
+                    let menu = choice_menu(menu, &logs, |l| l.row_choices(entry), window, cx);
+                    Self::measure_item(menu.separator(), logs.clone(), entry)
+                }
             })
             .into_any_element()
     }

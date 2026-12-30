@@ -1,0 +1,8 @@
+words = "battery drains fast"
+process = [{ pid = 3100, name = "chatter", command = "/usr/bin/chatter", state = "R", cpu_pct = 98, memory = 400000000, mine = true, start_time = 1759999000 }]
+measure = [{ of = "program:chatter", what = "cpu", label = "chatter", now = 98, usual = { low = 0, typical = 1, high = 6, days = 14 } }]
+[expect]
+thing = "program:chatter"
+sure = "possible"
+says = ["chatter"]
+at_most = 1

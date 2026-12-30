@@ -25,6 +25,8 @@ use crate::charts::format::bytes;
 use crate::charts::trend::shape;
 use crate::data::diskmap::{self, DIR, FOLD, HARD_LINK, Kind, OTHER_FS, ROOT, SYMLINK, Scan, Top, Tree, UNREADABLE};
 use crate::data::live::Live;
+use crate::data::process::ProcessFeed;
+use crate::screens::disk::{Question, WhoUses};
 use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::confirm::Confirm;
@@ -636,6 +638,9 @@ struct SceneCache {
 
 pub struct DiskMap {
     live: Entity<Live>,
+    feed: Entity<ProcessFeed>,
+    /// Who uses the selected item, once asked.
+    who: Option<Entity<WhoUses>>,
     rail: Entity<Sidebar>,
     root: PathBuf,
     tree: Option<Arc<Tree>>,
@@ -675,7 +680,7 @@ fn tree_key(tree: &Arc<Tree>) -> usize {
 }
 
 impl DiskMap {
-    pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |_, _, cx| cx.notify()).detach();
         #[cfg(debug_assertions)]
         let root = std::env::var("SYSMAN_DEV_DISKMAP_ROOT").unwrap_or_else(|_| DEFAULT_ROOT.into());
@@ -690,6 +695,8 @@ impl DiskMap {
         let mode = Mode::Map;
         let mut this = Self {
             live,
+            feed,
+            who: None,
             rail: cx.new(|_| Sidebar::on_demand("disk_map.right", Side::Right, RAIL)),
             root: PathBuf::new(),
             tree: None,
@@ -793,6 +800,7 @@ impl DiskMap {
     /// The rail slides in with a selection and out without one.
     fn select(&mut self, node: Option<u32>, cx: &mut Context<Self>) {
         self.selected = node;
+        self.who = None;
         if node.is_some() {
             self.shown = node;
         }
@@ -801,6 +809,13 @@ impl DiskMap {
             _ => None,
         };
         self.rail.update(cx, |rail, cx| rail.set_collapsed(node.is_none(), cx));
+        cx.notify();
+    }
+
+    fn ask_who(&mut self, of: PathBuf, cx: &mut Context<Self>) {
+        let who = cx.new(|_| WhoUses::new("disk-map-who", self.feed.clone()));
+        who.update(cx, |who, cx| who.ask(Question::Users { of, drive: false }, cx));
+        self.who = Some(who);
         cx.notify();
     }
 
@@ -1823,6 +1838,7 @@ impl DiskMap {
         };
         let open_path = path.clone();
         let show_path = path.clone();
+        let who_path = path.clone();
         let copy_text = path_text.clone();
         let refusal = self.refusal;
         let top: Vec<u32> = if dir && !fold {
@@ -1996,6 +2012,18 @@ impl DiskMap {
                                         .on_click(cx.listener(move |this, _, _, cx| this.reveal(id, cx))),
                                 )
                             })
+                            .when(!fold, |d| {
+                                d.child(
+                                    Button::new("disk-map-who")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::AppWindow))
+                                        .label("Who uses this…")
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.ask_who(who_path.clone(), cx)),
+                                        ),
+                                )
+                            })
                             .child(
                                 Button::new("disk-map-trash")
                                     .outline()
@@ -2010,6 +2038,7 @@ impl DiskMap {
                         d.child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(why))
                     }),
             )
+            .children(self.who.clone())
             .when(!top.is_empty(), |d| {
                 d.child(
                     div()

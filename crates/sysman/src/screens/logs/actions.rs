@@ -1,13 +1,9 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use gpui::{
-    AppContext, ClipboardItem, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::FluentBuilder, px,
-};
+use gpui::{ClipboardItem, Context, IntoElement, ParentElement, Styled, Task, Window, div};
+use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Textarea, TextareaState};
-use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use journal::Entry;
 use journal::categories::source;
@@ -20,13 +16,12 @@ use crate::data::systemd::Ran;
 use crate::data::systemd::{Runner, System};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::{Outcome, action, actions, outcome, outcome_box};
+use crate::ui::widgets::text_sheet::{self, Head};
 
 const COPIED: Duration = Duration::from_millis(1500);
 const COREDUMPCTL_TIMEOUT_S: u32 = 10;
 /// How far around the entry's time to look for its dump; systemd-coredump logs a few seconds after the crash.
 const DUMP_WINDOW_S: u64 = 120;
-const SHEET_WIDTH: f32 = 760.;
-const SHEET_TEXT_HEIGHT: f32 = 440.;
 
 /// What the restart action is doing for the selected row.
 #[derive(Debug, Clone, PartialEq)]
@@ -304,45 +299,13 @@ impl Logs {
                     },
                     cx,
                 ),
-                Restart::NoAgent => {
-                    let command = sudo_restart(&unit);
-                    line()
-                        .flex_col()
-                        .items_start()
-                        .gap(rem_px(4.))
-                        .child(
-                            div()
-                                .font_weight(t.weight_semibold)
-                                .child(format!("{unit} was not restarted")),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.small_caption)
-                                .text_color(t.text_secondary)
-                                .child("No polkit agent is running to ask for your password. Run:"),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem_px(4.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px(rem_px(6.))
-                                        .py(rem_px(1.))
-                                        .rounded(rem_px(4.))
-                                        .bg(t.panel)
-                                        .font_family(t.mono.clone())
-                                        .text_size(t.small_caption)
-                                        .child(command.clone()),
-                                )
-                                .child(copy("logs-copy-sudo", "Copy", IconName::Copy, command, cx).flex_shrink_0()),
-                        )
-                }
+                Restart::NoAgent => outcome(
+                    Outcome::NoAgent {
+                        title: format!("{unit} was not restarted"),
+                        command: sudo_restart(&unit),
+                    },
+                    cx,
+                ),
             }
         });
         div().flex().flex_col().gap(rem_px(6.)).child(buttons).children(status)
@@ -376,6 +339,7 @@ impl Logs {
                     this.restart = Some((row, result));
                     cx.notify();
                 }
+                this.read_states_again(cx);
             })
             .ok();
         })
@@ -395,146 +359,23 @@ pub(super) fn open_backtrace(e: &Entry, window: &mut Window, cx: &mut gpui::App)
         .get("COREDUMP_TIMESTAMP")
         .and_then(|t| t.parse().ok())
         .unwrap_or(e.t_us);
-    let sheet = cx.new(|cx| {
-        let state = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx);
-            s.set_readonly(true, cx);
-            s
-        });
-        let mut sheet = Backtrace {
-            subtitle: subtitle.into(),
-            state,
-            text: None,
-            fresh: false,
-            from: "From the journal entry",
-            copied: false,
-        };
-        match (stack_trace(&message), pid) {
-            (Some(trace), _) => sheet.show(Ok(trace.to_string())),
-            (None, Some(pid)) => {
-                sheet.from = "From coredumpctl info";
-                let task = cx.background_executor().spawn(async move { coredumpctl(pid, t_us) });
-                cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    this.update(cx, |this: &mut Backtrace, cx| {
-                        this.show(result);
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-            (None, None) => sheet.show(Err("The entry names no process to look up.".into())),
-        }
-        sheet
-    });
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let t = theme(cx);
-        let rem = window.rem_size();
-        dialog
-            .title("Backtrace")
-            .w(rem_px(SHEET_WIDTH).to_pixels(rem))
-            .margin_top(rem_px(40.).to_pixels(rem))
-            .bg(t.window)
-            .border_color(t.control_border)
-            .rounded(rem_px(12.))
-            .child(sheet.clone())
-    });
-}
-
-/// A crash's stack trace in a sheet, selectable and copyable.
-pub(super) struct Backtrace {
-    subtitle: SharedString,
-    state: Entity<TextareaState>,
-    text: Option<Result<String, String>>,
-    /// The text changed and the field has yet to be given it, which needs the window a frame has.
-    fresh: bool,
-    from: &'static str,
-    copied: bool,
-}
-
-impl Backtrace {
-    fn show(&mut self, text: Result<String, String>) {
-        self.text = Some(text);
-        self.fresh = true;
-    }
-}
-
-impl Render for Backtrace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.fresh)
-            && let Some(Ok(text)) = &self.text
-        {
-            let text = text.clone();
-            self.state.update(cx, |s, cx| s.set_value(text, window, cx));
-        }
-        let t = theme(cx);
-        let copy = self.text.as_ref().and_then(|r| r.as_ref().ok()).cloned();
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(t.caption)
-                    .text_color(t.text_secondary)
-                    .truncate()
-                    .child(format!("{} · {}", self.subtitle, self.from)),
-            )
-            .children(copy.map(|text| {
-                Button::new("backtrace-copy")
-                    .small()
-                    .icon(Icon::new(if self.copied { IconName::Check } else { IconName::Copy }))
-                    .label(if self.copied { "Copied" } else { "Copy" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        this.copied = true;
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(COPIED).await;
-                            this.update(cx, |this, cx| {
-                                this.copied = false;
-                                cx.notify();
-                            })
-                            .ok();
-                        })
-                        .detach();
-                    }))
-            }));
-        let body = div()
-            .h(rem_px(SHEET_TEXT_HEIGHT))
-            .rounded(t.card_radius)
-            .border_1()
-            .border_color(t.hairline)
-            .bg(t.card)
-            .p(rem_px(10.))
-            .when_some(self.text.as_ref(), |d, r| match r {
-                Ok(_) => d.font_family(t.mono.clone()).child(
-                    Textarea::new(&self.state)
-                        .appearance(false)
-                        .small()
-                        .p_0()
-                        .h_full()
-                        .text_size(rem_px(12.)),
-                ),
-                Err(e) => d.text_size(t.caption).text_color(t.red).child(e.clone()),
-            })
-            .when(self.text.is_none(), |d| {
-                d.text_size(t.caption)
-                    .text_color(t.text_secondary)
-                    .child("Asking coredumpctl for the dump…")
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(10.))
-            .pb(px(4.))
-            .child(header)
-            .child(body)
-    }
+    let (from, text) = match (stack_trace(&message), pid) {
+        (Some(trace), _) => ("From the journal entry", Task::ready(Ok(trace.to_string()))),
+        (None, Some(pid)) => (
+            "From coredumpctl info",
+            cx.background_executor().spawn(async move { coredumpctl(pid, t_us) }),
+        ),
+        (None, None) => (
+            "From the journal entry",
+            Task::ready(Err("The entry names no process to look up.".into())),
+        ),
+    };
+    let head = Head {
+        title: "Backtrace",
+        subtitle: format!("{subtitle} · {from}").into(),
+        waiting: "Asking coredumpctl for the dump…",
+    };
+    text_sheet::open(head, text, window, cx);
 }
 
 #[cfg(test)]

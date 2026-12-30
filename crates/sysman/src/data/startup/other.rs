@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use journal::redact;
+use schema::startup::Key;
 
-use super::{Found, Kind, clean, hash};
+use super::{Found, Kind, hash};
 
 pub(super) fn load(found: &mut Found, home: &Path) {
     preload(found);
@@ -17,7 +18,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
         .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
 }
 
-fn preload(found: &mut Found) {
+pub(super) fn preload(found: &mut Found) {
     let path = Path::new("/etc/ld.so.preload");
     let Some(text) = found.text(path) else {
         return;
@@ -52,14 +53,14 @@ fn udev(found: &mut Found) {
         if runs.is_empty() {
             continue;
         }
-        let joined = runs.join("; ");
+        let shown: Vec<String> = runs.iter().map(|r| quoted(r)).collect();
         let item = found.add(
             Kind::Udev,
             format!("udev:{name}"),
             &name,
-            &joined,
+            &shown.join("; "),
             &path,
-            hash(&[&joined]),
+            hash(&[&runs.join("; ")]),
         );
         item.user = "root".to_owned();
     }
@@ -70,16 +71,7 @@ fn run_values(line: &str) -> Vec<String> {
     let mut rest = line;
     while let Some(open) = rest.find('"') {
         let key = rest[..open].trim_start_matches([',', ' ', '\t']);
-        let mut end = None;
-        let mut escaped = false;
-        for (i, c) in rest[open + 1..].char_indices() {
-            if c == '"' && !escaped {
-                end = Some(open + 1 + i);
-                break;
-            }
-            escaped = c == '\\' && !escaped;
-        }
-        let Some(end) = end else {
+        let Some(end) = closing(&rest[open + 1..]).map(|i| open + 1 + i) else {
             break;
         };
         let name = key.trim_end_matches([' ', '\t', '=', '+', ':', 'e']);
@@ -89,6 +81,33 @@ fn run_values(line: &str) -> Vec<String> {
         rest = &rest[end + 1..];
     }
     out
+}
+
+fn closing(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if c == '"' && !escaped {
+            return Some(i);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    None
+}
+
+/// What stands between two quotes: an escaped quote inside it would hide where a command begins.
+fn quoted(text: &str) -> String {
+    redact::command(&text.replace("\\\"", "\"")).replace('"', "\\\"")
+}
+
+fn options(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((name, value)) = rest.split_once('"') {
+        let end = closing(value).unwrap_or(value.len());
+        out += &format!("{}\"{}\"", redact::line(name), quoted(&value[..end]));
+        rest = value.get(end + 1..).unwrap_or_default();
+    }
+    out + &redact::line(rest)
 }
 
 fn modules(found: &mut Found) {
@@ -138,7 +157,7 @@ fn keys(found: &mut Found, home: &Path) {
         };
         let mut runs = format!("{} {}", key.kind, key.fingerprint);
         if !key.options.is_empty() {
-            runs = format!("{runs} {}", key.options);
+            runs = format!("{runs} {}", options(&key.options));
         }
         found.add(
             Kind::SshKey,
@@ -149,83 +168,4 @@ fn keys(found: &mut Found, home: &Path) {
             hash(&[&key.fingerprint, &key.options]),
         );
     }
-}
-
-struct Key {
-    kind: String,
-    fingerprint: String,
-    comment: String,
-    options: String,
-}
-
-impl Key {
-    fn parse(line: &str) -> Option<Self> {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut words = Vec::new();
-        let mut start = 0;
-        for (i, c) in line.char_indices().chain([(line.len(), ' ')]) {
-            if c == '"' && !escaped {
-                quoted = !quoted;
-            }
-            escaped = c == '\\' && !escaped;
-            if (c == ' ' || c == '\t') && !quoted {
-                if i > start {
-                    words.push((start, &line[start..i]));
-                }
-                start = i + 1;
-            }
-        }
-        let at = words.iter().take(2).position(|(_, w)| key_type(w))?;
-        let (offset, kind) = words[at];
-        let blob = decode(words.get(at + 1)?.1)?;
-        // the blob begins with its own type, so a word that only looks like a key is not taken for one
-        let length = u32::from_be_bytes(blob.get(..4)?.try_into().ok()?) as usize;
-        if blob.get(4..4usize.checked_add(length)?)? != kind.as_bytes() {
-            return None;
-        }
-        let comment = words.get(at + 2).map_or("", |(i, _)| &line[*i..]);
-        Some(Self {
-            kind: clean(kind),
-            fingerprint: format!("SHA256:{}", encode(&Sha256::digest(&blob))),
-            comment: clean(comment),
-            options: clean(line[..offset].trim()),
-        })
-    }
-}
-
-fn key_type(word: &str) -> bool {
-    ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-", "rsa-sha2-"]
-        .iter()
-        .any(|p| word.starts_with(p))
-}
-
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut bits, mut n) = (0u32, 0);
-    for c in text.trim_end_matches('=').bytes() {
-        bits = bits << 6 | ALPHABET.iter().position(|a| *a == c)? as u32;
-        n += 6;
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn encode(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let bits = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |all, (i, b)| all | u32::from(*b) << (16 - 8 * i));
-        for i in 0..=chunk.len() {
-            out.push(ALPHABET[(bits >> (18 - 6 * i)) as usize & 63] as char);
-        }
-    }
-    out
 }

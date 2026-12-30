@@ -1,0 +1,7 @@
+words = "photoeditor closed by itself"
+log = [{ t_ago = "9m", kind = "out_of_memory", kernel = true, program = "photoeditor", pid = 4500, priority = 3, text = "Out of memory: Killed process 4500 (photoeditor)" }]
+[expect]
+thing = "program:photoeditor"
+sure = "likely"
+says = ["photoeditor", "memory"]
+at_most = 1

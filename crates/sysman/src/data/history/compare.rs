@@ -26,12 +26,13 @@ impl Before {
         self.0.query_row(&sql, [id], |r| r.get(0)).unwrap()
     }
 
-    fn coarser(&self, fine: &str, coarse: &str, key: &str, id: i64, from: i64) -> bool {
-        let Some(coarse) = self.oldest(coarse, key, id) else {
+    fn coarser(&self, fine: &str, coarse_table: &str, key: &str, id: i64, from: i64) -> bool {
+        let Some(coarse) = self.oldest(coarse_table, key, id) else {
             return false;
         };
+        let bucket = if coarse_table == "rollup_15m" { 900 } else { 60 };
         self.oldest(fine, key, id)
-            .is_none_or(|fine| from < fine && coarse < fine)
+            .is_none_or(|fine| from < fine && coarse + bucket <= fine)
     }
 
     fn series_tier(&self, id: i64, from: i64, to: i64) -> Tier {

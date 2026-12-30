@@ -1,0 +1,8 @@
+words = "wifi slow"
+measure = [{ of = "device:net:wlan0", what = "signal", label = "Signal", now = -84, usual = { low = -60, typical = -53, high = -48, days = 14 } }]
+[expect]
+thing = "device:net:wlan0"
+sure = "likely"
+says = ["wlan0", "signal"]
+outside = ["router"]
+at_most = 1

@@ -226,7 +226,7 @@ impl Db {
         let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         // only takes hold in a new database; an old one gets it once it is converted
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        // crash evidence lives in the fsync'd JSONL; the database may lose its last commits on power loss
+        // crash evidence lives in the crash log; the database may lose its last commits on power loss
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // a large delete can fill hundreds of MB of WAL, which SQLite otherwise never gives back
@@ -316,7 +316,7 @@ impl Db {
         let Some(newest) = newest else {
             return Ok(());
         };
-        let tail = crate::jsonl::tail(log_dir, crate::daemon::local_date(newest as f64))?;
+        let tail = crate::crashlog::tail(log_dir, crate::daemon::local_date(newest as f64))?;
         for line in tail.split(|b| *b == b'\n') {
             // the first line is cut where the tail begins, and a power cut can leave the last one unfinished
             let Ok(record) = serde_json::from_slice::<Value>(line) else {
@@ -1508,8 +1508,27 @@ mod tests {
         log
     }
 
+    fn ringed(dir: &tempfile::TempDir, records: &[Value]) -> std::path::PathBuf {
+        let log = dir.path().join("log");
+        let mut ring = crate::crashlog::CrashLog::open(log.clone(), 1).unwrap();
+        ring.write(&json!({"type": "meta", "t": 1}), true).unwrap();
+        for (i, record) in records.iter().enumerate() {
+            ring.write(record, i % 3 == 0).unwrap();
+        }
+        log
+    }
+
     #[test]
     fn a_killed_daemon_loses_nothing_the_crash_log_has() {
+        a_kill_loses_nothing_in(ringed);
+    }
+
+    #[test]
+    fn what_an_older_version_logged_is_read_back_after_an_update() {
+        a_kill_loses_nothing_in(|dir, samples| logged(dir, samples, r#"{"type":"sample","t":17600001"#));
+    }
+
+    fn a_kill_loses_nothing_in(log: impl Fn(&tempfile::TempDir, &[Value]) -> std::path::PathBuf) {
         let base = 1_760_000_040;
         let at = |s: i64| sample(base + s, s as f64);
         let samples: Vec<Value> = [0, 2, 58, 60, 62, 64].map(at).to_vec();
@@ -1527,7 +1546,7 @@ mod tests {
             4,
             "a kill leaves the open minute out"
         );
-        let log = logged(&dir, &samples, r#"{"type":"sample","t":17600001"#);
+        let log = log(&dir, &samples);
         for _ in 0..2 {
             let mut db = open(&dir);
             let sound: String = db.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();

@@ -1,0 +1,8 @@
+thing = "computer"
+unit = [{ name = "night-copy.service", description = "Copy the photos", load = "loaded", active = "failed", sub = "failed", result = "timeout", since_ago = "3h" }]
+change = [{ at_ago = "3h", kind = "began_failing", name = "night-copy.service", unit = "night-copy.service" }]
+[expect]
+thing = "system:night-copy.service"
+sure = "likely"
+says = ["night-copy.service", "too long"]
+at_most = 2

@@ -81,6 +81,7 @@ pub fn temperature(celsius: f64, decimals: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Percent,
+    SmallPercent,
     /// A 0–100 score shown without a sign, as on the pressure axis.
     Index,
     Bytes,
@@ -96,6 +97,7 @@ impl Unit {
     pub fn format(self, v: f64) -> String {
         match self {
             Self::Percent => format!("{v:.0}%"),
+            Self::SmallPercent => format!("{v:.1}%"),
             Self::Index => format!("{v:.0}"),
             Self::Bytes => bytes(v),
             Self::BytesPerSec => format!("{}/s", bytes(v)),
@@ -139,6 +141,21 @@ fn byte_scale(max: f64) -> f64 {
     scale
 }
 
+/// `<1 ms`, `435 ms`, `6.8 s`, `2m 14s`, then as [`duration`].
+pub fn span(seconds: f64) -> String {
+    let (ms, tenths) = ((seconds * 1e3).round() as u64, (seconds * 10.).round());
+    match seconds {
+        ..=0. => "0 ms".into(),
+        _ if ms == 0 => "<1 ms".into(),
+        _ if ms < 1000 => format!("{ms} ms"),
+        _ if tenths < 600. => format!("{:.1} s", tenths / 10.),
+        _ => match seconds.round() as u64 {
+            s @ 0..3600 => format!("{}m {}s", s / 60, s % 60),
+            s => duration(s),
+        },
+    }
+}
+
 /// `13h 12m`, `2d 4h`, `45m`.
 pub fn duration(seconds: u64) -> String {
     let (d, h, m) = (seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60);
@@ -151,9 +168,37 @@ pub fn duration(seconds: u64) -> String {
     }
 }
 
+pub fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n as i64), if n == 1 { one } else { many })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_span_never_rounds_to_nothing_or_past_its_unit() {
+        assert_eq!(span(0.), "0 ms");
+        assert_eq!(span(0.000_02), "<1 ms", "it took some time");
+        assert_eq!(span(0.435), "435 ms");
+        assert_eq!(span(0.999_6), "1.0 s", "never 1000 ms");
+        assert_eq!(span(6.79), "6.8 s");
+        assert_eq!(span(59.97), "1m 0s", "never 60.0 s");
+        assert_eq!(span(134.774), "2m 15s");
+        assert_eq!(span(3720.), "1h 2m");
+    }
 
     #[test]
     fn bytes_use_1024_units_with_word_labels() {
@@ -168,6 +213,7 @@ mod tests {
     #[test]
     fn units_carry_their_suffix() {
         assert_eq!(Unit::Percent.format(84.6), "85%");
+        assert_eq!(Unit::SmallPercent.format(0.4), "0.4%", "half the limit is not 0%");
         assert_eq!(Unit::Index.format(34.), "34");
         assert_eq!(Unit::BytesPerSec.format(164. * 1024.), "164.0 KB/s");
         assert_eq!(Unit::BytesPerSec.format(0.), "0 bytes/s");

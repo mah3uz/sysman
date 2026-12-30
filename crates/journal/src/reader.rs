@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-use crate::Entry;
+use crate::{Entry, MONOTONIC};
 
 /// systemd's own default; set explicitly so both backends cut fields at the same length.
 const DEFAULT_THRESHOLD: usize = 64 * 1024;
@@ -31,8 +31,7 @@ pub enum Seek {
     Cursor(String),
 }
 
-/// Which fields an entry is read with. `All` is every data field plus `__CURSOR`; `Only` reads just the listed
-/// ones, `__CURSOR` included only when listed. `t_us` is always filled.
+/// `All` is every data field plus `__CURSOR` and [`MONOTONIC`]; `Only` has those two only when listed.
 #[derive(Debug, Clone, Copy)]
 pub enum Fields<'a> {
     All,
@@ -97,6 +96,7 @@ pub enum Access {
 /// - An OR-group that matches several fields is expanded into OR-ed terms, at most 256 in all; a term that needs
 ///   two values of one field is dropped, so an entry carrying a field twice with both values does not match.
 /// - `unique` splits values that contain a newline.
+/// - `catalog` finds no texts.
 /// - `boots` needs a `journalctl` that prints `--list-boots` as JSON.
 /// - `wait` starts `journalctl --follow` on its first call and only notices entries appended after that, and only
 ///   ones the filter passes; it never reports `FilesChanged`.
@@ -188,6 +188,14 @@ impl Journal {
         }
     }
 
+    /// systemd's explanation of the entry last stepped to, its fields filled in; `None` when there is none for it.
+    pub fn catalog(&mut self) -> Result<Option<String>> {
+        match &mut self.0 {
+            Inner::Sd(j) => j.catalog(),
+            Inner::Cli(_) => Ok(None),
+        }
+    }
+
     /// Every value `field` takes anywhere in the journal, in no particular order; the filter does not apply.
     pub fn unique(&mut self, field: &str) -> Result<Vec<String>> {
         if !valid_field(field) {
@@ -245,7 +253,7 @@ pub fn valid_field(name: &str) -> bool {
 
 fn wants(fields: Fields, name: &str) -> bool {
     match fields {
-        Fields::All => name == "__CURSOR" || !name.starts_with("__"),
+        Fields::All => name == "__CURSOR" || name == MONOTONIC || !name.starts_with("__"),
         Fields::Only(list) => list.contains(&name),
     }
 }

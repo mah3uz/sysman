@@ -295,7 +295,7 @@ fn link_speed_lines_of_different_drivers_are_understood() {
         ("pcieport 0000:00:1c.0: pciehp: Slot(3): Link Down", None),
         ("mlx5_core 0000:01:00.0 ens2: Link up", None),
     ] {
-        let expected = expected.map(|(name, speed): (&str, Option<u32>)| Event::Link(name.into(), speed));
+        let expected = expected.map(|(name, speed): (&str, Option<u32>)| (name.to_owned(), speed));
         assert_eq!(link(line), expected, "{line}");
     }
 }

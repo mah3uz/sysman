@@ -1,0 +1,5 @@
+machine = "server"
+words = "no sound"
+[expect]
+outcome = "not_present"
+present = ["sound"]

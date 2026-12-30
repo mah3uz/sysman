@@ -417,6 +417,20 @@ impl History {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The instances with exactly one of these command names that were still seen at or after `from`.
+    pub fn procs_named(&self, names: &[String], from: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id FROM {} WHERE comm = ?1 AND last_t >= ?2",
+            self.seen()?
+        ))?;
+        let mut ids = Vec::new();
+        for name in names {
+            let rows = stmt.query_map(params![name, from], |r| r.get(0))?;
+            ids.extend(rows.collect::<rusqlite::Result<Vec<i64>>>()?);
+        }
+        Ok(ids)
+    }
+
     /// Every process instance recorded at some point in `[from, to)`.
     pub fn procs_between(&self, from: i64, to: i64) -> Result<Vec<Proc>> {
         let mut stmt = self.conn.prepare(&format!(
@@ -600,9 +614,15 @@ impl History {
         if fine.is_some_and(|fine| from >= fine) {
             return Ok(false);
         }
+        // a rollup carries the start of its bucket, which is before the first point even when nothing was pruned
+        let bucket = match coarse {
+            Kind::Quarter => Tier::Quarter,
+            _ => Tier::Minute,
+        }
+        .resolution_s();
         Ok(self
             .oldest(coarse, id)?
-            .is_some_and(|coarse| fine.is_none_or(|fine| coarse < fine)))
+            .is_some_and(|coarse| fine.is_none_or(|fine| coarse + bucket <= fine)))
     }
 
     fn oldest(&self, kind: Kind, id: i64) -> Result<Option<i64>> {
@@ -888,6 +908,50 @@ mod tests {
             9.,
             "past the minute rollup's retention, the quarter-hour one"
         );
+    }
+
+    #[test]
+    fn a_series_that_began_within_a_minute_is_not_taken_for_a_pruned_one() {
+        // read as minutes, a rate counts for a quarter of the time it held in 15 s buckets
+        let (dir, conn) = db();
+        conn.execute_batch(
+            "INSERT INTO points (series_id, t, value) VALUES (1, 2748, 5), (1, 3590, 6);
+             INSERT INTO rollup_1m (series_id, t, min, avg, max, count) VALUES (1, 2700, 5, 5, 5, 30);
+             INSERT INTO rollup_15m (series_id, t, min, avg, max, count) VALUES (1, 1800, 5, 5, 5, 30);",
+        )
+        .unwrap();
+        let b = history(&dir).series("/cpu/total_pct", 1800, 3600, 120).unwrap();
+        assert_eq!(
+            b.iter().map(|b| (b.t, b.avg)).collect::<Vec<_>>(),
+            [(2745, 5.), (3585, 6.)]
+        );
+    }
+
+    #[test]
+    fn a_process_that_still_runs_is_found_though_its_row_is_from_when_it_started() {
+        let (dir, mut conn) = db();
+        conn.execute_batch(
+            "INSERT INTO procs (id, pid, start_time, comm, first_t, last_t) VALUES
+               (1, 7, 50, 'editor', 100, 100), (2, 8, 60, 'editor', 100, 100), (3, 9, 70, 'editors', 100, 100);",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        store::set_aside(&tx).unwrap();
+        store::set_alive(&tx, &[(1, 90_000), (3, 90_000)]).unwrap();
+        tx.commit().unwrap();
+        let h = history(&dir);
+        assert_eq!(h.procs_named(&["editor".into()], 89_000).unwrap(), [1]);
+        let ids = |procs: Vec<Proc>| procs.iter().map(|p| (p.id, p.last_t)).collect::<Vec<_>>();
+        assert_eq!(
+            ids(h.procs_between(89_000, 91_000).unwrap()),
+            [(1, 90_000), (3, 90_000)]
+        );
+        assert_eq!(
+            ids(h.find_procs("editor").unwrap())[2],
+            (2, 100),
+            "the one that ended comes last"
+        );
+        assert_eq!(ids(h.search_procs("7", 9).unwrap()), [(1, 90_000)]);
     }
 
     #[test]

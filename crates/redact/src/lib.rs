@@ -463,6 +463,16 @@ pub fn line(text: &str) -> String {
     found.finish()
 }
 
+/// One command as a unit, a crontab or a desktop entry holds it.
+pub fn command(text: &str) -> String {
+    let text = text.replace(char::is_control, " ");
+    let text = text.trim();
+    // systemd's marks before the program would hide its name
+    let program = text.trim_start_matches(['@', '-', ':', '+', '!', '|']);
+    let marks = &text[..text.len() - program.len()];
+    format!("{marks}{}", line(program))
+}
+
 #[derive(Default, Clone, Copy)]
 enum Place {
     #[default]
@@ -1126,6 +1136,17 @@ mod tests {
         for text in cases {
             removed(&[(text, text)]);
         }
+    }
+
+    #[test]
+    fn a_unit_s_marks_before_the_program_do_not_hide_which_program_it_is() {
+        for marks in ["", "-", "@", "-+", "!!", ":", "|"] {
+            assert_eq!(
+                command(&format!(" {marks}/usr/bin/mysql -phunter2\tshop ")),
+                format!("{marks}/usr/bin/mysql -p*** shop")
+            );
+        }
+        assert_eq!(command("-"), "-");
     }
 
     #[test]

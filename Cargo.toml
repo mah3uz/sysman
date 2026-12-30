@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/config", "crates/journal", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
+members = ["crates/config", "crates/journal", "crates/redact", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
 
 [workspace.package]
 edition = "2024"
@@ -13,7 +13,9 @@ schema = { path = "crates/schema", package = "sysman-schema" }
 store = { path = "crates/store", package = "sysman-store" }
 sysman-config = { path = "crates/config" }
 journal = { path = "crates/journal", package = "sysman-journal" }
+redact = { path = "crates/redact", package = "sysman-redact" }
 anyhow = "1"
+crc32fast = "1"
 jiff = "0.2"
 flate2 = "1"
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "optimization"] }

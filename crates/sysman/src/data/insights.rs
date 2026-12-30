@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use crate::charts::format::{bytes, duration};
 use crate::data::history::Bucket;
 use crate::data::pressure::{self, Band};
+use crate::data::source::{Combine, Source};
+use crate::ui::widgets::mark::Tone;
 
 const KIB: f64 = 1024.;
 const MIB: f64 = 1024. * KIB;
@@ -32,22 +34,12 @@ const GROWTH_RELATIVE: f64 = 0.05;
 const GROWTH_FIT_R2: f64 = 0.8;
 
 pub const PRESSURE_WINDOW_S: f64 = 7200.;
-pub const OOM_WINDOW_S: f64 = 3600.;
 
 pub const GPU_WINDOW_S: f64 = 300.;
 const GPU_SUSTAIN_S: f64 = 30.;
 const GPU_STALE_S: f64 = 30.;
 const GPU_THERMAL: [&str; 3] = ["hw_thermal_slowdown", "sw_thermal_slowdown", "hw_slowdown"];
 const GPU_POWER: [&str; 2] = ["sw_power_cap", "hw_power_brake_slowdown"];
-
-pub const DISK_WINDOW_S: f64 = 3600.;
-const DISK_MIN_S: f64 = 600.;
-const DISK_STALE_S: f64 = 300.;
-const DISK_FULL_PCT: f64 = 90.;
-const DISK_CRITICAL_PCT: f64 = 97.;
-/// Rise in percentage points over the window; below this the reading is noise.
-const DISK_RISE_PCT: f64 = 0.05;
-const DISK_ETA_MAX_S: f64 = 7. * 86400.;
 
 /// Ordered most severe first, so sorting ranks callouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,15 +49,22 @@ pub enum Severity {
     Advisory,
 }
 
+impl Severity {
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Critical => Tone::Bad,
+            Self::Warning => Tone::Warning,
+            Self::Advisory => Tone::Notice,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Swap,
     Cpu,
     Growth,
-    Pressure,
-    Oom,
     GpuThrottle,
-    DiskFull,
 }
 
 /// Where clicking the callout leads.
@@ -73,7 +72,6 @@ pub enum Kind {
 pub enum Target {
     None,
     Process { comm: String, pid: u32, start_time: u64 },
-    Mount(String),
     Gpu,
 }
 
@@ -353,6 +351,14 @@ pub struct Event {
     pub band: Band,
 }
 
+/// What the pressure index is worked out from.
+pub fn pressure_source() -> Source {
+    Source::new(
+        vec!["/pressure/memory/some/avg10".into(), "/memory/swap_in_pages_ps".into()],
+        Combine::Pressure,
+    )
+}
+
 /// Runs of pressure-index buckets whose peak reaches Warning; a missing bucket ends a run.
 pub fn pressure_events(buckets: &[Bucket], width_s: f64) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
@@ -395,75 +401,6 @@ pub fn band_label(band: Band) -> &'static str {
         Band::Warning => "Warning",
         Band::Critical => "Critical",
     }
-}
-
-fn times(n: usize) -> String {
-    match n {
-        1 => "once".into(),
-        2 => "twice".into(),
-        n => format!("{n} times"),
-    }
-}
-
-/// Any pressure event in the window; Critical when one reached Critical.
-pub fn pressure_insight(events: &[Event], now: f64) -> Option<Insight> {
-    let latest = events.last()?;
-    let worst = events.iter().map(|e| e.band).max_by_key(|b| *b == Band::Critical)?;
-    let peak = events.iter().map(|e| e.peak).fold(0., f64::max);
-    let ago = (now - latest.end).max(0.);
-    let when = if ago < 60. {
-        "just now".into()
-    } else {
-        format!("{} ago", short_duration(ago))
-    };
-    Some(Insight {
-        kind: Kind::Pressure,
-        severity: if worst == Band::Critical {
-            Severity::Critical
-        } else {
-            Severity::Warning
-        },
-        title: "Memory pressure spiked".into(),
-        value: format!("{peak:.0}"),
-        detail: format!(
-            "Pressure reached {} {} in the last 2 hours, most recently {when}. Programs stalled waiting for memory.",
-            band_label(worst),
-            times(events.len())
-        ),
-        target: Target::None,
-    })
-}
-
-/// Kills counted by `oom_kills_total` `(t, total)` over the last hour; a falling counter means a reboot.
-pub fn oom(points: &[(f64, f64)], now: f64) -> Option<Insight> {
-    let start = now - OOM_WINDOW_S;
-    let mut kills = 0.;
-    // The last reading before the window is the baseline, so a kill just after it begins still counts.
-    let mut prev = points.iter().rev().find(|p| p.0 < start).map(|p| p.1);
-    for &(_, v) in points.iter().filter(|p| p.0 >= start) {
-        if let Some(p) = prev {
-            kills += if v >= p { v - p } else { v };
-        }
-        prev = Some(v);
-    }
-    let kills = kills.round();
-    if kills < 1. {
-        return None;
-    }
-    Some(Insight {
-        kind: Kind::Oom,
-        severity: Severity::Critical,
-        title: if kills == 1. {
-            "The kernel killed a process for memory".into()
-        } else {
-            format!("The kernel killed {kills:.0} processes for memory")
-        },
-        value: format!("+{kills:.0}"),
-        detail: "The out-of-memory killer ran in the last hour: something needed more memory than the system had. \
-                 The kernel log names what it killed."
-            .into(),
-        target: Target::None,
-    })
 }
 
 /// One GPU's `(t, throttle reasons)`, oldest first.
@@ -539,42 +476,6 @@ pub fn gpu_throttle(devices: &[(String, Readings)], now: f64) -> Option<Insight>
         value: held_text,
         detail,
         target: Target::Gpu,
-    })
-}
-
-/// Per mount, `(t, used %)` oldest first. Fires when one is above 90% and rose over the last hour.
-pub fn disk_full(mounts: &[(String, Vec<(f64, f64)>)], now: f64) -> Option<Insight> {
-    let (mount, last, rise, span) = mounts
-        .iter()
-        .filter_map(|(mount, points)| {
-            let window: Vec<&(f64, f64)> = points.iter().filter(|p| p.0 >= now - DISK_WINDOW_S).collect();
-            let (&&(t0, first), &&(t1, last)) = (window.first()?, window.last()?);
-            let (rise, span) = (last - first, t1 - t0);
-            let filling =
-                t1 >= now - DISK_STALE_S && span >= DISK_MIN_S && last > DISK_FULL_PCT && rise >= DISK_RISE_PCT;
-            filling.then_some((mount, last, rise, span))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    let eta = (100. - last) / (rise / span);
-    let eta = if eta <= DISK_ETA_MAX_S {
-        format!(" At this rate it is full in about {}.", short_duration(eta))
-    } else {
-        String::new()
-    };
-    Some(Insight {
-        kind: Kind::DiskFull,
-        severity: if last >= DISK_CRITICAL_PCT {
-            Severity::Critical
-        } else {
-            Severity::Warning
-        },
-        title: format!("{mount} is filling up"),
-        value: format!("{last:.0}%"),
-        detail: format!(
-            "It is {last:.0}% full and rose {rise:.1} points over the last {}.{eta}",
-            minutes(span)
-        ),
-        target: Target::Mount(mount.clone()),
     })
 }
 
@@ -888,70 +789,8 @@ mod tests {
         }
 
         #[test]
-        fn calm_history_has_no_events_and_no_callout() {
-            let events = pressure_events(&buckets(&[0., 10., 33.]), 20.);
-            assert!(events.is_empty());
-            assert!(pressure_insight(&events, NOW).is_none());
-        }
-
-        #[test]
-        fn the_callout_takes_the_worst_band_and_counts_events() {
-            let events = pressure_events(&buckets(&[40., 10., 80., 10., 45.]), 20.);
-            let i = pressure_insight(&events, 1100. + 300.).unwrap();
-            assert_eq!((i.severity, i.value.as_str()), (Severity::Critical, "80"));
-            assert!(
-                i.detail.contains("Critical 3 times") && i.detail.contains("5m ago"),
-                "{}",
-                i.detail
-            );
-            let mild = pressure_events(&buckets(&[40.]), 20.);
-            let i = pressure_insight(&mild, 1020.).unwrap();
-            assert_eq!(i.severity, Severity::Warning);
-            assert!(
-                i.detail.contains("Warning once") && i.detail.contains("just now"),
-                "{}",
-                i.detail
-            );
-        }
-    }
-
-    mod oom {
-        use super::*;
-
-        #[test]
-        fn a_rising_counter_fires_with_the_kills_in_the_last_hour() {
-            let points = series(7200., 60., |ago| {
-                if ago > 3600. {
-                    0.
-                } else if ago > 600. {
-                    3.
-                } else {
-                    5.
-                }
-            });
-            let i = oom(&points, NOW).unwrap();
-            assert_eq!((i.severity, i.value.as_str()), (Severity::Critical, "+5"));
-            assert_eq!(i.title, "The kernel killed 5 processes for memory");
-        }
-
-        #[test]
-        fn a_flat_counter_or_kills_before_the_window_do_not_fire() {
-            assert!(
-                oom(&series(3600., 60., |_| 12.), NOW).is_none(),
-                "old kills are not news"
-            );
-            let earlier = series(7200., 60., |ago| if ago > 3700. { 0. } else { 2. });
-            assert!(oom(&earlier, NOW).is_none(), "the rise happened before the hour began");
-        }
-
-        #[test]
-        fn a_reboot_resets_the_counter_without_hiding_new_kills() {
-            let points = [(NOW - 600., 9.), (NOW - 300., 0.), (NOW - 200., 1.)];
-            let i = oom(&points, NOW).unwrap();
-            assert_eq!(
-                (i.value.as_str(), i.title.as_str()),
-                ("+1", "The kernel killed a process for memory")
-            );
+        fn calm_history_has_no_events() {
+            assert!(pressure_events(&buckets(&[0., 10., 33.]), 20.).is_empty());
         }
     }
 
@@ -1009,69 +848,6 @@ mod tests {
         }
     }
 
-    mod disk {
-        use super::*;
-
-        fn mount(points: Vec<(f64, f64)>) -> Vec<(String, Vec<(f64, f64)>)> {
-            vec![("/home".into(), points)]
-        }
-
-        #[test]
-        fn a_full_and_rising_filesystem_fires_with_an_eta() {
-            let i = disk_full(&mount(series(3600., 60., |ago| 94. - ago / 3600.)), NOW).unwrap();
-            assert_eq!((i.severity, i.value.as_str()), (Severity::Warning, "94%"));
-            assert_eq!(i.target, Target::Mount("/home".into()));
-            assert!(
-                i.detail.contains("rose 1.0 points") && i.detail.contains("full in about 6h 0m"),
-                "{}",
-                i.detail
-            );
-        }
-
-        #[test]
-        fn ninety_percent_is_not_yet_full() {
-            assert!(disk_full(&mount(series(3600., 60., |ago| 90. - ago / 3600.)), NOW).is_none());
-            assert!(disk_full(&mount(series(3600., 60., |ago| 90.1 - ago / 3600.)), NOW).is_some());
-        }
-
-        #[test]
-        fn a_full_but_steady_or_shrinking_filesystem_does_not_fire() {
-            assert!(
-                disk_full(&mount(series(3600., 60., |_| 99.)), NOW).is_none(),
-                "full but not rising"
-            );
-            assert!(disk_full(&mount(series(3600., 60., |ago| 95. + ago / 3600.)), NOW).is_none());
-            assert!(
-                disk_full(&mount(series(3600., 60., |ago| 95. - ago / 3600. * 0.04)), NOW).is_none(),
-                "noise"
-            );
-        }
-
-        #[test]
-        fn nearly_full_is_critical_and_slow_fills_carry_no_eta() {
-            let i = disk_full(&mount(series(3600., 60., |ago| 98. - ago / 3600. * 0.1)), NOW).unwrap();
-            assert_eq!(i.severity, Severity::Critical);
-            assert!(i.detail.contains("full in about 20h 0m"), "{}", i.detail);
-            let slow = disk_full(&mount(series(3600., 60., |ago| 90.1 - ago / 3600. * 0.051)), NOW).unwrap();
-            assert_eq!(slow.severity, Severity::Warning);
-            assert!(
-                !slow.detail.contains("At this rate"),
-                "over a week away: {}",
-                slow.detail
-            );
-        }
-
-        #[test]
-        fn too_short_or_stale_history_does_not_fire() {
-            assert!(disk_full(&mount(series(300., 60., |ago| 95. - ago / 60.)), NOW).is_none());
-            let stale = series(3600., 60., |ago| 95. - ago / 3600.)
-                .into_iter()
-                .map(|(t, v)| (t - 900., v))
-                .collect();
-            assert!(disk_full(&mount(stale), NOW).is_none());
-        }
-    }
-
     #[test]
     fn headline_ranks_by_severity_and_keeps_rule_order_for_ties() {
         let mk = |kind, severity| Insight {
@@ -1086,11 +862,14 @@ mod tests {
             vec![
                 mk(Kind::Cpu, Severity::Advisory),
                 mk(Kind::Swap, Severity::Warning),
-                mk(Kind::Oom, Severity::Critical),
-                mk(Kind::DiskFull, Severity::Warning),
+                mk(Kind::GpuThrottle, Severity::Critical),
+                mk(Kind::Growth, Severity::Warning),
             ],
             2,
         );
-        assert_eq!(top.iter().map(|i| i.kind).collect::<Vec<_>>(), [Kind::Oom, Kind::Swap]);
+        assert_eq!(
+            top.iter().map(|i| i.kind).collect::<Vec<_>>(),
+            [Kind::GpuThrottle, Kind::Swap]
+        );
     }
 }

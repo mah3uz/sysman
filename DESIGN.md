@@ -8,12 +8,12 @@ GPUI app (`sysman`) that shows them live and as history.
 | Topic | Decision |
 | --- | --- |
 | Order | Collector first, then the app. |
-| History | SQLite, plus a small fsync'd JSONL file kept as crash evidence. |
+| History | SQLite, plus a small crash log whose last samples are forced to disk. |
 | Live data | The daemon serves it over a Unix socket. |
 | Paths | XDG directories. |
 | DB model | Numeric series with rollups; list-shaped data as JSON snapshots. |
 | Processes | Every process recorded every 10 s (48 h raw, 7 days of 1-minute rollups); top N in the crash log; the full table also on the socket. Each instance's parent pid and cgroup path are recorded once, when it is first seen, so the app can say why a process ran after it has exited. |
-| JSONL | Today and yesterday, uncompressed. |
+| Crash log | A ring file of compressed samples, a day or two of them; `sysmand --log` prints it as JSON Lines. |
 | NVIDIA | NVML in-process; after an NVML timeout, `nvidia-smi` with a kill timeout until restart. |
 | Hardware | Vendor-neutral records. GPUs: NVIDIA, AMD, Intel (i915 and xe), generic DRM fallback. CPUs: x86 (AMD, Intel). |
 | Verification | This machine for AMD CPU, NVIDIA and amdgpu. Fixtures built from kernel docs for the rest, marked unverified on hardware. |
@@ -23,8 +23,10 @@ GPUI app (`sysman`) that shows them live and as history.
 
 ## Non-negotiables
 
-1. **The last reading before a crash is on disk.** Every JSONL line is written
-   and `fdatasync`'d before the next tick.
+1. **The last readings before a crash are on disk.** A sample that shows danger,
+   and every one for two minutes after it, is on disk before the next tick. A
+   calm machine loses at most 30 s in a power cut, nothing when only `sysmand`
+   dies. See "When the crash log is forced".
 2. **One failing source does not stop the others.** Every collector runs on its
    own thread; a tick never waits on a collector past its deadline.
 
@@ -36,7 +38,8 @@ crates/schema              record types (serde), shared by daemon and app
 crates/config              config.toml types, paths, and comment-preserving edits, shared by daemon and app
 crates/journal             systemd journal reader, log categories and findings, package history parsers, log files
 crates/store               readings in `history.db`: the block format, packing, conversion and reading, shared by daemon and app
-crates/sysmand             daemon: config, collectors, scheduler, JSONL, SQLite, socket
+crates/redact              removes passwords and tokens from command lines, for the log reader, the daemon and the helper; no dependencies
+crates/sysmand             daemon: config, collectors, scheduler, crash log, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/sysman              GPUI app
 dist/sysmand.service       systemd user unit
@@ -48,7 +51,7 @@ dist/arch, dist/deb        Arch and Debian packaging; dist/install.sh for other 
 | --- | --- |
 | Config | `$XDG_CONFIG_HOME/sysman/config.toml` (default `~/.config/sysman/config.toml`) |
 | History | `$XDG_DATA_HOME/sysman/history.db` (default `~/.local/share/sysman/`) |
-| Crash log | `$XDG_DATA_HOME/sysman/log/YYYY-MM-DD.jsonl` |
+| Crash log | `$XDG_DATA_HOME/sysman/log/samples.ring` |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` |
 | Service | `~/.config/systemd/user/sysmand.service` (installed from `dist/`) |
 
@@ -73,7 +76,7 @@ malformed process, a vanished device) is skipped, never a module failure.
 | Module | Interval | Snapshot | Notes |
 | --- | --- | --- | --- |
 | system, cpu, memory, pressure, hwmon, gpu, disk, net | 2 s | | |
-| processes, cgroups | 10 s | | `processes.table` (all rows) is not logged to JSONL |
+| processes, cgroups | 10 s | | `processes.table` (all rows) stays out of the crash log |
 | helper | 10 s | | |
 | fs | 30 s | | |
 | netinfo, storage, power | 60 s | yes | |
@@ -134,6 +137,30 @@ use them too.
   matches no discovered sensor is printed to stderr at startup and otherwise
   ignored, since chips can be absent on a given boot.
 
+### Network counters
+
+`net` differences the kernel's counters itself, one key per source, so a counter
+that is missing leaves its series out and does not become a zero.
+
+- TCP, for the whole machine, loopback included: segments and retransmits
+  (`InSegs`, `OutSegs`, `RetransSegs`), connections that never opened
+  (`AttemptFails` → `tcp_failed_connects_ps`) and that ended with a reset
+  (`EstabResets` → `tcp_resets_ps`) from `/proc/net/snmp`, and connections a busy
+  service here did not take (`ListenDrops` → `tcp_listen_drops_ps`) from
+  `/proc/net/netstat`. The last three keep three decimals, so one event in a
+  minute-long interval is not rounded away.
+- Per adapter, `link_drops`: how often the link went down since the last sample,
+  from `carrier_down_count`, which also sees a link that was back within the
+  interval. It is written only when there were any. A steady adapter stores
+  nothing, and a rule on it (`above = 0`) sees no series until the first drop.
+- A counter that goes backwards (an adapter plugged in again) counts as none
+  for one sample.
+
+Cost of the three TCP series and the link counter, 2026-12-30 on the desktop
+below, five minutes, before and after side by side: 0.057 → 0.063% of one core
+and 22 MB with `net` alone; 2.34 → 2.39% and 65 → 69 MB for the whole daemon,
+where the difference is mostly noise. Each series is 43,200 points a day.
+
 ### Footprint budget
 
 `sysmand` is always running, and most people run it on a modest laptop. Every
@@ -147,17 +174,90 @@ Reference point, 2026-10-22, on a 32-thread desktop with ~700 processes: 2.6% of
 one core on average, 85 MB RSS, 23 threads. About 11,600 new process instances
 a day (≈1.3 per 10 s tick).
 
+Every client connection is a thread, and glibc by default spreads threads over
+32 or more pools that each keep what their largest reply took. `sysmand` allows
+two pools, maps large buffers on their own, and gives free pages back once a
+minute, so resident memory follows what is in use. Two pools hold while the
+collectors' threads mostly wait; one that computes in parallel would contend.
+
 ### Writers
 
-1. **JSONL** (scheduler thread): compact JSON, `write` + `fdatasync` per line.
-   A meta line at startup and at local midnight. Files older than
-   `retention.log_days` are deleted at rollover. ~290 KB/minute.
+1. **Crash log** (scheduler thread): each sample is written to the ring file
+   before the next tick and forced to disk as described below. A meta record at
+   startup and at local midnight.
 2. **SQLite** (own thread, bounded queue; when full, records are dropped and
    counted, so the database never delays the crash log). WAL,
    `synchronous=NORMAL`. Events, alerts and meta records are written at once,
    each record in its own transaction. Samples are held in memory and written
    in one transaction by the first sample of the next minute, with the 1-minute
    rollups that minute closes.
+
+#### The crash log's file
+
+`log/samples.ring` is 32 MB for each of `retention.log_days` (at most 256 MB),
+all of it written once when it is made. A sample then overwrites the oldest one
+in place, so forcing it changes no file size or extent, which is most of the
+cost on ext4 and XFS.
+
+- **A record** starts on a 4 KB block: magic, CRC-32 of the rest, sequence
+  number, packed and unpacked length, then JSON lines packed with zstd. It holds
+  the samples since the last forced write and is rewritten as they come. Once
+  forced it is not touched until the ring comes round, so a power cut can only
+  tear samples that were never promised.
+- **Reading** takes the records whose CRC is right, in sequence order: a clock
+  can be set back. Torn, lost and half overwritten ones are left out.
+- **What it holds that `history.db` does not**: the minute not yet written
+  there, text values (throttle reasons, link and power states) and each GPU's
+  processes. Per-core values, sensors and errors are in both.
+- **How far back** depends on the state: a calm 30 s share a few blocks, a
+  forced sample takes one or two of its own. The default 64 MB holds, on a
+  32-thread desktop with 15 kB samples, 27 h of calm ones at 2 s and 45 h at
+  5 s, and 6 h or 14 h when each is forced.
+- **One writer**, held by a lock on the file. Another `log_days` makes a new
+  file with the newest samples that fit. A disk too full for the whole ring gets
+  4 MB until the next start.
+- **Daily `.jsonl` files** of older versions are still read, and deleted after
+  `log_days`.
+
+Written to disk for 240 samples of 15 kB, measured at the block device of a
+virtual machine:
+
+| | ext4 | btrfs |
+| --- | --- | --- |
+| append to a file, each forced | 9.3 MB | 28.2 MB |
+| ring, each forced | 1.5 MB | 24.3 MB |
+| ring, every 6th forced (calm at 5 s) | 0.5 MB | 3.5 MB |
+| ring, every 15th forced (calm at 2 s) | 0.4 MB | 1.8 MB |
+
+btrfs never overwrites in place, so only the fewer forced writes help there.
+
+#### When the crash log is forced
+
+A forced write costs several times the sample itself in filesystem metadata, so
+`danger.rs` decides from each sample whether it is worth one. It is when 30 s
+have passed since the last one, and while any of these holds and for 120 s after:
+
+| Reading | Danger |
+| --- | --- |
+| processor | 80% busy, a rise of 50 points in one tick, or 85 °C. Without a temperature, 50% busy |
+| graphics card | 85 °C, 60% of its power limit, or slowed for heat or a power brake. With neither temperature nor limit, 90% busy |
+| board and drive sensors | a temperature at its `max` or within 10 °C of `crit`; a voltage outside its limits |
+| memory | under 10% available with under 25% of swap free; a kill for memory; all tasks stalled 10% of the time |
+| disk | all tasks stalled 60% of the time |
+| drives | a new media, btrfs or SMART error, a dead controller, a drive that is gone |
+| battery | 10% or less and discharging |
+| failures | a module or GPU that stops answering, a kernel message of priority `err` or worse |
+| time | a start, a wake-up, a clock set back |
+
+- **Limits a board never set** are common, so a sensor counts only once it has
+  been read inside its limits.
+- **No processor readings** (the module off or failing) means every sample is
+  forced: nothing else tells calm from danger on every machine.
+- **Errors count when they are new**: a GPU that never answers does not force
+  for ever.
+- `fsync_every_sample = true` forces every sample, `fsync = false` none.
+
+#### When the database is written
 
 A minute is written as one compressed record for each kind of reading (see
 Packed readings), so it changes a few pages rather than one per series and per
@@ -172,7 +272,7 @@ only once it is gone, as each would otherwise change a page per process.
 - **A kill or a power cut** loses what is held, never the database's
   integrity; a power cut also what the kernel had not written yet. At the next
   start the samples newer than the newest stored one are read back from the last
-  4 MB of that day's crash log. It has no process table, so the processes
+  4 MB of the crash log. It has no process table, so the processes
   keep a gap of up to a minute there. A sample is read back only when
   its time is past everything stored, so none is counted twice.
 - **Checkpoints** run every 4,000 WAL pages (16 MB) rather than SQLite's 1,000,
@@ -262,7 +362,7 @@ costs no sample; it runs with the recording off as well.
 | `events` | 90 days | `events_days` |
 | `conn_1m` | 24 h, and within `max_mb` | |
 | `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
-| JSONL | 2 days | `log_days` |
+| Crash log | 64 MB, a day or two | `log_days` × 32 MB |
 | `meta`, `events_state` | forever | |
 
 ### Packed readings
@@ -443,7 +543,8 @@ every 10 s. An older app does not ask, and sees history up to a minute late.
 Some data needs root or a capability: SMART (raw drive commands), CPU package
 power (RAPL `energy_uj` is root-only since the PLATYPUS side channel,
 CVE-2020-8694), other users' `/proc/<pid>/io`, `/proc/<pid>/fd` and what else
-their processes have open, and per-process network traffic (Linux keeps no such counter; eBPF does).
+their processes have open, per-process network traffic (Linux keeps no such counter; eBPF does), and what
+starts by itself for other users.
 `sysmand` stays unprivileged; a separate, optional `sysman-helper` reads only
 these and nothing else.
 
@@ -454,7 +555,8 @@ these and nothing else.
   "not permitted".
 - **Confinement.** Runs as root, limited by systemd to
   `CAP_SYS_ADMIN CAP_SYS_RAWIO CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_BPF
-  CAP_PERFMON`, with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+  CAP_PERFMON`, with `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`
+  (with `/run/user` still hidden),
   `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `ProtectKernelTunables`,
   `ProtectKernelModules`, `MemoryDenyWriteExecute` and a `@system-service`
   syscall filter plus `bpf`, no writable paths except its runtime directory.
@@ -463,6 +565,12 @@ these and nothing else.
   Device nodes stay visible (no `PrivateDevices`/`DevicePolicy`) because SMART
   opens them. It runs a fixed set of read-only queries; it never executes
   anything a client sends (the only child is `smartctl` with fixed arguments).
+- **Home folders are readable to it.** `ProtectHome` is `read-only` and not `yes`, for the `startup` request
+  alone. The service, and `smartctl` which it runs, can therefore read every file in every home folder, private
+  keys included, where before systemd hid them all; what keeps it from doing so is no longer systemd but
+  the helper's own code, which opens only the names listed under "What starts for others" and
+  sends no file's contents. It still cannot write there. With `ProtectHome=yes` in a drop-in everything else goes on working and
+  `startup` answers with crontabs and `homes_error`.
 - **Access.** Unix socket `/run/sysman-helper/helper.sock`, mode 0660, group
   `wheel` on Arch; under `install.sh` whichever of `wheel` and `sudo` exists
   (`wheel` first); `sudo` in the .deb. The group is given as `--group` and as
@@ -525,9 +633,11 @@ these and nothing else.
   every flow asks more often than that. When no program works the answer is an error;
   `{"cmd":"open","pid":812,"start_ticks":2250}`,
   `{"cmd":"users","of":{…}}` and `{"cmd":"deleted"}` → what `lsof` and `fuser`
-  tell, see "Open files" below. The types are
-  `schema::helper::{Request, Status, Reading, Sockets, Flows}` and
-  `schema::open_files`. Rates are
+  tell, see "Open files" below;
+  `{"cmd":"startup"}` → what starts by itself for every account and the SSH
+  keys that sign in to it, see "What starts for others" below. The types are
+  `schema::helper::{Request, Status, Reading, Sockets, Flows}`,
+  `schema::open_files` and `schema::startup`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
@@ -564,6 +674,44 @@ these and nothing else.
   - Not seen: files held only by the kernel (swap, loop devices, NFS exports,
     files registered with `io_uring` whose descriptor is closed) and files
     of threads that do not share their process's table.
+- **What starts for others.** `startup` takes nothing from the client. For each
+  account in `/etc/passwd` it opens only these names:
+  - `/var/spool/cron/crontabs`, `/var/spool/cron/tabs` and `/var/spool/cron`: the file of
+    the account's name;
+  - in the home folder `.ssh/authorized_keys` and `.ssh/authorized_keys2`,
+    `.config/autostart/*.desktop`, and in `.config/systemd/user` and
+    `.local/share/systemd/user` the names in `*.wants`, `*.requires` and
+    `*.upholds`, the units of those names, and `*.d/*.conf`. A unit that is not there is
+    looked for in the system's own user unit folders.
+  - The answer has `items`: kind, name, schedule, command, account, path, when it
+    changed and whether it is on, e.g.
+    `{"kind":"cron","name":"ana","schedule":"0 3 * * *","runs":"backup --password ***","user":"ana","uid":1001,"path":"/var/spool/cron/ana","changed":1798600000,"enabled":true}`.
+    Passwords are removed from commands (`crates/redact`), and what cron gives a
+    command as input after `%` is left out. Of a key there is its type, SHA256
+    fingerprint and comment; not the key, not its options. A line that is not
+    understood is named by its number only.
+  - `unreadable` says what was skipped and why, by account; an entry whose file was
+    skipped is still listed, with an empty command. `homes_error` says that the service hides home folders:
+    then only crontabs are known. A home folder of a person (uid 1000 and up) that is not there is named too.
+  - **A home folder's owner may be hostile.** Everything in it is found from the
+    home folder's descriptor with `openat2` and `RESOLVE_BENEATH`, `NO_SYMLINKS`,
+    `NO_MAGICLINKS` and `NO_XDEV`, or step by step with the same result where a
+    syscall filter refuses that. So no link is followed, and no mount entered, FUSE
+    included. What was found is looked at before it is opened (`O_PATH`): only a regular file is, by its descriptor and not its
+    name, so it cannot be swapped, and with `O_NONBLOCK`, because a lease on it would
+    otherwise hold the helper for 45 s. It must belong to that user, or to root and be readable by everyone: a hard
+    link to a file only root may read is refused. A crontab may be root's alone, but then
+    has one name, as cron itself asks.
+  - On the way to a home folder only root's links are followed (`/home` is one on some systems), and nothing
+    is touched on a filesystem that may wait for a server, as with open files.
+  - At most 64 kB a file, 1,000 names a folder, 300 files and one second an account,
+    2,000 items and about 4 MB in all, of which each account gets its share in turn, so that one with too
+    much hides nothing of the others; `total` says how many there were. At most 5 seconds, after which
+    the accounts left are counted.
+  - Not seen: accounts that only a directory service knows (a crontab of one is named), a configuration folder moved
+    with `XDG_CONFIG_HOME`, keys that `sshd_config` keeps elsewhere, units linked from another
+    folder (listed without their command), `CRON_TZ`, and units turned on for every user.
+  - Not served at all: `sudoers`, `shadow`, the audit log, shell start files and any other file.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
   never stops the others.
   - RAPL from `/sys/class/powercap`, read on each request.
@@ -763,7 +911,7 @@ events_state (name PRIMARY KEY, value)
   a filtered step maps every open file and that is hundreds of MB of RSS.
   A rotation (an active file's inode changes) reopens it before reading on,
   so the rotated file's unread tail is still read.
-- The thread never blocks the scheduler or the JSONL writer: it sends
+- The thread never blocks the scheduler or the crash log: it sends
   `{"type": "events", "events": [...], "state": {...}}` records to the
   SQLite writer's queue (waiting for room rather than dropping), and each
   record's events and resume point commit in one transaction. A failure is
@@ -934,6 +1082,48 @@ across a gap; a replay of the development machine's raw history raises no false
 alarm; delivery is checked on GNOME, KDE and a standalone server; and CPU and
 RSS are measured before and after.
 
+## Finding a cause
+
+`data::cause::find` takes a thing, a moment or a person's own words, and answers what is most likely wrong, why, and
+what to try. It starts nothing that could change the system, sends nothing anywhere, and has one method for every kind
+of thing:
+
+1. **Things and links.** Services, programs, devices, the sound output and disks become a graph: what a service needs,
+   the service a program runs in, a device's parent, who holds a device open, and whose own log lines name a device.
+   Services and devices also meet by the plain words in their names. Targets and slices link nothing, as nearly
+   everything needs them.
+2. **Signs** on the thing and up to two links around it, further for what it needs: failed, starting over and over,
+   crashed, ended for lack of memory, no driver, switched off or muted, not running though it should, full, paused,
+   held by another program, weaker or slower than usual, an error never logged before. Each keeps where it was seen,
+   when, and the value.
+3. **Unusual** is judged against this computer: the 5th, 50th and 95th percentile of the last 14 days (7 for one
+   program), from at least a day of readings, and log patterns compared with the 14 days before. Without that history
+   nothing is called unusual, and the answer says so. A service that already failed on the days before is weaker than
+   one that began to.
+4. **Ranking.** A fault that something else needs comes first and takes the others as its results, as long as it did
+   not begin later. Several services that log the same error are one cause. At a moment only what happened from 15
+   minutes before to 2 after it counts. A change close before the beginning is given as a reason, and alone is only a
+   weak sign.
+
+At most three causes are shown, each "Very likely", "Possibly" or "Only a weak sign"; a weak one only when there is
+nothing better. `Outcome` tells apart that nothing unusual was found, that the part is not in this computer, that it
+could not be read, and that no thing has that name. `unread` is part of every answer.
+
+**What to try is data.** An action is offered only for the user's own services and for one program in an application's
+own scope, never for what a login session or a system service holds. All else is a command to copy with its
+explanation, built only from names that no shell can read as anything but a name. Names and lines from the log never
+become part of a command, and a unit is taken from the log only where journald or the service manager vouches for it.
+
+**Reading.** Every source has its own thread, so one that hangs is only left out. The first answer comes once
+services, programs and hardware were read, or after 1.5 s; fuller ones follow as the log, changes and history come in,
+with `reading` naming what is still missing. After 40 s the rest counts as unread.
+
+**Area files** sharpen the method and are never needed by it: `sound.toml`, `bluetooth.toml` and `network.toml` are
+built in, and more are read from `/usr/share/sysman/areas`, `/etc/sysman/areas` and `~/.config/sysman/areas`, where a
+file with the same `name` replaces an earlier one. A file lists `words`, device `kinds`, `units` to look at, `outside`
+(what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
+a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and
@@ -963,6 +1153,7 @@ collector's output is tested to round-trip through them.
 [general]
 interval = 2          # whole seconds
 fsync = true
+fsync_every_sample = false
 
 [retention]
 log_days = 2

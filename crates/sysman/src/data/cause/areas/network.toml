@@ -1,0 +1,23 @@
+name = "Network"
+words = ["internet", "network", "wifi", "ethernet", "website", "websites", "online", "dns"]
+kinds = ["network"]
+units = [
+  "NetworkManager.service",
+  "systemd-networkd.service",
+  "systemd-resolved.service",
+  "iwd.service",
+  "wpa_supplicant.service",
+  "connman.service",
+  "dhcpcd.service",
+  "dnsmasq.service",
+  "unbound.service",
+]
+outside = [
+  "Turn the router off and on, and try another device on the same network.",
+  "On Wi-Fi, move nearer to the router; on a cable, try another cable or another socket.",
+]
+
+[[message]]
+contains = "deauthenticated from"
+means = "The Wi-Fi access point ended the connection."
+try = "If it happens often, move nearer to the router or restart it."

@@ -1,0 +1,12 @@
+machine = "server"
+thing = "system:webshop.service"
+unit = [
+  { name = "webshop.service", description = "Web shop", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "3m", needs = ["webshop-db.service"] },
+  { name = "webshop-db.service", description = "Database of the web shop", load = "loaded", active = "failed", sub = "failed", result = "oom-kill", since_ago = "4m" },
+]
+[expect]
+thing = "system:webshop-db.service"
+sure = "likely"
+says = ["webshop-db.service", "memory"]
+results = ["webshop.service"]
+at_most = 1
