@@ -158,7 +158,7 @@ fn holds(set: &Set, item: &Item) -> bool {
     set.get(&item.id) == Some(&item.fingerprint)
 }
 
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .take(TEXT_LIMIT)
         .map(|c| match c {

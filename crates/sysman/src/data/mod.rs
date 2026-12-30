@@ -1,4 +1,5 @@
 pub mod boot;
+pub mod changes;
 pub mod cron;
 pub mod desktop;
 pub mod diskmap;

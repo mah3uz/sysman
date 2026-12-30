@@ -222,7 +222,7 @@ impl Ids {
         ids
     }
 
-    fn load(name: &str) -> Self {
+    pub(super) fn load(name: &str) -> Self {
         fs::read_to_string(Path::new(HWDATA).join(name)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
     }
 
