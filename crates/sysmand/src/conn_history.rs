@@ -215,7 +215,9 @@ fn run(mut history: History, sys: Sys) {
             let spent = cpu_time().saturating_sub(before);
             cost = (cost * 3 + spent) / 4;
             let period = sockets.map_or(SLOW_PERIOD, |n| period(n, cost));
-            told.slow(sockets.unwrap_or(0), cost, period);
+            if let Some(n) = sockets {
+                told.slow(n, cost, period);
+            }
             next = Instant::now() + period;
             if sockets > Some(MANY) {
                 // SAFETY: malloc_trim has no preconditions.

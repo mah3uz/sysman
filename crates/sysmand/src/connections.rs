@@ -183,7 +183,8 @@ impl Cgroups {
         let file = cgroup_root(sys)?
             .join(path.trim_start_matches('/'))
             .join("cgroup.procs");
-        let procs = std::fs::read_to_string(file).ok()?;
+        // gone with its last process
+        let procs = std::fs::read_to_string(file).unwrap_or_default();
         Some(procs.lines().filter_map(|l| l.parse().ok()).collect())
     }
 }
