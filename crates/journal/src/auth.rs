@@ -153,15 +153,19 @@ pub fn auth_event(e: &Entry) -> Option<AuthEvent> {
         sudo(line)?
     } else if known(&["su", "runuser"]) {
         su(line, program?)?
+    } else if known(&["doas"]) {
+        doas(line)?
     } else if root && known(ACCOUNT_TOOLS) || known(OWN_ACCOUNT_TOOLS) {
         account(line, program?)?
     } else {
         return None;
     };
     let number = |field: &str| e.get(field).and_then(|v| v.parse::<u32>().ok());
+    // doas has already become the other user when it logs a command
+    let own = !root && !(known(&["doas"]) && event.kind == Kind::Elevated);
     event.uid = number("_AUDIT_LOGINUID")
         .filter(|u| *u != NO_LOGIN)
-        .or_else(|| number("_UID").filter(|_| !root));
+        .or_else(|| number("_UID").filter(|_| own));
     Some(event)
 }
 
@@ -350,6 +354,38 @@ fn su(line: &str, program: &str) -> Option<AuthEvent> {
     event.by = name(by);
     event.from = Some(From::Local);
     event.tty = terminal(tty);
+    Some(event)
+}
+
+fn doas(line: &str) -> Option<AuthEvent> {
+    let refused = |by: &str, why: &str, command: Option<&str>| {
+        let mut event = AuthEvent::new(Kind::ElevationRefused, "doas");
+        event.by = name(by);
+        event.from = Some(From::Local);
+        event.detail = name(why);
+        event.command = command.and_then(|c| clean(c, COMMAND_CHARS));
+        Some(event)
+    };
+    if let Some(by) = line.strip_prefix("failed auth for ") {
+        return refused(by, "wrong password", None);
+    }
+    if let Some(rest) = line.strip_prefix("command not permitted for ") {
+        let (by, command) = rest.split_once(": ")?;
+        return refused(by, "command not allowed", Some(command));
+    }
+    let (by, rest) = line.split_once(" ran command ")?;
+    let mut readings = rest.match_indices(" as ").filter_map(|(at, sep)| {
+        let (user, folder) = rest[at + sep.len()..].split_once(" from ")?;
+        (!user.contains(' ') && folder.starts_with('/')).then_some((at, user))
+    });
+    let (at, user) = readings.next()?;
+    // a folder or argument that says "as … from /" leaves two readings; the command then keeps all that follows
+    let ambiguous = readings.next().is_some();
+    let mut event = AuthEvent::new(Kind::Elevated, "doas");
+    event.user = name(user).filter(|_| !ambiguous);
+    event.by = name(by);
+    event.from = Some(From::Local);
+    event.command = clean(if ambiguous { rest } else { &rest[..at] }, COMMAND_CHARS);
     Some(event)
 }
 
@@ -619,6 +655,7 @@ mod tests {
         ("_AUDIT_LOGINUID", "1000"),
     ];
     const SU: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/su")];
+    const DOAS: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/doas")];
     const RUNUSER: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/runuser")];
     const LOGIN: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/login")];
     const DESKTOP: Writer = &[("_UID", "0"), ("_EXE", "/usr/lib/gdm-session-worker")];
@@ -743,6 +780,17 @@ mod tests {
         (SU, "(to root) alice on pts/1", Kind::Elevated),
         (SU, "FAILED SU (to root) alice on pts/1", Kind::ElevationRefused),
         (RUNUSER, "(to postgres) root on none", Kind::Elevated),
+        (
+            DOAS,
+            "alice ran command /usr/bin/id -u as root from /home/alice",
+            Kind::Elevated,
+        ),
+        (
+            DOAS,
+            "command not permitted for bob: /usr/bin/id",
+            Kind::ElevationRefused,
+        ),
+        (DOAS, "failed auth for alice", Kind::ElevationRefused),
         (
             LOGIN,
             "pam_unix(login:auth): check pass; user unknown",
@@ -1043,6 +1091,20 @@ mod tests {
         ] {
             assert_eq!(auth_event(&entry(SUDO, message)), None, "{message}");
         }
+    }
+
+    #[test]
+    fn doas_says_who_ran_what_and_never_takes_the_other_user_for_the_person() {
+        let e = read(DOAS, "alice ran command /usr/bin/id -u as bob from /home/alice");
+        assert_eq!(
+            (e.by.as_deref(), e.user.as_deref(), e.command.as_deref()),
+            (Some("alice"), Some("bob"), Some("/usr/bin/id -u"))
+        );
+        assert_eq!(e.uid, None, "the line is written after doas became bob");
+        let e = read(DOAS, "alice ran command /bin/x as root from / as bob from /tmp");
+        assert_eq!(e.user, None, "either could be the command's own text");
+        assert!(e.command.unwrap().contains("as bob from /tmp"), "nothing is left out");
+        assert_eq!(read(DOAS, "failed auth for alice").uid, Some(1000));
     }
 
     #[test]

@@ -42,6 +42,23 @@ pub fn chip(
         }))
 }
 
+/// What a [`chip`] says: the quiet name of what it filters, then the value.
+pub fn words(key: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .gap(rem_px(4.))
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(key.into()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(t.weight_medium)
+                .child(value.into()),
+        )
+}
+
 pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     let tooltip = tooltip.into();

@@ -28,6 +28,7 @@ pub mod sidebar;
 pub mod sidebar_list;
 pub mod state;
 pub mod table;
+pub mod tally;
 pub mod text;
 pub mod text_sheet;
 pub mod timeline;

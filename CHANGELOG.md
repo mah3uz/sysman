@@ -32,6 +32,7 @@
 - **Logs:** filters are now chips you can add, change and remove. Right-click a line to show only that program, service or user, or to hide it. The search field suggests names as you type, the side list counts them, and any filter can be copied as a `journalctl` command.
 - **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
 - **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
+- **Security:** in Logs, who signed in to this computer, from where and how, who is signed in now, what ran with administrator rights and what was refused, and changes to accounts. Passwords are taken out of commands. The many failed tries a server on the internet gets are one line.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

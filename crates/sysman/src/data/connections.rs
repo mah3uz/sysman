@@ -187,6 +187,36 @@ fn parse_services(text: &str) -> HashMap<(Proto, u16), String> {
     names
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Network {
+    Machine,
+    Local,
+    Provider,
+    Internet,
+}
+
+impl Network {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Machine => "This machine",
+            Self::Local => "Local network",
+            Self::Provider => "VPN or provider's network",
+            Self::Internet => "Internet",
+        }
+    }
+}
+
+pub fn network(address: IpAddr) -> Network {
+    match address {
+        a if a.is_loopback() => Network::Machine,
+        IpAddr::V4(a) if a.is_private() || a.is_link_local() || a.is_multicast() || a.is_broadcast() => Network::Local,
+        // 100.64.0.0/10, which a provider or a VPN such as Tailscale hands out
+        IpAddr::V4(a) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 => Network::Provider,
+        IpAddr::V6(a) if a.is_unique_local() || a.is_unicast_link_local() || a.is_multicast() => Network::Local,
+        _ => Network::Internet,
+    }
+}
+
 /// Asks the system's resolver, which may send the address to a DNS server; `None` when it has no name.
 pub fn look_up(address: IpAddr) -> Result<Option<String>, String> {
     // SAFETY: an all-zero sockaddr_storage is valid, and it is large enough for either family written into it.

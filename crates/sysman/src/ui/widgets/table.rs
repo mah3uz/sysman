@@ -100,6 +100,44 @@ impl<R: Rows> Table<R> {
     }
 }
 
+/// The rows of a table, which cannot be made before the first render has a window.
+pub struct Held<R: Rows> {
+    pub state: Option<Entity<State<R>>>,
+    pub pending: Option<R>,
+}
+
+impl<R: Rows> Held<R> {
+    pub fn new(rows: R) -> Self {
+        Self {
+            state: None,
+            pending: Some(rows),
+        }
+    }
+
+    pub fn read<'a>(&'a self, cx: &'a App) -> &'a R {
+        match &self.state {
+            Some(state) => &state.read(cx).delegate().rows,
+            None => self.pending.as_ref().expect("pending until the table exists"),
+        }
+    }
+
+    pub fn with<T>(&mut self, cx: &mut App, f: impl FnOnce(&mut R) -> T) -> T {
+        match &self.state {
+            Some(state) => state.update(cx, |state, cx| {
+                cx.notify();
+                f(&mut state.delegate_mut().rows)
+            }),
+            None => f(self.pending.as_mut().expect("pending until the table exists")),
+        }
+    }
+
+    pub fn step(&mut self, by: isize, cx: &mut App) {
+        if let Some(state) = &self.state {
+            step(state, by, cx);
+        }
+    }
+}
+
 pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window, cx: &mut App) -> Entity<State<R>> {
     cx.new(|cx| {
         let mut state = TableState::new(table, window, cx)

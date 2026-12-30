@@ -37,7 +37,6 @@ use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
 use crate::screens::network::Network;
 use crate::screens::processes::Processes;
-#[cfg(debug_assertions)]
 use crate::screens::security::Security;
 use crate::screens::services::{Boot, Scheduled, Services};
 use crate::ui::actions::{GoBack, GoForward};
@@ -1005,8 +1004,7 @@ fn mount(
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
-        #[cfg(debug_assertions)]
-        View::Security => return Mounted::plain(cx.new(|_| Security)),
+        View::Security => return keeping(kept, cx, Security::new),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
         #[cfg(debug_assertions)]
         View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
