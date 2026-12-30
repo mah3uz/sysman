@@ -3,6 +3,8 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
+pub mod context;
+pub mod places;
 pub mod settings;
 pub mod shell;
 pub mod theme;

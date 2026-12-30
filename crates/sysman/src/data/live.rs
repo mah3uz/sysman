@@ -37,6 +37,9 @@ pub enum Event {
 
 /// `None` when `XDG_RUNTIME_DIR` is unset or not absolute, as in the daemon.
 pub fn socket_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     dir.is_absolute().then(|| dir.join("sysman.sock"))
 }

@@ -34,8 +34,9 @@ use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_pa
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
+use crate::ui::context::Link;
+use crate::ui::places::Keep;
 use crate::ui::settings;
-use crate::ui::shell::{Focus, take_focus};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::segmented::segmented_full;
@@ -165,6 +166,7 @@ fn read(req: &Request) -> Result<Read> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct Selected {
     proc: Proc,
     slot: usize,
@@ -193,6 +195,31 @@ enum InspectorTab {
     Values,
     Processes,
     Hardware,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    view: View,
+    pin: Option<f64>,
+    enabled: Vec<&'static str>,
+    preset_applied: bool,
+    selected: Vec<Selected>,
+    focused: Option<&'static str>,
+    grid: bool,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            view: View::live(3600),
+            pin: None,
+            enabled: Preset::Overview.charts().to_vec(),
+            preset_applied: false,
+            selected: Vec::new(),
+            focused: None,
+            grid: true,
+        }
+    }
 }
 
 pub struct Explorer {
@@ -241,8 +268,24 @@ pub struct Explorer {
     dev_goto: bool,
 }
 
+impl Keep for Explorer {
+    type State = Kept;
+
+    fn keep(&self, _: &App) -> Kept {
+        Kept {
+            view: self.view,
+            pin: self.pin.get(),
+            enabled: self.enabled.clone(),
+            preset_applied: self.preset_applied,
+            selected: self.selected.clone(),
+            focused: self.focused,
+            grid: self.grid,
+        }
+    }
+}
+
 impl Explorer {
-    pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.tick(cx)).detach();
         #[cfg(debug_assertions)]
         let dev = |name: &str| std::env::var(format!("SYSMAN_DEV_EXPLORER_{name}")).ok();
@@ -250,15 +293,18 @@ impl Explorer {
         let right = cx.new(|_| Sidebar::new("explorer.right", Side::Right, INSPECTOR));
         cx.subscribe(&right, |this, _, _: &Toggled, cx| this.refresh(cx))
             .detach();
+        #[cfg(debug_assertions)]
+        let fresh = kept.is_none();
+        let kept = kept.unwrap_or_default();
         let mut this = Self {
             live,
-            view: View::live(3600),
+            view: kept.view,
             cursor: Rc::default(),
-            pin: Rc::default(),
-            enabled: Preset::Overview.charts().to_vec(),
-            preset_applied: false,
+            pin: Rc::new(Cell::new(kept.pin)),
+            enabled: kept.enabled,
+            preset_applied: kept.preset_applied,
             known: Vec::new(),
-            selected: Vec::new(),
+            selected: kept.selected,
             lines: HashMap::new(),
             events: Rc::default(),
             loaded: None,
@@ -267,11 +313,11 @@ impl Explorer {
             error: None,
             states: HashMap::new(),
             version: 0,
-            focused: None,
+            focused: kept.focused,
             selected_chart: None,
             source_tab: SourceTab::Metrics,
             inspector_tab: InspectorTab::Values,
-            grid: true,
+            grid: kept.grid,
             left,
             right,
             filter: None,
@@ -293,7 +339,7 @@ impl Explorer {
             dev_goto: dev("GOTO").is_some(),
         };
         #[cfg(debug_assertions)]
-        {
+        if fresh {
             if let Some(ago) = dev("PIN").and_then(|s| s.parse::<f64>().ok()) {
                 let now = this.now(cx);
                 this.view.toggle_live(now);
@@ -316,9 +362,12 @@ impl Explorer {
                 this.open_at(now - ago as f64, now);
             }
         }
-        if let Some(Focus::Time { t }) = take_focus(cx) {
+        for s in &this.selected {
+            this.load_why(&s.proc, cx);
+        }
+        if let Some(at_us) = link.at_us {
             let now = this.now(cx);
-            this.open_at(t as f64, now);
+            this.open_at((at_us / 1_000_000) as f64, now);
         }
         this.refresh(cx);
         this
@@ -2070,7 +2119,11 @@ impl Render for Explorer {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::ui;
+    use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
 
     #[test]
     fn a_line_named_by_a_sensor_key_takes_the_users_label_and_a_chart_named_line_keeps_its_name() {
@@ -2097,5 +2150,66 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000_000), "1,000,000");
         assert_eq!(thousands(-1234), "-1,234");
+    }
+
+    fn go(tab: Tab, link: Link, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| navigate(tab, ui::views::View::Main, link, cx));
+        settle(cx);
+    }
+
+    fn kept(shell: &Entity<Shell>, cx: &VisualTestContext) -> Kept {
+        cx.read(|cx| {
+            let screen = shell.read(cx).screen::<Explorer>().expect("Explorer is open");
+            screen.read(cx).keep(cx)
+        })
+    }
+
+    #[gpui::test]
+    fn leaving_and_coming_back_keeps_the_window_and_the_charts(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        let id = CHARTS
+            .iter()
+            .map(|c| c.id)
+            .find(|id| !kept(&shell, cx).enabled.contains(id));
+        let proc = Proc {
+            id: 1,
+            pid: 4000,
+            start_time: 1,
+            comm: "x".into(),
+            cmdline: None,
+            user: None,
+            first_t: 0,
+            last_t: 1,
+        };
+        shell.update(cx, |shell, cx| {
+            shell.screen::<Explorer>().unwrap().update(cx, |this, cx| {
+                this.toggle_chart(id.unwrap(), cx);
+                this.toggle_proc(proc, cx);
+                this.change_view(cx, |v, now| {
+                    v.set_span(900, now);
+                    v.centre_on(1_000_000., now);
+                });
+                this.pin_at(1_000_100., cx);
+            })
+        });
+        let left = kept(&shell, cx);
+        assert_eq!((left.view.span, left.view.live, left.selected.len()), (900, false, 1));
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Explorer, Link::default(), cx);
+        assert_eq!(kept(&shell, cx), left);
+
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Explorer, Link::at(5_000_000_000_000), cx);
+        let linked = kept(&shell, cx);
+        assert_eq!((linked.view.end, linked.pin), (5_000_450., Some(5_000_000.)));
+        assert_eq!(
+            Kept {
+                view: left.view,
+                pin: left.pin,
+                ..linked
+            },
+            left
+        );
     }
 }

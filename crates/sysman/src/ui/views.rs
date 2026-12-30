@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use gpui::{App, Global, IntoElement, Styled};
 
-use crate::ui::shell::{self, Tab};
+use crate::ui::context::Link;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::widgets::segmented::segmented;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -78,7 +79,7 @@ pub fn switch(tab: Tab, cx: &App) -> Option<impl IntoElement + use<>> {
             "view",
             views.iter().map(|&v| (v, v.label(tab))),
             &current(tab, cx),
-            move |view, _, cx| shell::show(tab, view, cx),
+            move |view, _, cx| navigate(tab, view, Link::default(), cx),
             cx,
         )
         .flex_shrink_0()

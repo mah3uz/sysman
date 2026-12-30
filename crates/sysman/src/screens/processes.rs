@@ -43,9 +43,11 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
-use crate::ui::shell::{CONTROL_HEIGHT, Focus, Tab, navigate, pill, take_focus};
+use crate::ui::context::{Link, Subject};
+use crate::ui::places::{self, Keep};
+use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views;
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
@@ -548,6 +550,7 @@ fn port_line(port: u16, found: &PortFound, unit: Option<&SocketUnit>, owner: &st
 }
 
 /// A `port:` search: the line to show once answered, and whether it needs the helper's "Enable…".
+#[derive(Debug, Clone, PartialEq)]
 struct PortSearch {
     port: u16,
     line: Option<(String, bool)>,
@@ -850,6 +853,18 @@ impl Model {
 
     pub fn process(&self, line: usize) -> Option<&Process> {
         self.lines.get(line).map(|l| &self.table[l.row])
+    }
+
+    fn select(&mut self, wanted: &Wanted) {
+        let instance = self.table.iter().find(|p| Some(key(p)) == wanted.instance);
+        let named = || {
+            let comm = wanted.comm.as_ref()?;
+            let named = self.table.iter().filter(|p| p.comm == *comm);
+            named.max_by_key(|p| p.start_time)
+        };
+        if let Some(p) = instance.or_else(named) {
+            self.selected = Some(key(p));
+        }
     }
 
     pub fn selected_line(&self) -> Option<usize> {
@@ -1383,6 +1398,36 @@ fn wall_clock() -> f64 {
         .map_or(0., |d| d.as_secs_f64())
 }
 
+/// A kept selection has no `comm`: it must not fall to another process once its own is gone.
+#[derive(Debug, Clone, PartialEq)]
+struct Wanted {
+    instance: Option<Key>,
+    comm: Option<String>,
+}
+
+/// No sort here: it is a stored preference, and an edit to that must win.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kept {
+    filter: String,
+    port_search: Option<PortSearch>,
+    wanted: Option<Wanted>,
+}
+
+impl Kept {
+    fn at(self, link: &Link) -> Self {
+        match &link.subject {
+            Some(Subject::Process { comm, instance }) => Self {
+                wanted: Some(Wanted {
+                    instance: *instance,
+                    comm: Some(comm.clone()),
+                }),
+                ..Self::default()
+            },
+            _ => self,
+        }
+    }
+}
+
 pub struct Processes {
     me: WeakEntity<Self>,
     live: Entity<Live>,
@@ -1415,8 +1460,7 @@ pub struct Processes {
     version: u64,
     charts: [Rc<RefCell<ChartState>>; 4],
     cpu_meta: Option<CpuMeta>,
-    /// A process another screen asked to show, selected once the table holds it.
-    focus: Option<Focus>,
+    wanted: Option<Wanted>,
     /// The columns the user picked; `None` follows the defaults.
     columns: Option<Vec<Col>>,
     panel: InspectorPref,
@@ -1445,8 +1489,31 @@ pub fn toggle_column(cols: &[Col], col: Col) -> Vec<Col> {
         .collect()
 }
 
+impl Keep for Processes {
+    type State = Kept;
+
+    fn keep(&self, cx: &App) -> Kept {
+        let model = &self.delegate(cx).model;
+        Kept {
+            filter: places::text(&model.filter),
+            port_search: self.port_search.clone(),
+            wanted: self.wanted.clone().or(model.selected.map(|instance| Wanted {
+                instance: Some(instance),
+                comm: None,
+            })),
+        }
+    }
+}
+
 impl Processes {
-    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        live: Entity<Live>,
+        feed: Entity<ProcessFeed>,
+        kept: Option<Kept>,
+        link: &Link,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kept = kept.unwrap_or_default().at(link);
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |this, _, cx| this.on_feed(cx)).detach();
         let icons = match cx.try_global::<Icons>() {
@@ -1534,10 +1601,16 @@ impl Processes {
             version: 0,
             charts: std::array::from_fn(|_| ChartState::with_cursor(cursor.clone())),
             cpu_meta: None,
-            focus: take_focus(cx),
+            wanted: kept.wanted,
             #[cfg(debug_assertions)]
             dev_select: std::env::var("SYSMAN_DEV_SELECT").ok(),
         };
+        if kept.port_search.as_ref().is_some_and(|s| s.line.is_none()) {
+            this.set_query(kept.filter, cx);
+        } else {
+            this.with_table(cx, |table| table.model.filter = kept.filter);
+            this.port_search = kept.port_search;
+        }
         #[cfg(debug_assertions)]
         if std::env::var_os("SYSMAN_DEV_HIERARCHY").is_some() {
             this.with_table(cx, |table| table.model.hierarchy = true);
@@ -1630,7 +1703,7 @@ impl Processes {
             return;
         };
         self.with_table(cx, |delegate| delegate.model.set_table(table.rows));
-        self.apply_focus(cx);
+        self.select_wanted(cx);
         #[cfg(debug_assertions)]
         if let Some(name) = self.dev_select.take() {
             let line = self.with_table(cx, |d| {
@@ -1661,20 +1734,11 @@ impl Processes {
         self.refresh(cx);
     }
 
-    fn apply_focus(&mut self, cx: &mut Context<Self>) {
-        let Some(Focus::Process { comm, instance }) = self.focus.take() else {
-            return;
-        };
+    fn select_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some(wanted) = self.wanted.take() else { return };
         let line = self.with_table(cx, |d| {
-            let m = &mut d.model;
-            let line = instance
-                .and_then(|k| m.lines.iter().position(|l| key(&m.table[l.row]) == k))
-                .or_else(|| {
-                    let named = m.lines.iter().enumerate().filter(|(_, l)| m.table[l.row].comm == comm);
-                    named.max_by_key(|(_, l)| m.table[l.row].start_time).map(|(i, _)| i)
-                })?;
-            m.selected = m.process(line).map(key);
-            Some(line)
+            d.model.select(&wanted);
+            d.model.selected_line()
         });
         if let (Some(line), Some(table)) = (line, &self.table) {
             table.update(cx, |state, cx| state.scroll_to_row(line, cx));
@@ -1773,13 +1837,13 @@ impl Processes {
             Err(e) => (format!("Couldn't look up port {port}: {e}."), false),
             Ok((found, unit)) => {
                 if let PortFound::Process(h) = &found {
-                    self.focus = Some(Focus::Process {
-                        comm: h.comm.clone(),
+                    self.wanted = Some(Wanted {
                         instance: Some((h.pid, h.start_time)),
+                        comm: Some(h.comm.clone()),
                     });
                     // before the first table the next feed applies it
                     if !self.delegate(cx).model.table.is_empty() {
-                        self.apply_focus(cx);
+                        self.select_wanted(cx);
                         self.sync_selection(cx);
                     }
                 }
@@ -2577,7 +2641,9 @@ impl Processes {
                         .xsmall()
                         .icon(Icon::new(IconName::FileText))
                         .label("Logs for this unit")
-                        .on_click(move |_, _, cx| navigate(Tab::Logs, Some(Focus::LogQuery(query.clone())), cx)),
+                        .on_click(move |_, _, cx| {
+                            navigate(Tab::Logs, View::Main, Subject::LogQuery(query.clone()).into(), cx)
+                        }),
                 )
         });
         let outcome = action.zip(a.unit.as_deref()).map(|((_, verb, result), unit)| {
@@ -3089,7 +3155,10 @@ impl Render for Processes {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::ui::shell::{Shell, settle, test_window};
 
     #[test]
     fn a_small_process_on_a_large_machine_still_shows_its_memory_share() {
@@ -3726,5 +3795,92 @@ mod tests {
             Some("demo.service"),
             "the unit's actions show at once"
         );
+    }
+
+    fn feed(shell: &Entity<Shell>, rows: Vec<Process>, cx: &mut VisualTestContext) {
+        shell.update(cx, |shell, cx| shell.feed_table(rows, cx));
+        settle(cx);
+    }
+
+    fn go(tab: Tab, link: Link, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| navigate(tab, View::Main, link, cx));
+        settle(cx);
+    }
+
+    fn on_screen(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Kept, Vec<u32>) {
+        cx.read(|cx| {
+            let screen = shell.read(cx).screen::<Processes>().expect("Processes is open");
+            let screen = screen.read(cx);
+            let pids = shown(&screen.delegate(cx).model).into_iter().map(|(pid, _)| pid);
+            (screen.keep(cx), pids.collect())
+        })
+    }
+
+    #[gpui::test]
+    fn leaving_and_coming_back_keeps_the_sort_the_filter_and_the_selection(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        let rows = || vec![proc(1, 0, "fire", 1), proc(2, 0, "fire", 2), proc(3, 0, "node", 3)];
+        feed(&shell, rows(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        shell.update(cx, |shell, cx| {
+            shell.screen::<Processes>().unwrap().update(cx, |this, cx| {
+                this.set_query("fire".into(), cx);
+                this.with_table(cx, |t| {
+                    (t.model.sort, t.model.descending) = (Col::Pid, false);
+                    t.model.rebuild();
+                    t.model.selected = Some((2, 1002));
+                });
+                store(|p| save_sort(p, (Col::Pid, false)));
+            })
+        });
+        settle(cx);
+        let left = on_screen(&shell, cx);
+        assert_eq!(left.1, [1, 2]);
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        assert_eq!(on_screen(&shell, cx), left);
+        assert_eq!(left.0.wanted.unwrap().instance, Some((2, 1002)));
+        store(|p| p.retain(|k| k != SORT_KEY));
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_process_shows_it_whatever_the_filter_was(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, vec![proc(1, 0, "fire", 1), proc(3, 0, "node", 3)], cx);
+        go(Tab::Processes, Link::default(), cx);
+        shell.update(cx, |shell, cx| {
+            let screen = shell.screen::<Processes>().unwrap();
+            screen.update(cx, |this, cx| this.set_query("fire".into(), cx))
+        });
+        go(Tab::Gpu, Link::default(), cx);
+        let node = Subject::Process {
+            comm: "node".into(),
+            instance: Some((3, 1003)),
+        };
+        go(Tab::Processes, node.into(), cx);
+        let (kept, shown) = on_screen(&shell, cx);
+        assert_eq!((kept.wanted.unwrap().instance, shown.len()), (Some((3, 1003)), 2));
+    }
+
+    #[gpui::test]
+    fn a_kept_selection_never_moves_to_a_process_that_reuses_the_pid(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, vec![proc(7, 0, "fire", 1)], cx);
+        let link = |instance| Subject::Process {
+            comm: "fire".into(),
+            instance: Some(instance),
+        };
+        go(Tab::Processes, link((7, 1007)).into(), cx);
+        assert!(on_screen(&shell, cx).0.wanted.is_some());
+        go(Tab::Gpu, Link::default(), cx);
+        let mut reused = proc(7, 0, "fire", 1);
+        reused.start_time += 500;
+        feed(&shell, vec![reused.clone()], cx);
+        go(Tab::Processes, Link::default(), cx);
+        assert_eq!(on_screen(&shell, cx), (Kept::default(), vec![7]));
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Processes, link((7, 1007)).into(), cx);
+        let wanted = on_screen(&shell, cx).0.wanted.unwrap();
+        assert_eq!(wanted.instance, Some(key(&reused)));
     }
 }

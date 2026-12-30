@@ -27,6 +27,7 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::View;
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::legend::legend;
@@ -1260,7 +1261,7 @@ impl Dashboard {
                 } else {
                     "%-d %b"
                 };
-                let (tab, focus) = e.screen();
+                let (tab, link) = e.screen();
                 div()
                     .id(("recent-event", i))
                     .flex()
@@ -1293,7 +1294,7 @@ impl Dashboard {
                             .font_features(t.numbers.clone())
                             .child(clock(at, pattern)),
                     )
-                    .on_click(move |_, _, cx| navigate(tab, focus.clone(), cx))
+                    .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
             }))
             .into_any_element()
     }

@@ -373,6 +373,10 @@ impl Scan {
             elapsed_ms: AtomicU64::new(0),
             cap: row_cap(),
         });
+        #[cfg(test)]
+        if fake::take(&scan) {
+            return scan;
+        }
         let worker = scan.clone();
         let spawned = thread::Builder::new().name("logs-scan".into()).spawn(move || {
             let result = worker.run();
@@ -838,6 +842,80 @@ impl SearchSpec {
 fn contains_ascii_nocase(haystack: &str, lower_needle: &str) -> bool {
     let (h, n) = (haystack.as_bytes(), lower_needle.as_bytes());
     n.is_empty() || (h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
+}
+
+#[cfg(test)]
+pub mod fake {
+    use std::cell::RefCell;
+    use std::sync::Weak;
+
+    pub use super::super::index::tests::entry;
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        entries: Vec<Entry>,
+        held: bool,
+        scans: Vec<Weak<Scan>>,
+    }
+
+    thread_local! {
+        static FAKE: RefCell<Option<Fake>> = const { RefCell::new(None) };
+    }
+
+    pub fn install(entries: Vec<Entry>) {
+        FAKE.set(Some(Fake {
+            entries,
+            ..Default::default()
+        }));
+    }
+
+    pub fn installed() -> bool {
+        FAKE.with_borrow(Option::is_some)
+    }
+
+    pub fn hold(held: bool) {
+        with(|f| f.held = held);
+    }
+
+    pub fn scans() -> Vec<Weak<Scan>> {
+        with(|f| f.scans.clone())
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Fake) -> R) -> R {
+        FAKE.with_borrow_mut(|fake| f(fake.as_mut().expect("installed")))
+    }
+
+    pub(super) fn take(scan: &Arc<Scan>) -> bool {
+        if !installed() {
+            return false;
+        }
+        if !with(|f| {
+            f.scans.push(Arc::downgrade(scan));
+            f.held
+        }) {
+            finish(scan);
+        }
+        true
+    }
+
+    pub fn finish(scan: &Scan) {
+        let from = match scan.scope.span {
+            Span::Range { from_us, .. } => from_us,
+            Span::Boot(_) => 0,
+        };
+        let entries = with(|f| f.entries.clone());
+        let mut b = Builder::default();
+        let mut detector = Detector::new();
+        for e in entries.iter().filter(|e| e.t_us >= from) {
+            detector.push(b.next_id(), e);
+            b.add_entry(e);
+        }
+        scan.publish(&mut b);
+        scan.index.write().unwrap().set_findings(detector.finish(None));
+        let follows = scan.follows(&current_boot_id());
+        *scan.state.lock().unwrap() = if follows { ScanState::Following } else { ScanState::Done };
+    }
 }
 
 #[cfg(test)]

@@ -118,7 +118,7 @@ impl Logs {
         }
     }
 
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         let reading = self.reading();
         let mut out = if reading.state().is_running() || self.stale() {
             let at = reading.position_us();

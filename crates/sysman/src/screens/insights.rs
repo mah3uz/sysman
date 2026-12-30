@@ -29,8 +29,10 @@ use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::processes::Icons;
-use crate::ui::shell::{Focus, Tab, navigate};
+use crate::ui::context::{Link, Subject};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::View;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::panel::{heading, section_with};
@@ -607,18 +609,19 @@ fn band_colour(band: Band, t: &Theme) -> Hsla {
 }
 
 /// Where a callout leads: the process or disk it names, else the tab that charts its evidence.
-fn destination(i: &Insight) -> (Tab, Option<Focus>) {
+fn destination(i: &Insight) -> (Tab, Link) {
     match &i.target {
         Target::Process { comm, pid, start_time } => (
             Tab::Processes,
-            Some(Focus::Process {
+            Subject::Process {
                 comm: comm.clone(),
                 instance: Some((*pid, *start_time)),
-            }),
+            }
+            .into(),
         ),
-        Target::Mount(mount) => (Tab::Disk, Some(Focus::Mount(mount.clone()))),
-        Target::Gpu => (Tab::Gpu, None),
-        Target::None => (Tab::Dashboard, None),
+        Target::Mount(mount) => (Tab::Disk, Subject::Mount(mount.clone()).into()),
+        Target::Gpu => (Tab::Gpu, Link::default()),
+        Target::None => (Tab::Dashboard, Link::default()),
     }
 }
 
@@ -626,7 +629,7 @@ impl Insights {
     fn callout(&self, i: usize, insight: &Insight, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let tint = severity_colour(insight.severity, t);
-        let (tab, focus) = destination(insight);
+        let (tab, link) = destination(insight);
         div()
             .id(("callout", i))
             .flex()
@@ -640,7 +643,7 @@ impl Insights {
             .border_color(tint.opacity(0.25))
             .cursor_pointer()
             .hover(|d| d.bg(tint.opacity(0.13)))
-            .on_click(move |_, _, cx| navigate(tab, focus.clone(), cx))
+            .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
             .child(icon_tile(kind_icon(insight.kind), tint))
             .child(
                 div()
@@ -853,10 +856,10 @@ impl Insights {
             })
             .collect();
         let span = (g.points[0].0, g.points[g.points.len() - 1].0 + 60.);
-        let focus = Focus::Process {
+        let link = Link::from(Subject::Process {
             comm: g.comm.clone(),
             instance: Some((g.pid, g.start_time)),
-        };
+        });
         let stat = |value: String, label: &'static str| {
             div()
                 .flex()
@@ -888,7 +891,7 @@ impl Insights {
             .border_color(t.orange.opacity(0.2))
             .cursor_pointer()
             .hover(|d| d.bg(t.orange.opacity(0.1)))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, Some(focus.clone()), cx))
+            .on_click(move |_, _, cx| navigate(Tab::Processes, View::Main, link.clone(), cx))
             .child(
                 div()
                     .flex()
@@ -1035,10 +1038,10 @@ impl Insights {
     fn consumer_row(&self, i: usize, c: &Consumer, fraction: f64, metric: Metric, cx: &App) -> AnyElement {
         let t = theme(cx);
         let growing = self.board.iter().any(|g| g.comm == c.comm);
-        let focus = Focus::Process {
+        let link = Link::from(Subject::Process {
             comm: c.comm.clone(),
             instance: None,
-        };
+        });
         div()
             .id(("consumer", i))
             .flex()
@@ -1049,7 +1052,7 @@ impl Insights {
             .cursor_pointer()
             .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
             .hover(|d| d.bg(t.card))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, Some(focus.clone()), cx))
+            .on_click(move |_, _, cx| navigate(Tab::Processes, View::Main, link.clone(), cx))
             .child(
                 div()
                     .w(rem_px(22.))
@@ -1351,23 +1354,23 @@ mod tests {
             detail: String::new(),
             target,
         };
-        let (tab, focus) = destination(&mk(Target::Process {
+        let (tab, link) = destination(&mk(Target::Process {
             comm: "x".into(),
             pid: 4,
             start_time: 9,
         }));
         assert_eq!(tab, Tab::Processes);
         assert_eq!(
-            focus,
-            Some(Focus::Process {
+            link,
+            Link::from(Subject::Process {
                 comm: "x".into(),
                 instance: Some((4, 9))
             })
         );
         assert_eq!(
             destination(&mk(Target::Mount("/".into()))),
-            (Tab::Disk, Some(Focus::Mount("/".into())))
+            (Tab::Disk, Subject::Mount("/".into()).into())
         );
-        assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, None));
+        assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, Link::default()));
     }
 }

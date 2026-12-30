@@ -15,8 +15,10 @@ use crate::charts::format::{bytes, temperature};
 use crate::charts::sparkline::Sparkline;
 use crate::data::history::{Bucket, History, ProcField, bucket_width, db_path};
 use crate::data::why;
-use crate::ui::shell::{Focus, Tab, navigate};
+use crate::ui::context::Link;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::View;
 
 /// How far either side of an entry the inspector's charts reach.
 pub(super) const AROUND_S: i64 = 600;
@@ -405,16 +407,14 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
 
 /// "Open in Explorer at 20:31", which opens Explorer's window around that moment.
 pub(super) fn open_in_explorer(id: &'static str, t_s: i64, logs: &Logs) -> Button {
-    let label = format!(
-        "Open in Explorer at {}",
-        model::clock(t_s.max(0) as u64 * 1_000_000, "%H:%M", &logs.tz)
-    );
+    let at_us = t_s.max(0) as u64 * 1_000_000;
+    let label = format!("Open in Explorer at {}", model::clock(at_us, "%H:%M", &logs.tz));
     Button::new(id)
         .ghost()
         .xsmall()
         .icon(Icon::new(IconName::Activity))
         .label(label)
-        .on_click(move |_, _, cx| navigate(Tab::Explorer, Some(Focus::Time { t: t_s }), cx))
+        .on_click(move |_, _, cx| navigate(Tab::Explorer, View::Main, Link::at(at_us), cx))
 }
 
 impl Logs {
