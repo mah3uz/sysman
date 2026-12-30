@@ -156,13 +156,17 @@ mod tests {
     fn a_command_with_unseen_characters_is_not_shown_as_a_harmless_one() {
         assert_eq!(revealed("ls \u{202e}x\u{7}"), "ls \\u{202e}x\\u{7}");
         for unseen in [
-            '\u{a0}', '\u{34f}', '\u{115f}', '\u{1160}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{2800}', '\u{3000}', '\u{3164}',
-            '\u{ffa0}',
+            '\u{a0}', '\u{34f}', '\u{115f}', '\u{1160}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{2800}', '\u{3000}',
+            '\u{3164}', '\u{ffa0}',
         ] {
             let shown = revealed(&format!("ls{unseen}"));
             assert_eq!(shown, format!("ls{}", unseen.escape_unicode()));
         }
-        assert_eq!(revealed("echo 'über 한글' \t\n"), "echo 'über 한글' \t\n", "what can be read stays");
+        assert_eq!(
+            revealed("echo 'über 한글' \t\n"),
+            "echo 'über 한글' \t\n",
+            "what can be read stays"
+        );
         assert_eq!(plain("a\u{1b}[31mred\u{1b}[0m\u{200b}b"), "aredb");
     }
 }

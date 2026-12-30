@@ -484,12 +484,7 @@ impl Session {
             .ok();
     }
 
-    fn talk(
-        &mut self,
-        inbox: &Receiver<In>,
-        credits: &Receiver<()>,
-        told: &mut Told,
-    ) -> Going {
+    fn talk(&mut self, inbox: &Receiver<In>, credits: &Receiver<()>, told: &mut Told) -> Going {
         self.request(
             "initialize",
             json!({

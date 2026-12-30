@@ -200,7 +200,9 @@ fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Chi
         None
     };
     #[cfg(test)]
-    let group = (!job.env.contains_key(super::tests::NO_GROUP)).then(Group::make).flatten();
+    let group = (!job.env.contains_key(super::tests::NO_GROUP))
+        .then(Group::make)
+        .flatten();
     #[cfg(not(test))]
     let group = Group::make();
     let entrance = group.as_ref().and_then(|g| g.entrance().ok());

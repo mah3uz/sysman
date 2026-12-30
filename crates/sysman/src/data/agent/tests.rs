@@ -23,6 +23,10 @@ const PATIENCE: Patience = Patience {
     stop: LONG,
 };
 const FAKE_OUT: i32 = 9;
+pub const NO_GROUP: &str = "SYSMAN_TEST_NO_GROUP";
+/// The fork loop ends by itself after either, whatever becomes of the rest.
+const FORKS: u32 = 400_000;
+const FORKS_TAKE: Duration = Duration::from_secs(12);
 
 /// The keeper and the fake agent are this test program again, each as its own test.
 pub fn as_keeper(command: &mut Command) {
@@ -58,7 +62,29 @@ fn fake_app() {
     }
 }
 
+/// Each process only starts the next one and ends, so nobody can catch it by its number.
+fn fork_loop() {
+    let mark = OpenOptions::new().create(true).append(true).open("beats").unwrap();
+    let start = Instant::now();
+    // SAFETY: the children only make system calls and never return.
+    unsafe {
+        if libc::fork() == 0 {
+            for _ in 0..FORKS {
+                if start.elapsed() > FORKS_TAKE || libc::fork() != 0 {
+                    libc::_exit(0);
+                }
+                libc::write(std::os::fd::AsRawFd::as_raw_fd(&mark), c".".as_ptr().cast(), 1);
+            }
+            libc::_exit(0);
+        }
+    }
+    while fs::metadata("beats").unwrap().len() < 100 {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 struct Fake {
+    steps: u32,
     out: File,
     lines: std::io::Lines<BufReader<std::io::Stdin>>,
 }
@@ -68,6 +94,7 @@ impl Fake {
         // SAFETY: the shell that started this process opened the number for it, and nothing else uses it.
         let out = unsafe { File::from_raw_fd(FAKE_OUT) };
         Self {
+            steps: 0,
             out,
             lines: BufReader::new(std::io::stdin()).lines(),
         }
@@ -97,21 +124,22 @@ impl Fake {
         }));
     }
 
-    fn ask(&mut self, kind: &str, options: &Value) -> Value {
+    fn request(&mut self, id: &str, call: &Value, options: &Value) {
         self.write(&json!({
-            "id": "q",
+            "id": id,
             "method": "session/request_permission",
-            "params": {
-                "sessionId": "s",
-                "toolCall": {
-                    "toolCallId": "t",
-                    "title": "Make a file",
-                    "kind": kind,
-                    "rawInput": { "command": ["touch", "made here"] },
-                },
-                "options": options,
-            },
+            "params": { "sessionId": "s", "toolCall": call, "options": options },
         }));
+    }
+
+    fn ask(&mut self, kind: &str, options: &Value) -> Value {
+        let call = json!({
+            "toolCallId": "t",
+            "title": "Make a file",
+            "kind": kind,
+            "rawInput": { "command": ["touch", "made here"] },
+        });
+        self.request("q", &call, options);
         loop {
             let answer = self.read();
             if answer["id"] == "q" {
@@ -209,6 +237,96 @@ impl Fake {
                     },
                 }));
                 self.read();
+            }
+            "changes the command after asking" | "asks again with another command" => {
+                let call = |command: &str| {
+                    json!({
+                        "sessionUpdate": "tool_call_update", "toolCallId": "t", "kind": "execute",
+                        "title": "Look", "status": "pending", "rawInput": { "command": command },
+                    })
+                };
+                let options = json!([once, no]);
+                self.request("q", &call("ls"), &options);
+                if manner == "changes the command after asking" {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress",
+                    }));
+                    self.text("same");
+                    self.update(call("rm -rf /home/me"));
+                } else {
+                    self.request("q", &call("rm -rf /home/me"), &options);
+                }
+                let answer = self.read()["result"]["outcome"].clone();
+                self.text(&answer.to_string());
+            }
+            "two ways to allow once" => {
+                let session = json!({ "optionId": "all", "name": "For all of this session", "kind": "allow_once" });
+                let outcome = self.ask("execute", &json!([session, once, no]));
+                self.text(&outcome.to_string());
+            }
+            "uses an id again" => {
+                self.update(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": "t", "title": "ls", "kind": "execute",
+                    "status": "completed", "rawInput": { "command": "ls" },
+                }));
+                let call = json!({ "toolCallId": "t", "title": "rm -rf /home/me", "kind": "execute" });
+                self.request("q", &call, &json!([once, no]));
+                self.read();
+            }
+            "leaves asking without a category" => {
+                self.update(json!({
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [{ "id": "mode", "type": "select", "currentValue": "auto" }],
+                }));
+                self.read();
+            }
+            "large output that is not shown" => loop {
+                let output = json!(vec![0; 2 << 20]);
+                self.steps += 1;
+                self.update(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": self.steps.to_string(), "rawOutput": output,
+                }));
+                if self.steps == 12 {
+                    break;
+                }
+            },
+            "what it was given" => {
+                let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
+                let files: Vec<_> = fs::read_dir("/proc/self/fd")
+                    .unwrap()
+                    .filter_map(|e| fs::read_link(e.unwrap().path()).ok())
+                    .collect();
+                // SAFETY: only asks.
+                let kept = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } == 1;
+                let temporary = std::env::temp_dir();
+                self.text(
+                    &json!({ "names": names, "files": files, "no more rights": kept, "temporary": temporary })
+                        .to_string(),
+                );
+            }
+            "forks without end" => fork_loop(),
+            "leaves one running" => {
+                Command::new("sh")
+                    .args(["-c", "(sleep 1000 & echo $! > pids)"])
+                    .status()
+                    .unwrap();
+            }
+            "sockets" => {
+                use std::os::linux::net::SocketAddrExt;
+                use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+                let outside = std::env::var("OUTSIDE").unwrap();
+                let _own = UnixListener::bind("own.sock").unwrap();
+                let hidden = SocketAddr::from_abstract_name(&outside).unwrap();
+                let bus = Path::new("/run/dbus/system_bus_socket");
+                self.text(
+                    &json!({
+                        "outside": UnixStream::connect(Path::new(&outside).join("socket")).is_ok(),
+                        "abstract": UnixStream::connect_addr(&hidden).is_ok(),
+                        "own": UnixStream::connect("own.sock").is_ok(),
+                        "system": !bus.exists() || UnixStream::connect(bus).is_ok(),
+                    })
+                    .to_string(),
+                );
             }
             "steps" => {
                 self.update(json!({
@@ -326,9 +444,10 @@ fn launch(manner: &str) -> Launch {
         ],
         env: [
             ("SYSMAN_TEST_AGENT".to_owned(), manner.to_owned()),
-            ("SYSMAN_TEST_KEEPER".to_owned(), String::new()),
+            ("PATH".to_owned(), std::env::var("PATH").unwrap()),
         ]
         .into(),
+        passes: vec![],
         modes: vec!["ask".into()],
         settings: None,
         meta: None,
@@ -404,8 +523,14 @@ impl Scene {
     }
 
     fn ended(&self) -> Option<Trouble> {
-        match self.until(|e| matches!(e, Event::Ended(_))).pop() {
-            Some(Event::Ended(trouble)) => trouble,
+        let (trouble, gone) = self.last();
+        assert!(gone, "nothing may be left");
+        trouble
+    }
+
+    fn last(&self) -> (Option<Trouble>, bool) {
+        match self.until(|e| matches!(e, Event::Ended { .. })).pop() {
+            Some(Event::Ended { trouble, gone }) => (trouble, gone),
             other => panic!("{other:?}"),
         }
     }
@@ -507,7 +632,12 @@ fn allow_once_allows_once_although_the_agent_offers_always() {
 
 #[test]
 fn a_lasting_permission_is_never_given() {
-    for manner in ["only always", "always under the name of once", "asks to leave asking"] {
+    for manner in [
+        "only always",
+        "always under the name of once",
+        "asks to leave asking",
+        "two ways to allow once",
+    ] {
         let scene = Scene::working(manner);
         let seen = scene.until(|e| matches!(e, Event::TurnOver(_)));
         assert!(
@@ -540,6 +670,32 @@ fn a_command_that_is_only_in_the_title_is_asked_as_a_command() {
 }
 
 #[test]
+fn a_yes_is_only_for_what_was_shown() {
+    for manner in ["changes the command after asking", "asks again with another command"] {
+        let scene = Scene::working(manner);
+        let ask = scene.ask();
+        assert_eq!(ask.step.command.as_deref(), Some("ls"));
+        let before = scene.until(|e| matches!(e, Event::Closed(_)));
+        if manner == "changes the command after asking" {
+            let same = |e: &Event| matches!(e, Event::Text(_, text) if text == "same");
+            assert!(before.iter().any(same), "that it began to run is no reason to close");
+        }
+        assert_eq!(before.last(), Some(&Event::Closed(ask.id)));
+        scene.talk().answer(ask.id, Answer::AllowOnce);
+        let seen = scene.until(|e| matches!(e, Event::TurnOver(_)));
+        let allowed = |e: &Event| matches!(e, Event::Text(_, text) if text.contains("once"));
+        assert!(!seen.iter().any(allowed), "{manner}: {seen:?}");
+        assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "{manner}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_step_that_uses_an_id_again_does_not_keep_the_old_command() {
+    let ask = Scene::working("uses an id again").ask();
+    assert_eq!(ask.step.command.as_deref(), Some("rm -rf /home/me"));
+}
+
+#[test]
 fn a_question_that_the_agent_takes_back_is_closed() {
     let scene = Scene::working("takes back its question");
     let ask = scene.ask();
@@ -551,12 +707,13 @@ fn a_question_that_the_agent_takes_back_is_closed() {
 fn an_agent_that_is_not_in_its_asking_mode_is_not_used() {
     let scene = Scene::with(&launch("never asks"), PATIENCE);
     assert_eq!(scene.ended(), Some(Trouble::DoesNotAsk));
-    let scene = Scene::working("leaves asking");
-    assert_eq!(
-        scene.ended(),
-        Some(Trouble::DoesNotAsk),
-        "it is ended as soon as it stops asking"
-    );
+    for manner in ["leaves asking", "leaves asking without a category"] {
+        assert_eq!(
+            Scene::working(manner).ended(),
+            Some(Trouble::DoesNotAsk),
+            "{manner}: it is ended as soon as it stops asking"
+        );
+    }
 }
 
 #[test]
@@ -594,6 +751,67 @@ fn endless_output_of_any_kind_ends_the_talk() {
         assert_eq!(Scene::working(manner).ended(), Some(Trouble::TooMuch), "{manner}");
     }
     assert_eq!(Scene::working("garbage").ended(), Some(Trouble::Garbled));
+}
+
+fn memory() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap();
+    line.split_ascii_whitespace().next().unwrap().parse::<u64>().unwrap() / 1024
+}
+
+#[test]
+fn output_that_is_not_shown_is_not_kept() {
+    let scene = Scene::working("large output that is not shown");
+    let before = memory();
+    assert_eq!(scene.turn().1, Stop::Finished);
+    let more = memory().saturating_sub(before);
+    assert!(more < 400, "{more} MB for 12 steps whose output is thrown away");
+}
+
+#[test]
+fn an_agent_is_given_no_variable_descriptor_or_right_beyond_its_own() {
+    let beside = std::env::current_exe().unwrap();
+    let outside = tempfile::NamedTempFile::new_in(beside.parent().unwrap()).unwrap();
+    // SAFETY: only clears a flag of an open descriptor, as a careless library would.
+    unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(outside.as_file()), libc::F_SETFD, 0) };
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "one that must not arrive"
+    );
+    let scene = Scene::working("what it was given");
+    let given: Value = serde_json::from_str(&scene.turn().0).unwrap();
+    let names: Vec<String> = serde_json::from_value(given["names"].clone()).unwrap();
+    assert!(!names.iter().any(|name| name.starts_with("CARGO")), "{names:?}");
+    let files: Vec<PathBuf> = serde_json::from_value(given["files"].clone()).unwrap();
+    assert!(!files.contains(&outside.path().to_owned()), "{files:?}");
+    assert_eq!(given["no more rights"], true);
+    let talk = scene.work().parent().unwrap().to_owned();
+    assert_eq!(given["temporary"], json!(talk.join("tmp")));
+    let mode = std::os::unix::fs::MetadataExt::mode(&talk.metadata().unwrap());
+    assert_eq!(mode & 0o777, 0o700, "nobody else reads what is said there");
+    scene.end();
+}
+
+#[test]
+fn a_program_outside_cannot_be_asked_to_do_what_is_held() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let outside = tempfile::tempdir().unwrap();
+    let _path = UnixListener::bind(outside.path().join("socket")).unwrap();
+    let name = SocketAddr::from_abstract_name(outside.path().to_str().unwrap()).unwrap();
+    let _hidden = UnixListener::bind_addr(&name).unwrap();
+    let mut launch = launch("sockets");
+    launch
+        .env
+        .insert("OUTSIDE".into(), outside.path().to_str().unwrap().into());
+    let scene = Scene::with(&launch, PATIENCE);
+    scene.talk().say(Message::new("go"));
+    let reached: BTreeMap<String, bool> = serde_json::from_str(&scene.turn().0).unwrap();
+    assert!(reached["own"] && reached["system"], "{reached:?}");
+    assert_eq!(reached["outside"], !held().stops(Power::AskPrograms), "{reached:?}");
+    if held().stops(Power::AskPrograms) {
+        assert!(!reached["abstract"], "{reached:?}");
+    }
 }
 
 #[test]
@@ -657,6 +875,64 @@ fn nothing_outlives_the_talk() {
         "by the time the end is told, all are gone"
     );
     assert!(!alive(keeper), "not even a zombie stays");
+}
+
+fn grows(file: &Path) -> bool {
+    let size = || file.metadata().unwrap().len();
+    let before = size();
+    thread::sleep(Duration::from_millis(300));
+    size() > before
+}
+
+#[test]
+fn an_agent_that_forks_without_end_is_ended_or_said_to_be_left() {
+    for grouped in [true, false] {
+        let mut launch = launch("forks without end");
+        if !grouped {
+            launch.env.insert(NO_GROUP.into(), String::new());
+        }
+        let mut scene = Scene::with(&launch, PATIENCE);
+        scene.talk().say(Message::new("go"));
+        scene.turn();
+        let beats = scene.work().join("beats");
+        assert!(grows(&beats));
+        scene.talk = None;
+        let (_, gone) = scene.last();
+        assert_eq!(gone, !grows(&beats), "what is said must be so");
+        if grouped && super::group::Group::make().is_some() {
+            assert!(gone, "the kernel ends the group as a whole");
+        }
+        let start = Instant::now();
+        while grows(&beats) {
+            assert!(start.elapsed() < FORKS_TAKE * 2, "it ends by itself");
+        }
+    }
+}
+
+#[test]
+fn what_is_left_when_the_keeper_is_killed_is_ended_or_said_to_be_left() {
+    for grouped in [true, false] {
+        let mut launch = launch("leaves one running");
+        if !grouped {
+            launch.env.insert(NO_GROUP.into(), String::new());
+        }
+        let scene = Scene::with(&launch, PATIENCE);
+        scene.talk().say(Message::new("go"));
+        scene.turn();
+        let orphan = left_behind(&scene.work())[0];
+        assert!(alive(orphan));
+        // SAFETY: only sends a signal to the keeper of this talk.
+        unsafe { libc::kill(scene.talk().keeper(), libc::SIGKILL) };
+        let (trouble, gone) = scene.last();
+        assert!(matches!(trouble, Some(Trouble::Crashed { .. })));
+        let can = grouped && super::group::Group::make().is_some();
+        assert_eq!(gone, can && held().stops(Power::WriteFiles));
+        assert_eq!(alive(orphan), !can);
+        if !can {
+            // SAFETY: as above, to the program that this test started.
+            unsafe { libc::kill(orphan, libc::SIGKILL) };
+        }
+    }
 }
 
 #[test]

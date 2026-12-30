@@ -36,10 +36,7 @@ const DEVICES: [&str; 6] = [
 ];
 
 /// The state of services, and names where only the resolver knows them. Both ask who may change something.
-const SOCKETS: [&str; 2] = [
-    "/run/dbus/system_bus_socket",
-    "/run/systemd/resolve/io.systemd.Resolve",
-];
+const SOCKETS: [&str; 2] = ["/run/dbus/system_bus_socket", "/run/systemd/resolve/io.systemd.Resolve"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {

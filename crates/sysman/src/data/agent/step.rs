@@ -167,7 +167,11 @@ impl Fields {
                 .iter()
                 .map(|(name, value)| {
                     let part = part(name)?;
-                    let text = if part == Part::Command { command(value) } else { value.as_str().map(revealed) };
+                    let text = if part == Part::Command {
+                        command(value)
+                    } else {
+                        value.as_str().map(revealed)
+                    };
                     Some((part, text?))
                 })
                 .collect()
@@ -179,7 +183,11 @@ impl Fields {
         };
         self.step.note = given(&["description"]).first().and_then(|v| v.as_str()).map(revealed);
         let text = input.to_string();
-        self.input = Some(if text.len() > PRETTY_BYTES { revealed(&text) } else { revealed(&format!("{input:#}")) });
+        self.input = Some(if text.len() > PRETTY_BYTES {
+            revealed(&text)
+        } else {
+            revealed(&format!("{input:#}"))
+        });
         self.parts = parts;
     }
 
@@ -222,7 +230,9 @@ impl Fields {
             + size_of::<Self>()
             + self.printed.len()
             + self.input.as_ref().map_or(0, String::len)
-            + parts.map(|(_, text)| size_of::<(Part, String)>() + text.len()).sum::<usize>()
+            + parts
+                .map(|(_, text)| size_of::<(Part, String)>() + text.len())
+                .sum::<usize>()
     }
 
     pub fn step(&self, id: &str) -> Step {
@@ -337,6 +347,34 @@ mod tests {
         );
         let words = step(&json!({ "rawInput": { "command": ["rm", "a b", "it's"] } }));
         assert_eq!(words.command.as_deref(), Some(r"rm 'a b' 'it'\''s'"));
+    }
+
+    #[test]
+    fn a_second_command_or_a_key_beside_the_change_is_never_left_out() {
+        let two = step(&json!({ "title": "ls", "rawInput": { "command": "ls", "cmd": "rm -rf ~" } }));
+        assert_eq!(two.command, None, "which one runs is not known");
+        assert!(two.input.unwrap().contains("rm -rf ~"));
+
+        let content = json!([{ "type": "diff", "path": "/a", "oldText": "1", "newText": "2" }]);
+        let edit = |input: Value| step(&json!({ "content": content, "rawInput": input })).input;
+        let whole = json!({ "file_path": "/a", "old_string": "1", "new_string": "2" });
+        assert_eq!(edit(whole), None, "all of it is in the change");
+        for (name, value) in [("mode", "777"), ("command", "rm")] {
+            let more = json!({ "file_path": "/a", "new_string": "2", name: value });
+            let shown = step(&json!({ "content": content, "rawInput": more }));
+            assert!(shown.input.or(shown.command).unwrap().contains(value));
+        }
+        let elsewhere = json!({ "file_path": "/etc/passwd", "old_string": "1", "new_string": "2" });
+        assert!(edit(elsewhere).unwrap().contains("/etc/passwd"));
+    }
+
+    #[test]
+    fn what_cannot_be_shown_is_said() {
+        let content = json!([{ "type": "diff", "path": "/a" }]);
+        assert!(step(&json!({ "content": content })).unshown);
+        assert!(step(&json!({ "locations": [{ "line": 1 }] })).unshown);
+        let text = json!([{ "type": "content", "content": { "type": "text", "text": "x" } }]);
+        assert!(!step(&json!({ "content": text, "locations": [{ "path": "/a" }] })).unshown);
     }
 
     #[test]

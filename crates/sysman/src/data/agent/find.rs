@@ -348,7 +348,10 @@ fn has_others(group: u32, me: u32, users: &str, groups: &str) -> bool {
     };
     let named = found.get(3).map(String::as_str).unwrap_or_default();
     let known = |name: &str| users.iter().find(|u| u[0] == name).and_then(|u| number(u, 2));
-    named.split(',').filter(|name| !name.is_empty()).any(|name| !harmless(known(name)))
+    named
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .any(|name| !harmless(known(name)))
         || users
             .iter()
             .any(|u| number(u, 3) == Some(group) && !harmless(number(u, 2)))
@@ -361,9 +364,7 @@ pub(super) fn environment(
 ) -> BTreeMap<String, String> {
     all.into_iter()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(name, _)| {
-            PASSED.contains(&name.as_str()) || name.starts_with("LC_") || passes.contains(name)
-        })
+        .filter(|(name, _)| PASSED.contains(&name.as_str()) || name.starts_with("LC_") || passes.contains(name))
         .collect()
 }
 
@@ -543,7 +544,11 @@ mod tests {
             Err(Missing::Hold),
             "its asking mode has no sandbox of its own"
         );
-        assert_eq!(hosting(8), Err(Missing::Hold), "a request to another program gets round it");
+        assert_eq!(
+            hosting(8),
+            Err(Missing::Hold),
+            "a request to another program gets round it"
+        );
         assert!(hosting(9).is_ok());
     }
 
@@ -603,9 +608,22 @@ mod tests {
     #[test]
     fn an_agent_is_given_its_own_key_and_none_of_the_others() {
         let names = [
-            "HOME", "LC_TIME", "PATH", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR",
-            "GOOSE_MODE", "NODE_OPTIONS", "LD_PRELOAD", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY",
-            "DISPLAY", "SSH_AUTH_SOCK", "TMUX",
+            "HOME",
+            "LC_TIME",
+            "PATH",
+            "ANTHROPIC_API_KEY",
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+            "GOOSE_MODE",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+            "WAYLAND_DISPLAY",
+            "DISPLAY",
+            "SSH_AUTH_SOCK",
+            "TMUX",
         ];
         let all = names.map(|name| (name.into(), "x".into()));
         let claude = launch(&KNOWN[0], "/usr/bin/claude-agent-acp".into(), &[]);
