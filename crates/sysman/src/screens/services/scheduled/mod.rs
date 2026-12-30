@@ -6,49 +6,42 @@ mod tests;
 
 #[cfg(not(test))]
 use std::path::Path;
-use std::sync::PoisonError;
 use std::time::Duration;
 
+use gpui::Div;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 
 use self::day::{DAY_US, Day, Lane, Mark, Strip, strip, summary};
 use self::list::{Col, Counts, Filter, Key, Kind, ScheduleRows, Status, rows};
+use super::frame::{Frame, Framed};
 use super::list::Owner;
-use super::{Action, INSPECTOR, INSPECTOR_KEY, LANE_LABELS, SIDEBAR, short};
+use super::{Action, LANE_LABELS, short};
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Starts};
 #[cfg(not(test))]
 use crate::data::logs::accounts;
-use crate::data::prefs::prefs;
 use crate::data::timers::{self, Timers};
 use crate::data::units::log::{self, Ending, Log, LogError};
 use crate::data::units::{self, Id, Verb};
-use crate::screens::processes::{InspectorPref, wall_clock};
+use crate::screens::processes::wall_clock;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::{Tab, paused};
+use crate::ui::shell::paused;
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::views;
+use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::mark::{Tone, status};
-use crate::ui::widgets::rows::{ListKey, list_key, step};
 use crate::ui::widgets::segmented::segmented;
-use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
-use crate::ui::widgets::table::{self, Table};
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::timeline::{self, LANE, Span, lane_label, placed, slice, spans};
-use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
-use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
 /// Nothing announces that a timer was started or a crontab changed, so all is read again this often.
 const READ_EVERY: Duration = Duration::from_secs(30);
@@ -150,26 +143,21 @@ struct Inspected {
 }
 
 pub struct Scheduled {
-    table: Option<Entity<table::State<ScheduleRows>>>,
-    /// The rows until the first render, which has the window the table and search field need.
-    pending: Option<ScheduleRows>,
-    search: Option<Entity<InputState>>,
-    left: Entity<Sidebar>,
-    right: Entity<Sidebar>,
-    folded: InspectorPref,
-    keys: FocusHandle,
+    frame: Frame<ScheduleRows>,
     found: Option<Found>,
     day: Day,
     strip: Strip,
     all_lanes: bool,
     inspected: Option<Inspected>,
     action: Option<Action>,
-    /// The selection has yet to be scrolled to.
-    reveal: bool,
 }
 
 impl Keep for Scheduled {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.frame.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let rows = self.rows(cx);
@@ -190,30 +178,8 @@ impl Scheduled {
         let mut kept = kept.unwrap_or_default().at(link);
         #[cfg(debug_assertions)]
         dev_kept(&mut kept);
-        let left = cx.new(|_| Sidebar::new("services.left", Side::Left, SIDEBAR));
-        let right = cx.new(|_| Sidebar::on_demand("services.right", Side::Right, INSPECTOR));
-        cx.observe(&left, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {
-            let collapsed = sidebar.read(cx).collapsed();
-            if collapsed == this.inspector_open() {
-                this.fold(collapsed, cx);
-            }
-        })
-        .detach();
-        cx.observe(&right, |_, _, cx| cx.notify()).detach();
         let this = Self {
-            table: None,
-            reveal: kept.selected.is_some(),
-            pending: Some(ScheduleRows::new(kept.filter, kept.selected)),
-            search: None,
-            left,
-            right,
-            folded: prefs()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(INSPECTOR_KEY)
-                .unwrap_or_default(),
-            keys: cx.focus_handle(),
+            frame: Frame::new(ScheduleRows::new(kept.filter, kept.selected), cx),
             found: None,
             day: kept.day,
             strip: Strip::default(),
@@ -240,27 +206,7 @@ impl Scheduled {
     }
 
     fn rows<'a>(&'a self, cx: &'a App) -> &'a ScheduleRows {
-        match &self.table {
-            Some(table) => &table.read(cx).delegate().rows,
-            None => self
-                .pending
-                .as_ref()
-                .expect("the rows are pending until the table exists"),
-        }
-    }
-
-    fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ScheduleRows) -> R) -> R {
-        match &self.table {
-            Some(table) => table.update(cx, |state, cx| {
-                let r = f(&mut state.delegate_mut().rows);
-                cx.notify();
-                r
-            }),
-            None => f(self
-                .pending
-                .as_mut()
-                .expect("the rows are pending until the table exists")),
-        }
+        self.frame.held.read(cx)
     }
 
     fn show(&mut self, found: Found, cx: &mut Context<Self>) {
@@ -273,7 +219,7 @@ impl Scheduled {
             now_us,
             &TimeZone::system(),
         );
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             rows.all = all;
             rows.rebuild();
         });
@@ -311,24 +257,10 @@ impl Scheduled {
     }
 
     fn set_filter(&mut self, f: impl FnOnce(&mut Filter), cx: &mut Context<Self>) {
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             f(&mut rows.filter);
             rows.rebuild();
         });
-        cx.notify();
-    }
-
-    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = self.search.clone() {
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        self.set_filter(|f| *f = Filter::default(), cx);
-    }
-
-    fn select(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
-        self.reveal = key.is_some();
-        self.with_rows(cx, |rows| rows.selected = key);
-        self.sync_selection(cx);
         cx.notify();
     }
 
@@ -337,15 +269,6 @@ impl Scheduled {
             self.clear_filters(window, cx);
         }
         self.select(Some(key), cx);
-    }
-
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let at = rows.selected.as_ref().and_then(|key| rows.row_of(key));
-        let next = step(at, rows.shown.len(), by, |_| true).and_then(|row| rows.row(row).map(|r| r.key.clone()));
-        if next.is_some() {
-            self.select(next, cx);
-        }
     }
 
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
@@ -430,78 +353,8 @@ impl Scheduled {
         .detach();
     }
 
-    fn inspector_open(&self) -> bool {
-        self.inspected.is_some() && !self.folded.collapsed
-    }
-
-    fn sync_inspector(&mut self, cx: &mut Context<Self>) {
-        let open = self.inspector_open();
-        self.right.update(cx, |s, cx| s.set_collapsed(!open, cx));
-    }
-
-    fn fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.folded.collapsed = collapsed;
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(INSPECTOR_KEY, &self.folded);
-        self.sync_inspector(cx);
-        cx.notify();
-    }
-
-    fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            let query = self.rows(cx).filter.query.clone();
-            let search = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Search by name, command or schedule")
-                    .default_value(query)
-            });
-            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = search.read(cx).value().to_string();
-                    this.set_filter(|f| f.query = query, cx);
-                }
-            })
-            .detach();
-            self.search = Some(search);
-        }
-        if let Some(rows) = self.pending.take() {
-            let table = table::state(Table::new(rows), None, window, cx);
-            cx.observe(&table, |this, _, cx| this.sync_selection(cx)).detach();
-            self.table = Some(table);
-        }
-        let rows = self.rows(cx);
-        if self.reveal
-            && let Some(row) = rows.selected.as_ref().and_then(|key| rows.row_of(key))
-            && let Some(table) = &self.table
-        {
-            table
-                .read(cx)
-                .vertical_scroll_handle
-                .scroll_to_item(row, ScrollStrategy::Nearest);
-            self.reveal = false;
-        }
-    }
-
-    fn typing(&self, window: &Window, cx: &App) -> bool {
-        use gpui::Focusable;
-        let search = self.search.as_ref();
-        search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (selected, open) = (self.inspected.is_some(), self.inspector_open());
-        toolbar(cx)
-            .children(views::switch(Tab::Services, cx))
-            .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.search.as_ref(), Vec::new(), None, cx))
-            .child(
-                inspector_button(Button::new("services-inspector").small(), "job", selected, open)
-                    .ml_auto()
-                    .selected(open)
-                    .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded.collapsed, cx))),
-            )
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        self.toolbar_start(cx).child(self.inspector_toggle("job", cx).ml_auto())
     }
 
     fn unavailable(&self, user: bool) -> Option<&str> {
@@ -841,17 +694,11 @@ impl Scheduled {
             let (title, detail) = nothing(&rows.filter, &rows.counts, timers);
             return state(State::Nothing, title, detail, cx)
                 .when(rows.filter != Filter::default(), |d| {
-                    d.child(
-                        Button::new("scheduled-clear")
-                            .small()
-                            .label("Clear the search and filters")
-                            .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
-                    )
+                    d.child(self.clear_button("scheduled-clear", cx))
                 })
                 .into_any_element();
         }
-        let table = self.table.as_ref().expect("built before the body");
-        table::table(table, &self.keys, cx).into_any_element()
+        self.frame.table(cx)
     }
 }
 
@@ -918,65 +765,60 @@ fn dev_kept(kept: &mut Kept) {
     }
 }
 
+impl Framed for Scheduled {
+    type Rows = ScheduleRows;
+
+    fn frame(&self) -> &Frame<ScheduleRows> {
+        &self.frame
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame<ScheduleRows> {
+        &mut self.frame
+    }
+
+    fn inspecting(&self, _: &App) -> bool {
+        self.inspected.is_some()
+    }
+
+    fn select(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
+        self.frame.put(key, cx);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.sync_selection(cx);
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.set_filter(|f| f.query = query, cx);
+    }
+
+    fn unfilter(&mut self, cx: &mut Context<Self>) {
+        self.set_filter(|f| *f = Filter::default(), cx);
+    }
+}
+
 impl Render for Scheduled {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_widgets(window, cx);
-        let toolbar = self.toolbar(cx).into_any_element();
-        let groups = sidebar::showing(&self.left, cx).then(|| self.groups(cx).into_any_element());
-        let groups = sidebar::sidebar(&self.left, groups, window, cx);
-        let inspector = sidebar::showing(&self.right, cx).then(|| {
-            panel::inspector("scheduled-inspector", cx)
-                .child(self.inspector(cx))
-                .into_any_element()
-        });
-        let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
-        let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let query = self.rows(cx).filter.query.clone();
+        self.ensure_widgets("Search by name, command or schedule", query, window, cx);
+        let panes = self.panes(
+            "scheduled-inspector",
+            |this, cx| this.groups(cx).into_any_element(),
+            Self::inspector,
+            window,
+            cx,
+        );
+        let room = panes.room;
         let scale = window.rem_size() / px(16.);
-        if let Some(table) = &self.table {
-            table::fit(table, Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
-        }
+        self.frame
+            .fit(Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
         let height = f32::from(window.viewport_size().height) / scale;
         let strip = self.strip(f32::from(room) / scale, height, cx).into_any_element();
         let banners = self.banners(cx);
         let body = self.body(cx);
-        let keys = self.keys.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .track_focus(&self.keys)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if this.typing(window, cx) {
-                    return;
-                }
-                match list_key(e) {
-                    Some(ListKey::Close) if this.inspected.is_some() => this.select(None, cx),
-                    Some(ListKey::Step(by)) => this.step(by, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(toolbar)
-            .children(banners)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(groups)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
-                            .child(strip)
-                            .child(body),
-                    )
-                    .child(inspector),
-            )
+        let toolbar = self.toolbar(cx);
+        self.page(toolbar, banners, panes, [strip, body], cx)
     }
 }

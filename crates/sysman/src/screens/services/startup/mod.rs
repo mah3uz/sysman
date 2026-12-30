@@ -4,39 +4,30 @@ mod list;
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
+use gpui::Div;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, Context, FocusHandle, Global, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
-use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{Disableable, Icon, Selectable, Sizable};
+use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::startup::Answer;
 
 use self::list::{Col, Counts, Filter, For, KINDS, Show, StartupRows, icon, kinds, rows};
-use super::{INSPECTOR, INSPECTOR_KEY, SIDEBAR};
+use super::frame::{Frame, Framed};
 use crate::charts::trend::clock;
-use crate::data::prefs::prefs;
 use crate::data::startup::{self, Item, Items, Kind, Marks, OWNERSHIP, Set, Unreadable};
 use crate::data::units::ActError;
-use crate::screens::processes::{InspectorPref, wall_clock};
+use crate::screens::processes::wall_clock;
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
-use crate::ui::widgets::rows::{ListKey, list_key, step};
-use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
-use crate::ui::widgets::table::{self, Table};
 use crate::ui::widgets::text::caption;
-use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
-use crate::ui::widgets::{hairline_bottom, hairline_top, inspector as panel};
+use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 /// Beside the details in a small window, whole sentences would take more room than the list.
 const NARROW: f32 = 420.;
@@ -123,14 +114,7 @@ struct Off {
 }
 
 pub struct Startup {
-    table: Option<Entity<table::State<StartupRows>>>,
-    /// The rows until the first render, which has the window the table and search field need.
-    pending: Option<StartupRows>,
-    search: Option<Entity<InputState>>,
-    left: Entity<Sidebar>,
-    right: Entity<Sidebar>,
-    folded: InspectorPref,
-    keys: FocusHandle,
+    frame: Frame<StartupRows>,
     found: Option<Items>,
     others: Option<Result<Answer, String>>,
     others_items: Vec<Item>,
@@ -143,11 +127,14 @@ pub struct Startup {
     read_at: f64,
     inspected: Option<String>,
     off: Option<Off>,
-    reveal: bool,
 }
 
 impl Keep for Startup {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.frame.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let rows = self.rows(cx);
@@ -164,17 +151,6 @@ impl Keep for Startup {
 impl Startup {
     pub fn new(kept: Option<Kept>, cx: &mut Context<Self>) -> Self {
         let kept = kept.unwrap_or_default();
-        let left = cx.new(|_| Sidebar::new("services.left", Side::Left, SIDEBAR));
-        let right = cx.new(|_| Sidebar::on_demand("services.right", Side::Right, INSPECTOR));
-        cx.observe(&left, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {
-            let collapsed = sidebar.read(cx).collapsed();
-            if collapsed == this.inspector_open() {
-                this.fold(collapsed, cx);
-            }
-        })
-        .detach();
-        cx.observe(&right, |_, _, cx| cx.notify()).detach();
         let (marks, marks_error) = match Marks::load(&marks_path()) {
             Ok(marks) => (marks, None),
             Err(e) => (Marks::default(), Some(e)),
@@ -182,18 +158,7 @@ impl Startup {
         let before = cx.default_global::<Before>();
         before.0.get_or_insert_with(|| marks.seen.clone());
         let mut this = Self {
-            table: None,
-            reveal: kept.selected.is_some(),
-            pending: Some(StartupRows::new(kept.filter, kept.selected)),
-            search: None,
-            left,
-            right,
-            folded: prefs()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(INSPECTOR_KEY)
-                .unwrap_or_default(),
-            keys: cx.focus_handle(),
+            frame: Frame::new(StartupRows::new(kept.filter, kept.selected), cx),
             found: None,
             others: None,
             others_items: Vec::new(),
@@ -210,27 +175,7 @@ impl Startup {
     }
 
     fn rows<'a>(&'a self, cx: &'a App) -> &'a StartupRows {
-        match &self.table {
-            Some(table) => &table.read(cx).delegate().rows,
-            None => self
-                .pending
-                .as_ref()
-                .expect("the rows are pending until the table exists"),
-        }
-    }
-
-    fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut StartupRows) -> R) -> R {
-        match &self.table {
-            Some(table) => table.update(cx, |state, cx| {
-                let r = f(&mut state.delegate_mut().rows);
-                cx.notify();
-                r
-            }),
-            None => f(self
-                .pending
-                .as_mut()
-                .expect("the rows are pending until the table exists")),
-        }
+        self.frame.held.read(cx)
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -305,7 +250,7 @@ impl Startup {
         }
         let before = cx.default_global::<Before>().0.clone().flatten();
         let all = rows(&items, &unreadable, before.as_ref(), &self.marks, &home());
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             rows.all = all;
             rows.rebuild();
         });
@@ -352,34 +297,11 @@ impl Startup {
     }
 
     fn set_filter(&mut self, f: impl FnOnce(&mut Filter), cx: &mut Context<Self>) {
-        self.with_rows(cx, |rows| {
+        self.frame.held.with(cx, |rows| {
             f(&mut rows.filter);
             rows.rebuild();
         });
         cx.notify();
-    }
-
-    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = self.search.clone() {
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        self.set_filter(|f| *f = Filter::default(), cx);
-    }
-
-    fn select(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        self.reveal = key.is_some();
-        self.with_rows(cx, |rows| rows.selected = key);
-        self.sync_selection(cx);
-        cx.notify();
-    }
-
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let at = rows.selected.as_ref().and_then(|key| rows.row_of(key));
-        let next = step(at, rows.shown.len(), by, |_| true).and_then(|row| rows.row(row).map(|r| r.key()));
-        if next.is_some() {
-            self.select(next, cx);
-        }
     }
 
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
@@ -390,76 +312,12 @@ impl Startup {
         }
     }
 
-    fn inspector_open(&self) -> bool {
-        self.inspected.is_some() && !self.folded.collapsed
-    }
-
-    fn sync_inspector(&mut self, cx: &mut Context<Self>) {
-        let open = self.inspector_open();
-        self.right.update(cx, |s, cx| s.set_collapsed(!open, cx));
-    }
-
-    fn fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        self.folded.collapsed = collapsed;
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(INSPECTOR_KEY, &self.folded);
-        self.sync_inspector(cx);
-        cx.notify();
-    }
-
-    fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_none() {
-            let query = self.rows(cx).filter.query.clone();
-            let search = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Search by name, command, file or package")
-                    .default_value(query)
-            });
-            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = search.read(cx).value().to_string();
-                    this.set_filter(|f| f.query = query, cx);
-                }
-            })
-            .detach();
-            self.search = Some(search);
-        }
-        if let Some(rows) = self.pending.take() {
-            let table = table::state(Table::new(rows), None, window, cx);
-            cx.observe(&table, |this, _, cx| this.sync_selection(cx)).detach();
-            self.table = Some(table);
-        }
-        let rows = self.rows(cx);
-        if self.reveal
-            && let Some(row) = rows.selected.as_ref().and_then(|key| rows.row_of(key))
-            && let Some(table) = &self.table
-        {
-            table
-                .read(cx)
-                .vertical_scroll_handle
-                .scroll_to_item(row, ScrollStrategy::Nearest);
-            self.reveal = false;
-        }
-    }
-
-    fn typing(&self, window: &Window, cx: &App) -> bool {
-        use gpui::Focusable;
-        let search = self.search.as_ref();
-        search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (selected, open) = (self.inspected.is_some(), self.inspector_open());
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let read = match self.found {
             Some(_) => format!("Read again (last read at {})", clock(self.read_at, "%H:%M")),
             None => "Reading…".to_owned(),
         };
-        toolbar(cx)
-            .children(views::switch(Tab::Services, cx))
-            .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.search.as_ref(), Vec::new(), None, cx))
+        self.toolbar_start(cx)
             .child(
                 Button::new("startup-reload")
                     .small()
@@ -472,11 +330,7 @@ impl Startup {
                         cx.notify();
                     })),
             )
-            .child(
-                inspector_button(Button::new("services-inspector").small(), "item", selected, open)
-                    .selected(open)
-                    .on_click(cx.listener(|this, _, _, cx| this.fold(!this.folded.collapsed, cx))),
-            )
+            .child(self.inspector_toggle("item", cx))
     }
 
     fn groups(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -635,17 +489,11 @@ impl Startup {
             let (title, detail) = nothing(&rows.filter, &rows.counts, missed, others);
             return state(State::Nothing, title, detail, cx)
                 .when(rows.filter != Filter::default(), |d| {
-                    d.child(
-                        Button::new("startup-clear")
-                            .small()
-                            .label("Clear the search and filters")
-                            .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))),
-                    )
+                    d.child(self.clear_button("startup-clear", cx))
                 })
                 .into_any_element();
         }
-        let table = self.table.as_ref().expect("built before the body");
-        table::table(table, &self.keys, cx).into_any_element()
+        self.frame.table(cx)
     }
 }
 
@@ -741,66 +589,66 @@ fn nothing(
     (title.into(), detail.into_iter().flatten().collect::<Vec<_>>().join(" "))
 }
 
+impl Framed for Startup {
+    type Rows = StartupRows;
+
+    fn frame(&self) -> &Frame<StartupRows> {
+        &self.frame
+    }
+
+    fn frame_mut(&mut self) -> &mut Frame<StartupRows> {
+        &mut self.frame
+    }
+
+    fn inspecting(&self, _: &App) -> bool {
+        self.inspected.is_some()
+    }
+
+    fn select(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.frame.put(key, cx);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.sync_selection(cx);
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.set_filter(|f| f.query = query, cx);
+    }
+
+    fn unfilter(&mut self, cx: &mut Context<Self>) {
+        self.set_filter(|f| *f = Filter::default(), cx);
+    }
+}
+
 impl Render for Startup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_widgets(window, cx);
-        let toolbar = self.toolbar(cx).into_any_element();
-        let groups = sidebar::showing(&self.left, cx).then(|| self.groups(cx).into_any_element());
-        let groups = sidebar::sidebar(&self.left, groups, window, cx);
-        let inspector = sidebar::showing(&self.right, cx).then(|| {
-            panel::inspector("startup-inspector", cx)
-                .child(self.inspector(cx))
-                .into_any_element()
-        });
-        let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
-        let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let query = self.rows(cx).filter.query.clone();
+        self.ensure_widgets("Search by name, command, file or package", query, window, cx);
+        let panes = self.panes(
+            "startup-inspector",
+            |this, cx| this.groups(cx).into_any_element(),
+            Self::inspector,
+            window,
+            cx,
+        );
+        let room = panes.room;
         let scale = window.rem_size() / px(16.);
-        if let Some(table) = &self.table {
-            table::fit(table, Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
-        }
+        self.frame
+            .fit(Col::fitting(f32::from(room) / scale - 16.), room, window, cx);
         let head = self.head(f32::from(room) / scale, cx).into_any_element();
         let banners = self.banners(cx);
         let body = self.body(cx);
         let foot = self.foot(cx);
-        let keys = self.keys.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .track_focus(&self.keys)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if this.typing(window, cx) {
-                    return;
-                }
-                match list_key(e) {
-                    Some(ListKey::Close) if this.inspected.is_some() => this.select(None, cx),
-                    Some(ListKey::Step(by)) => this.step(by, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(toolbar)
-            .children(banners)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(groups)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
-                            .child(head)
-                            .child(body)
-                            .children(foot),
-                    )
-                    .child(inspector),
-            )
+        let toolbar = self.toolbar(cx);
+        self.page(
+            toolbar,
+            banners,
+            panes,
+            [Some(head), Some(body), foot].into_iter().flatten(),
+            cx,
+        )
     }
 }

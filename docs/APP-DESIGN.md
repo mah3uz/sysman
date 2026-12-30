@@ -151,6 +151,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
 | Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
 | A control that Tab stops at and the library does not draw | `ring::ring`, and `ring::field_ring` for a field with a border of its own; the library's own have one |
+| A view of the Services tab | `screens/services/frame.rs`: `Frame` holds the rows, search field, both panes and the list's focus; `Framed` gives the toolbar's start, the panes and the layout around them, the list's keys and the details button |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |

@@ -472,10 +472,6 @@ impl StartupRows {
     pub fn get(&self, key: &str) -> Option<&Row> {
         self.all.iter().find(|r| r.key() == key)
     }
-
-    pub fn row_of(&self, key: &str) -> Option<usize> {
-        self.shown.iter().position(|i| self.all[*i].key() == key)
-    }
 }
 
 fn compare(a: &Row, b: &Row, col: Col) -> Ordering {

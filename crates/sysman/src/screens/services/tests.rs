@@ -296,3 +296,14 @@ fn a_link_shows_its_unit_whatever_was_filtered_before(cx: &mut TestAppContext) {
     rows.rebuild();
     assert_eq!(rows.row_of(&id("backup.timer")), Some(0));
 }
+
+#[gpui::test]
+fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
+    let units = vec![fake::unit("a.service", "active", "running")];
+    let (services, cx) = open(units, Link::default(), cx);
+    let selected = |cx: &VisualTestContext| services.read_with(cx, |s, cx| s.rows(cx).selected.clone());
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx), Some(id("a.service")));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected(cx), None);
+}

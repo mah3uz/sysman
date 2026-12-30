@@ -5,6 +5,7 @@ use gpui::{
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::frame::Framed;
 use super::list::{self, Kind, display_name, noun, word};
 use super::{Action, Id, Inspected, Services};
 use crate::charts::format::{Unit as Figure, bytes, duration};

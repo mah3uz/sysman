@@ -5,6 +5,7 @@ use gpui::{
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 
+use super::super::frame::Framed;
 use super::super::inspector::FACT_LABEL;
 use super::Boot;
 use super::list::{Axis, display_name, kind};

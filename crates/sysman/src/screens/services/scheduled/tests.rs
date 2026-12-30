@@ -1,3 +1,4 @@
+use crate::ui::shell::Tab;
 use std::path::PathBuf;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -422,4 +423,15 @@ fn a_password_in_a_crontab_is_never_shown_searched_or_passed_on() {
     };
     let strip = day::strip(&[], &[unknown], MIDNIGHT, NOW);
     assert!(strip.lanes.iter().all(|l| !l.name.contains("hunter2")));
+}
+
+#[gpui::test]
+fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
+    let f = found(vec![timer("backup")], cron::Table::default(), Vec::new());
+    let (view, cx) = open(f, Link::default(), cx);
+    let selected = |cx: &VisualTestContext| view.read_with(cx, |v, cx| v.rows(cx).selected.clone());
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(cx), Some(Key::Timer(id("backup.timer"))));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(selected(cx), None);
 }
