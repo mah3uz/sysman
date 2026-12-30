@@ -914,7 +914,14 @@ impl Disk {
         let cx: &App = cx;
         section(IconName::HardDrive, "Devices", cx).map(|p| {
             if rows.is_empty() {
-                p.child(caption("No disks reported", cx))
+                p.child(caption(
+                    if self.live.read(cx).awaits("disk", |s| s.disk.is_some()) {
+                        "Reading…"
+                    } else {
+                        "No disks reported"
+                    },
+                    cx,
+                ))
             } else {
                 p.children(rows)
             }
@@ -1135,6 +1142,7 @@ impl Disk {
             }
         }
 
+        let no_storage = self.live.read(cx).awaits("storage", |s| s.storage.is_some());
         section(IconName::HeartPulse, "Health", cx)
             .child(status)
             .child(
@@ -1166,12 +1174,20 @@ impl Disk {
             .child(caption_label("Btrfs error counters", cx))
             .child(div().flex().flex_col().gap(rem_px(6.)).map(|d| {
                 if btrfs.is_empty() {
-                    d.child(caption("No btrfs filesystems", cx))
+                    d.child(caption(
+                        if no_storage {
+                            "Reading…"
+                        } else {
+                            "No btrfs filesystems"
+                        },
+                        cx,
+                    ))
                 } else {
                     d.children(btrfs)
                 }
             }))
             .map(|d| match helper::disk_health(sample, disk) {
+                DiskHealth::Hint if !helper::missing(self.live.read(cx)) => d,
                 DiskHealth::Hint => d.child(helper_hint(
                     "smart-enable",
                     "Drive health (SMART) needs the privileged helper",
@@ -1240,6 +1256,7 @@ impl Disk {
                     .into_any_element()
             })
             .collect();
+        let no_fs = self.live.read(cx).awaits("fs", |s| s.fs.is_some());
         let chart_part = match &mine {
             Some((mount, f)) => div()
                 .flex()
@@ -1262,12 +1279,13 @@ impl Disk {
                     cx,
                 ))
                 .into_any_element(),
+            None if no_fs => div().into_any_element(),
             None => caption(format!("No mounted filesystem on {}", disk.unwrap_or("this disk")), cx).into_any_element(),
         };
         panel(IconName::ChartArea, "Free space", self.expand(Metric::Used), cx)
             .child(div().flex().flex_col().gap(rem_px(10.)).map(|d| {
                 if rows.is_empty() {
-                    d.child(caption("No filesystems reported", cx))
+                    d.child(caption(if no_fs { "Reading…" } else { "No filesystems reported" }, cx))
                 } else {
                     d.children(rows)
                 }
@@ -1293,7 +1311,7 @@ impl Disk {
         section(IconName::List, "Top disk processes", cx)
             .child(top_list(top, "No disk activity", cx))
             .child(caption("Read plus write per process.", cx))
-            .when(!helper::running(self.live.read(cx).latest.as_deref()), |d| {
+            .when(helper::missing(self.live.read(cx)), |d| {
                 d.child(helper_hint(
                     "disk-processes-enable",
                     "Disk I/O of other users' processes needs the privileged helper",

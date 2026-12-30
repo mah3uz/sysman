@@ -930,7 +930,8 @@ impl Logs {
             self.read_readings(cx);
         }
         match self.selected {
-            Some(row) if fresh_query => self.reveal(row),
+            // without the entry in it, a new query's list starts at its newest row
+            Some(row) if fresh_query && self.reveal(row) => self.stick = false,
             _ if self.stick || (at_end && self.following()) => self.list.scroll_to_bottom(),
             _ => {}
         }
@@ -1088,10 +1089,13 @@ impl Logs {
         })
     }
 
-    fn reveal(&self, row: u32) {
-        if let Some((i, _)) = self.entry_rows().find(|(_, r)| *r == row) {
+    /// Scrolls to `row`; false when the list does not hold it.
+    fn reveal(&self, row: u32) -> bool {
+        let at = self.entry_rows().find(|(_, r)| *r == row);
+        if let Some((i, _)) = at {
             self.list.scroll_to_item(i, ScrollStrategy::Center);
         }
+        at.is_some()
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {

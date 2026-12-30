@@ -4,6 +4,7 @@ use schema::processes::Process;
 use schema::storage::Smart;
 
 use crate::charts::format::bytes;
+use crate::data::live::Live;
 use crate::data::systemd::{HELPER, Unit};
 
 /// What the helper adds, in the order Settings lists it: feature key and label.
@@ -61,6 +62,11 @@ pub fn running(sample: Option<&Sample>) -> bool {
     sample
         .and_then(|s| s.helper.as_ref())
         .is_some_and(|h| h.state == "running")
+}
+
+/// Whether to say the helper is needed: only once the daemon has said it does not run.
+pub fn missing(live: &Live) -> bool {
+    !running(live.latest.as_deref()) && !live.awaits("helper", |s| s.helper.is_some())
 }
 
 /// Each feature with whether it works; all off unless the helper runs.

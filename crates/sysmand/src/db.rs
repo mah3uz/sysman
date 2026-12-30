@@ -134,6 +134,8 @@ pub struct Db {
     last_prune: i64,
 }
 
+const WAL_LIMIT: i64 = 64 * 1024 * 1024;
+
 impl Db {
     pub fn open(path: &Path, retention: Retention, snapshot_modules: HashSet<String>) -> Result<Self> {
         if let Some(dir) = path.parent() {
@@ -150,6 +152,8 @@ impl Db {
         // crash evidence lives in the fsync'd JSONL; the database may lose its last commits on power loss
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // the hourly prune can fill hundreds of MB of WAL, which SQLite otherwise never gives back
+        conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
         migrate(&mut conn).context("updating the database schema")?;
         let series = conn
             .prepare("SELECT path, id FROM series")?
@@ -771,6 +775,21 @@ mod tests {
             [0o600; 3],
             "world-readable files are narrowed on open"
         );
+    }
+
+    #[test]
+    fn the_wal_shrinks_back_after_a_large_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal = || std::fs::metadata(dir.path().join("h.db-wal")).unwrap().len() as i64;
+        let mut db = open(&dir);
+        db.conn
+            .execute_batch("CREATE TABLE big (b); INSERT INTO big VALUES (zeroblob(100000000));")
+            .unwrap();
+        assert!(wal() > WAL_LIMIT);
+        for t in 1..=3 {
+            db.write(&sample(t * 60, 40.0)).unwrap();
+        }
+        assert!(wal() <= WAL_LIMIT, "{} bytes", wal());
     }
 
     fn sample(t: i64, temp: f64) -> Value {

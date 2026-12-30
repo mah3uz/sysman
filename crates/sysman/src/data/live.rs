@@ -19,6 +19,8 @@ pub const WINDOW_S: f64 = 30. * 60.;
 const RING_CAPACITY: usize = (WINDOW_S as usize) / 2;
 const BACKOFF_START: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// The daemon's answer to `latest` before its first sample.
+const NO_SAMPLE_YET: &str = r#"{"error":"no sample yet"}"#;
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,13 +74,20 @@ fn run(path: &Path, tx: &Sender<Event>) {
 
 /// False once the receiver is gone; a broken socket returns true so the caller reconnects.
 fn subscribe(mut stream: UnixStream, tx: &Sender<Event>) -> bool {
-    if stream.write_all(b"{\"cmd\":\"subscribe\"}\n").is_err() {
+    // a slow module may not report again for minutes, so its last value is asked for first
+    if stream
+        .write_all(b"{\"cmd\":\"latest\"}\n{\"cmd\":\"subscribe\"}\n")
+        .is_err()
+    {
         return true;
     }
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else {
             return true;
         };
+        if line == NO_SAMPLE_YET {
+            continue;
+        }
         if tx.send(parse(&line)).is_err() {
             return false;
         }
@@ -161,6 +170,18 @@ impl Live {
                 self.merge(*sample);
             }
         }
+    }
+
+    /// Whether the daemon runs `module` but has not reported it yet, so nothing can be said about what it finds.
+    pub fn awaits(&self, module: &str, reported: impl Fn(&Sample) -> bool) -> bool {
+        if self
+            .latest
+            .as_deref()
+            .is_some_and(|s| reported(s) || s.errors.contains_key(module))
+        {
+            return false;
+        }
+        self.meta.as_ref().is_none_or(|m| m.modules.contains_key(module))
     }
 
     pub fn resumed(&mut self) {
@@ -255,12 +276,12 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("event")
     }
 
-    /// Serves one subscriber: checks the request, writes `lines`, then hangs up.
+    /// Serves one subscriber: checks the requests, writes `lines`, then hangs up.
     fn serve(listener: &UnixListener, lines: &[String]) {
         let (stream, _) = listener.accept().unwrap();
-        let mut request = String::new();
-        BufReader::new(&stream).read_line(&mut request).unwrap();
-        assert_eq!(request, "{\"cmd\":\"subscribe\"}\n");
+        let mut requests = BufReader::new(&stream).lines().map(Result::unwrap);
+        assert_eq!(requests.next().unwrap(), r#"{"cmd":"latest"}"#);
+        assert_eq!(requests.next().unwrap(), r#"{"cmd":"subscribe"}"#);
         let mut stream = stream;
         for line in lines {
             writeln!(stream, "{line}").unwrap();
@@ -299,6 +320,44 @@ mod tests {
         serve(&listener, &[meta_line(), sample_line(6.0, 42.)]);
         until(&mut live, &|l| l.value(tctl) == Some(42.));
         assert_eq!(live.series(tctl).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_daemon_with_no_sample_yet_is_not_counted_as_talking_nonsense() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sysman.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let rx = spawn(path);
+        serve(&listener, &[NO_SAMPLE_YET.into(), meta_line(), sample_line(2.0, 40.)]);
+        let mut live = Live::default();
+        while live.latest.is_none() {
+            live.apply(next(&rx));
+        }
+        assert_eq!(live.skipped, 0);
+    }
+
+    #[test]
+    fn a_module_is_awaited_until_it_reports_or_fails_and_never_when_the_daemon_does_not_run_it() {
+        // "no GPU" may be said only once the collector has looked
+        let gpu = |live: &Live| live.awaits("gpu", |s| s.gpu.is_some());
+        let mut live = Live::default();
+        assert!(gpu(&live), "nothing heard from the daemon yet");
+        let meta = |modules: Value| {
+            json!({"type": "meta", "schema": 3, "t": 1.0, "time": "x", "config": {}, "modules": modules,
+                   "failed_modules": {}})
+            .to_string()
+        };
+        live.apply(parse(&meta(json!({"gpu": {"interval_s": 2, "info": null}}))));
+        live.apply(parse(&sample_line(2., 40.)));
+        assert!(gpu(&live), "another module's sample says nothing about GPUs");
+
+        let failed = json!({"type": "sample", "schema": 3, "t": 3.0, "time": "x", "errors": {"gpu": "timed out"}});
+        live.apply(parse(&failed.to_string()));
+        assert!(!gpu(&live));
+
+        let mut off = Live::default();
+        off.apply(parse(&meta(json!({"cpu": {"interval_s": 2, "info": null}}))));
+        assert!(!gpu(&off), "switched off in the config");
     }
 
     #[test]

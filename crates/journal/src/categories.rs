@@ -104,6 +104,7 @@ pub const INDEX_FIELDS: &[&str] = &[
     "SYSLOG_IDENTIFIER",
     "SYSLOG_FACILITY",
     "_COMM",
+    "_EXE",
     "_PID",
     "_UID",
     "COREDUMP_PID",

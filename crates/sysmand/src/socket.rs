@@ -204,6 +204,24 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
+    #[test]
+    fn latest_then_subscribe_on_one_connection_answers_both() {
+        // the app asks for both at once; before the first sample it must still be subscribed
+        let hub = Arc::new(Hub::default());
+        let (_dir, path) = start(&hub);
+        let mut s = UnixStream::connect(&path).unwrap();
+        writeln!(s, "{{\"cmd\":\"latest\"}}\n{{\"cmd\":\"subscribe\"}}").unwrap();
+        let mut lines = BufReader::new(s).lines();
+        // the app skips exactly this answer
+        assert_eq!(lines.next().unwrap().unwrap(), r#"{"error":"no sample yet"}"#);
+        while hub.state.lock().unwrap().subscribers.is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        hub.publish(&sample(1.0, "cpu", 5));
+        let next: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(next["cpu"], 5);
+    }
+
     fn sample(t: f64, module: &str, v: i64) -> Value {
         json!({"type": "sample", "schema": 3, "t": t, "time": "x", module: v})
     }

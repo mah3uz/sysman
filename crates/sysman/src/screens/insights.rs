@@ -964,7 +964,9 @@ impl Insights {
             .map(|h| h.features.clone())
             .unwrap_or_default();
         let has = |f: &str| features.get(f).copied().unwrap_or(false);
+        let known = !self.live.read(cx).awaits("helper", |s| s.helper.is_some());
         let hint = match metric {
+            _ if !known => None,
             Metric::DiskIo if !has("proc_io") => Some("Disk I/O of other users' processes needs the privileged helper"),
             Metric::Network if !has("net") => Some("Per-process network needs the privileged helper"),
             _ => None,

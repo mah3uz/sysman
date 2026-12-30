@@ -10,6 +10,13 @@
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
 - **Logs:** an out-of-memory kill reported by `systemd-oomd` counts only when `systemd-oomd` logged it.
+- **Logs:** "Repeated failed sign-ins" counts only failures logged by a program that checks passwords; any program could
+  fake it before. Failures at a lock screen that runs as you no longer count towards it.
+- **Logs:** clearing a filter keeps the selected entry in view.
+- **Explorer** no longer crashes when wide side panels leave the charts almost no room.
+- Every screen shows the collector's last readings as soon as it opens, instead of saying there is no GPU, helper or
+  filesystem until the next refresh.
+- The history database's write-ahead file is cut back to 64 MB after a large write.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
   the crash log and history; labels show in Hardware, Energy and Explorer and leave the sensor's history where it was.

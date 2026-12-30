@@ -75,7 +75,10 @@ const BLOCK_ERROR: &[&str] = &[
 // Empty optical drives, VM floppies and loop files fail reads routinely.
 const NOISY_DEVICES: &[&str] = &["fd", "sr", "loop"];
 const SIGNIN_FAILURE: &[&str] = &["Failed password", "authentication failure"];
-const AUTH_FACILITIES: &[&str] = &["4", "10"];
+/// Programs that check a password for the user who runs them, so journald records that user rather than root.
+const PASSWORD_PROGRAMS: &[&str] = &["sudo", "sudo.ws", "sudo-rs", "su", "su-rs", "doas"];
+/// Where only root installs programs.
+const SYSTEM_PATHS: &[&str] = &["/usr/", "/bin/", "/nix/store/", "/run/wrappers/"];
 const DISPLAY_MANAGERS: &[&str] = &[
     "gdm",
     "gdm3",
@@ -535,11 +538,8 @@ impl Detector {
         }
         if e.get("_TRANSPORT") == Some("kernel") {
             self.kernel_line(index, e, boot);
-        } else if is_auth(e) {
-            let message = e.message();
-            if SIGNIN_FAILURE.iter().any(|p| message.contains(p)) {
-                self.signin_failure(index, t, e, boot);
-            }
+        } else if SIGNIN_FAILURE.iter().any(|p| e.message().contains(p)) && checks_passwords(e) {
+            self.signin_failure(index, t, e, boot);
         }
         // A burst names its own first entry; every other new finding starts at this one.
         for f in &mut self.out[before..] {
@@ -1043,9 +1043,22 @@ fn unit_of(e: &Entry) -> Option<&str> {
     e.get("UNIT").or_else(|| e.get("USER_UNIT"))
 }
 
-fn is_auth(e: &Entry) -> bool {
-    e.get("SYSLOG_FACILITY").is_some_and(|f| AUTH_FACILITIES.contains(&f))
-        || e.get("SYSLOG_IDENTIFIER").is_some_and(|i| i.starts_with("sshd"))
+/// Whether a program that really checks passwords wrote this, judged from the fields journald sets itself: any
+/// local user can log "Failed password" as `sshd`. A lock screen runs as its user, so its failures don't count.
+fn checks_passwords(e: &Entry) -> bool {
+    if e.get("_UID") == Some("0") {
+        return true;
+    }
+    // sudo also logs the command it was given, which is the caller's own text
+    let from_pam = e.message().starts_with("pam_");
+    from_pam
+        && e.get("_EXE").is_some_and(|exe| {
+            SYSTEM_PATHS.iter().any(|p| exe.starts_with(p))
+                && exe
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| PASSWORD_PROGRAMS.contains(&name))
+        })
 }
 
 fn pam_service(message: &str) -> Option<String> {
@@ -2172,6 +2185,8 @@ mod tests {
             &[
                 ("SYSLOG_FACILITY", "10"),
                 ("SYSLOG_IDENTIFIER", "sudo"),
+                ("_UID", "1000"),
+                ("_EXE", "/usr/bin/sudo"),
                 (
                     "MESSAGE",
                     "pam_unix(sudo:auth): authentication failure; logname=alice uid=1000 euid=0 tty=/dev/pts/1 ruser=alice rhost=  user=alice",
@@ -2220,6 +2235,7 @@ mod tests {
                 BOOT_A,
                 &[
                     ("SYSLOG_IDENTIFIER", "sshd-session"),
+                    ("_UID", "0"),
                     (
                         "MESSAGE",
                         "Failed password for invalid user bob from 192.0.2.9 port 4000 ssh2",
@@ -2229,6 +2245,43 @@ mod tests {
         };
         let f = run(&[bad(0), bad(5), bad(10)], Some(BOOT_A));
         assert_eq!(f.len(), 1);
+    }
+
+    #[test]
+    fn failed_sign_ins_logged_by_a_program_that_checks_no_passwords_are_not_believed() {
+        // `logger -t sshd -p auth.info "Failed password for root"` needs no rights at all
+        const SSHD: &str = "Failed password for root from 192.0.2.9 port 4000 ssh2";
+        const PAM: &str = "pam_unix(sudo:auth): authentication failure; user=root";
+        let found = |uid: &str, exe: &str, message: &str| {
+            let logged = |t| {
+                let fields = [
+                    ("SYSLOG_FACILITY", "10"),
+                    ("SYSLOG_IDENTIFIER", "sshd"),
+                    ("_UID", uid),
+                    ("_EXE", exe),
+                    ("MESSAGE", message),
+                ];
+                ev(t, BOOT_A, &fields)
+            };
+            !run(&[logged(0), logged(5), logged(10)], Some(BOOT_A)).is_empty()
+        };
+        assert!(!found("1000", "/usr/bin/logger", SSHD));
+        assert!(!found("1000", "/usr/bin/logger", PAM));
+        assert!(
+            !found("1000", "/home/alice/bin/sudo", PAM),
+            "a user's own program named sudo"
+        );
+        assert!(
+            !found(
+                "1000",
+                "/usr/bin/sudo",
+                "alice : command not allowed ; COMMAND=/bin/echo Failed password"
+            ),
+            "sudo repeats the command it was given"
+        );
+        assert!(found("1000", "/usr/bin/sudo", PAM));
+        assert!(found("1000", "/usr/lib/cargo/bin/su", PAM));
+        assert!(found("0", "/usr/lib/ssh/sshd-session", SSHD));
     }
 
     #[test]

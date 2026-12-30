@@ -543,8 +543,10 @@ impl Network {
 
     fn per_app_panel(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
         let t = theme(cx);
-        let body: Vec<AnyElement> = if !helper::running(sample) {
+        let body: Vec<AnyElement> = if helper::missing(self.live.read(cx)) {
             vec![helper_hint("per-app-enable", PER_APP_HINT, cx).into_any_element()]
+        } else if !helper::running(sample) {
+            vec![caption("Reading…", cx).into_any_element()]
         } else {
             let rows = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
             let top = helper::top_traffic(rows, TOP_APPS);

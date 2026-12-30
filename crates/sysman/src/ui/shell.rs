@@ -572,9 +572,11 @@ impl Shell {
             self.feed_pending |= changed;
         }
         let mut reconnected = false;
+        let mut first = false;
         if let Some(events) = &self.events {
             let mut data = false;
             self.live.update(cx, |live, _| {
+                let empty = live.latest.is_none();
                 for event in events.try_iter() {
                     match &event {
                         Event::Conn(conn) => reconnected |= live.conn != *conn,
@@ -582,6 +584,7 @@ impl Shell {
                     }
                     live.apply(event);
                 }
+                first = empty && live.latest.is_some();
             });
             self.pending |= data;
         }
@@ -595,7 +598,8 @@ impl Shell {
             return;
         }
         let due = self.drawn.elapsed() >= self.refresh.0;
-        if reconnected || (due && (self.pending || self.feed_pending)) {
+        // the first values are drawn at once: until then every screen is empty
+        if reconnected || first || (due && (self.pending || self.feed_pending)) {
             self.redraw(reconnected, cx);
         } else if self.feed_pending && self.feed_eager {
             self.feed_pending = false;

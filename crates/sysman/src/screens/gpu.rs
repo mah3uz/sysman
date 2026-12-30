@@ -1258,8 +1258,14 @@ impl Render for Gpu {
             .py(t.page_padding)
             .child(header);
         let main = match device {
-            None => main
-                .child(section(IconName::Monitor, "GPU", cx).child(caption("No GPU reported by the collector.", cx))),
+            None => main.child(section(IconName::Monitor, "GPU", cx).child(caption(
+                if self.live.read(cx).awaits("gpu", |s| s.gpu.is_some()) {
+                    "Reading…"
+                } else {
+                    "No GPU reported by the collector."
+                },
+                cx,
+            ))),
             Some(d) if suspended(d) => main.child(self.suspended_panel(d, cx)),
             Some(d) => main
                 .child(self.cards(d, cx))

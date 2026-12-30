@@ -32,6 +32,13 @@ const TIME_STEPS: [i64; 13] = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800,
 ];
 
+/// Where a mark's glyph goes so that it and its count stay whole at the plot's edges, where the newest events
+/// land; `None` when the plot is too narrow to hold them.
+fn glyph_centre(x: Pixels, left: Pixels, right: Pixels, count_w: Pixels) -> Option<Pixels> {
+    let (min, max) = (left + GLYPH / 2., right - GLYPH / 2. - count_w);
+    (min <= max).then(|| x.clamp(min, max))
+}
+
 /// Fritsch–Carlson tangents: the cubic through these points never overshoots its neighbours.
 pub fn tangents(p: &[(f32, f32)]) -> Vec<f32> {
     let n = p.len();
@@ -723,10 +730,9 @@ impl TrendChart {
                 let count = (mark.events.len() > 1)
                     .then(|| shape(window, &ink.font, mark.events.len().to_string().into(), ink.axis, color));
                 let count_w = count.as_ref().map_or(px(1.), |c| c.width + px(3.));
-                // Kept whole at the plot's edges, where the newest events land.
-                let centre = mark
-                    .x
-                    .clamp(plot.left() + GLYPH / 2., plot.right() - GLYPH / 2. - count_w);
+                let Some(centre) = glyph_centre(mark.x, plot.left(), plot.right(), count_w) else {
+                    continue;
+                };
                 let glyph = Bounds::centered_at(point(centre, plot.top() + px(3.) + GLYPH / 2.), size(GLYPH, GLYPH));
                 let path = mark.events[0].kind.icon().path();
                 window
@@ -1063,6 +1069,19 @@ mod tests {
         assert_eq!(runs(&[], 15.), Vec::<Range<usize>>::new());
         assert_eq!(runs(&[0, 15, 30], 22.5), [Range { start: 0, end: 3 }]);
         assert_eq!(runs(&[0, 15, 60, 75, 90, 300], 22.5), [0..2, 2..5, 5..6]);
+    }
+
+    #[test]
+    fn a_marker_stays_inside_the_plot_and_a_plot_too_narrow_for_it_shows_none() {
+        // wide side panels in a small window leave the charts almost no width
+        let centre = |x: f32, right: f32| glyph_centre(px(x), px(0.), px(right), px(1.));
+        assert_eq!(centre(50., 100.), Some(px(50.)));
+        assert_eq!(centre(100., 100.), Some(px(100.) - GLYPH / 2. - px(1.)));
+        assert_eq!(centre(0., 100.), Some(GLYPH / 2.));
+        for right in [0., 5., 11.9, -20.] {
+            assert_eq!(centre(3., right), None, "{right}");
+        }
+        assert!(centre(3., 12.).is_some());
     }
 
     #[test]
