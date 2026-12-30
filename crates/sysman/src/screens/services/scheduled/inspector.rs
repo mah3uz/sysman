@@ -300,7 +300,7 @@ impl Scheduled {
     fn outcome(&self, row: &Row, cx: &App) -> Option<Div> {
         let Item::Timer(t) = &row.item else { return None };
         let action = self.action.as_ref().filter(|a| a.id == unit(t))?;
-        Some(outcome(came_of(action), cx))
+        Some(outcome(came_of(&action.id, action.verb, action.result.as_ref()), cx))
     }
 
     fn meetings(&self, row: &Row, cx: &App) -> Option<Div> {

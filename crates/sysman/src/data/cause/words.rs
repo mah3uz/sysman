@@ -12,6 +12,8 @@ pub enum Symptom {
     StartUp,
     Changed,
     Ended,
+    /// The computer itself went off.
+    Off,
     About,
 }
 
@@ -100,19 +102,44 @@ const SYMPTOMS: &[(Symptom, &[&str])] = &[
     (
         Symptom::Ended,
         &[
+            "close",
             "closed",
             "closes",
             "crashed",
             "crashes",
             "crash",
+            "die",
+            "dies",
             "quit",
             "quits",
             "disappeared",
+            "died",
+            "shut",
+            "shuts",
+            "stop",
+            "stops",
+            "stopped",
             "open",
             "opens",
             "launch",
         ],
     ),
+];
+
+const COMPUTER: &[&str] = &["computer", "pc", "laptop", "machine", "server"];
+
+/// With nothing else said, these ask about all of it.
+const WHOLE: &[&str] = &[
+    "computer",
+    "pc",
+    "laptop",
+    "machine",
+    "something",
+    "anything",
+    "everything",
+    "wrong",
+    "broken",
+    "problem",
 ];
 
 const FILLER: &[&str] = &[
@@ -179,6 +206,13 @@ const FILLER: &[&str] = &[
     "computer",
     "pc",
     "laptop",
+    "machine",
+    "something",
+    "anything",
+    "everything",
+    "ok",
+    "okay",
+    "fine",
     "need",
     "uses",
     "using",
@@ -214,6 +248,26 @@ const FILLER: &[&str] = &[
     "turn",
     "turns",
     "off",
+    "went",
+    "switched",
+    "switches",
+    "powered",
+    "powers",
+    "power",
+    "cut",
+    "cuts",
+    "lost",
+    "loses",
+    "loss",
+    "outage",
+    "reboot",
+    "reboots",
+    "rebooted",
+    "restart",
+    "restarts",
+    "restarted",
+    "turned",
+    "down",
     "go",
 ];
 
@@ -224,6 +278,7 @@ pub struct Asked {
     pub symptoms: BTreeSet<Symptom>,
     pub areas: Vec<usize>,
     pub unknown: Vec<String>,
+    pub whole: bool,
 }
 
 pub fn tokens(text: &str) -> Vec<String> {
@@ -245,6 +300,18 @@ pub fn symptoms(text: &str) -> BTreeSet<Symptom> {
     {
         found.insert(Symptom::Traffic);
     }
+    let reboots = has(&["reboot", "reboots", "rebooted", "restart", "restarts", "restarted"]);
+    let goes = has(&[
+        "turn", "turned", "turns", "switched", "switches", "went", "goes", "powered", "powers", "shut", "shuts",
+    ]);
+    let power = has(&["power"]) && has(&["cut", "cuts", "lost", "loses", "loss", "outage", "off", "went"]);
+    let whole = has(COMPUTER) && found.contains(&Symptom::Ended);
+    if reboots || power || whole || (goes && has(&["off", "down"])) {
+        found.insert(Symptom::Off);
+        if whole || !has(&["crash", "crashed", "crashes"]) {
+            found.remove(&Symptom::Ended);
+        }
+    }
     let phrase = words.join(" ");
     if found.is_empty() && (phrase.starts_with("what is ") || phrase.contains("need")) {
         found.insert(Symptom::About);
@@ -252,12 +319,31 @@ pub fn symptoms(text: &str) -> BTreeSet<Symptom> {
     found
 }
 
+/// Nothing but what changed is asked for, so the whole list answers it.
+pub fn only_changes(text: &str) -> bool {
+    let changed = SYMPTOMS.iter().filter(|(s, _)| *s == Symptom::Changed);
+    let changed: Vec<&str> = changed.flat_map(|(_, words)| words.iter().copied()).collect();
+    let words = tokens(text);
+    let plain = |w: &String| changed.contains(&w.as_str()) || FILLER.contains(&w.as_str());
+    words.iter().all(plain) && words.iter().any(|w| w.starts_with("change"))
+}
+
 pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
     let mut asked = Asked {
         symptoms: symptoms(text),
         ..Asked::default()
     };
-    let words = tokens(text);
+    // a name given in full means that one alone, not all that share a part of it
+    let mut rest = String::new();
+    for part in text.split_whitespace() {
+        let full = part.trim_matches(|c: char| !c.is_alphanumeric() && c != '@');
+        let is = |n: &Node| n.label.eq_ignore_ascii_case(full) && matches!(n.body, Body::Unit(_));
+        match world.nodes.iter().position(|n| is(n) && answers_to_a_name(n)) {
+            Some(i) => asked.things.push(i),
+            None => rest = rest + " " + part,
+        }
+    }
+    let words = tokens(&rest);
     let mut names: Vec<&String> = Vec::new();
     for word in &words {
         let w = word.as_str();
@@ -290,6 +376,12 @@ pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
     }
     asked.things.sort();
     asked.things.dedup();
+    let named = !(asked.things.is_empty() && asked.kinds.is_empty() && asked.areas.is_empty());
+    let plain = asked.symptoms.iter().all(|s| *s == Symptom::About) && asked.unknown.is_empty();
+    asked.whole = !named && plain && words.iter().any(|w| WHOLE.contains(&w.as_str()));
+    if asked.whole {
+        asked.symptoms.clear();
+    }
     asked
 }
 

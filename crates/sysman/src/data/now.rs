@@ -104,6 +104,40 @@ pub struct Item {
 }
 
 impl Item {
+    /// What Help can look for the cause of; the rest is best seen where it is recorded.
+    pub fn question(&self) -> Option<Link> {
+        match &self.target {
+            Target::Unit { name, user } => {
+                let (name, user) = (name.clone(), *user);
+                Some(context::Subject::Unit { name, user }.into())
+            }
+            Target::Mount(mount) => Some(context::Subject::Mount(mount.clone()).into()),
+            Target::Alert(event) if event.alert.as_ref().is_some_and(|a| a.rule == "memory") => {
+                Some(context::Subject::Computer.into())
+            }
+            Target::Alert(event) => Some(Link::at(event.t_us())),
+            Target::Times { to_us, .. } => match self.kind {
+                Kind::MemoryKills | Kind::Crashes => Some(Link::at(*to_us)),
+                _ => None,
+            },
+            Target::None => (self.kind == Kind::MemoryPressure).then(|| context::Subject::Computer.into()),
+        }
+    }
+
+    pub fn means(&self) -> &'static str {
+        match self.kind {
+            Kind::FailedUnit => "A program that works in the background stopped with an error.",
+            Kind::Alert => "A limit you set, or one sysman keeps, was passed.",
+            Kind::MemoryPressure => "Programs wait for memory, so everything can feel slow.",
+            Kind::MemoryKills => "When memory runs out, the system ends programs to save the rest.",
+            Kind::Crashes => "A program that crashes closes by itself.",
+            Kind::FailedSignIns => "Often this is a mistyped password.",
+            Kind::DiskFilling => "On a full disk programs can no longer save.",
+            Kind::Restart => "Until then some programs still use the old parts.",
+            Kind::Clock => "With a wrong clock, websites and sign-ins can fail.",
+        }
+    }
+
     pub fn screen(&self) -> (Tab, Link) {
         let logs = |query: String, at_us| {
             let subject = Some(context::Subject::LogQuery(query));

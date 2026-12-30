@@ -1,79 +1,107 @@
-use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div};
+use gpui::{
+    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::invented::{NOTICED, OFTEN, Topic, topic_of};
-use super::{Help, column};
+use super::{CHANGES, Help, Question, column};
+use crate::data::insights::{self, Insight};
+use crate::data::logs::now_us;
+use crate::data::now::{Now, Verdict};
+use crate::screens::energy::is_system_battery;
+use crate::screens::insights::{destination, kind_icon};
+use crate::ui::context::{Link, Subject};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
+use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::now::{checks, explained, reading, verdict};
 use crate::ui::widgets::panel::{caption_label, heading};
 use crate::ui::widgets::text::footnote;
+
+const FINDINGS: usize = 2;
+const NOTICED: usize = 4;
+const OFTEN: [(IconName, &str); 6] = [
+    (IconName::Gauge, "It is slow"),
+    (IconName::Volume2, "No sound"),
+    (IconName::Globe, "The internet is slow"),
+    (IconName::Fan, "The fan is loud"),
+    (IconName::HardDrive, "The disk is full"),
+    (IconName::Timer, "Start-up takes long"),
+];
+const BATTERY: (IconName, &str) = (IconName::BatteryMedium, "The battery drains fast");
+
+/// Blocking.
+pub fn findings(ram: Option<f64>) -> Vec<Insight> {
+    let now = now_us() as f64 / 1e6;
+    let Ok(recent) = insights::load_recent(now) else {
+        return Vec::new();
+    };
+    let board = insights::growth(&recent.procs, now);
+    insights::headline(recent.findings(&board, ram.unwrap_or(0.), now, None), FINDINGS)
+}
+
+pub struct Noticed {
+    pub icon: IconName,
+    pub tone: Tone,
+    pub title: String,
+    pub detail: String,
+    pub to: (Tab, Link),
+}
+
+pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
+    let items = now.into_iter().flat_map(|n| &n.items).map(|item| Noticed {
+        icon: item.kind.icon(),
+        tone: item.severity.tone(),
+        title: item.text.clone(),
+        detail: item.means().into(),
+        to: explained(item),
+    });
+    let findings = findings.iter().map(|insight| Noticed {
+        icon: kind_icon(insight.kind),
+        tone: insight.severity.tone(),
+        title: insight.title.clone(),
+        detail: insight.detail.clone(),
+        to: match (&insight.target, destination(insight)) {
+            (insights::Target::Process { .. }, (_, link)) => (Tab::Help, link),
+            (insights::Target::None, _) => (Tab::Help, Subject::Computer.into()),
+            (insights::Target::Gpu, shown) => shown,
+        },
+    });
+    items.chain(findings).collect()
+}
+
+fn section() -> Div {
+    div().flex().flex_col().gap(rem_px(10.))
+}
 
 impl Help {
     pub(super) fn start(&self, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
-        let ask = div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(10.))
+        let ask = section()
             .child(
                 div()
                     .text_size(t.card_value)
                     .font_weight(t.weight_semibold)
                     .child("What's wrong?"),
             )
-            .child(self.field("Ask", cx));
-        let section = || div().flex().flex_col().gap(rem_px(10.));
-        let known = if self.talk.noticed {
-            section()
-                .child(heading(IconName::Sparkles, "sysman noticed", cx))
-                .children(NOTICED.into_iter().enumerate().map(|(i, (topic, title, detail))| {
-                    let tint = Tone::Warning.colour(t);
-                    let icon = super::invented::answer(topic).icon;
-                    callout(icon, tint, title, detail, cx)
-                        .id(("help-noticed", i))
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .hover(|d| d.bg(tint.opacity(0.13)))
-                        .focus_visible(|d| d.border_color(t.blue))
-                        .on_click(cx.listener(move |this, _, _, cx| this.ask(title, Some(topic), cx)))
-                        .child(
-                            Icon::new(IconName::ChevronRight)
-                                .small()
-                                .text_color(t.text_secondary)
-                                .flex_shrink_0()
-                                .my_auto(),
-                        )
-                }))
-        } else {
-            section().child(callout(
-                IconName::CircleCheck,
-                Tone::Good.colour(t),
-                "All is well",
-                "sysman saw nothing unusual in the last 24 hours. It looked at programs, memory, disks, temperature, \
-                 the network and updates.",
-                cx,
-            ))
-        };
-        let often = section().child(caption_label("Often asked", cx)).child(self.often(cx));
-        let moment = section()
-            .child(caption_label("Did something odd just happen?", cx))
+            .child(self.field(cx));
+        let lately = section()
+            .child(caption_label("Did it start not long ago?", cx))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(12.))
-                    .child(
-                        button("help-moment", "It just happened", cx)
-                            .icon(Icon::new(IconName::Clock))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ask("Something odd just happened", Some(Topic::Moment), cx)
-                            })),
-                    )
-                    .child(footnote("sysman looks at what was unusual in the last minute.", cx).min_w_0()),
+                self.lately("help-moment", IconName::Clock, "It just happened", cx, |this, cx| {
+                    this.ask_link(&Link::at(now_us()), cx);
+                })
+                .child(footnote("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
+            )
+            .child(
+                self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
+                    this.ask(CHANGES, Question::Changes, None, cx);
+                })
+                .child(footnote("Updates, settings, devices and services.", cx).min_w_0()),
             );
         column(cx)
             .py(rem_px(36.))
@@ -81,19 +109,121 @@ impl Help {
             .flex_col()
             .gap(rem_px(28.))
             .child(ask)
-            .child(known)
-            .child(often)
-            .child(moment)
+            .child(self.known(cx))
+            .child(section().child(caption_label("Often asked", cx)).child(self.often(cx)))
+            .child(lately)
     }
+
+    fn lately(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        ask: fn(&mut Self, &mut Context<Self>),
+    ) -> Div {
+        div().flex().flex_row().items_center().gap(rem_px(12.)).child(
+            button(id, label, cx)
+                .icon(Icon::new(icon))
+                .on_click(cx.listener(move |this, _, _, cx| ask(this, cx))),
+        )
+    }
+
+    fn known(&self, cx: &mut Context<Self>) -> Div {
+        let now = self.watch.read(cx).now().cloned();
+        let all = noticed(now.as_ref(), &self.findings);
+        if all.is_empty() {
+            let Some(now) = now else {
+                return section().child(reading(cx));
+            };
+            let (icon, tone, title) = verdict(now.verdict());
+            let (title, detail) = match now.verdict() {
+                Verdict::Fine => (
+                    "All is well",
+                    "sysman looked at the things below and found nothing to do.",
+                ),
+                Verdict::Unknown => (title, "You can still ask: a question reads what it needs by itself."),
+                _ => (title, "That is true for what could be read; see below."),
+            };
+            return section()
+                .child(callout(icon, tone.colour(theme(cx)), title, detail, cx))
+                .child(checks(&now, cx));
+        }
+        let more = all.len().saturating_sub(NOTICED);
+        let shown = if self.more_noticed { all.len() } else { NOTICED };
+        let this = cx.entity().downgrade();
+        let label = if self.more_noticed {
+            "Show less".to_owned()
+        } else {
+            format!("{more} more")
+        };
+        section()
+            .child(heading(IconName::Sparkles, "sysman noticed", cx))
+            .children(
+                all.into_iter()
+                    .take(shown)
+                    .enumerate()
+                    .map(|(i, n)| self.thing(i, n, cx)),
+            )
+            .when(more > 0, |d| {
+                d.child(fold("help-more-noticed", label, self.more_noticed, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.more_noticed = !this.more_noticed;
+                        cx.notify();
+                    })
+                    .ok();
+                }))
+            })
+    }
+
+    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let t = theme(cx);
+        let tint = n.tone.colour(t);
+        let (tab, link) = n.to;
+        let detail = if tab == Tab::Help {
+            n.detail
+        } else {
+            format!("{} Opens {}.", n.detail, tab.label())
+        };
+        callout(n.icon, tint, n.title, detail, cx)
+            .id(("help-noticed", i))
+            .debug_selector(move || format!("help-noticed-{i}"))
+            .cursor_pointer()
+            .tab_index(0)
+            .hover(|d| d.bg(tint.opacity(0.13)))
+            .focus_visible(|d| d.border_color(t.blue))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if tab == Tab::Help {
+                    this.ask_link(&link, cx);
+                } else {
+                    navigate(tab, View::Main, link.clone(), cx);
+                }
+            }))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .small()
+                    .text_color(t.text_secondary)
+                    .flex_shrink_0()
+                    .my_auto(),
+            )
+    }
+
     pub(super) fn often(&self, cx: &mut Context<Self>) -> Div {
+        let power = self.live.read(cx).latest.as_ref().and_then(|s| s.power.as_ref());
+        let battery = power.is_some_and(|p| p.values().any(is_system_battery));
+        let last = OFTEN.len() - 1;
+        let shown = OFTEN
+            .into_iter()
+            .enumerate()
+            .map(move |(i, often)| if battery && i == last { BATTERY } else { often });
         div()
             .grid()
             .grid_cols(3)
             .gap(rem_px(8.))
-            .children(OFTEN.into_iter().map(|(icon, text)| {
+            .children(shown.map(|(icon, text)| {
                 button(text, text, cx)
                     .icon(Icon::new(icon))
-                    .on_click(cx.listener(move |this, _, _, cx| this.ask(text, topic_of(text), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_words(text, cx)))
             }))
     }
 }

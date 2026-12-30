@@ -1,3 +1,4 @@
+mod ends;
 mod files;
 pub(super) mod kernel;
 mod packages;
@@ -183,6 +184,14 @@ impl Change {
         format!("{what}{versions}")
     }
 
+    pub fn says(&self) -> String {
+        match self.kind {
+            Kind::Event(EventKind::UncleanEnd) => "The computer went off without shutting down".into(),
+            Kind::Event(_) => self.name.clone(),
+            _ => format!("{} {}", self.name, self.what()),
+        }
+    }
+
     fn touching(mut self, thing: Thing) -> Self {
         self.touches.push(thing);
         self
@@ -364,9 +373,13 @@ pub fn load_packages(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     out
 }
 
-fn load_events(out: &mut Changes, range: Range, _: &Stop) {
+fn load_events(out: &mut Changes, range: Range, stop: &Stop) {
     let path = db_path();
     if !path.exists() {
+        // the alerts stay unread either way
+        if JournalState::read().unread().is_none() {
+            out.add(ends::unclean(range, stop).unwrap_or_default());
+        }
         return out.check(Subject::Events, vec!["sysmand has not recorded any history yet".into()]);
     }
     let read = History::open(&path)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Help**, in place of Insights: say what is wrong in your own words, such as "no sound" or "it is slow", and sysman looks
+  for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
+  try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.
+  It restarts only your own services, and asks first. What Insights showed is under **Findings**.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).

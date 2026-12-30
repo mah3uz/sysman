@@ -4,7 +4,7 @@ use super::areas::Areas;
 use super::facts::*;
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
-use super::{Action, Evidence, Source, Thing, Try};
+use super::{Action, Evidence, Source, Thing, Try, YESTERDAY_US};
 use crate::data::changes::{self, Change, Kind as ChangeKind, Role};
 use crate::data::events::Kind as EventKind;
 use crate::data::hardware::gib;
@@ -58,14 +58,19 @@ fn say(text: &str) -> Try {
 }
 
 pub fn ago(us: u64, now: u64) -> String {
+    lasting(us, now).map_or_else(|| "a moment ago".into(), |time| format!("{time} ago"))
+}
+
+/// `None` for less than a minute and a half.
+fn lasting(us: u64, now: u64) -> Option<String> {
     let s = now.saturating_sub(us) / 1_000_000;
     let (n, unit) = match s {
-        0..=89 => return "a moment ago".into(),
+        0..=89 => return None,
         90..=5399 => ((s + 30) / 60, "minute"),
         5400..=129_599 => ((s + 1800) / 3600, "hour"),
         _ => ((s + 43_200) / 86_400, "day"),
     };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    Some(format!("{n} {unit}{}", if n == 1 { "" } else { "s" }))
 }
 
 // A command is only offered for a name that no shell can read as anything but a name.
@@ -230,7 +235,7 @@ impl Scope<'_> {
         }
         if plain(&u.name) {
             let user = if u.user { "--user-unit" } else { "--unit" };
-            tries.push(Try::Copy {
+            tries.push(Try::Look {
                 command: format!("journalctl --boot --lines 50 {user} {}", u.name),
                 says: "Shows its last 50 log lines; it changes nothing.".into(),
             });
@@ -251,9 +256,13 @@ impl Scope<'_> {
         let what = if u.description.is_empty() || u.description == u.name {
             u.name.clone()
         } else {
-            format!("{} ({})", u.name, clean(&u.description))
+            format!("{} ({})", clean(&u.description), u.name)
         };
-        let state = format!("{}: {} ({})", u.name, u.active, u.sub);
+        let state = if u.active == u.sub {
+            format!("{}: {}", u.name, u.active)
+        } else {
+            format!("{}: {} ({})", u.name, u.active, u.sub)
+        };
         let result = u.result.as_deref().unwrap_or("");
         let direct = self.asked.contains(&i);
         let looping = u.sub == "auto-restart"
@@ -305,10 +314,15 @@ impl Scope<'_> {
             return None;
         };
         // one that also failed on the days before is how this computer usually is, not what went wrong
-        let new = self
+        let began = self
             .changes()
-            .any(|c| c.kind == ChangeKind::BeganFailing && Self::touches(c, &self.world.nodes[i]));
-        if self.broad && self.moment.is_none() && !new {
+            .filter(|c| c.kind == ChangeKind::BeganFailing && Self::touches(c, &self.world.nodes[i]))
+            .map(|c| c.when.to_us)
+            .max();
+        if self.moment.is_some() && !direct && began.is_some_and(|t| !self.near_moment(t)) {
+            return None;
+        }
+        if self.broad && self.moment.is_none() && !began.is_some_and(|t| self.is_since_yesterday(t)) {
             weight = Weight::Middle;
         }
         let mut sign = self.sign(i, weight, u.since_us, says);
@@ -321,10 +335,10 @@ impl Scope<'_> {
         let own = self.seen().into_iter().flat_map(|s| &s.recent);
         let own = own.filter(|l| l.unit.as_deref() == Some(&u.name) && l.user == u.user && l.program != "systemd");
         sign.said = own.take(EVIDENCE_LINES).map(|l| l.text.clone()).collect();
-        sign.why.extend(
-            u.since_us
-                .map(|t| format!("It has been so since {}.", ago(t, self.facts.now_us))),
-        );
+        sign.why.extend(u.since_us.map(|t| match lasting(t, self.facts.now_us) {
+            Some(time) => format!("It has been so for {time}."),
+            None => "It has been so for a moment.".into(),
+        }));
         if u.load != "not-found" {
             sign.tries = self.unit_tries(u, start);
         }
@@ -596,7 +610,7 @@ impl Scope<'_> {
                     "Start it again. If it crashes again, install its updates, then try it without its add-ons.",
                 ));
                 if let Some(pid) = last.pid {
-                    sign.tries.push(Try::Copy {
+                    sign.tries.push(Try::Look {
                         command: format!("coredumpctl info {pid}"),
                         says: "Shows the crash report, for the makers of the program; it changes nothing.".into(),
                     });
@@ -637,6 +651,10 @@ impl Scope<'_> {
             .map_or(self.facts.now_us.saturating_sub(us) < CRASH_RECENT_US, |_| {
                 self.near_moment(us)
             })
+    }
+
+    fn is_since_yesterday(&self, us: u64) -> bool {
+        self.facts.now_us.saturating_sub(us) <= YESTERDAY_US
     }
 
     pub fn near_moment(&self, us: u64) -> bool {
@@ -820,28 +838,62 @@ impl Scope<'_> {
         if self.has(Symptom::StartUp) {
             out.extend(self.slow_start());
         }
-        let ends = [EventKind::UncleanEnd];
-        for c in self
+        out.extend(self.stopped());
+    }
+
+    fn stopped(&self) -> Option<Sign> {
+        let off = self.moment.is_none() && (self.symptoms.is_empty() || self.has(Symptom::Off));
+        let mut ends: Vec<&Change> = self
             .changes()
-            .filter(|c| matches!(c.kind, ChangeKind::Event(k) if ends.contains(&k)))
-        {
-            if self.near_moment(c.when.to_us) {
-                let mut sign = self.sign(
-                    0,
-                    Weight::Strong,
-                    Some(c.when.to_us),
-                    "The computer stopped without shutting down: a power cut, a freeze or a forced restart.".into(),
-                );
-                sign.evidence.push(Evidence {
-                    source: Source::History,
-                    at_us: Some(c.when.to_us),
-                    text: clean(&c.name),
-                });
-                sign.tries.push(say("If nobody pressed the power button, check the plug and the power supply, and whether it happens under heavy use."));
-                sign.outside = true;
-                out.push(sign);
-            }
+            .filter(|c| c.kind == ChangeKind::Event(EventKind::UncleanEnd))
+            .filter(|c| (off && self.is_since_yesterday(c.when.to_us)) || self.near_moment(c.when.to_us))
+            .collect();
+        ends.sort_by_key(|c| std::cmp::Reverse(c.when.to_us));
+        let last = *ends.first()?;
+        let mut sign = self.sign(
+            0,
+            Weight::Strong,
+            Some(last.when.to_us),
+            format!(
+                "The computer went off without shutting down {}: it lost power, froze or was forced to restart.",
+                ago(last.when.to_us, self.facts.now_us)
+            ),
+        );
+        sign.why
+            .extend(last.name.split(" · ").filter_map(|part| match part.split_once(": ") {
+                // what every ordinary restart leaves too says nothing
+                Some(("reset reason", "software reset" | "ACPI power transition")) => None,
+                Some(("reset reason", why)) => {
+                    Some(format!("The hardware noted why it started again: {}.", clean(why)))
+                }
+                _ if part.starts_with("journal confirms") => {
+                    Some("The log breaks off in the middle, with no sign of a shutdown.".into())
+                }
+                _ if part.contains("while suspended") => Some("It was asleep when it happened.".into()),
+                _ => None,
+            }));
+        if sign.why.is_empty() {
+            sign.why.push("The log holds no sign of a shutdown.".into());
         }
+        let before: Vec<String> = ends[1..].iter().map(|c| ago(c.when.to_us, self.facts.now_us)).collect();
+        if !before.is_empty() {
+            sign.why.push(format!("It also happened {}.", before.join(" and ")));
+        }
+        sign.evidence = (ends.iter().take(EVIDENCE_LINES))
+            .map(|c| Evidence {
+                source: Source::History,
+                at_us: Some(c.when.to_us),
+                text: clean(&c.name),
+            })
+            .collect();
+        sign.tries.push(say(
+            "Check the plug and the power supply. A loose plug, a weak or old power supply, too much heat and changed BIOS settings all do this.",
+        ));
+        sign.tries.push(say(
+            "Notice whether it happens under heavy use. If it does, the power supply or the cooling is the first suspect.",
+        ));
+        sign.outside = true;
+        Some(sign)
     }
 
     fn short_of_memory(&self, free: Option<&Measure>, stall: Option<&Measure>, out: &mut Vec<Sign>) {
@@ -941,7 +993,7 @@ impl Scope<'_> {
                     format!("Start-up waited {:.0} s for {}.", u.took_s, clean(&u.name)),
                 );
                 if plain(&u.name) {
-                    sign.tries.push(Try::Copy {
+                    sign.tries.push(Try::Look {
                         command: format!("systemctl status {}", u.name),
                         says: "Shows what it does and its last messages; it changes nothing.".into(),
                     });
@@ -1050,12 +1102,12 @@ impl Scope<'_> {
     }
 
     pub fn change_text(&self, c: &Change) -> String {
-        let when = ago(c.when.to_us, self.facts.now_us);
-        let name = clean(&c.name);
-        if matches!(c.kind, ChangeKind::Event(_)) {
-            return format!("{name}, {when}");
-        }
-        format!("{name} {} {when}", c.what())
+        let comma = if matches!(c.kind, ChangeKind::Event(_)) {
+            ","
+        } else {
+            ""
+        };
+        format!("{}{comma} {}", clean(&c.says()), ago(c.when.to_us, self.facts.now_us))
     }
 
     fn is_edit(c: &Change) -> bool {
@@ -1202,7 +1254,7 @@ fn log_line(l: &Line) -> Evidence {
     Evidence {
         source: Source::Log,
         at_us: Some(l.t_us),
-        text: clean(&l.text),
+        text: clean(&journal::redact::line(&l.text)),
     }
 }
 
