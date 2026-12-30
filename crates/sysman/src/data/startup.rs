@@ -20,7 +20,7 @@ use sysman_config::edit::write_atomic;
 
 pub use autostart::disable;
 pub use others::others;
-pub(super) use schema::startup::clean;
+pub(crate) use schema::startup::clean;
 pub use units::Session;
 
 use super::systemd::Runner;

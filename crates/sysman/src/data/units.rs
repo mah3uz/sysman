@@ -559,7 +559,7 @@ fn merge_listed(
     let mut units = BTreeMap::new();
     for row in listed {
         let mut unit = kept(&row.name);
-        unit.description = row.description;
+        unit.description = described(&row.name, row.description);
         unit.load = row.load;
         unit.active = row.active;
         unit.sub = row.sub;
@@ -593,6 +593,15 @@ pub(super) fn get<T: TryFrom<OwnedValue>>(props: &Props, key: &str) -> Option<T>
     props.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
+/// systemd-run describes what it starts by the whole command, passwords and all.
+fn described(name: &str, text: String) -> String {
+    if name.starts_with("run-") || text.starts_with("[systemd-run]") {
+        journal::redact::line(&text)
+    } else {
+        text
+    }
+}
+
 /// systemd's "not set" (`u64::MAX`, zero, an empty string) clears the value.
 fn apply(unit: &mut Unit, props: &Props) {
     let text = |key, into: &mut String| {
@@ -601,6 +610,7 @@ fn apply(unit: &mut Unit, props: &Props) {
         }
     };
     text("Description", &mut unit.description);
+    unit.description = described(&unit.name, std::mem::take(&mut unit.description));
     text("ActiveState", &mut unit.active);
     text("SubState", &mut unit.sub);
     text("LoadState", &mut unit.load);

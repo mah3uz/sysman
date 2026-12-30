@@ -30,8 +30,8 @@ use crate::ui::widgets::text::{caption, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
 use crate::ui::widgets::timeline::{Span, spans};
 
-const FACT_LABEL: f32 = 84.;
-const RUNS: usize = 12;
+pub(super) const FACT_LABEL: f32 = 84.;
+pub(super) const RUNS: usize = 12;
 const RUN_LINES: usize = 4;
 const NAMES: usize = 6;
 const ERRORS: usize = 3;
@@ -157,7 +157,7 @@ pub(super) fn explain(verb: Verb, u: &Unit, about: Option<&About>, active: impl 
     (out.join(" "), cuts_off.is_some() || verb == Verb::Stop)
 }
 
-fn when(us: u64) -> String {
+pub(super) fn when(us: u64) -> String {
     let (at, now) = ((us / 1_000_000) as f64, wall_clock());
     if clock(at, "%F") == clock(now, "%F") {
         clock(at, "%H:%M:%S")
@@ -166,7 +166,7 @@ fn when(us: u64) -> String {
     }
 }
 
-fn length(us: u64) -> String {
+pub(super) fn length(us: u64) -> String {
     match us {
         0..1_000_000 => format!("{} ms", us / 1000),
         1_000_000..120_000_000 => format!("{} s", us / 1_000_000),
@@ -255,7 +255,7 @@ fn track(runs: &[Run], open: &dyn Fn(&Run) -> bool, now_us: u64) -> Vec<(f32, f3
         .collect()
 }
 
-fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
+pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
     let t = theme(cx);
     let rows = lines.iter().map(|l| {
         let tone = match l.priority {
@@ -277,6 +277,125 @@ fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
             )
     });
     facts_card(cx).child(caption(heading, cx)).children(rows)
+}
+
+pub(super) fn came_of(Action { id, verb, result }: &Action) -> Outcome {
+    let name = unescape(id.name.strip_suffix(".service").unwrap_or(&id.name));
+    let not = format!("{name} was not {}", done(*verb).to_lowercase());
+    let not = if *verb == Verb::ResetFailed {
+        format!("The failure of {name} was not cleared")
+    } else {
+        not
+    };
+    match result {
+        None => Outcome::Running(format!("{} {name}…", doing(*verb))),
+        Some(Ok(())) => Outcome::Done(format!("{} {name}", done(*verb))),
+        Some(Err(ActError::NoAgent { command })) => Outcome::NoAgent {
+            title: not,
+            command: command.clone(),
+        },
+        Some(Err(ActError::Protected)) => Outcome::Failed {
+            title: not,
+            error: "Your session or the whole system rests on it.".into(),
+        },
+        Some(Err(ActError::Failed(error))) => Outcome::Failed {
+            title: not,
+            error: error.clone(),
+        },
+    }
+}
+
+pub(super) struct Past {
+    pub start_us: u64,
+    /// When it began and ended, as shares of the time from the first of them until now.
+    pub share: (f32, f32),
+    pub tone: Tone,
+    pub said: String,
+    pub log: Link,
+}
+
+/// The latest runs on a track from the first of them until now, the last few as lines that open the log.
+pub(super) fn history(title: &'static str, past: &[Past], cx: &App) -> Option<Div> {
+    let t = theme(cx);
+    let first = past.first()?;
+    let bars = past.iter().map(|p| Span {
+        from: p.share.0,
+        to: p.share.1,
+        colour: match p.tone {
+            Tone::Quiet => t.text_secondary,
+            tone => tone.colour(t),
+        },
+        tip: format!("{} · {}", when(p.start_us), p.said).into(),
+    });
+    let rows = past.iter().rev().take(RUN_LINES).enumerate().map(|(n, p)| {
+        let log = p.log.clone();
+        div()
+            .id(("services-run", n))
+            .flex()
+            .flex_row()
+            .gap(rem_px(8.))
+            .px(rem_px(4.))
+            .py(px(2.))
+            .rounded(rem_px(4.))
+            .text_size(t.small_caption)
+            .font_features(t.numbers.clone())
+            .cursor_pointer()
+            .hover(|d| d.bg(t.card))
+            .child(row_mark(p.tone, t).mt(px(1.)))
+            .child(div().flex_shrink_0().child(when(p.start_us)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(t.text_secondary)
+                    .child(p.said.clone()),
+            )
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .text_color(t.text_tertiary)
+                    .flex_shrink_0(),
+            )
+            .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, log.clone(), cx))
+    });
+    let ends = div()
+        .flex()
+        .flex_row()
+        .child(caption(when(first.start_us), cx).font_features(t.numbers.clone()))
+        .child(div().flex_1())
+        .child(caption("now", cx));
+    Some(
+        section(IconName::Clock, title, cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rem_px(3.))
+                    .child(spans("services-runs", bars, cx))
+                    .child(ends),
+            )
+            .child(div().flex().flex_col().children(rows)),
+    )
+}
+
+pub(super) fn runs(all: &[Run], open: &dyn Fn(&Run) -> bool, cx: &App) -> Option<Div> {
+    let runs = &all[all.len().saturating_sub(RUNS)..];
+    let now_us = (wall_clock() * 1e6) as u64;
+    let past = runs.iter().zip(track(runs, open, now_us)).map(|(r, share)| {
+        let (tone, how) = ending(r, open(r));
+        let end = r.end_us.or_else(|| open(r).then_some(now_us));
+        Past {
+            start_us: r.start_us,
+            share,
+            tone,
+            said: match end {
+                Some(end) => format!("{}, {how}", length(end.saturating_sub(r.start_us))),
+                None => how,
+            },
+            log: Subject::LogQuery(format!("run:{}", r.invocation)).into(),
+        }
+    });
+    history("Runs", &past.collect::<Vec<_>>(), cx)
 }
 
 impl Services {
@@ -443,31 +562,8 @@ impl Services {
     }
 
     fn outcome(&self, id: &Id, cx: &App) -> Option<Div> {
-        let Action { verb, result, .. } = self.action.as_ref().filter(|a| a.id == *id)?;
-        let name = unescape(id.name.strip_suffix(".service").unwrap_or(&id.name));
-        let not = format!("{name} was not {}", done(*verb).to_lowercase());
-        let not = if *verb == Verb::ResetFailed {
-            format!("The failure of {name} was not cleared")
-        } else {
-            not
-        };
-        let of = match result {
-            None => Outcome::Running(format!("{} {name}…", doing(*verb))),
-            Some(Ok(())) => Outcome::Done(format!("{} {name}", done(*verb))),
-            Some(Err(ActError::NoAgent { command })) => Outcome::NoAgent {
-                title: not,
-                command: command.clone(),
-            },
-            Some(Err(ActError::Protected)) => Outcome::Failed {
-                title: not,
-                error: "Your session or the whole system rests on it.".into(),
-            },
-            Some(Err(ActError::Failed(error))) => Outcome::Failed {
-                title: not,
-                error: error.clone(),
-            },
-        };
-        Some(outcome(of, cx))
+        let action = self.action.as_ref().filter(|a| a.id == *id)?;
+        Some(outcome(came_of(action), cx))
     }
 
     fn facts(&self, u: &Unit, cx: &App) -> Div {
@@ -509,85 +605,9 @@ impl Services {
 
     fn runs(&self, i: &Inspected, u: &Unit, cx: &App) -> Option<Div> {
         let Some(Ok(log)) = &i.log else { return None };
-        let t = theme(cx);
-        let runs = &log.runs[log.runs.len().saturating_sub(RUNS)..];
         let open =
             |r: &Run| u.active != "inactive" && u.active != "failed" && u.invocation.as_deref() == Some(&r.invocation);
-        let now_us = (wall_clock() * 1e6) as u64;
-        let first = runs.first()?;
-        let line = |r: &Run| {
-            let (tone, how) = ending(r, open(r));
-            let lasted = match r.end_us {
-                Some(end) => Some(length(end.saturating_sub(r.start_us))),
-                None => open(r).then(|| length(now_us.saturating_sub(r.start_us))),
-            };
-            (tone, how, lasted)
-        };
-        let bars = runs.iter().zip(track(runs, &open, now_us)).map(|(r, (from, to))| {
-            let (tone, how, lasted) = line(r);
-            let lasted = lasted.map(|l| format!(" · {l}")).unwrap_or_default();
-            Span {
-                from,
-                to,
-                colour: match tone {
-                    Tone::Quiet => t.text_secondary,
-                    tone => tone.colour(t),
-                },
-                tip: format!("{}{lasted} · {how}", when(r.start_us)).into(),
-            }
-        });
-        let rows = runs.iter().rev().take(RUN_LINES).enumerate().map(|(n, r)| {
-            let (tone, how, lasted) = line(r);
-            let query = format!("run:{}", r.invocation);
-            div()
-                .id(("services-run", n))
-                .flex()
-                .flex_row()
-                .gap(rem_px(8.))
-                .px(rem_px(4.))
-                .py(px(2.))
-                .rounded(rem_px(4.))
-                .text_size(t.small_caption)
-                .font_features(t.numbers.clone())
-                .cursor_pointer()
-                .hover(|d| d.bg(t.card))
-                .child(row_mark(tone, t).mt(px(1.)))
-                .child(div().flex_shrink_0().child(when(r.start_us)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(t.text_secondary)
-                        .child(lasted.map_or_else(|| how.clone(), |l| format!("{l}, {how}"))),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .xsmall()
-                        .text_color(t.text_tertiary)
-                        .flex_shrink_0(),
-                )
-                .on_click(move |_, _, cx| {
-                    navigate(Tab::Logs, View::Main, Link::from(Subject::LogQuery(query.clone())), cx)
-                })
-        });
-        let ends = div()
-            .flex()
-            .flex_row()
-            .child(caption(when(first.start_us), cx).font_features(t.numbers.clone()))
-            .child(div().flex_1())
-            .child(caption("now", cx));
-        Some(
-            section(IconName::Clock, "Runs", cx)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem_px(3.))
-                        .child(spans("services-runs", bars, cx))
-                        .child(ends),
-                )
-                .child(div().flex().flex_col().children(rows)),
-        )
+        runs(&log.runs, &open, cx)
     }
 
     fn usage(&self, i: &Inspected, u: &Unit, cx: &mut Context<Self>) -> Option<Div> {

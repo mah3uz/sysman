@@ -135,7 +135,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
-| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one, with the command to run by hand when the desktop has no password prompt (`NoAgent`); `chart_section` for its use over time |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
@@ -155,7 +155,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
-| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see |
+| What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `placed` puts something else where such a bar stands |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell` |
 
@@ -585,6 +585,30 @@ screen is `screens/services/`.
   session or the system rests on has no Stop.
 - Without systemd the page says so; without a user manager it lists the
   system's units and says why the others are missing.
+
+**Scheduled** (`screens/services/scheduled/`) is the tab's second view: what
+does this computer do by itself, and did last night's backup run? systemd's
+timers and cron's jobs in one list, read again every 30 s and after a run asked
+for here (`data/timers.rs`, `data/cron.rs`).
+
+- *Sidebar*: State (Failed, Overdue, Never runs, Switched off), Kind (Timers,
+  Cron jobs, Folder scripts, Anacron jobs) and Run by. "Never runs" holds bad
+  lines, dates that never come and files cron skips.
+- *Day strip*: yesterday, today or tomorrow, a track for each job, the failed
+  and the overdue first, then those that run at the same time as another, which
+  have an orange edge. The colour of a mark is its result; planned is blue.
+  Marks that would touch become one bar. Lengths are known for timers only, so
+  two cron jobs meet when they start in the same minute. A job that runs oftener
+  than hourly is not compared. In a small window beside the inspector only the
+  tracks stay.
+- *List*: failed, overdue, never runs, running, then by the next run. The
+  schedule is in words, as it is written beside it.
+- *Inspector*: the state as a sentence, Run now (confirmed; it starts the unit,
+  not the timer), the schedules, the next and last run, what runs at the same
+  time, the runs or starts in the log, and where it is set.
+- What is not recorded is said: cron keeps no result, folder scripts and anacron
+  jobs have no set times, systemd forgets results at a restart, other users'
+  crontabs can't be read, and whether a cron daemon runs is not checked.
 
 ## 7. Memory pressure index
 

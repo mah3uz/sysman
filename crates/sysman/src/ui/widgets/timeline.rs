@@ -188,21 +188,22 @@ pub fn spans(id: &str, spans: impl IntoIterator<Item = Span>, cx: &App) -> State
                 .absolute()
                 .top_0()
                 .bottom_0()
-                // a mark at the very end would otherwise be drawn past the edge
-                .map(|d| {
-                    if to - from <= 0. && from > 0.5 {
-                        d.right(relative(1. - from))
-                    } else {
-                        d.left(relative(from))
-                    }
-                })
-                .w(relative((to - from).max(0.)))
-                .min_w(px(MARK_MIN))
+                .map(|d| placed(d, from, to))
                 .rounded(px(1.))
                 .bg(colour)
                 .hover(|d| d.bg(t.text))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         }))
+}
+
+pub fn placed<D: Styled>(d: D, from: f32, to: f32) -> D {
+    // held by its end, or a mark at the very end would be drawn past the edge
+    let d = if from > 0.5 {
+        d.right(relative(1. - to))
+    } else {
+        d.left(relative(from))
+    };
+    d.w(relative((to - from).max(0.))).min_w(px(MARK_MIN))
 }
 
 pub fn slice((from, to): (f32, f32)) -> Div {

@@ -14,6 +14,7 @@ pub enum View {
     Main,
     Groups,
     DiskMap,
+    Scheduled,
     #[cfg(debug_assertions)]
     Security,
     Connections,
@@ -28,6 +29,7 @@ impl View {
         match tab {
             Tab::Processes => &[Self::Main, Self::Groups],
             Tab::Disk => &[Self::Main, Self::DiskMap],
+            Tab::Services => &[Self::Main, Self::Scheduled],
             #[cfg(debug_assertions)]
             Tab::Logs => &[Self::Main, Self::Security],
             Tab::Network => &[Self::Main, Self::Connections],
@@ -45,6 +47,7 @@ impl View {
             Self::Main => tab.label(),
             Self::Groups => "Groups",
             Self::DiskMap => "Disk Map",
+            Self::Scheduled => "Scheduled",
             #[cfg(debug_assertions)]
             Self::Security => "Security",
             Self::Connections => "Connections",
@@ -149,7 +152,7 @@ mod tests {
     #[test]
     fn a_release_offers_no_unbuilt_screen() {
         let views: usize = Tab::ALL.iter().map(|&t| View::of(t).len() - 1).sum();
-        let expected = if cfg!(debug_assertions) { (11, 4) } else { (11, 3) };
+        let expected = if cfg!(debug_assertions) { (11, 5) } else { (11, 4) };
         assert_eq!((Tab::ALL.len(), views), expected);
     }
 }

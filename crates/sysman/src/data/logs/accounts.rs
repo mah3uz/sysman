@@ -150,6 +150,11 @@ fn user_by_id(uid: u32) -> Lookup<User> {
     )
 }
 
+pub fn own_name() -> Option<String> {
+    let user = user_by_id(unsafe { libc::getuid() }).ok()??;
+    Some(user.name)
+}
+
 fn group_named(name: &str) -> Lookup<u32> {
     #[cfg(debug_assertions)]
     if super::demo::get().is_some() {

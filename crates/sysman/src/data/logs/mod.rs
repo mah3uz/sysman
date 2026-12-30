@@ -1,6 +1,6 @@
 //! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
 
-mod accounts;
+pub mod accounts;
 #[cfg(debug_assertions)]
 mod demo;
 mod fetch;

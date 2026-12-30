@@ -48,17 +48,7 @@ impl Col {
 
     /// `room` in pixels at the standard text size.
     pub fn fitting(room: f32) -> Vec<Col> {
-        let mut left = room;
-        let kept: Vec<Col> = Self::NEEDED
-            .into_iter()
-            .enumerate()
-            .take_while(|(i, c)| {
-                left -= c.width();
-                *i < 2 || left >= 0.
-            })
-            .map(|(_, c)| c)
-            .collect();
-        Self::ALL.into_iter().filter(|c| kept.contains(c)).collect()
+        table::fitting(&Self::ALL, &Self::NEEDED, 2, room)
     }
 }
 
@@ -256,7 +246,7 @@ impl Owner {
         }
     }
 
-    fn takes(self, user: bool) -> bool {
+    pub fn takes(self, user: bool) -> bool {
         match self {
             Self::Both => true,
             Self::System => !user,
