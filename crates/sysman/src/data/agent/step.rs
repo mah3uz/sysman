@@ -1,0 +1,209 @@
+use serde_json::{Map, Value};
+
+use super::message::{plain, revealed};
+
+const OUTPUT_BYTES: usize = 64 * 1024;
+const TITLE_CHARS: usize = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Read,
+    Search,
+    Fetch,
+    Run,
+    Edit,
+    Delete,
+    Move,
+    Think,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+/// A change to a file as the agent describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub file: String,
+    /// `None` for a new file.
+    pub before: Option<String>,
+    pub after: String,
+}
+
+/// Something the agent does or asks to do. All of it is the agent's own account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub id: String,
+    pub title: String,
+    pub kind: Kind,
+    pub state: State,
+    /// In full, however long.
+    pub command: Option<String>,
+    /// In full, however long.
+    pub changes: Vec<Change>,
+    pub files: Vec<String>,
+    /// What the tool was given, when that is neither a command nor a change.
+    pub input: Option<String>,
+    /// Cut at the front when it is long.
+    pub output: String,
+}
+
+impl Step {
+    pub(super) fn bytes(&self) -> usize {
+        let changes = self.changes.iter().map(|c| {
+            let before = c.before.as_ref().map_or(0, String::len);
+            c.file.len() + before + c.after.len()
+        });
+        let whole = [&self.id, &self.title, &self.output].map(String::len);
+        let maybe = [&self.command, &self.input].map(|text| text.as_ref().map_or(0, String::len));
+        whole
+            .into_iter()
+            .chain(maybe)
+            .chain(changes)
+            .chain(self.files.iter().map(String::len))
+            .sum()
+    }
+}
+
+/// The fields of a tool call as they stand after all its updates.
+#[derive(Default)]
+pub(super) struct Fields(Map<String, Value>);
+
+impl Fields {
+    pub fn update(&mut self, update: &Value) {
+        for name in [
+            "title",
+            "kind",
+            "status",
+            "content",
+            "locations",
+            "rawInput",
+            "rawOutput",
+        ] {
+            if let Some(value) = update.get(name).filter(|v| !v.is_null()) {
+                self.0.insert(name.to_owned(), value.clone());
+            }
+        }
+    }
+
+    fn text(&self, name: &str) -> &str {
+        self.0.get(name).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    fn list(&self, name: &str) -> &[Value] {
+        self.0.get(name).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn changes_mode(&self) -> bool {
+        self.text("kind") == "switch_mode"
+    }
+
+    pub fn finished(&self) -> bool {
+        matches!(self.text("status"), "completed" | "failed")
+    }
+
+    pub fn step(&self, id: &str) -> Step {
+        let input = self.0.get("rawInput");
+        let command = input.and_then(command);
+        let changes: Vec<Change> = self.list("content").iter().filter_map(change).collect();
+        let told = command.is_some() || !changes.is_empty();
+        let mut output: String = self
+            .list("content")
+            .iter()
+            .filter_map(text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if output.is_empty() {
+            output = self.0.get("rawOutput").and_then(printed).unwrap_or_default().to_owned();
+        }
+        Step {
+            id: id.to_owned(),
+            title: revealed(self.text("title")).chars().take(TITLE_CHARS).collect(),
+            kind: match self.text("kind") {
+                "read" => Kind::Read,
+                "search" => Kind::Search,
+                "fetch" => Kind::Fetch,
+                "execute" => Kind::Run,
+                "edit" => Kind::Edit,
+                "delete" => Kind::Delete,
+                "move" => Kind::Move,
+                "think" => Kind::Think,
+                _ => Kind::Other,
+            },
+            state: match self.text("status") {
+                "in_progress" => State::Running,
+                "completed" => State::Done,
+                "failed" => State::Failed,
+                _ => State::Waiting,
+            },
+            command,
+            changes,
+            files: self
+                .list("locations")
+                .iter()
+                .filter_map(|l| l.get("path")?.as_str().map(revealed))
+                .collect(),
+            input: input
+                .filter(|v| !told && v.as_object().is_none_or(|o| !o.is_empty()))
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                .map(|text| revealed(&text)),
+            output: plain(tail(&output)),
+        }
+    }
+}
+
+fn tail(text: &str) -> &str {
+    let mut from = text.len().saturating_sub(OUTPUT_BYTES);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    &text[from..]
+}
+
+fn command(input: &Value) -> Option<String> {
+    let given = input.get("command").or_else(|| input.get("cmd"))?;
+    let text = match given {
+        Value::String(text) => text.clone(),
+        Value::Array(words) => words
+            .iter()
+            .map(|w| w.as_str().map(quoted))
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+        _ => return None,
+    };
+    Some(revealed(&text))
+}
+
+fn quoted(word: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
+    if !word.is_empty() && word.chars().all(safe) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+fn change(content: &Value) -> Option<Change> {
+    (content.get("type")? == "diff").then_some(())?;
+    Some(Change {
+        file: revealed(content.get("path")?.as_str()?),
+        before: content.get("oldText").and_then(Value::as_str).map(revealed),
+        after: revealed(content.get("newText")?.as_str()?),
+    })
+}
+
+fn text(content: &Value) -> Option<&str> {
+    content.get("content")?.get("text")?.as_str()
+}
+
+fn printed(output: &Value) -> Option<&str> {
+    let named = ["formatted_output", "aggregated_output", "output", "stdout"];
+    output
+        .as_str()
+        .or_else(|| named.iter().find_map(|name| output.get(name)?.as_str()))
+}

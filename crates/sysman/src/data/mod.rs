@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod boot;
 pub mod cause;
 pub mod changes;
