@@ -1,6 +1,7 @@
 mod autostart;
 mod cron;
 mod other;
+mod others;
 mod owners;
 mod shell;
 #[cfg(test)]
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 use sysman_config::edit::write_atomic;
 
 pub use autostart::disable;
+pub use others::others;
 pub(super) use schema::startup::clean;
 pub use units::Session;
 

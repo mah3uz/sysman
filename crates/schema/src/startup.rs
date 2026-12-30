@@ -47,7 +47,7 @@ pub struct Unreadable {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub items: Vec<Item>,
-    /// How many there were, when `items` was cut.
+    /// How many there were for all accounts, when `items` was cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
     /// Why home folders were not looked into. Without them only crontabs are known, never "nothing found".

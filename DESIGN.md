@@ -387,7 +387,8 @@ every 10 s. An older app does not ask, and sees history up to a minute late.
 Some data needs root or a capability: SMART (raw drive commands), CPU package
 power (RAPL `energy_uj` is root-only since the PLATYPUS side channel,
 CVE-2020-8694), other users' `/proc/<pid>/io`, `/proc/<pid>/fd` and what else
-their processes have open, and per-process network traffic (Linux keeps no such counter; eBPF does).
+their processes have open, per-process network traffic (Linux keeps no such counter; eBPF does), and what
+starts by itself for other users.
 `sysmand` stays unprivileged; a separate, optional `sysman-helper` reads only
 these and nothing else.
 
@@ -469,9 +470,11 @@ these and nothing else.
   every flow asks more often than that. When no program works the answer is an error;
   `{"cmd":"open","pid":812,"start_ticks":2250}`,
   `{"cmd":"users","of":{…}}` and `{"cmd":"deleted"}` → what `lsof` and `fuser`
-  tell, see "Open files" below. The types are
-  `schema::helper::{Request, Status, Reading, Sockets, Flows}` and
-  `schema::open_files`. Rates are
+  tell, see "Open files" below;
+  `{"cmd":"startup"}` → what starts by itself for every account and the SSH
+  keys that sign in to it, see "What starts for others" below. The types are
+  `schema::helper::{Request, Status, Reading, Sockets, Flows}`,
+  `schema::open_files` and `schema::startup`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
@@ -508,6 +511,44 @@ these and nothing else.
   - Not seen: files held only by the kernel (swap, loop devices, NFS exports,
     files registered with `io_uring` whose descriptor is closed) and files
     of threads that do not share their process's table.
+- **What starts for others.** `startup` takes nothing from the client. For each
+  account in `/etc/passwd` it opens only these names:
+  - `/var/spool/cron/crontabs`, `/var/spool/cron/tabs` and `/var/spool/cron`: the file of
+    the account's name;
+  - in the home folder `.ssh/authorized_keys` and `.ssh/authorized_keys2`,
+    `.config/autostart/*.desktop`, and in `.config/systemd/user` and
+    `.local/share/systemd/user` the names in `*.wants`, `*.requires` and
+    `*.upholds`, the units of those names, and `*.d/*.conf`. A unit that is not there is
+    looked for in the system's own user unit folders.
+  - The answer has `items`: kind, name, schedule, command, account, path, when it
+    changed and whether it is on, e.g.
+    `{"kind":"cron","name":"ana","schedule":"0 3 * * *","runs":"backup --password ***","user":"ana","uid":1001,"path":"/var/spool/cron/ana","changed":1798600000,"enabled":true}`.
+    Passwords are removed from commands (`crates/redact`), and what cron gives a
+    command as input after `%` is left out. Of a key there is its type, SHA256
+    fingerprint and comment; not the key, not its options. A line that is not
+    understood is named by its number only.
+  - `unreadable` says what was skipped and why, by account; an entry whose file was
+    skipped is still listed, with an empty command. `homes_error` says that the service hides home folders:
+    then only crontabs are known. A home folder of a person (uid 1000 and up) that is not there is named too.
+  - **A home folder's owner may be hostile.** Everything in it is found from the
+    home folder's descriptor with `openat2` and `RESOLVE_BENEATH`, `NO_SYMLINKS`,
+    `NO_MAGICLINKS` and `NO_XDEV`, or step by step with the same result where a
+    syscall filter refuses that. So no link is followed, and no mount entered, FUSE
+    included. What was found is looked at before it is opened (`O_PATH`): only a regular file is, by its descriptor and not its
+    name, so it cannot be swapped, and with `O_NONBLOCK`, because a lease on it would
+    otherwise hold the helper for 45 s. It must belong to that user, or to root and be readable by everyone: a hard
+    link to a file only root may read is refused. A crontab may be root's alone, but then
+    has one name, as cron itself asks.
+  - On the way to a home folder only root's links are followed (`/home` is one on some systems), and nothing
+    is touched on a filesystem that may wait for a server, as with open files.
+  - At most 64 kB a file, 1,000 names a folder, 300 files and one second an account,
+    2,000 items and about 4 MB in all, of which each account gets its share in turn, so that one with too
+    much hides nothing of the others; `total` says how many there were. At most 5 seconds, after which
+    the accounts left are counted.
+  - Not seen: accounts that only a directory service knows (a crontab of one is named), a configuration folder moved
+    with `XDG_CONFIG_HOME`, keys that `sshd_config` keeps elsewhere, units linked from another
+    folder (listed without their command), `CRON_TZ`, and units turned on for every user.
+  - Not served at all: `sudoers`, `shadow`, the audit log, shell start files and any other file.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
   never stops the others.
   - RAPL from `/sys/class/powercap`, read on each request.
