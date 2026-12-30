@@ -2,6 +2,7 @@ use jiff::Timestamp;
 
 use crate::charts::format::Unit;
 use crate::data::history::Bucket;
+use crate::ui::widgets::save::csv_cell;
 
 pub const SPANS: [(i64, &str); 6] = [
     (900, "15 min"),
@@ -196,16 +197,6 @@ pub struct CsvLine<'a> {
     pub data: &'a [Bucket],
 }
 
-/// A spreadsheet must not run a cell as a formula, and quotes inside a cell are doubled.
-fn cell(text: &str) -> String {
-    let guarded = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_string()
-    };
-    format!("\"{}\"", guarded.replace('"', "\"\""))
-}
-
 /// Every plotted bucket in the window, one row each, timestamps in UTC.
 pub fn csv(lines: &[CsvLine], from: f64, to: f64, width: f64) -> String {
     let mut out = String::from("chart,series,unit,start,average,minimum,maximum,seconds\n");
@@ -214,8 +205,8 @@ pub fn csv(lines: &[CsvLine], from: f64, to: f64, width: f64) -> String {
             let start = Timestamp::from_second(b.t).map(|t| t.to_string()).unwrap_or_default();
             out.push_str(&format!(
                 "{},{},{},{start},{},{},{},{width}\n",
-                cell(line.chart),
-                cell(line.series),
+                csv_cell(line.chart),
+                csv_cell(line.series),
                 unit_name(line.unit),
                 b.avg,
                 b.min,

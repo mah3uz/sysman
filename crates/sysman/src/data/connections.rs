@@ -316,7 +316,9 @@ mod tests {
             Problem::Failed("the kernel refused the socket tables".into())
         );
         assert_eq!(
-            Client::default().ask(Some(Path::new("/nonexistent/s.sock"))).unwrap_err(),
+            Client::default()
+                .ask(Some(Path::new("/nonexistent/s.sock")))
+                .unwrap_err(),
             Problem::NoDaemon
         );
     }
@@ -324,10 +326,7 @@ mod tests {
     #[test]
     fn a_restarted_daemon_is_asked_again_and_counts_from_then() {
         let none = || json!({"type": "listeners", "t": 1.0, "listeners": []});
-        let (_dir, path, _asked) = serve(vec![
-            vec![table(10., "a"), none()],
-            vec![table(90., "a"), none()],
-        ]);
+        let (_dir, path, _asked) = serve(vec![vec![table(10., "a"), none()], vec![table(90., "a"), none()]]);
         let mut client = Client::default();
         assert_eq!(client.ask(Some(&path)).unwrap().began, 10);
         let again = client.ask(Some(&path)).unwrap();
@@ -344,7 +343,8 @@ mod tests {
 
     #[test]
     fn port_names_come_from_the_systems_list_for_each_protocol() {
-        let names = parse_services("# c\nhttps 443/tcp # web\nhttps\t443/udp\nssh 22/tcp\nalias 22/tcp\nx 1/sctp\nbad\n");
+        let names =
+            parse_services("# c\nhttps 443/tcp # web\nhttps\t443/udp\nssh 22/tcp\nalias 22/tcp\nx 1/sctp\nbad\n");
         assert_eq!(names[&(Proto::Tcp, 443)], "https");
         assert_eq!(names[&(Proto::Udp, 443)], "https");
         assert_eq!(names[&(Proto::Tcp, 22)], "ssh", "the first name is the registered one");

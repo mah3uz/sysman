@@ -22,7 +22,6 @@ use crate::data::live::{self, Conn, Event, Live};
 use crate::data::prefs::prefs;
 use crate::data::process::{self, Interval, ProcessFeed};
 use crate::data::systemd;
-#[cfg(debug_assertions)]
 use crate::screens::connections::Connections;
 use crate::screens::dashboard::Dashboard;
 use crate::screens::disk::Disk;
@@ -186,6 +185,10 @@ impl Refresh {
             p.set(Self::KEY, &self.0.as_secs());
         }
     }
+}
+
+pub fn refresh_interval() -> Duration {
+    Refresh::load().0
 }
 
 /// Whether empty title-bar space moves the window; `Never` is for compositors that do not report tiling.
@@ -916,8 +919,7 @@ fn mount(
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         #[cfg(debug_assertions)]
         View::Security => return Mounted::plain(cx.new(|_| Security)),
-        #[cfg(debug_assertions)]
-        View::Connections => return Mounted::plain(cx.new(|_| Connections)),
+        View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
     }
     match tab {
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),

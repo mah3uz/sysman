@@ -5,10 +5,11 @@ use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::sidebar::Sidebar;
+use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 const HEIGHT: f32 = 44.;
+const STATUS_HEIGHT: f32 = 26.;
 
 pub fn toolbar(cx: &App) -> Div {
     hairline_bottom(
@@ -21,6 +22,24 @@ pub fn toolbar(cx: &App) -> Div {
             .px(rem_px(14.))
             .gap(rem_px(8.)),
         theme(cx),
+    )
+}
+
+pub fn status_bar(cx: &App) -> Div {
+    let t = theme(cx);
+    hairline_top(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(rem_px(14.))
+            .h(rem_px(STATUS_HEIGHT))
+            .px(rem_px(14.))
+            .text_size(t.small_caption)
+            .text_color(t.text_secondary)
+            .font_features(t.numbers.clone()),
+        t,
     )
 }
 

@@ -1,11 +1,12 @@
 use gpui::{
-    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::charts::trend::TrendChart;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
@@ -31,6 +32,24 @@ pub fn sections() -> Div {
 
 pub fn section(icon: IconName, title: &'static str, cx: &App) -> Div {
     div().flex().flex_col().gap(rem_px(8.)).child(heading(icon, title, cx))
+}
+
+pub fn chart_section(
+    icon: IconName,
+    title: &'static str,
+    chart: TrendChart,
+    legend: Option<AnyElement>,
+    note: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let head = heading(icon, title, cx).child(div().flex_1()).children(legend);
+    div()
+        .flex()
+        .flex_col()
+        .gap(rem_px(6.))
+        .child(head)
+        .child(chart)
+        .child(caption(note, cx))
 }
 
 pub fn title(

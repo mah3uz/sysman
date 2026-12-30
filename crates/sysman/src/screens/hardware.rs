@@ -2,7 +2,6 @@ mod item;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -13,7 +12,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
@@ -36,6 +34,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Range, remembered};
+use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
 const OUTLINE: Widths = Widths::new(300., 240., 440.);
@@ -120,10 +119,6 @@ fn node_text(category: Category, node: &Node) -> String {
         out += &format!("{l}: {v}\n");
     }
     out
-}
-
-fn downloads_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads")
 }
 
 pub struct Hardware {
@@ -389,26 +384,7 @@ impl Hardware {
             (hardware::markdown(&title, &self.sections, inv.at), "md")
         };
         let name = format!("hardware-{}.{ext}", clock_time(inv.at as u64, "%Y%m%d-%H%M%S"));
-        let dir = downloads_dir();
-        let prompt = cx.prompt_for_new_path(&dir, Some(&name));
-        cx.spawn_in(window, async move |_, cx| {
-            let path = match prompt.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                // No file chooser (no portal): save beside the user's other downloads instead.
-                _ => dir.join(&name),
-            };
-            let result = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, text));
-            let note = match result {
-                Ok(()) => Notification::success(format!("Saved {}", path.display())),
-                Err(e) => Notification::error(format!("Could not save {}: {e}", path.display())),
-            };
-            cx.update(|window, cx| window.push_notification(note, cx)).ok();
-        })
-        .detach();
+        save_as(name, text, window, cx);
     }
 
     fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
