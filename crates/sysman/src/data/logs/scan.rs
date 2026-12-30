@@ -1265,6 +1265,10 @@ pub mod fake {
             b.add_entry(e);
         }
         b.add_beside(u64::MAX, &mut held, &mut packages, &[]);
+        if matches!(scan.scope.span, Span::Range { .. }) {
+            let (.., coverage) = scan.bounds(&[], "");
+            scan.index.write().unwrap().begin(vec![], String::new(), coverage);
+        }
         scan.publish(&mut b);
         scan.index.write().unwrap().set_findings(detector.finish(None));
         let follows = scan.follows(&current_boot_id());

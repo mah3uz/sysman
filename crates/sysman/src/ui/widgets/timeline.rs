@@ -48,6 +48,12 @@ impl Brush {
         self.drag.map(|(a, b)| (a.min(b), a.max(b)))
     }
 
+    /// Which of `n` equal parts of the width the pointer is over.
+    pub fn at(&self, at: Point<Pixels>, n: usize) -> Option<usize> {
+        let inside = self.area.get().contains(&at);
+        inside.then(|| ((self.fraction(at) * n as f32) as usize).min(n.saturating_sub(1)))
+    }
+
     fn fraction(&self, at: Point<Pixels>) -> f32 {
         let b = self.area.get();
         if b.size.width <= px(0.) {
@@ -122,8 +128,31 @@ pub fn bars<const N: usize>(
     colours: [Hsla; N],
     cx: &App,
 ) -> Stateful<Div> {
+    drawn_bars(id, stacks, colours, [0.; N], |share| share, cx)
+}
+
+/// [`bars`] on a square-root scale, so few stay in sight beside many; `least` is the pixels a part keeps.
+pub fn rooted_bars<const N: usize>(
+    id: impl Into<ElementId>,
+    stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
+    colours: [Hsla; N],
+    least: [f32; N],
+    cx: &App,
+) -> Stateful<Div> {
+    drawn_bars(id, stacks, colours, least, f32::sqrt, cx)
+}
+
+fn drawn_bars<const N: usize>(
+    id: impl Into<ElementId>,
+    stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
+    colours: [Hsla; N],
+    least: [f32; N],
+    height: fn(f32) -> f32,
+    cx: &App,
+) -> Stateful<Div> {
     let total = |stack: &[u64; N]| stack.iter().sum::<u64>();
     let max = stacks.clone().map(|s| total(&s)).max().unwrap_or(0);
+    let share = move |stack: &[u64; N]| height(total(stack) as f32 / max.max(1) as f32);
     div()
         .id(id)
         .relative()
@@ -135,7 +164,7 @@ pub fn bars<const N: usize>(
         .items_end()
         .gap(px(1.))
         .cursor_col_resize()
-        .children(stacks.map(|s| stack(s, colours, max).flex_1()))
+        .children(stacks.map(|s| stack(s, colours, share(&s), least).flex_1()))
         .when(max == 0, |d| {
             d.child(
                 div()
@@ -149,11 +178,12 @@ pub fn bars<const N: usize>(
         })
 }
 
-fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], max: u64) -> Div {
+fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], share: f32, least: [f32; N]) -> Div {
     let total = parts.iter().sum::<u64>() as f32;
+    let needed: f32 = parts.iter().zip(least).filter(|(n, _)| **n > 0).map(|(_, l)| l).sum();
     div()
-        .h(relative((total / max.max(1) as f32).min(1.)))
-        .when(total > 0., |d| d.min_h(px(1.)))
+        .h(relative(share.min(1.)))
+        .when(total > 0., |d| d.min_h(px(needed.max(1.))))
         .flex()
         .flex_col_reverse()
         .rounded_t(px(1.5))
@@ -161,9 +191,9 @@ fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], max: u64) -> Div {
         .children(
             parts
                 .into_iter()
-                .zip(colours)
+                .zip(colours.into_iter().zip(least))
                 .filter(|(n, _)| *n > 0)
-                .map(|(n, c)| div().w_full().h(relative(n as f32 / total)).bg(c)),
+                .map(|(n, (c, least))| div().w_full().h(relative(n as f32 / total)).min_h(px(least)).bg(c)),
         )
 }
 
@@ -196,6 +226,7 @@ pub fn columns<const N: usize>(
             .bg(t.text_secondary)
     });
     let count = columns.len() as f32;
+    let share = move |parts: &[u64; N]| parts.iter().sum::<u64>() as f32 / top.max(1) as f32;
     let drawn = columns.into_iter().enumerate().map(|(i, column)| {
         let Column { parts, marked, tip } = column;
         let cut = parts.iter().sum::<u64>() > top;
@@ -227,7 +258,7 @@ pub fn columns<const N: usize>(
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .child(stack(parts, colours, top).w_full())
+                    .child(stack(parts, colours, share(&parts), [0.; N]).w_full())
                     .children(cut.then(|| div().absolute().top(rem_px(5.)).w_full().h(px(2.)).bg(t.window))),
             )
             .tooltip(move |window, cx| {
@@ -357,8 +388,8 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
                 .absolute()
                 .left(relative(f))
                 .top_0()
-                .ml(rem_px(-20.))
-                .w(rem_px(40.))
+                .ml(rem_px(-32.))
+                .w(rem_px(64.))
                 .text_center()
                 .text_size(t.axis)
                 .text_color(t.text_tertiary)
@@ -367,10 +398,13 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
         }))
 }
 
-/// Marks by lane, each lane's counts over the same buckets.
+/// Marks by lane over the same buckets, each lane to its own scale: the one crash of a week has to be seen.
 pub struct Lanes<L> {
     pub lanes: Arc<Vec<L>>,
-    pub colours: Vec<Hsla>,
+    /// How many there will be, before the first are counted.
+    pub count: usize,
+    /// The colour of a mark by its lane and bucket.
+    pub colour: Box<dyn Fn(usize, usize) -> Hsla>,
     /// Moments across every lane, as fractions of the width.
     pub rules: Vec<(f32, Hsla)>,
     pub hover: Option<(usize, usize)>,
@@ -394,8 +428,8 @@ impl<L: AsRef<[u32]> + 'static> Lanes<L> {
     }
 
     fn stripes(&self, area: Bounds<Pixels>, colour: Hsla, window: &mut Window) {
-        let height = area.size.height / self.colours.len() as f32;
-        for lane in (0..self.colours.len()).step_by(2) {
+        let height = area.size.height / self.count as f32;
+        for lane in (0..self.count).step_by(2) {
             let top = area.top() + height * lane as f32;
             let stripe = Bounds::new(point(area.left(), top), size(area.size.width, height));
             window.paint_quad(fill(stripe, colour));
@@ -405,23 +439,22 @@ impl<L: AsRef<[u32]> + 'static> Lanes<L> {
     fn marks(&self, area: Bounds<Pixels>, hovered: Hsla, window: &mut Window) {
         let (left, top) = (f32::from(area.left()), f32::from(area.top()));
         let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
-        let lane_height = height / self.colours.len() as f32;
+        let lane_height = height / self.count as f32;
         let counts = || self.lanes.iter().map(AsRef::as_ref);
-        let max = counts().flatten().copied().max().unwrap_or(0);
-        let scale = ((1 + max) as f32).ln().max(f32::EPSILON);
-        for (li, (counts, base)) in counts().zip(&self.colours).enumerate() {
+        let room = lane_height - 3.;
+        for (li, counts) in counts().enumerate() {
+            let bottom = top + (li + 1) as f32 * lane_height - 1.;
+            let max = counts.iter().copied().max().unwrap_or(0).max(1);
             let pitch = width / counts.len().max(1) as f32;
             let w = mark_width(pitch);
             for (b, &n) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
                 let x = left + (b as f32 + 0.5) * pitch - w / 2.;
-                let mark = Bounds::new(
-                    point(px(x), px(top + li as f32 * lane_height + 3.)),
-                    size(px(w), px(lane_height - 6.)),
-                );
+                let h = ((n as f32 / max as f32).sqrt() * room).max(MARK_MIN);
+                let mark = Bounds::new(point(px(x), px(bottom - h)), size(px(w), px(h)));
                 let colour = if self.hover == Some((li, b)) {
                     hovered
                 } else {
-                    base.opacity(base.a * (0.35 + 0.65 * ((1 + n) as f32).ln() / scale))
+                    (self.colour)(li, b)
                 };
                 window.paint_quad(fill(mark, colour).corner_radii(px(1.)));
             }
@@ -486,11 +519,17 @@ pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<S
 }
 
 pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<SharedString>, cx: &App) -> Div {
+    tip(bucket, buckets, cx)
+        .top(rem_px(if lane == 0 { LANE + 3. } else { LANE * lane as f32 - 21. }))
+        .child(text.into())
+}
+
+/// What stands beside bucket `i` of `n` while the pointer is on it.
+pub fn tip(i: usize, n: usize, cx: &App) -> Div {
     let t = theme(cx);
-    let f = (bucket as f32 + 0.5) / buckets as f32;
+    let f = (i as f32 + 0.5) / n.max(1) as f32;
     div()
         .absolute()
-        .top(rem_px(if lane == 0 { LANE + 3. } else { LANE * lane as f32 - 21. }))
         .map(|d| {
             if f > 0.6 {
                 d.right(relative(1. - f)).mr(rem_px(6.))
@@ -507,7 +546,6 @@ pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<
         .text_size(t.small_caption)
         .font_features(t.numbers.clone())
         .whitespace_nowrap()
-        .child(text.into())
 }
 
 #[cfg(test)]

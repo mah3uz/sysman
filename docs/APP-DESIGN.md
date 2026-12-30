@@ -163,7 +163,10 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
-| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. Event marks on a chart come from `TrendChart` |
+| What the parts of a chart are | `legend::item`: a swatch (`square`, `band` or `line`), then the name, in the order they are stacked from the top. The rest is "Other", in grey, and last |
+| The largest of many, by name | `charts::bars::bar`: name, a bar made of parts, the count. Ten at most, all against the largest of them; the note says how many there are |
+| When in the day something happens | `charts::heatmap::heatmap`: a row for each day, a cell for each hour, one hue, darker is more, with `shades` as its scale. An hour that was not measured is blank, not a zero |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |

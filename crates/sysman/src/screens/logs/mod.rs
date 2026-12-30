@@ -1,7 +1,9 @@
 pub(crate) mod actions;
 mod around;
+mod charts;
 mod chips;
 mod command;
+mod compare;
 mod explain;
 mod facets;
 mod files;
@@ -40,8 +42,8 @@ use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
-    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, People, Problem, Query, Reach, Scan,
-    ScanState, Search, Status, Stop, now_us, without_times,
+    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Field, Lane, People, Problem, Query, Reach,
+    Scan, ScanState, Search, Split, Status, Stop, now_us, without_times,
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
@@ -50,6 +52,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::rows::{self, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
+use charts::Charts;
 use explain::Explanation;
 use facets::Facets;
 use gaps::Text;
@@ -59,6 +62,7 @@ use model::{
     LanesPref, LogFilesPref, SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
+use strip::Strip;
 use suggest::Suggest;
 
 const SIDEBAR: Widths = Widths::new(224., 184., 340.);
@@ -105,6 +109,7 @@ struct Key {
     hits: usize,
     settled: bool,
     lanes: bool,
+    split: Option<Field>,
 }
 
 /// The query's results over the index, computed on the background executor whenever the query changes or the
@@ -119,6 +124,9 @@ struct View {
     /// Filled only while the lanes view is open.
     lanes: Arc<Vec<Lane>>,
     range: (u64, u64),
+    /// The part of `range` the strip and the lanes draw, its end not included.
+    across: (u64, u64),
+    split: Option<Split>,
     boots: Vec<BootSummary>,
     /// The findings with an entry the query shows.
     cards: Vec<Card>,
@@ -171,7 +179,7 @@ struct Dev {
     /// `nopolkit` shows what a restart without a polkit agent says.
     action: Option<String>,
     typed: Option<String>,
-    /// `right,x,y`, `left,x,y`, `alt,x,y`, `move,x,y` or `key,down`, separated by `;`.
+    /// `right,x,y`, `left,x,y`, `alt,x,y`, `move,x,y`, `drag,x,y,x,y` or `key,down`, separated by `;`.
     events: Option<String>,
 }
 
@@ -267,7 +275,8 @@ pub struct Logs {
     stick: bool,
     keys: FocusHandle,
     brush: Brush,
-    lanes_open: bool,
+    strip: Strip,
+    charts: Charts,
     /// The lane and bucket of the mark under the pointer.
     lane_hover: Option<(usize, usize)>,
     entry_rec: Option<Recorded>,
@@ -406,7 +415,8 @@ impl Logs {
             stick: true,
             keys: cx.focus_handle(),
             brush: Brush::default(),
-            lanes_open: lanes.open,
+            strip: Strip::load(lanes.split.as_deref()),
+            charts: Charts::load(&lanes),
             lane_hover: None,
             entry_rec: None,
             finding_rec: None,
@@ -876,20 +886,9 @@ impl Logs {
         }
     }
 
-    fn set_lanes_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.lanes_open = open;
-        self.lane_hover = None;
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(LANES_KEY, &LanesPref { open });
-        self.recompute(cx);
-        cx.notify();
-    }
-
     /// CPU and temperature behind the lanes, re-read only when the scope has moved by more than a sliver.
     fn record_lanes(&mut self, cx: &mut Context<Self>) {
-        let (from, to) = (secs(self.view.range.0), secs(self.view.range.1));
+        let (from, to) = (secs(self.view.across.0), secs(self.view.across.1));
         if to <= from {
             return;
         }
@@ -1084,7 +1083,8 @@ impl Logs {
             dropped: scan.index().dropped(),
             hits: search.map_or(0, |s| s.hits().len()),
             settled: !scan.state().is_running() && !searching,
-            lanes: self.lanes_open,
+            lanes: self.lanes_open(),
+            split: self.strip.split.filter(|_| !self.lanes_open()),
         }
     }
 
@@ -1122,7 +1122,9 @@ impl Logs {
                     this.recompute(cx);
                     return;
                 }
-                let requery = view.key.query != this.query_gen || view.key.lanes != this.lanes_open;
+                let now = this.key();
+                let asked = |k: &Key| (k.query, k.lanes, k.split);
+                let requery = asked(&view.key) != asked(&now);
                 if this.stale() {
                     this.offer(view, cx);
                 } else {
@@ -1142,6 +1144,7 @@ impl Logs {
         let at_end = self.list.is_scrolled_to_end().unwrap_or(true);
         let fresh_query = view.key.query != self.view.key.query;
         self.view = view;
+        self.settle_split();
         self.first &= !self.view.key.settled;
         if self.view.scanned {
             self.held = None;
@@ -1157,12 +1160,13 @@ impl Logs {
             _ if self.stick || (at_end && self.following()) => self.list.scroll_to_bottom(),
             _ => {}
         }
-        if self.lanes_open && !self.view.lanes.is_empty() {
+        if self.lanes_open() && !self.view.lanes.is_empty() {
             self.record_lanes(cx);
         }
         self.settle_pending(cx);
         self.put_back(cx);
         self.count_facets(cx);
+        self.count_chart(cx);
         self.count_suggestions(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
@@ -1394,6 +1398,34 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
                 "left" | "alt" => (point(at(1), at(2)), Some(MouseButton::Left)),
                 _ => (point(at(1), at(2)), None),
             };
+            if parts[0] == "drag" {
+                let to = point(at(3), at(4));
+                let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+                let drag = [
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: to,
+                        modifiers,
+                        pressed_button: Some(button),
+                    }),
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: to,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                ];
+                for input in drag {
+                    cx.update(|window, cx| window.dispatch_event(input, cx)).ok();
+                }
+                continue;
+            }
             let modifiers = Modifiers {
                 alt: parts[0] == "alt",
                 ..Default::default()
@@ -1463,9 +1495,15 @@ fn compute(
         .first()
         .map(|b| b.first_us)
         .filter(|&s| scanned && asked_from.is_some_and(|from| s > from));
-    let buckets = index.histogram(q, hits, range.0, range.1.max(range.0 + 1), BUCKETS);
+    let from = q.since.map_or(range.0, |m| m.us.max(range.0));
+    let to = q.until.map_or(range.1, |m| m.us.min(range.1));
+    let across = (from, to.max(from) + 1);
+    let bars = data::buckets_in(across, BUCKETS);
+    let buckets = index.histogram(q, hits, across.0, across.1, bars);
+    let split = key.split.map(|f| index.split(f, q, hits, across, bars));
     let lanes = if key.lanes {
-        Arc::new(index.lanes(q, hits, range.0, range.1.max(range.0 + 1), LANE_BUCKETS))
+        let marks = data::buckets_in(across, LANE_BUCKETS);
+        Arc::new(index.lanes(q, hits, across.0, across.1, marks))
     } else {
         Arc::default()
     };
@@ -1503,6 +1541,8 @@ fn compute(
         buckets,
         lanes,
         range,
+        across,
+        split,
         tallies: model::tallies(findings),
         boots,
         cards,
@@ -1710,11 +1750,7 @@ impl Render for Logs {
         let sources = sidebar::sidebar(&self.left, sources, window, cx);
         let header = self.header(cx).into_any_element();
         let findings = self.findings(window, cx);
-        let strip = if self.lanes_open {
-            self.lanes(window, cx).into_any_element()
-        } else {
-            self.strip(cx).into_any_element()
-        };
+        let strip = self.over_time(window, cx);
         let strip = div().flex_shrink_0().relative().child(strip).when(self.stale(), |d| {
             d.opacity(list::STALE)
                 .child(div().id("logs-strip-stale").absolute().inset_0().occlude())
@@ -1763,8 +1799,9 @@ impl Render for Logs {
                             // so the arrow keys and Escape reach this screen after a row is clicked
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
                             .child(header)
-                            .children(findings)
+                            // above what a slice adds or takes away, or it would move under the pointer
                             .child(strip)
+                            .children(findings)
                             .children(group)
                             .child(list),
                     )

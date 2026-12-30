@@ -454,8 +454,22 @@ pub fn same_day(a: u64, b: u64, tz: &TimeZone) -> bool {
 
 /// Axis labels for `from..to`: about six, on round times, as fractions of the span.
 pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
-    const MIN: u64 = 60_000_000;
-    const STEPS: [u64; 12] = [
+    const MS: u64 = 1000;
+    const S: u64 = 1000 * MS;
+    const MIN: u64 = 60 * S;
+    const STEPS: [u64; 24] = [
+        MS,
+        2 * MS,
+        10 * MS,
+        20 * MS,
+        50 * MS,
+        200 * MS,
+        S,
+        2 * S,
+        5 * S,
+        10 * S,
+        15 * S,
+        30 * S,
         MIN,
         5 * MIN,
         10 * MIN,
@@ -484,12 +498,42 @@ pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
         .unwrap_or(0);
     let local = from as i64 + offset;
     let first = (local.div_euclid(step as i64) + 1) * step as i64 - offset;
-    let pattern = if days { "%b %-d" } else { "%H:%M" };
+    let pattern = match step {
+        _ if days => "%b %-d",
+        MIN.. => "%H:%M",
+        S.. => "%H:%M:%S",
+        _ => "%H:%M:%S.%3f",
+    };
+    // the longer ones would be cut off at the ends
+    let room = if step < MIN { 0.04..=0.96 } else { 0. ..=1. };
     (0..)
         .map(|i| first as u64 + i * step)
         .take_while(|&t| t < to)
         .map(|t| ((t - from) as f32 / len as f32, clock(t, pattern, tz)))
+        .filter(|(f, _)| room.contains(f))
         .collect()
+}
+
+/// Two ends of a span, only as fine as its length is worth.
+pub fn between(from: u64, to: u64, tz: &TimeZone) -> String {
+    const SECOND: u64 = 1_000_000;
+    let time = match to.saturating_sub(from) {
+        ..10_000_000 => "%H:%M:%S.%3f",
+        len if len < 3600 * SECOND => "%H:%M:%S",
+        _ => "%H:%M",
+    };
+    let dated = format!("%b %-d {time}");
+    let end = if same_day(from, to, tz) { time } else { &dated };
+    format!("{} – {}", clock(from, &dated, tz), clock(to, end, tz))
+}
+
+/// For the end of an axis, where the last digits say nothing.
+pub fn rough(n: u64) -> String {
+    match n {
+        ..10_000 => thousands(n),
+        10_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
 }
 
 pub fn thousands(n: u64) -> String {
@@ -571,9 +615,37 @@ impl Default for FacetsPref {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanesPref {
     pub open: bool,
+    /// The filter key of what the strip is split by; by level where there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    #[serde(default)]
+    pub panel: Panel,
+    /// The filter key of what the largest writers are counted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+}
+
+/// What opens with the strip, one at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    #[default]
+    Lanes,
+    Who,
+    Repeats,
+    Compared,
+}
+
+impl Panel {
+    pub const ALL: [(Panel, &'static str); 4] = [
+        (Panel::Lanes, "Lanes"),
+        (Panel::Who, "Who"),
+        (Panel::Repeats, "When it repeats"),
+        (Panel::Compared, "Compared with before"),
+    ];
 }
 
 /// The column of times between rows.
