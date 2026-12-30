@@ -598,8 +598,9 @@ or not, since a failing drive can add errors at every reading.
   and it shows the error when it can't. It works with alerts off and in the
   first 60 s, has no button, and replaces the test before it; one is in flight
   at a time.
-- Dashboard: active alerts lead Recent events. Explorer: "Alert me…" on a
-  series starts a custom rule.
+- Dashboard: active alerts lead Recent events. Explorer: the bell ("Alert me…")
+  on a line in the inspector starts a custom rule for its series. Lines worked
+  out from several series, and processes, have none.
 
 ### Order of work
 
@@ -663,7 +664,7 @@ daemon at startup with a message naming them.
 1. ~~Collector: core, modules, SQLite, socket, per-process history.~~ Done.
 2. ~~The app (`docs/APP-DESIGN.md`): every screen, Logs and event markers.~~
    Done, released as 0.2.0.
-3. Alerts in `sysmand`: designed in "Alerts", being built.
+3. Alerts in `sysmand`: built, see "Alerts"; not released.
 4. Sensor labels and scaling in Settings. `[modules.hwmon] sensors` is only
    editable in `config.toml` today; the form leaves it out because it renders
    every table option as prefix → seconds. Settings should list each chip's

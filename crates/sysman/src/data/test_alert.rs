@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// Longer than the 30 s the collector itself waits, so its reason is what is shown.
+pub const TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Has the daemon send a test notification, blocking until it says whether that worked; the error is for the user.
 pub fn test_alert(path: &Path, timeout: Duration) -> Result<(), String> {

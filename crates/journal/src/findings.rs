@@ -529,7 +529,8 @@ impl Detector {
             Some(ids::UNIT_FAILURE) if trusted => self.failed_unit(index, e, boot),
             Some(ids::RESTART_SCHEDULED) if trusted => self.restart(index, e, boot),
             Some(ids::UNIT_OOM) if trusted => self.oom(index, e, boot),
-            Some(ids::OOMD_KILL) => self.oom(index, e, boot),
+            // systemd-oomd has its own user, so its unit, set by journald, is what another user cannot fake
+            Some(ids::OOMD_KILL) if e.get("_SYSTEMD_UNIT") == Some("systemd-oomd.service") => self.oom(index, e, boot),
             _ => {}
         }
         if e.get("_TRANSPORT") == Some("kernel") {
@@ -1517,6 +1518,7 @@ mod tests {
             BOOT_A,
             &[
                 ("MESSAGE_ID", ids::OOMD_KILL),
+                ("_SYSTEMD_UNIT", "systemd-oomd.service"),
                 ("UNIT", "app.scope"),
                 ("MESSAGE", "Killed /app.scope due to memory pressure"),
             ],
@@ -1568,6 +1570,7 @@ mod tests {
                     BOOT_A,
                     &[
                         ("MESSAGE_ID", ids::OOMD_KILL),
+                        ("_SYSTEMD_UNIT", "systemd-oomd.service"),
                         ("UNIT", "big.slice"),
                         ("MESSAGE", "Killed /big.slice due to memory pressure"),
                     ],
@@ -1578,6 +1581,22 @@ mod tests {
         assert_eq!(of(&f, FindingKind::OomKill).len(), 3);
         assert_eq!(f[2].title, "big.slice hit the OOM killer");
         assert_eq!(f[2].data["killer"], "systemd-oomd");
+    }
+
+    #[test]
+    fn an_oomd_kill_logged_by_a_users_own_process_is_not_believed() {
+        // it would put any text a local user likes into a notification
+        let forged = ev(
+            100,
+            BOOT_A,
+            &[
+                ("MESSAGE_ID", ids::OOMD_KILL),
+                ("_SYSTEMD_UNIT", "user@1001.service"),
+                ("UNIT", "big.slice"),
+                ("MESSAGE", "Killed /big.slice due to memory pressure"),
+            ],
+        );
+        assert!(of(&run(&[forged], Some(BOOT_A)), FindingKind::OomKill).is_empty());
     }
 
     #[test]

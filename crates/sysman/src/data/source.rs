@@ -44,6 +44,14 @@ impl Source {
         Self { paths, combine }
     }
 
+    /// The one series this line shows as recorded; `None` when it is worked out from several.
+    pub fn series(&self) -> Option<&str> {
+        match (self.combine, self.paths.as_slice()) {
+            (Combine::Sum | Combine::Max, [path]) => Some(path),
+            _ => None,
+        }
+    }
+
     pub fn query(&self, history: &History, from: i64, to: i64, buckets: u32) -> Result<Vec<Bucket>> {
         let mut rows: BTreeMap<i64, Vec<Option<Bucket>>> = BTreeMap::new();
         for (i, path) in self.paths.iter().enumerate() {
@@ -192,6 +200,15 @@ mod tests {
             record,
             points: points.iter().map(|&(p, v)| (p.to_owned(), v)).collect(),
         }
+    }
+
+    #[test]
+    fn only_a_line_that_is_one_recorded_series_can_have_an_alert() {
+        // a rule compares one stored value, so on a sum or an index it would watch something else than the chart
+        let of = |paths: &[&str], combine| Source::new(paths.iter().map(|p| p.to_string()).collect(), combine);
+        assert_eq!(of(&["/cpu/temp_c"], Combine::Max).series(), Some("/cpu/temp_c"));
+        assert_eq!(of(&["/a", "/b"], Combine::Sum).series(), None);
+        assert_eq!(of(&["/pressure/memory/some/avg10"], Combine::Pressure).series(), None);
     }
 
     fn bucket(t: i64, v: f64) -> Bucket {

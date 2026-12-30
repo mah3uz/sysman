@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
+  killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
+  - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).
+  - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
+  - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
+  - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
+- **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
+- **Logs:** an out-of-memory kill reported by `systemd-oomd` counts only when `systemd-oomd` logged it.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
   the crash log and history; labels show in Hardware, Energy and Explorer and leave the sensor's history where it was.

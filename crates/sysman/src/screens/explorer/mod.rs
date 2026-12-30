@@ -34,6 +34,7 @@ use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_pa
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
+use crate::ui::settings;
 use crate::ui::shell::{Focus, take_focus};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
@@ -1661,9 +1662,10 @@ impl Explorer {
                 },
             ));
         }
-        for line in lines.into_iter().flatten() {
+        for (i, line) in lines.into_iter().flatten().enumerate() {
             let color = line.hue.color(t);
             let bucket = model::at(&line.data, at, width);
+            let series = line.source.as_ref().and_then(Source::series).map(str::to_owned);
             col = col.child(
                 div()
                     .flex()
@@ -1678,7 +1680,15 @@ impl Explorer {
                             .text_size(rem_px(12.))
                             .font_weight(t.weight_semibold)
                             .child(dot(color, 7.))
-                            .child(line.label.clone()),
+                            .child(div().flex_1().min_w_0().truncate().child(line.label.clone()))
+                            .children(series.map(|series| {
+                                Button::new(("alert-me", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Bell))
+                                    .tooltip("Alert me…")
+                                    .on_click(move |_, _, cx| settings::open_new_alert(series.clone(), cx))
+                            })),
                     )
                     .child(div().text_size(t.small_caption).text_color(t.text_secondary).child(
                         if width > MACHINE_INTERVAL_S {
