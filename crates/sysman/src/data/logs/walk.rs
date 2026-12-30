@@ -41,6 +41,14 @@ pub struct Read {
 }
 
 impl Chosen {
+    /// In the order of the list.
+    pub fn each_id(&self, mut f: impl FnMut(u32)) {
+        for ids in self.parts() {
+            let ids = self.scan.index().chosen(&self.query, self.hits.as_deref(), ids);
+            ids.into_iter().for_each(&mut f);
+        }
+    }
+
     /// Only from what the index holds; the journal is not read.
     pub fn each_row(&self, mut f: impl FnMut(&super::Index, &Row)) {
         for ids in self.parts() {

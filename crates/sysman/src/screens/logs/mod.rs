@@ -18,6 +18,7 @@ mod menu;
 pub(crate) mod model;
 mod picker;
 mod recorded;
+mod report;
 mod runs;
 mod selection;
 mod sources;

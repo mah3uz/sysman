@@ -197,7 +197,7 @@ fn save(chosen: &Chosen, format: Format, tz: &TimeZone, job: &Saving) -> Result<
     Ok(true)
 }
 
-fn why(e: &anyhow::Error) -> String {
+pub(super) fn why(e: &anyhow::Error) -> String {
     match e.downcast_ref::<io::Error>() {
         Some(e) => draft::why(e),
         None => format!("{e:#}"),
@@ -225,7 +225,7 @@ fn file_name(format: Format, tz: &TimeZone) -> String {
     format!("logs-{at}.{}", format.ending())
 }
 
-fn entries(n: u64) -> String {
+pub(super) fn entries(n: u64) -> String {
     match n {
         1 => "1 entry".into(),
         n => format!("{} entries", thousands(n)),
@@ -374,9 +374,13 @@ impl Logs {
     pub(super) fn entry_items(menu: PopupMenu, logs: &WeakEntity<Logs>, row: u32) -> PopupMenu {
         let logs = logs.clone();
         let copy = PopupMenuItem::new("Copy").icon(Icon::new(IconName::Copy));
+        let reported = logs.clone();
         menu.item(copy.on_click(move |_, window, cx| {
             logs.update(cx, |l, cx| l.copy_rows(l.chosen_row(row), 1, window, cx))
                 .ok();
+        }))
+        .item(report_item(move |window, cx| {
+            reported.update(cx, |l, cx| l.report_row(row, window, cx)).ok();
         }))
     }
 
@@ -385,6 +389,8 @@ impl Logs {
             action("logs-several-copy", IconName::Copy, "Copy")
                 .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx)))
         });
+        let report = action("logs-several-report", IconName::ClipboardList, "Report")
+            .on_click(cx.listener(|this, _, window, cx| this.report_shown(window, cx)));
         let busy = saving(cx).is_some() || !self.whole();
         let logs = cx.weak_entity();
         let save = action("logs-several-save", IconName::FileText, "Save as")
@@ -393,7 +399,7 @@ impl Logs {
             .dropdown_menu(move |menu, _, cx| save_items(menu, &logs, true, cx));
         section(IconName::Share, "Copy or save", cx)
             .gap(rem_px(4.))
-            .child(actions().children(copy).child(save))
+            .child(actions().children(copy).child(save).child(report))
             .child(footnote(SECRETS, cx))
     }
 
@@ -417,7 +423,20 @@ pub(super) fn export_items(menu: PopupMenu, logs: &WeakEntity<Logs>, n: u64, cx:
                 logs.update(cx, |l, cx| l.copy(window, cx)).ok();
             })
     };
-    save_items(menu.item(copy).separator(), logs, n > 0, cx)
+    let report = {
+        let logs = logs.clone();
+        report_item(move |window, cx| {
+            logs.update(cx, |l, cx| l.report_shown(window, cx)).ok();
+        })
+    };
+    let menu = menu.item(copy).item(report.disabled(n == 0));
+    save_items(menu.separator(), logs, n > 0, cx)
+}
+
+pub(super) fn report_item(make: impl Fn(&mut Window, &mut App) + 'static) -> PopupMenuItem {
+    PopupMenuItem::new("Report…")
+        .icon(Icon::new(IconName::ClipboardList))
+        .on_click(move |_, window, cx| make(window, cx))
 }
 
 fn save_items(menu: PopupMenu, logs: &WeakEntity<Logs>, any: bool, cx: &App) -> PopupMenu {

@@ -155,6 +155,51 @@ fn user_by_id(uid: u32) -> Lookup<User> {
     )
 }
 
+pub(super) fn is_person(uid: u32) -> bool {
+    // What systemd gives services while they run, and nobody.
+    uid >= 1000 && !(61184..=65534).contains(&uid)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Account {
+    pub name: String,
+    pub uid: u32,
+    /// The person's own name, where the account holds it.
+    pub full: String,
+}
+
+impl Account {
+    pub fn person(&self) -> bool {
+        is_person(self.uid)
+    }
+}
+
+/// The accounts in this computer's own file; those of a directory server are not in it.
+pub(super) fn everyone() -> Vec<Account> {
+    #[cfg(debug_assertions)]
+    if super::demo::get().is_some() {
+        let account = |u: User| Account {
+            full: String::new(),
+            name: u.name,
+            uid: u.uid,
+        };
+        return super::demo::users().into_iter().map(account).collect();
+    }
+    let text = std::fs::read("/etc/passwd").unwrap_or_default();
+    String::from_utf8_lossy(&text).lines().filter_map(account).collect()
+}
+
+fn account(line: &str) -> Option<Account> {
+    let mut parts = line.split(':');
+    let (name, uid) = (parts.next()?, parts.nth(1)?);
+    let full = parts.nth(1)?.split(',').next()?;
+    Some(Account {
+        name: name.to_string(),
+        uid: uid.parse().ok()?,
+        full: full.trim().to_string(),
+    })
+}
+
 pub fn own_name() -> Option<String> {
     let user = user_by_id(unsafe { libc::getuid() }).ok()??;
     Some(user.name)
@@ -232,6 +277,19 @@ fn user(p: &libc::passwd) -> User {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_is_told_from_a_service_by_the_number_of_the_account() {
+        let maria = account("maria:x:1000:1000:Maria Neill,Room 2,555:/home/maria:/bin/bash").unwrap();
+        assert_eq!((maria.name.as_str(), maria.full.as_str()), ("maria", "Maria Neill"));
+        assert!(maria.person());
+        for line in [
+            "root:x:0:0::/root:/bin/bash",
+            "nobody:x:65534:65534:Nobody:/:/usr/bin/nologin",
+        ] {
+            assert!(!account(line).unwrap().person(), "{line}");
+        }
+    }
 
     #[test]
     fn a_name_needs_an_account_and_a_number_does_not() {

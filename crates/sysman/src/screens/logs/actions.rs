@@ -229,6 +229,10 @@ impl Logs {
                     .as_deref()
                     .map(|e| copy("logs-copy-fields", "Copy fields", IconName::Copy, fields_json(e), cx)),
             )
+            .child(
+                action("logs-report", IconName::ClipboardList, "Report")
+                    .on_click(cx.listener(move |this, _, window, cx| this.report_row(row, window, cx))),
+            )
             .children(crash.map(|e| {
                 action("logs-backtrace", IconName::ListTree, "Show backtrace")
                     .on_click(move |_, window, cx| open_backtrace(&e, window, cx))

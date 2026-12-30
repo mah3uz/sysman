@@ -43,6 +43,8 @@ gpui_kit_assets::icon_assets!(
         ChevronDown,
         MemoryStick,
         FileText,
+        ClipboardList,
+        Bookmark,
         Folder,
         AppWindow,
         SquareTerminal,

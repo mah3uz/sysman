@@ -7,6 +7,7 @@ mod fetch;
 pub mod files;
 mod index;
 mod journalctl;
+pub mod names;
 mod query;
 mod scan;
 pub mod session;
