@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -24,8 +25,10 @@ use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;
 
 mod collector;
+mod owners;
 
 use collector::CollectorForm;
+pub use owners::NetworkOwners;
 
 const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 640.;
@@ -81,7 +84,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 14] = [
+const PLACES: [(&str, &str, Tab); 15] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -93,6 +96,11 @@ const PLACES: [(&str, &str, Tab); 14] = [
     ("Sampling", "collector interval seconds", Tab::Collector),
     ("History", "collector keep days storage retention", Tab::Collector),
     ("Connection history", "collector network keep days", Tab::Collector),
+    (
+        "Network owners",
+        "connections company asn provider file",
+        Tab::Collector,
+    ),
     ("Modules", "collector what is read", Tab::Modules),
     ("Alerts", "rules notifications limits", Tab::Alerts),
     ("Read privileged data", "helper root administrator", Tab::Advanced),
@@ -130,6 +138,7 @@ pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Run
 enum Target {
     Page(Tab),
     Helper,
+    Connections,
     NewAlert(String),
 }
 
@@ -141,6 +150,11 @@ pub fn open(cx: &mut App) {
 /// Opens Settings at the privileged helper's switch.
 pub fn open_helper(cx: &mut App) {
     open_at(Some(Target::Helper), cx);
+}
+
+/// Opens Settings at what is recorded of connections and the names of their networks.
+pub fn open_connections(cx: &mut App) {
+    open_at(Some(Target::Connections), cx);
 }
 
 /// Opens Settings on a new alert rule for `series`, a path such as `/cpu/temp_c`.
@@ -236,6 +250,9 @@ pub struct Settings {
     helper: Toggle,
     collector: Toggle,
     form: Entity<CollectorForm>,
+    owners: owners::OwnerTable,
+    /// Of the Collector page, whose last groups are about connections.
+    scroll: ScrollHandle,
     /// "Reset layout" was pressed and waits for its confirmation.
     confirm_reset: bool,
 }
@@ -277,7 +294,7 @@ impl Settings {
             .unwrap_or(Tab::General);
         #[cfg(not(debug_assertions))]
         let tab = Tab::General;
-        Self {
+        let mut this = Self {
             live,
             shell,
             runner,
@@ -285,14 +302,23 @@ impl Settings {
             helper: Toggle::new(HELPER),
             collector: Toggle::new(COLLECTOR),
             form,
+            owners: Default::default(),
+            scroll: ScrollHandle::new(),
             confirm_reset: false,
-        }
+        };
+        this.check_owners(cx);
+        this
     }
 
     fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Page(tab) => self.tab = tab,
             Target::Helper => self.tab = Tab::Advanced,
+            Target::Connections => {
+                self.tab = Tab::Collector;
+                self.scroll.scroll_to_bottom();
+                self.owners.reveal = true;
+            }
             Target::NewAlert(series) => {
                 self.tab = Tab::Alerts;
                 self.form
@@ -652,6 +678,7 @@ impl Settings {
             .into_any_element(),
         ];
         out.extend(self.form.update(cx, |form, cx| form.collector_tab(window, cx)));
+        out.extend(self.owners_group(cx));
         out
     }
 
@@ -809,7 +836,11 @@ impl Render for Settings {
         let footer = matches!(self.tab, Tab::Collector | Tab::Modules | Tab::Alerts)
             .then(|| self.form.update(cx, |form, cx| form.footer(cx)));
         let toolbar = self.toolbar(cx).into_any_element();
-        let scroll = (self.tab == Tab::Alerts).then(|| self.form.read(cx).scroll.clone());
+        let scroll = match self.tab {
+            Tab::Alerts => Some(self.form.read(cx).scroll.clone()),
+            Tab::Collector => Some(self.scroll.clone()),
+            _ => None,
+        };
         let t = theme(cx);
         div()
             .size_full()
