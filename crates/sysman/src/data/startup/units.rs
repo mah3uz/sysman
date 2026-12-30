@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use journal::redact;
+
 use super::{Found, Kind, hash};
 use crate::data::units::{self, Manager, get};
 
@@ -84,7 +86,7 @@ fn unit(found: &mut Found, manager: &dyn Manager, listed: &Path, user_manager: b
         .map(|p| (p.clone(), found.text(p).unwrap_or_default()))
         .collect();
     texts.extend(drop_ins.iter().map(|(_, t)| t.clone()));
-    let mut runs = commands(&texts);
+    let mut runs = shown(&commands(&texts));
     let mut fingerprint = found.content(&files.fragment);
     if kind == Kind::Timer {
         let started = files.triggers.unwrap_or_else(|| name.replace(".timer", ".service"));
@@ -98,9 +100,9 @@ fn unit(found: &mut Found, manager: &dyn Manager, listed: &Path, user_manager: b
         runs = if command.is_empty() {
             started.clone()
         } else {
-            format!("{started}: {command}")
+            format!("{started}: {}", shown(&command))
         };
-        fingerprint = hash(&[&fingerprint, &started, &command]);
+        fingerprint = hash(&[&fingerprint, &started, &command.join("; ")]);
     }
     let user = if user_manager {
         found.user.clone()
@@ -120,7 +122,7 @@ fn unit(found: &mut Found, manager: &dyn Manager, listed: &Path, user_manager: b
 
     for (path, text) in drop_ins {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let runs = commands(std::slice::from_ref(&text));
+        let runs = shown(&commands(std::slice::from_ref(&text)));
         let item = found.add(
             Kind::DropIn,
             format!("dropin:{scope}:{name}:{}", path.display()),
@@ -192,36 +194,41 @@ fn drop_in_dirs(user_manager: bool, home: &Path, session: &Session) -> Vec<PathB
     }
 }
 
-fn settings(texts: &[String]) -> impl Iterator<Item = (&str, &str)> {
-    texts
-        .iter()
-        .flat_map(|t| t.lines())
-        .map(str::trim)
-        .filter(|l| !l.starts_with(['#', ';']))
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim(), v.trim()))
+fn settings(texts: &[String]) -> Vec<(String, String)> {
+    let said = |text: &String| -> Vec<(String, String)> {
+        // a comment between two halves of a line would otherwise become part of it
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with(['#', ';']))
+            .collect();
+        let joined = lines.join("\n").replace("\\\n", " ");
+        let pairs = joined.lines().filter_map(|l| l.split_once('='));
+        pairs.map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
+    };
+    texts.iter().flat_map(said).collect()
 }
 
 fn setting(texts: &[String], key: &str) -> Option<String> {
-    let last = settings(texts).filter(|(k, _)| *k == key).last()?.1;
-    (!last.is_empty()).then(|| last.to_owned())
+    let last = settings(texts).into_iter().rfind(|(k, _)| k == key)?.1;
+    (!last.is_empty()).then_some(last)
 }
 
 /// The programs the unit starts, an empty assignment clearing those before it as systemd does.
-fn commands(texts: &[String]) -> String {
-    let mut all: Vec<(&str, &str)> = Vec::new();
-    for (key, value) in settings(texts).filter(|(k, _)| k.starts_with("Exec")) {
+fn commands(texts: &[String]) -> Vec<String> {
+    let mut all: Vec<(String, String)> = Vec::new();
+    for (key, value) in settings(texts).into_iter().filter(|(k, _)| k.starts_with("Exec")) {
         if value.is_empty() {
             all.retain(|(k, _)| *k != key);
         } else {
             all.push((key, value));
         }
     }
-    let started = all.iter().any(|(k, _)| *k == "ExecStart");
-    let kept: Vec<&str> = all
-        .iter()
-        .filter(|(k, _)| !started || *k == "ExecStart")
-        .map(|(_, v)| *v)
-        .collect();
-    kept.join("; ")
+    let started = all.iter().any(|(k, _)| k == "ExecStart");
+    all.retain(|(k, _)| !started || k == "ExecStart");
+    all.into_iter().map(|(_, v)| v).collect()
+}
+
+fn shown(commands: &[String]) -> String {
+    let each: Vec<String> = commands.iter().map(|c| redact::command(c)).collect();
+    each.join("; ")
 }

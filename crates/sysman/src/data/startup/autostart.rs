@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use journal::redact;
 use sysman_config::edit::write_atomic;
 
 use super::{Found, Item, Kind, Session, hash, under};
@@ -89,7 +90,7 @@ pub(super) fn load(found: &mut Found, session: &Session) {
             Kind::Autostart,
             format!("autostart:{file}"),
             entry.name.as_deref().unwrap_or(&file),
-            &exec,
+            &redact::command(&exec),
             &path,
             fingerprint,
         );

@@ -99,16 +99,7 @@ fn command(text: &str) -> String {
             break;
         }
     }
-    without_passwords(&text[..end].replace("\\%", "%"))
-}
-
-pub fn without_passwords(command: &str) -> String {
-    let command = command.replace(char::is_control, " ");
-    let command = command.trim();
-    // systemd's marks before the program would hide its name
-    let program = command.trim_start_matches(['@', '-', ':', '+', '!', '|']);
-    let marks = &command[..command.len() - program.len()];
-    format!("{marks}{}", redact::line(program))
+    redact::command(&text[..end].replace("\\%", "%"))
 }
 
 /// Two keys on one line would put the second into the first one's comment.
@@ -141,7 +132,7 @@ pub fn desktop(text: &str) -> Desktop {
         };
         match key.trim() {
             "Name" => entry.name = Some(value.trim().to_owned()),
-            "Exec" => entry.exec = without_passwords(value),
+            "Exec" => entry.exec = redact::command(value),
             "Hidden" => entry.hidden = value.trim() == "true",
             _ => {}
         }
@@ -193,7 +184,7 @@ pub fn commands(texts: &[String]) -> String {
     let kept: Vec<String> = all
         .iter()
         .filter(|(k, _)| !starts || k == "ExecStart")
-        .map(|(_, v)| without_passwords(v))
+        .map(|(_, v)| redact::command(v))
         .collect();
     kept.join("; ")
 }

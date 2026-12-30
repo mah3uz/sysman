@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use journal::redact;
 use schema::startup::Key;
 
 use super::{Found, Kind, hash};
@@ -52,14 +53,14 @@ fn udev(found: &mut Found) {
         if runs.is_empty() {
             continue;
         }
-        let joined = runs.join("; ");
+        let shown: Vec<String> = runs.iter().map(|r| quoted(r)).collect();
         let item = found.add(
             Kind::Udev,
             format!("udev:{name}"),
             &name,
-            &joined,
+            &shown.join("; "),
             &path,
-            hash(&[&joined]),
+            hash(&[&runs.join("; ")]),
         );
         item.user = "root".to_owned();
     }
@@ -70,16 +71,7 @@ fn run_values(line: &str) -> Vec<String> {
     let mut rest = line;
     while let Some(open) = rest.find('"') {
         let key = rest[..open].trim_start_matches([',', ' ', '\t']);
-        let mut end = None;
-        let mut escaped = false;
-        for (i, c) in rest[open + 1..].char_indices() {
-            if c == '"' && !escaped {
-                end = Some(open + 1 + i);
-                break;
-            }
-            escaped = c == '\\' && !escaped;
-        }
-        let Some(end) = end else {
+        let Some(end) = closing(&rest[open + 1..]).map(|i| open + 1 + i) else {
             break;
         };
         let name = key.trim_end_matches([' ', '\t', '=', '+', ':', 'e']);
@@ -89,6 +81,33 @@ fn run_values(line: &str) -> Vec<String> {
         rest = &rest[end + 1..];
     }
     out
+}
+
+fn closing(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if c == '"' && !escaped {
+            return Some(i);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    None
+}
+
+/// What stands between two quotes: an escaped quote inside it would hide where a command begins.
+fn quoted(text: &str) -> String {
+    redact::command(&text.replace("\\\"", "\"")).replace('"', "\\\"")
+}
+
+fn options(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((name, value)) = rest.split_once('"') {
+        let end = closing(value).unwrap_or(value.len());
+        out += &format!("{}\"{}\"", redact::line(name), quoted(&value[..end]));
+        rest = value.get(end + 1..).unwrap_or_default();
+    }
+    out + &redact::line(rest)
 }
 
 fn modules(found: &mut Found) {
@@ -138,7 +157,7 @@ fn keys(found: &mut Found, home: &Path) {
         };
         let mut runs = format!("{} {}", key.kind, key.fingerprint);
         if !key.options.is_empty() {
-            runs = format!("{runs} {}", key.options);
+            runs = format!("{runs} {}", options(&key.options));
         }
         found.add(
             Kind::SshKey,
