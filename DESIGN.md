@@ -342,15 +342,15 @@ these and nothing else.
   Like `connections` it ties every user's peers to processes, short and past
   connections included, for the same readers. The service port is the remote
   port of an outgoing flow and the local port of an incoming one; the client's
-  own port is not in the answer. Reading resets nothing, so any number of clients may read. At
-  most 16,384 flows are kept, about 3.5 MB of JSON; beyond that one of the
-  least recently used is dropped and `evicted` counts it. A dropped flow that
-  is used again starts from zero with a new `since_ns`, so a reader takes the
-  difference from its last reading only while `since_ns` is unchanged and the
-  whole value otherwise, which also covers a restart of the helper. When no
-  program works the answer is an error.
-  The types are `schema::helper::{Request, Status, Reading, Sockets, Flows}`.
-  Rates are computed in
+  own port is not in the answer. Reading resets nothing, so any number of
+  clients may read. At most 16,384 flows are kept, about 3.5 MB of JSON; beyond
+  that one of the least recently used is dropped and `evicted` counts it. A
+  dropped flow that is used again starts from zero with a new `since_ns`, so a
+  reader takes the difference from its last reading only while `since_ns` is
+  unchanged and the whole value otherwise, which also covers a restart of the
+  helper. When no program works the answer is an error. The types are
+  `schema::helper::{Request, Status, Reading, Sockets, Flows}`. Rates are
+  computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
@@ -394,9 +394,10 @@ these and nothing else.
       `CLOSE` the kernel's own totals are added: bytes received less the FIN's
       sequence number, and bytes sent less those retransmitted. Bytes
       therefore arrive when a connection ends; `connections` above `closed`
-      says some are still open. The kernel skips a close that interrupts another
-      on the same CPU (3 of 1.4 million at 94,000 a second), so a reader must
-      not wait for the two to be equal. `failed` ended straight from `SYN_SENT`:
+      says some are still open. The kernel skips a program that would interrupt
+      itself on the same CPU: about 2 in 10,000 opens or closes at 80,000
+      connections a second, so a reader must not wait for the two to be equal.
+      `failed` ended straight from `SYN_SENT`:
       refused, timed out, or given up by the program.
     - Not counted: a connection older than the first request, one the program
       never accepted, one refused before a SYN was sent (no route), and the
