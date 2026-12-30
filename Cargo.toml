@@ -15,6 +15,8 @@ journal = { path = "crates/journal", package = "sysman-journal" }
 anyhow = "1"
 jiff = "0.2"
 flate2 = "1"
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz", "optimization"] }
+zstd = { version = "0.14", default-features = false }
 # gpui-component pins gpui-pre exactly; any other version here would put two gpui copies in the graph.
 gpui = { package = "gpui-pre", version = "=0.3.7" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.7", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
