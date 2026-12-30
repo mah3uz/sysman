@@ -134,6 +134,7 @@ impl Logs {
         let explanation = inspected
             .and_then(|i| i.explanation.as_ref())
             .map(|x| self.explanation(x, cx));
+        let mark = self.mark_section(cx);
         let around = inspected.and_then(|i| self.around_section(i, cx));
         let run = inspected.and_then(|i| self.run_section(i, cx));
         let session = inspected.and_then(|i| self.session_section(i, cx));
@@ -155,6 +156,7 @@ impl Logs {
                             .children(now)
                             .children(actions),
                     )
+                    .children(mark)
                     .children(file)
                     .children(around)
                     .children(explanation)

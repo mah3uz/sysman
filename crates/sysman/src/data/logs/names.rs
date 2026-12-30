@@ -130,10 +130,7 @@ impl Kind {
 
 type Who = (Kind, String);
 
-/// Replaces who and where by stand-ins, one for each and the same one every time.
-///
-/// Every text has to be learnt before the first is hidden: a name may stand alone lines before the one that tells it is
-/// a name.
+/// Steady stand-ins for who and where. Learn every text before hiding the first: a later one can tell a name.
 #[derive(Default)]
 pub struct Names {
     system: HashSet<String>,

@@ -229,6 +229,10 @@ impl Logs {
                     .as_deref()
                     .map(|e| copy("logs-copy-fields", "Copy fields", IconName::Copy, fields_json(e), cx)),
             )
+            .children(self.marked(row).is_none().then(|| {
+                action("logs-bookmark", IconName::Bookmark, "Bookmark")
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_mark_of(row, window, cx)))
+            }))
             .child(
                 action("logs-report", IconName::ClipboardList, "Report")
                     .on_click(cx.listener(move |this, _, window, cx| this.report_row(row, window, cx))),

@@ -391,6 +391,8 @@ impl Logs {
         });
         let report = action("logs-several-report", IconName::ClipboardList, "Report")
             .on_click(cx.listener(|this, _, window, cx| this.report_shown(window, cx)));
+        let mark = action("logs-several-bookmark", IconName::Bookmark, "Bookmark")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_mark(window, cx)));
         let busy = saving(cx).is_some() || !self.whole();
         let logs = cx.weak_entity();
         let save = action("logs-several-save", IconName::FileText, "Save as")
@@ -399,7 +401,7 @@ impl Logs {
             .dropdown_menu(move |menu, _, cx| save_items(menu, &logs, true, cx));
         section(IconName::Share, "Copy or save", cx)
             .gap(rem_px(4.))
-            .child(actions().children(copy).child(save).child(report))
+            .child(actions().children(copy).child(save).child(report).child(mark))
             .child(footnote(SECRETS, cx))
     }
 
@@ -652,11 +654,15 @@ mod tests {
     #[ignore = "writes a journal of a million entries; run with --release and --nocapture"]
     fn measure_saving_a_million_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("million.journal");
         let n = 1_000_000;
         let from = now_us() - n * 1000 - 60_000_000;
-        made_up::journal(&path, n, from, 1000);
-        made_up::read_instead(&path);
+        // a journal file is closed at 128 MB
+        let part = n / 10;
+        let paths: Vec<PathBuf> = (0..10).map(|i| dir.path().join(format!("{i}.journal"))).collect();
+        for (i, path) in (0..).zip(&paths) {
+            made_up::journal(path, part, from + i * part * 1000, 1000);
+        }
+        made_up::read_instead(&paths);
         let scan = Scan::start(Scope::range(from, from + n * 1000));
         while scan.state().is_running() {
             std::thread::sleep(Duration::from_millis(20));
@@ -677,6 +683,8 @@ mod tests {
             let t = std::time::Instant::now();
             assert!(save(&chosen, format, &TimeZone::UTC, &job).unwrap());
             let (took, size) = (t.elapsed(), fs::metadata(&job.path).unwrap().len() >> 20);
+            let gone = fs::read_to_string(&job.path).unwrap().matches(GONE).count();
+            assert_eq!(gone, 0, "every entry is there");
             let done = job.done.load(Ordering::Relaxed);
             println!("{format:?} {text:?}: {done} rows, {size} MiB in {took:?}");
         }

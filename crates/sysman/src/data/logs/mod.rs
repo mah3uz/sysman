@@ -36,7 +36,7 @@ pub use scan::fake;
 pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
 #[cfg(test)]
 pub use walk::made_up;
-pub use walk::{Chosen, Of, Read, only};
+pub use walk::{Chosen, Of, Read, only, still_there};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +82,8 @@ pub fn open_journal() -> Result<Journal> {
     #[cfg(test)]
     anyhow::ensure!(!scan::fake::installed(), "the fake journal holds no messages");
     #[cfg(test)]
-    if let Some(path) = walk::made_up::instead() {
-        return Journal::open_files(&[path]);
+    if let Some(paths) = walk::made_up::instead() {
+        return Journal::open_files(&paths);
     }
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::get() {

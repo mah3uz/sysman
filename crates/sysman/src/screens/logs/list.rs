@@ -10,6 +10,7 @@ use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::bookmarks::mark_key;
 use super::menu::choice_menu;
 use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
@@ -60,6 +61,7 @@ struct Line {
     t_us: u64,
     priority: u8,
     source: SharedString,
+    marked: bool,
 }
 
 impl Logs {
@@ -137,8 +139,16 @@ impl Logs {
                         Item::Entry(v) => index.row(v.row).copied(),
                         Item::BootEnd(_) => None,
                     };
+                    let last = match item {
+                        Item::Entry(v) if v.count > 1 => index.row(v.last),
+                        _ => row.as_ref(),
+                    };
+                    let marked = row
+                        .zip(last)
+                        .and_then(|(r, last)| self.marks.of(mark_key(&r), last.t_us));
                     Line {
                         item,
+                        marked: marked.is_some(),
                         key: row.as_ref().map_or((0, 0), line_key),
                         t_us: row.map_or(0, |r| r.t_us),
                         priority: row.map_or(6, |r| r.priority),
@@ -221,6 +231,9 @@ impl Logs {
                 }
                 None => div().flex_1().min_w_0(),
             })
+            .when(line.marked, |d| {
+                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.blue))
+            })
             .when(v.count > 1, |d| {
                 d.child(
                     count(format!("×{}", v.count), cx)
@@ -237,6 +250,10 @@ impl Logs {
                     }
                     let menu = choice_menu(menu, &logs, |l| l.row_choices(entry), window, cx);
                     let menu = Self::entry_items(menu.separator(), &logs, entry);
+                    let menu = match logs.upgrade() {
+                        Some(l) => menu.item(l.read(cx).mark_item(entry, logs.clone())),
+                        None => menu,
+                    };
                     Self::measure_item(menu, logs.clone(), entry)
                 }
             })

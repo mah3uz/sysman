@@ -1,3 +1,4 @@
+pub mod bookmarks;
 pub mod boot;
 pub mod cause;
 pub mod changes;

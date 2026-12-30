@@ -179,6 +179,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
 | The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open`. One made to be shared is `text_sheet::preview`: what it may still hold is said above it, names are hidden until that is turned off, and it is saved or copied only from there |
+| A dialog with a title over something to read or a list | `sheet::titled`, its view as high as `sheet::room` says the window allows |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export`. Where a screen writes the file itself, it asks with `ask_path`, opens its menu from `share_button`, writes to a `data::draft::Draft` (for the owner alone, named only once all of it is there) and tells the end with `saved_note` |
@@ -580,6 +581,13 @@ what sysman recorded at the same moment. Reading and the index live in
   person, computer, address and network card gets a stand-in (`user1`,
   `host1`, `ip1`, `mac1`), the same one throughout (`data/logs/names.rs`);
   loopback addresses and system accounts stay.
+- *Bookmarks* (`b`, a row's menu, the inspector): the entry's text, at most
+  1,000 characters, and a note, kept in `bookmarks.toml` beside `ui.toml`, so
+  they outlive the journal. A bookmarked row has a mark at its end. The list,
+  behind the toolbar's button, is in order of time and holds those whose entry
+  is gone, too, saying so; a click goes to the entry or to its moment.
+  "Timeline" is the list as Markdown, through the same preview as a report. A
+  file that cannot be read is never written over.
 - *Inspector* (resizable, collapsible, shown only for a selection, like the
   process inspector): the finding the entry belongs to, if any; priority,
   source and time; the full message (multi-line, selectable); the time to the

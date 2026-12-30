@@ -21,6 +21,7 @@ actions!(
         ToggleHierarchy,
         CopyRow,
         SelectRow,
+        BookmarkRow,
         SelectAll,
         SelectAbove,
         SelectBelow,
@@ -85,6 +86,9 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("alt-right", GoForward, "Forward"),
         Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
         Binding::new("x", SelectRow, "Select this row too, or not")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("b", BookmarkRow, "Bookmark this row, or not")
             .unless_typing()
             .on_screen(),
         Binding::new("ctrl-a", SelectAll, "Select every row")

@@ -101,7 +101,7 @@ fn reason(why: Why) -> &'static str {
 }
 
 /// The query with this file asked for, or no longer. Without any file only the journal is left, which needs no saying.
-fn toggled(text: &str, path: &Path) -> String {
+pub(super) fn toggled(text: &str, path: &Path) -> String {
     let values = |text: &str| -> Vec<String> {
         let files = tokens(text).into_iter().filter(|t| t.part == PART);
         files.map(|t| t.value).filter(|v| v != JOURNAL).collect()

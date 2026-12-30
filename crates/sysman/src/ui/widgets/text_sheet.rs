@@ -11,14 +11,13 @@ use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use super::save::save_as;
+use super::sheet::{room, titled};
 use super::text::footnote;
 use crate::ui::theme::{rem_px, theme};
 
 const COPIED: Duration = Duration::from_millis(1500);
 const WIDTH: f32 = 760.;
 const TEXT_HEIGHT: f32 = 440.;
-/// What the dialog and its margins take beside the text, and its note.
-const AROUND: f32 = 150.;
 const NOTE_HEIGHT: f32 = 46.;
 
 pub struct Head {
@@ -102,16 +101,7 @@ fn show(head: Head, sharing: Option<Sharing>, page: Task<Result<Page, String>>, 
         }
     });
     window.open_dialog(cx, move |dialog, window, cx| {
-        let t = theme(cx);
-        let rem = window.rem_size();
-        dialog
-            .title(title)
-            .w(rem_px(WIDTH).to_pixels(rem))
-            .margin_top(rem_px(40.).to_pixels(rem))
-            .bg(t.window)
-            .border_color(t.control_border)
-            .rounded(rem_px(12.))
-            .child(sheet.clone())
+        titled(dialog, title, sheet.clone(), WIDTH, window, cx)
     });
 }
 
@@ -191,11 +181,9 @@ impl Render for TextSheet {
                         .detach();
                     }))
             }));
-        let rem = window.rem_size();
         let note = if self.sharing.is_some() { NOTE_HEIGHT } else { 0. };
-        let room = window.viewport_size().height - rem_px(AROUND + note).to_pixels(rem);
         let body = div()
-            .h(room.min(rem_px(TEXT_HEIGHT).to_pixels(rem)))
+            .h(room(TEXT_HEIGHT, note, window))
             .rounded(t.card_radius)
             .border_1()
             .border_color(t.hairline)

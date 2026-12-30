@@ -1,5 +1,6 @@
 pub(crate) mod actions;
 mod around;
+mod bookmarks;
 mod charts;
 mod chips;
 mod command;
@@ -49,7 +50,7 @@ use crate::data::logs::{
     Reach, Scan, ScanState, Search, Split, Status, Stop, now_us, only, without_times,
 };
 use crate::data::prefs::prefs;
-use crate::ui::actions::{CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
+use crate::ui::actions::{BookmarkRow, CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
 use crate::ui::context::Link;
 use crate::ui::shell::paused;
 use crate::ui::theme::theme;
@@ -246,6 +247,7 @@ pub struct Logs {
     in_flight: HashSet<u32>,
     selected: Option<u32>,
     several: Several,
+    marks: bookmarks::Marks,
     inspected: Option<Inspected>,
     /// Stops what is read for the selected row once another is selected.
     stop: Stop,
@@ -392,6 +394,7 @@ impl Logs {
             in_flight: HashSet::new(),
             selected: None,
             several: Several::default(),
+            marks: Default::default(),
             inspected: None,
             stop: Stop::default(),
             reach: around::REACHES[0].0,
@@ -455,6 +458,7 @@ impl Logs {
         }
         this.recompute(cx);
         this.watch(cx);
+        this.load_marks(cx);
         if export::saving(cx).is_some() {
             this.watch_saving(cx);
         }
@@ -871,6 +875,7 @@ impl Logs {
         if self.view.key.scan != self.scan_gen {
             return;
         }
+        let exact = self.wanted_line();
         let nearest = {
             let index = self.scan.index();
             let reached = self
@@ -886,9 +891,11 @@ impl Logs {
                 .min_by_key(|(_, d)| *d)
                 .map(|(r, _)| r)
         };
-        if let Some(row) = nearest {
+        if let Some(row) = exact.or(nearest) {
             self.pending = None;
+            self.marks.wanted = None;
             let got = self.scan.index().row(row).map(|r| r.t_us);
+            let got = got.filter(|_| exact.is_none());
             self.nearest = got.and_then(|got| model::nearest_note(t_us, got)).map(Into::into);
             self.select(Some(row), cx);
             self.reveal(row);
@@ -1400,6 +1407,7 @@ impl Logs {
             .into_iter()
             .flatten()
             .any(|i| i.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.note_focused(window, cx)
     }
 }
 
@@ -1768,6 +1776,7 @@ fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32, stop:
 impl Render for Logs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
+        self.ensure_note(window, cx);
         #[cfg(debug_assertions)]
         self.dev_action(window, cx);
         let toolbar = self.toolbar(window, cx).into_any_element();
@@ -1799,6 +1808,7 @@ impl Render for Logs {
             .on_action(cx.listener(|this, _: &SelectBelow, _, cx| this.extend_by(1, cx)))
             .when(self.selected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &SelectRow, _, cx| this.mark_row(cx)))
+                    .on_action(cx.listener(|this, _: &BookmarkRow, window, cx| this.toggle_mark(window, cx)))
             })
             .when(self.has_details(), |d| {
                 d.on_action(cx.listener(|this, _: &CopyRow, window, cx| this.copy_selected(window, cx)))

@@ -7,7 +7,7 @@ use journal::packages::Transaction;
 use journal::reader::{Backend, Fields, Journal, Seek};
 
 use super::scan::{IDENTITY_FIELDS, LOCATE_WINDOW, Locate, identity, locate};
-use super::{Query, Row, Scan, Stop};
+use super::{Query, Row, Scan, Stop, entry_hash};
 
 const AT_ONCE: usize = 4096;
 // Reading on is cheaper than seeking up to so many rows; journalctl is started anew by every seek.
@@ -98,6 +98,24 @@ impl Chosen {
 
 pub fn only(ids: Range<u32>) -> Vec<Range<u32>> {
     std::iter::once(ids).collect()
+}
+
+/// Whether the entry of this time and hash is in the journal, which is opened if it is not yet.
+pub fn still_there(journal: &mut Option<Journal>, (t_us, hash): (u64, u64)) -> Result<bool> {
+    let journal = match journal {
+        Some(j) => j,
+        none => none.insert(super::open_journal()?),
+    };
+    journal.seek(Seek::Realtime(t_us))?;
+    for _ in 0..STRANGERS {
+        match journal.next(Fields::Only(IDENTITY_FIELDS))? {
+            Some(e) if e.t_us > t_us => return Ok(false),
+            Some(e) if (e.t_us, entry_hash(&e)) == (t_us, hash) => return Ok(true),
+            Some(_) => {}
+            None => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 struct Walk<'a> {
@@ -204,14 +222,14 @@ pub mod made_up {
 
     use super::super::demo;
 
-    static INSTEAD: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static INSTEAD: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
 
-    pub fn instead() -> Option<PathBuf> {
+    pub fn instead() -> Option<Vec<PathBuf>> {
         INSTEAD.lock().unwrap().clone()
     }
 
-    pub fn read_instead(path: &Path) {
-        *INSTEAD.lock().unwrap() = Some(path.to_path_buf());
+    pub fn read_instead(paths: &[PathBuf]) {
+        *INSTEAD.lock().unwrap() = Some(paths.to_vec());
     }
 
     pub fn journal(path: &Path, n: u64, from: u64, step_us: u64) {
@@ -225,7 +243,8 @@ pub mod made_up {
                  SYSLOG_IDENTIFIER={app}\n_COMM={app}\n_PID={}\n_UID=1000\n_SYSTEMD_UNIT={app}.service\n\
                  _HOSTNAME=workstation\n_CMDLINE=/usr/bin/{app} --config /etc/{app}.conf\n\
                  MESSAGE=request {i} for /items/{} was served in {} ms from the cache of the second node\n\n",
-                i * step_us + 1_000_000,
+                // several files of one boot are read in the order of this clock
+                t - 1_700_000_000_000_000,
                 7,
                 if i % 50 == 0 { 3 } else { 6 },
                 100 + i % 3,
@@ -255,7 +274,7 @@ mod tests {
         let (all, left) = (dir.path().join("all.journal"), dir.path().join("left.journal"));
         let from = now_us() - 3600 * SECOND;
         journal(&all, 3000, from, SECOND);
-        read_instead(&all);
+        read_instead(&[all]);
         let scan = Scan::start(Scope::range(from, from + 3000 * SECOND));
         while scan.state().is_running() {
             std::thread::sleep(Duration::from_millis(5));
@@ -280,7 +299,7 @@ mod tests {
         };
         assert_eq!(read(), ["2", "3", "4", "6", "1500", "1501", "1502", "2999"]);
         journal(&left, 2000, from + 1000 * SECOND, SECOND);
-        read_instead(&left);
+        read_instead(&[left]);
         let after = read();
         assert_eq!(
             after[..4],

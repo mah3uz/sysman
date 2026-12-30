@@ -21,7 +21,7 @@ const LOG_MAX: usize = 55_000;
 const MESSAGE_LINES: usize = 60;
 const TITLE_MAX: usize = 100;
 const BOOTS: usize = 3;
-const NOTE: &str = "Passwords and keys that are recognised are replaced by ***. A log can hold others, and names no rule \
+pub(super) const NOTE: &str = "Passwords and keys that are recognised are replaced by ***. A log can hold others, and names no rule \
                     knows, such as those of networks and files: read it before you share it.";
 
 /// What a report is about, taken from the screen; the rest is read in the background.
@@ -121,7 +121,7 @@ impl Report {
 }
 
 /// Text of a log as text: nothing in it becomes a heading, a link or a picture.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -145,7 +145,7 @@ fn code(text: &str) -> String {
     }
 }
 
-fn fence(lines: &[String], out: &mut Vec<String>) {
+pub(super) fn fence(lines: &[String], out: &mut Vec<String>) {
     if lines.is_empty() {
         return;
     }

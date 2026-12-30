@@ -93,7 +93,8 @@ impl Logs {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
             )
-            .child(div().ml_auto().child(self.export_menu(cx)))
+            .child(self.marks_button(cx).ml_auto())
+            .child(self.export_menu(cx))
             .child(
                 inspector_button(Button::new("logs-inspector").small(), "entry", selected, open)
                     .selected(open)
