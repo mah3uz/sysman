@@ -11,15 +11,15 @@ use gpui::{
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
-use rusqlite::{Connection, params};
 use schema::processes::Process;
 use schema::series::escape;
+use store::proc_minute::{COUNT, CPU_AVG, READ_AVG, RSS_AVG, RSS_MAX, WRITE_AVG};
 
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
-use crate::data::history::{Bucket, History, bucket_width, db_path};
+use crate::data::history::{Bucket, History, Proc, bucket_width, db_path};
 use crate::data::insights::{
     self, DISK_WINDOW_S, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, OOM_WINDOW_S, PRESSURE_WINDOW_S,
     ProcHistory, Severity, Target, band_label, short_duration,
@@ -108,34 +108,88 @@ struct Consumer {
     samples: u64,
 }
 
-fn consumers(conn: &Connection, from: i64, to: i64) -> Result<Vec<Consumer>> {
-    let mut stmt = conn.prepare_cached(
-        "WITH m AS (
-           SELECT p.comm AS comm, max(p.cmdline) AS cmdline, count(*) AS procs, sum(r.rss_avg) AS rss,
-                  sum(r.rss_max) AS rss_max, sum(r.cpu_avg) AS cpu, sum(r.read_bps_avg) AS rd,
-                  sum(r.write_bps_avg) AS wr, sum(r.count) AS n
-           FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1 AND r.t < ?2
-           WHERE p.last_t >= ?1
-           GROUP BY p.comm, r.t)
-         SELECT comm, max(cmdline), max(procs), avg(rss), max(rss_max), avg(cpu), max(cpu), avg(rd), avg(wr), sum(n)
-         FROM m GROUP BY comm",
-    )?;
-    let rows = stmt.query_map(params![from, to], |r| {
-        Ok(Consumer {
-            comm: r.get(0)?,
-            cmdline: r.get(1)?,
-            processes: r.get(2)?,
-            avg_rss: r.get(3)?,
-            peak_rss: r.get(4)?,
-            cpu: r.get(5)?,
-            peak_cpu: r.get(6)?,
-            read: r.get(7)?,
-            write: r.get(8)?,
-            net: None,
-            samples: r.get::<_, i64>(9)?.max(0) as u64,
-        })
+#[derive(Default)]
+struct Totals {
+    cmdline: Option<String>,
+    processes: usize,
+    rss: Mean,
+    peak_rss: Option<f64>,
+    cpu: Mean,
+    peak_cpu: Option<f64>,
+    read: Mean,
+    write: Mean,
+    samples: i64,
+}
+
+#[derive(Default)]
+struct Mean {
+    sum: f64,
+    n: u32,
+}
+
+impl Mean {
+    fn add(&mut self, v: Option<f64>) {
+        self.sum += v.unwrap_or_default();
+        self.n += u32::from(v.is_some());
+    }
+
+    fn get(&self) -> Option<f64> {
+        (self.n > 0).then(|| self.sum / f64::from(self.n))
+    }
+}
+
+type Sums = (usize, [Option<f64>; 5]);
+
+/// The instances of a command add up in each minute before the minutes are averaged.
+fn consumers(history: &History, from: i64, to: i64) -> Result<Vec<Consumer>> {
+    const SUMS: [usize; 5] = [RSS_AVG, RSS_MAX, CPU_AVG, READ_AVG, WRITE_AVG];
+    let procs: HashMap<i64, Proc> = history
+        .procs_between(from, i64::MAX)?
+        .into_iter()
+        .map(|p| (p.id, p))
+        .collect();
+    let mut all: BTreeMap<&str, Totals> = BTreeMap::new();
+    history.proc_minutes(from, to, |rows| {
+        let mut minutes: HashMap<(&str, i64), Sums> = HashMap::new();
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            let Some(p) = procs.get(id) else { continue };
+            let (processes, sums) = minutes.entry((&p.comm, *t)).or_default();
+            *processes += 1;
+            for (sum, column) in sums.iter_mut().zip(SUMS) {
+                *sum = rows.real(i, column).map(|v| sum.unwrap_or_default() + v).or(*sum);
+            }
+            let total = all.entry(&p.comm).or_default();
+            total.samples += rows.int(i, COUNT).unwrap_or_default();
+            if total.cmdline < p.cmdline {
+                total.cmdline.clone_from(&p.cmdline);
+            }
+        }
+        for ((comm, _), (processes, [rss, rss_max, cpu, read, write])) in minutes {
+            let total = all.entry(comm).or_default();
+            let peak = |a: Option<f64>, b: Option<f64>| a.map_or(b, |a| Some(b.map_or(a, |b| a.max(b))));
+            total.processes = total.processes.max(processes);
+            total.rss.add(rss);
+            total.peak_rss = peak(total.peak_rss, rss_max);
+            total.cpu.add(cpu);
+            total.peak_cpu = peak(total.peak_cpu, cpu);
+            total.read.add(read);
+            total.write.add(write);
+        }
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let consumer = |(comm, t): (&str, Totals)| Consumer {
+        comm: comm.to_owned(),
+        cmdline: t.cmdline,
+        processes: t.processes as _,
+        avg_rss: t.rss.get(),
+        peak_rss: t.peak_rss,
+        cpu: t.cpu.get(),
+        peak_cpu: t.peak_cpu,
+        read: t.read.get(),
+        write: t.write.get(),
+        net: None,
+        samples: t.samples.max(0) as u64,
+    };
+    Ok(all.into_iter().map(consumer).collect())
 }
 
 /// The live table grouped by command, for the one metric history does not keep.
@@ -235,36 +289,30 @@ fn caption_line(c: &Consumer, metric: Metric) -> String {
 }
 
 /// Stored minutes of every process seen in the window, oldest first.
-fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, r.t, r.rss_avg, r.cpu_avg
-         FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1
-         WHERE p.last_t >= ?1 ORDER BY p.id, r.t",
-    )?;
-    let mut rows = stmt.query([from])?;
-    let mut out: Vec<(i64, ProcHistory)> = Vec::new();
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        if out.last().is_none_or(|(last, _)| *last != id) {
-            out.push((
-                id,
-                ProcHistory {
-                    pid: r.get(1)?,
-                    start_time: r.get::<_, i64>(2)? as u64,
-                    comm: r.get(3)?,
-                    cmdline: r.get(4)?,
-                    minutes: Vec::new(),
-                },
-            ));
-        }
-        let minute = Minute {
-            t: r.get::<_, i64>(5)? as f64,
-            rss: r.get(6)?,
-            cpu: r.get(7)?,
+fn proc_histories(history: &History, from: i64) -> Result<Vec<ProcHistory>> {
+    let mut procs: BTreeMap<i64, ProcHistory> = BTreeMap::new();
+    for p in history.procs_between(from, i64::MAX)? {
+        let known = ProcHistory {
+            pid: p.pid as _,
+            start_time: p.start_time as u64,
+            comm: p.comm,
+            cmdline: p.cmdline,
+            minutes: Vec::new(),
         };
-        out.last_mut().expect("pushed above").1.minutes.push(minute);
+        procs.insert(p.id, known);
     }
-    Ok(out.into_iter().map(|(_, p)| p).collect())
+    history.proc_minutes(from, i64::MAX, |rows| {
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            if let Some(p) = procs.get_mut(id) {
+                p.minutes.push(Minute {
+                    t: *t as f64,
+                    rss: rows.real(i, RSS_AVG),
+                    cpu: rows.real(i, CPU_AVG),
+                });
+            }
+        }
+    })?;
+    Ok(procs.into_values().filter(|p| !p.minutes.is_empty()).collect())
 }
 
 /// Recent stored history the rules read; re-read every `RELOAD_S`.
@@ -305,14 +353,14 @@ fn load_recent(now: f64, mounts: Vec<String>) -> Result<Recent> {
         oom: points("/memory/oom_kills_total", OOM_WINDOW_S as i64 + 600, 140, |b| b.max)?,
         pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
         fs,
-        procs: proc_histories(history.conn(), to - insights::GROWTH_WINDOW_S as i64)?,
+        procs: proc_histories(&history, to - insights::GROWTH_WINDOW_S as i64)?,
     })
 }
 
 fn load_consumers(window: Range, now: f64) -> Result<Vec<Consumer>> {
     let history = History::open(&db_path())?;
     let to = now as i64 + 1;
-    consumers(history.conn(), to - window.span_s(), to)
+    consumers(&history, to - window.span_s(), to)
 }
 
 fn wall_clock() -> f64 {
@@ -1186,11 +1234,14 @@ impl Render for Insights {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
 
     fn db() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join("history.db")).unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
         conn.execute_batch(schema::db::SCHEMA).unwrap();
         (dir, conn)
     }
@@ -1213,7 +1264,7 @@ mod tests {
 
     #[test]
     fn concurrent_instances_of_a_command_add_up_per_minute() {
-        let (_dir, conn) = db();
+        let (dir, conn) = db();
         conn.execute_batch(
             "INSERT INTO procs VALUES (1, 10, 1, 'chrome', '/opt/chrome', 'me', 0, 600);
              INSERT INTO procs VALUES (2, 11, 1, 'chrome', '/opt/chrome --type=renderer', 'me', 0, 600);
@@ -1227,7 +1278,8 @@ mod tests {
                     (4, 40, 99, 99, 9999, 9999, NULL, NULL, 30);",
         )
         .unwrap();
-        let mut all = consumers(&conn, 100, 300).unwrap();
+        let history = History::open(&dir.path().join("history.db")).unwrap();
+        let mut all = consumers(&history, 100, 300).unwrap();
         all.sort_by(|a, b| a.comm.cmp(&b.comm));
         assert_eq!(
             all.len(),
@@ -1326,7 +1378,7 @@ mod tests {
 
     #[test]
     fn process_histories_group_minutes_by_instance_in_time_order() {
-        let (_dir, conn) = db();
+        let (dir, conn) = db();
         conn.execute_batch(
             "INSERT INTO procs VALUES (1, 10, 5, 'a', NULL, NULL, 0, 600);
              INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 600);
@@ -1334,7 +1386,8 @@ mod tests {
              VALUES (1, 180, 1, 100, 30), (1, 120, 2, NULL, 30), (2, 120, 3, 300, 30), (2, 0, 9, 9, 30);",
         )
         .unwrap();
-        let h = proc_histories(&conn, 100).unwrap();
+        let history = History::open(&dir.path().join("history.db")).unwrap();
+        let h = proc_histories(&history, 100).unwrap();
         assert_eq!(h.len(), 2, "a reused pid is a separate instance");
         assert_eq!((h[0].pid, h[0].start_time), (10, 5));
         assert_eq!(h[0].minutes.iter().map(|m| m.t).collect::<Vec<_>>(), [120., 180.]);

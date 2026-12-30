@@ -1,5 +1,5 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use schema::processes::Process;
+use store::{Ids, Kind, Reader, Readings, minute, proc, proc_minute};
 
 use crate::data::live::socket_path;
 
@@ -62,16 +63,31 @@ pub enum ProcField {
 }
 
 impl ProcField {
-    /// `proc_points` column, then the `proc_rollup_1m` columns for min, weighted avg and max.
-    fn columns(self) -> (&'static str, [&'static str; 3]) {
+    fn raw(self) -> usize {
         match self {
-            Self::Cpu => ("cpu_pct", ["cpu_avg", "cpu_avg", "cpu_max"]),
-            Self::Rss => ("rss_bytes", ["rss_avg", "rss_avg", "rss_max"]),
-            Self::Threads => ("threads", ["threads_max"; 3]),
-            Self::Fds => ("fds", ["fds_max"; 3]),
-            Self::Read => ("read_bps", ["read_bps_avg"; 3]),
-            Self::Write => ("write_bps", ["write_bps_avg"; 3]),
+            Self::Cpu => proc::CPU,
+            Self::Rss => proc::RSS,
+            Self::Threads => proc::THREADS,
+            Self::Fds => proc::FDS,
+            Self::Read => proc::READ,
+            Self::Write => proc::WRITE,
         }
+    }
+
+    fn minute(self) -> [usize; 3] {
+        match self {
+            Self::Cpu => [proc_minute::CPU_AVG, proc_minute::CPU_AVG, proc_minute::CPU_MAX],
+            Self::Rss => [proc_minute::RSS_AVG, proc_minute::RSS_AVG, proc_minute::RSS_MAX],
+            Self::Threads => [proc_minute::THREADS_MAX; 3],
+            Self::Fds => [proc_minute::FDS_MAX; 3],
+            Self::Read => [proc_minute::READ_AVG; 3],
+            Self::Write => [proc_minute::WRITE_AVG; 3],
+        }
+    }
+
+    /// Minutes keep these as whole numbers, and so do averages of minutes.
+    fn whole(self) -> bool {
+        matches!(self, Self::Threads | Self::Fds)
     }
 }
 
@@ -108,11 +124,12 @@ fn proc_row(r: &rusqlite::Row) -> rusqlite::Result<Proc> {
     })
 }
 
-/// Read-only view of the daemon's `history.db`; WAL lets it read while the daemon writes.
+/// Read-only view of `history.db` as it was at the first query; for one load, as it holds up the write-ahead log's reuse.
 pub struct History {
     conn: Connection,
-    /// Oldest `t` per table and series or process; instances live for one load, so pruning cannot outdate it.
-    oldest: RefCell<HashMap<(&'static str, i64), Option<i64>>>,
+    reader: Reader,
+    oldest: RefCell<HashMap<(Kind, i64), Option<i64>>>,
+    has_seen: OnceCell<()>,
     /// Whether `procs` has `ppid` and `cgroup_id`; a database from an older daemon lacks them. Checked once.
     has_origin: Cell<Option<bool>>,
 }
@@ -198,9 +215,16 @@ impl History {
 
     pub fn open(path: &Path) -> Result<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        store::check_version(&conn)?;
+        // rows move from table to table as they are packed, so all queries must see the same moment
+        conn.execute_batch("BEGIN")?;
         Ok(Self {
-            conn: Connection::open_with_flags(path, flags)?,
+            conn,
+            reader: Reader::default(),
             oldest: RefCell::default(),
+            has_seen: OnceCell::new(),
             has_origin: Cell::default(),
         })
     }
@@ -225,12 +249,23 @@ impl History {
         };
         let tier = self.series_tier(id, from, to)?;
         let w = width(tier, from, to, buckets);
-        let (table, aggregates) = match tier {
-            Tier::Raw => ("points", "min(value), avg(value), max(value)"),
-            Tier::Minute => ("rollup_1m", "min(min), sum(avg * count) / sum(count), max(max)"),
-            Tier::Quarter => ("rollup_15m", "min(min), sum(avg * count) / sum(count), max(max)"),
-        };
-        self.bucketed(table, "series_id", id, aggregates, from, to, w)
+        self.bucketed(series_kind(tier), id, (from, to, w), |rows, i| match tier {
+            Tier::Raw => ([rows.real(i, 0); 3], 1.),
+            _ => (
+                [minute::MIN, minute::AVG, minute::MAX].map(|c| rows.real(i, c)),
+                rows.real(i, minute::COUNT).unwrap_or_default(),
+            ),
+        })
+    }
+
+    pub fn first_recorded(&self) -> Result<Option<i64>> {
+        let meta: Option<i64> = self.conn.query_row("SELECT min(t) FROM meta", [], |r| r.get(0))?;
+        let quarter = self.reader.first(&self.conn, Kind::Quarter)?;
+        Ok(meta.into_iter().chain(quarter).min())
+    }
+
+    pub fn proc_minutes(&self, from: i64, to: i64, each: impl FnMut(&Readings)) -> Result<()> {
+        self.reader.scan(&self.conn, Kind::ProcMinute, Ids::All, from, to, each)
     }
 
     /// Every series path that starts with `prefix`.
@@ -258,15 +293,17 @@ impl History {
     pub fn proc_series(&self, proc_id: i64, field: ProcField, from: i64, to: i64, buckets: u32) -> Result<Vec<Bucket>> {
         let tier = self.proc_tier(&[proc_id], from, to)?;
         let w = width(tier, from, to, buckets);
-        let (raw, [lo, avg, hi]) = field.columns();
-        let (table, aggregates) = match tier {
-            Tier::Raw => ("proc_points", format!("min({raw}), avg({raw}), max({raw})")),
+        let mut out = self.bucketed(proc_kind(tier), proc_id, (from, to, w), |rows, i| match tier {
+            Tier::Raw => ([rows.real(i, field.raw()); 3], 1.),
             _ => (
-                "proc_rollup_1m",
-                format!("min({lo}), sum({avg} * count) / sum(CASE WHEN {avg} IS NOT NULL THEN count END), max({hi})"),
+                field.minute().map(|c| rows.real(i, c)),
+                rows.real(i, proc_minute::COUNT).unwrap_or_default(),
             ),
-        };
-        self.bucketed(table, "proc_id", proc_id, &aggregates, from, to, w)
+        })?;
+        if tier != Tier::Raw && field.whole() {
+            out.iter_mut().for_each(|b| b.avg = b.avg.trunc());
+        }
+        Ok(out)
     }
 
     /// The recorded process instance `(pid, start_time)`, if the daemon has stored it yet.
@@ -308,10 +345,11 @@ impl History {
         let Some((pid, comm, mut ppid, start, Some(cgroup))) = row else {
             return Ok(None);
         };
+        self.seen()?;
         let mut chain = vec![(pid as u32, comm)];
         let mut parent = self.conn.prepare_cached(
             "SELECT pid, comm, ppid, start_time FROM procs WHERE pid = ?1 AND start_time <= ?2
-             ORDER BY (last_t >= ?2) DESC, start_time DESC LIMIT 1",
+             ORDER BY (last_t >= ?2 OR id IN (SELECT id FROM temp.running WHERE t >= ?2)) DESC, start_time DESC LIMIT 1",
         )?;
         let mut child_start = start;
         while chain.len() < MAX_LINEAGE && chain.last().is_some_and(|(p, _)| *p != 1) {
@@ -349,90 +387,102 @@ impl History {
         Ok(known)
     }
 
+    /// `procs` with the time each was last seen, which the daemon writes there only once a process is gone.
+    fn seen(&self) -> Result<&'static str> {
+        if self.has_seen.get().is_none() {
+            self.conn.execute_batch(
+                "CREATE TEMP TABLE running (id INTEGER PRIMARY KEY, t INTEGER NOT NULL);
+                 CREATE TEMP VIEW seen AS
+                 SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, p.user, p.first_t,
+                   max(p.last_t, coalesce(a.t, p.last_t)) AS last_t
+                 FROM main.procs p LEFT JOIN temp.running a ON a.id = p.id;",
+            )?;
+            let mut insert = self.conn.prepare("INSERT INTO temp.running VALUES (?1, ?2)")?;
+            for (id, t) in self.reader.alive(&self.conn)? {
+                insert.execute([id, t])?;
+            }
+            let _ = self.has_seen.set(());
+        }
+        Ok("temp.seen")
+    }
+
     /// Processes whose command name contains `name`, ignoring case, most recently seen first.
     pub fn find_procs(&self, name: &str) -> Result<Vec<Proc>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM procs
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM {}
              WHERE instr(lower(comm), lower(?1)) > 0 ORDER BY last_t DESC LIMIT 500",
-        )?;
-        let rows = stmt.query_map([name], |r| {
-            Ok(Proc {
-                id: r.get(0)?,
-                pid: r.get(1)?,
-                start_time: r.get(2)?,
-                comm: r.get(3)?,
-                cmdline: r.get(4)?,
-                user: r.get(5)?,
-                first_t: r.get(6)?,
-                last_t: r.get(7)?,
-            })
-        })?;
+            self.seen()?
+        ))?;
+        let rows = stmt.query_map([name], proc_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every process instance recorded at some point in `[from, to)`.
     pub fn procs_between(&self, from: i64, to: i64) -> Result<Vec<Proc>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM procs
-             WHERE last_t >= ?1 AND first_t < ?2",
-        )?;
-        let rows = stmt.query_map([from, to], |r| {
-            Ok(Proc {
-                id: r.get(0)?,
-                pid: r.get(1)?,
-                start_time: r.get(2)?,
-                comm: r.get(3)?,
-                cmdline: r.get(4)?,
-                user: r.get(5)?,
-                first_t: r.get(6)?,
-                last_t: r.get(7)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM {}
+             WHERE id IN (SELECT id FROM procs WHERE last_t >= ?1 UNION ALL SELECT id FROM temp.running)
+             AND last_t >= ?1 AND first_t < ?2",
+            self.seen()?
+        ))?;
+        let rows = stmt.query_map([from, to], proc_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Recorded processes whose name contains `query`, or whose pid is `query`, most recently seen first.
     pub fn search_procs(&self, query: &str, limit: u32) -> Result<Vec<Proc>> {
         let pid = query.trim().parse::<i64>().unwrap_or(-1);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM procs
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM {}
              WHERE pid = ?2 OR (?2 < 0 AND instr(lower(comm), lower(?1)) > 0) ORDER BY last_t DESC LIMIT ?3",
-        )?;
+            self.seen()?
+        ))?;
         let rows = stmt.query_map(params![query.trim(), pid, limit], proc_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Each process's newest `proc_points` row in `(t - within, t]`, busiest first.
     pub fn procs_at(&self, t: i64, within: i64, limit: u32) -> Result<Vec<(Proc, ProcPoint)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, p.user, p.first_t, p.last_t,
-                    x.t, x.cpu_pct, x.rss_bytes
-             FROM (SELECT proc_id, max(t) AS t FROM proc_points WHERE t <= ?1 AND t > ?1 - ?2 GROUP BY proc_id) AS m
-             JOIN proc_points AS x ON x.proc_id = m.proc_id AND x.t = m.t
-             JOIN procs AS p ON p.id = m.proc_id
-             ORDER BY x.cpu_pct IS NULL, x.cpu_pct DESC LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![t, within, limit], |r| {
-            Ok((
-                proc_row(r)?,
-                ProcPoint {
-                    t: r.get(8)?,
-                    cpu_pct: r.get(9)?,
-                    rss_bytes: r.get(10)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = (self.reader).read(&self.conn, Kind::ProcPoints, Ids::All, t - within + 1, t + 1)?;
+        let mut newest: HashMap<i64, usize> = HashMap::new();
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            let known = newest.entry(*id).or_insert(i);
+            if rows.keys()[*known].1 < *t {
+                *known = i;
+            }
+        }
+        let mut newest: Vec<usize> = newest.into_values().collect();
+        let cpu = |i: usize| rows.real(i, proc::CPU).unwrap_or(f64::NEG_INFINITY);
+        newest.sort_by(|a, b| cpu(*b).total_cmp(&cpu(*a)).then(rows.keys()[*a].cmp(&rows.keys()[*b])));
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM {} WHERE id = ?1",
+            self.seen()?
+        ))?;
+        let mut out = Vec::new();
+        for i in newest {
+            if out.len() == limit as usize {
+                break;
+            }
+            let (id, t) = rows.keys()[i];
+            let point = ProcPoint {
+                t,
+                cpu_pct: rows.real(i, proc::CPU),
+                rss_bytes: rows.int(i, proc::RSS),
+            };
+            out.extend(stmt.query_row([id], proc_row).optional()?.map(|p| (p, point)));
+        }
+        Ok(out)
     }
 
     /// What `procs_at` would give for the scan `table` read at `t`, which history may not hold yet.
     pub fn procs_in(&self, table: &[Process], t: i64, limit: usize) -> Result<Vec<(Proc, ProcPoint)>> {
         let mut rows: Vec<&Process> = table.iter().collect();
         rows.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM procs
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id, pid, start_time, comm, cmdline, user, first_t, last_t FROM {}
              WHERE pid = ?1 AND start_time = ?2",
-        )?;
+            self.seen()?
+        ))?;
         let mut out = Vec::new();
         for r in rows.into_iter().take(limit) {
             let proc = stmt
@@ -456,31 +506,37 @@ impl History {
         }
         let tier = self.proc_tier(ids, from, to)?;
         let w = width(tier, from, to, buckets);
-        let (raw, [_, avg, _]) = field.columns();
-        let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
         // A minute's total is the sample-weighted sum over the minute's scans; an instance that ran for
         // part of it adds only that part.
-        let (table, total) = match tier {
-            Tier::Raw => ("proc_points", format!("sum({raw})")),
-            _ => (
-                "proc_rollup_1m",
-                format!("sum({avg} * count) / max(CASE WHEN {avg} IS NOT NULL THEN count END)"),
-            ),
-        };
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT t / ?3 * ?3 AS b, min(s), avg(s), max(s) FROM (
-               SELECT t, {total} AS s FROM {table} WHERE proc_id IN ({ids}) AND t >= ?1 AND t < ?2 GROUP BY t)
-             WHERE s IS NOT NULL GROUP BY b ORDER BY b"
-        ))?;
-        let rows = stmt.query_map(params![from, to, w], |r| {
-            Ok(Bucket {
-                t: r.get(0)?,
-                min: r.get(1)?,
-                avg: r.get(2)?,
-                max: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut totals: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+        self.reader
+            .scan(&self.conn, proc_kind(tier), Ids::Set(&ids), from, to, |rows| {
+                for (i, (_, t)) in rows.keys().iter().enumerate() {
+                    let (v, n) = match tier {
+                        Tier::Raw => (rows.real(i, field.raw()), 1.),
+                        _ => (
+                            rows.real(i, field.minute()[1]),
+                            rows.real(i, proc_minute::COUNT).unwrap_or_default(),
+                        ),
+                    };
+                    if let Some(v) = v {
+                        let total = totals.entry(*t).or_default();
+                        *total = (total.0 + v * n, total.1.max(n));
+                    }
+                }
+            })?;
+        let mut out = Buckets::default();
+        for (t, (sum, n)) in totals {
+            let mut total = sum / n;
+            if tier != Tier::Raw && field.whole() {
+                total = total.trunc();
+            }
+            out.add(t / w * w, [Some(total); 3], 1.);
+        }
+        Ok(out.done())
     }
 
     /// Stored readings of a series in `[from, to)`, from the tier `series` reads.
@@ -492,38 +548,35 @@ impl History {
         let Some(id) = id else {
             return Ok(0);
         };
-        let table = match self.series_tier(id, from, to)? {
-            Tier::Raw => "SELECT count(*) FROM points",
-            Tier::Minute => "SELECT coalesce(sum(count), 0) FROM rollup_1m",
-            Tier::Quarter => "SELECT coalesce(sum(count), 0) FROM rollup_15m",
-        };
-        Ok(self.conn.query_row(
-            &format!("{table} WHERE series_id = ?1 AND t >= ?2 AND t < ?3"),
-            params![id, from, to],
-            |r| r.get(0),
-        )?)
+        let tier = self.series_tier(id, from, to)?;
+        self.count(series_kind(tier), id, from, to)
     }
 
     /// Stored readings of one process in `[from, to)`, from the tier `proc_series` reads.
     pub fn proc_sample_count(&self, proc_id: i64, from: i64, to: i64) -> Result<i64> {
-        let table = match self.proc_tier(&[proc_id], from, to)? {
-            Tier::Raw => "SELECT count(*) FROM proc_points",
-            _ => "SELECT coalesce(sum(count), 0) FROM proc_rollup_1m",
-        };
-        Ok(self.conn.query_row(
-            &format!("{table} WHERE proc_id = ?1 AND t >= ?2 AND t < ?3"),
-            params![proc_id, from, to],
-            |r| r.get(0),
-        )?)
+        let tier = self.proc_tier(&[proc_id], from, to)?;
+        self.count(proc_kind(tier), proc_id, from, to)
+    }
+
+    fn count(&self, kind: Kind, id: i64, from: i64, to: i64) -> Result<i64> {
+        let mut n = 0;
+        self.reader.scan(&self.conn, kind, Ids::One(id), from, to, |rows| {
+            n += match kind {
+                Kind::Points | Kind::ProcPoints => rows.len() as i64,
+                Kind::ProcMinute => (0..rows.len()).filter_map(|i| rows.int(i, proc_minute::COUNT)).sum(),
+                _ => (0..rows.len()).filter_map(|i| rows.int(i, minute::COUNT)).sum(),
+            };
+        })?;
+        Ok(n)
     }
 
     /// The span's tier, or a coarser one when `from` predates the finer tier's data and the coarser reaches further.
     fn series_tier(&self, id: i64, from: i64, to: i64) -> Result<Tier> {
         let mut tier = Tier::for_span(to - from);
-        if tier == Tier::Raw && self.coarser_reaches("points", "rollup_1m", "series_id", id, from)? {
+        if tier == Tier::Raw && self.coarser_reaches(Kind::Points, Kind::Minute, id, from)? {
             tier = Tier::Minute;
         }
-        if tier == Tier::Minute && self.coarser_reaches("rollup_1m", "rollup_15m", "series_id", id, from)? {
+        if tier == Tier::Minute && self.coarser_reaches(Kind::Minute, Kind::Quarter, id, from)? {
             tier = Tier::Quarter;
         }
         Ok(tier)
@@ -535,67 +588,100 @@ impl History {
             return Ok(Tier::Minute);
         }
         for &id in ids {
-            if self.coarser_reaches("proc_points", "proc_rollup_1m", "proc_id", id, from)? {
+            if self.coarser_reaches(Kind::ProcPoints, Kind::ProcMinute, id, from)? {
                 return Ok(Tier::Minute);
             }
         }
         Ok(Tier::Raw)
     }
 
-    fn coarser_reaches(&self, fine: &'static str, coarse: &'static str, key: &str, id: i64, from: i64) -> Result<bool> {
-        let Some(coarse) = self.oldest(coarse, key, id)? else {
+    fn coarser_reaches(&self, fine: Kind, coarse: Kind, id: i64, from: i64) -> Result<bool> {
+        let fine = self.oldest(fine, id)?;
+        if fine.is_some_and(|fine| from >= fine) {
             return Ok(false);
-        };
+        }
         Ok(self
-            .oldest(fine, key, id)?
-            .is_none_or(|fine| from < fine && coarse < fine))
+            .oldest(coarse, id)?
+            .is_some_and(|coarse| fine.is_none_or(|fine| coarse < fine)))
     }
 
-    fn oldest(&self, table: &'static str, key: &str, id: i64) -> Result<Option<i64>> {
-        if let Some(&t) = self.oldest.borrow().get(&(table, id)) {
+    fn oldest(&self, kind: Kind, id: i64) -> Result<Option<i64>> {
+        if let Some(&t) = self.oldest.borrow().get(&(kind, id)) {
             return Ok(t);
         }
-        let t = self
-            .conn
-            .query_row(&format!("SELECT min(t) FROM {table} WHERE {key} = ?1"), [id], |r| {
-                r.get(0)
-            })?;
-        self.oldest.borrow_mut().insert((table, id), t);
+        let t = self.reader.oldest(&self.conn, kind, id)?;
+        self.oldest.borrow_mut().insert((kind, id), t);
         Ok(t)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bucketed(
         &self,
-        table: &str,
-        key: &str,
+        kind: Kind,
         id: i64,
-        aggregates: &str,
-        from: i64,
-        to: i64,
-        width: i64,
+        (from, to, width): (i64, i64, i64),
+        row: impl Fn(&Readings, usize) -> ([Option<f64>; 3], f64),
     ) -> Result<Vec<Bucket>> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT t / ?4 * ?4 AS b, {aggregates} FROM {table}
-             WHERE {key} = ?1 AND t >= ?2 AND t < ?3 GROUP BY b ORDER BY b"
-        ))?;
-        let rows = stmt.query_map(params![id, from, to, width], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, Option<f64>>(1)?,
-                r.get::<_, Option<f64>>(2)?,
-                r.get::<_, Option<f64>>(3)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            if let (t, Some(min), Some(avg), Some(max)) = row? {
-                out.push(Bucket { t, min, avg, max });
+        let mut out = Buckets::default();
+        self.reader.scan(&self.conn, kind, Ids::One(id), from, to, |rows| {
+            for (i, (_, t)) in rows.keys().iter().enumerate() {
+                let (values, n) = row(rows, i);
+                out.add(t / width * width, values, n);
             }
-        }
-        Ok(out)
+        })?;
+        Ok(out.done())
     }
 }
+
+fn series_kind(tier: Tier) -> Kind {
+    match tier {
+        Tier::Raw => Kind::Points,
+        Tier::Minute => Kind::Minute,
+        Tier::Quarter => Kind::Quarter,
+    }
+}
+
+fn proc_kind(tier: Tier) -> Kind {
+    match tier {
+        Tier::Raw => Kind::ProcPoints,
+        _ => Kind::ProcMinute,
+    }
+}
+
+#[derive(Default)]
+struct Buckets {
+    done: Vec<Bucket>,
+    open: Option<(i64, [Option<f64>; 3], f64)>,
+}
+
+impl Buckets {
+    fn add(&mut self, t: i64, [lo, avg, hi]: [Option<f64>; 3], n: f64) {
+        if self.open.is_some_and(|(open, ..)| open != t) {
+            self.close();
+        }
+        let (_, [min, sum, max], count) = self.open.get_or_insert((t, [None; 3], 0.));
+        *min = min.map_or(lo, |m| Some(lo.map_or(m, |v| m.min(v))));
+        *max = max.map_or(hi, |m| Some(hi.map_or(m, |v| m.max(v))));
+        if let Some(v) = avg {
+            *sum = Some(sum.unwrap_or_default() + v * n);
+            *count += n;
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some((t, [Some(min), Some(sum), Some(max)], n)) = self.open.take() {
+            let avg = sum / n;
+            self.done.push(Bucket { t, min, avg, max });
+        }
+    }
+
+    fn done(mut self) -> Vec<Bucket> {
+        self.close();
+        self.done
+    }
+}
+
+#[cfg(test)]
+mod compare;
 
 #[cfg(test)]
 mod tests {
@@ -666,6 +752,7 @@ mod tests {
     fn db() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join("history.db")).unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
         conn.execute_batch(schema::db::SCHEMA).unwrap();
         conn.execute("INSERT INTO series (id, path) VALUES (1, '/cpu/total_pct')", [])
             .unwrap();
