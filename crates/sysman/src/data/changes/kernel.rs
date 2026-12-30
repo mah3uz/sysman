@@ -77,7 +77,7 @@ impl Boot {
             .or_else(|| ata(line))
             .or_else(|| self.scsi(line))
             .or_else(|| card(line))
-            .or_else(|| link(line))
+            .or_else(|| link(line).map(|(name, speed)| Event::Link(name, speed)))
         {
             self.events.push((t_us, since_boot_us, event));
         }
@@ -193,7 +193,8 @@ fn card(line: &str) -> Option<Event> {
     drive(host.to_owned(), model)
 }
 
-fn link(line: &str) -> Option<Event> {
+/// The adapter whose link a kernel line reports, and its speed while it is up.
+pub(in crate::data) fn link(line: &str) -> Option<(String, Option<u32>)> {
     static UP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:link (?:is )?|nic )up\b[^\d]{0,16}(\d+(?:\.\d+)?) ?([gm])b(?:ps|it)").expect("valid")
     });
@@ -217,7 +218,7 @@ fn link(line: &str) -> Option<Event> {
     let other = ["ata", "pcie", "pci", "nvme", "usb"]
         .iter()
         .any(|p| name.starts_with(p));
-    (!other).then(|| Event::Link(name.to_owned(), speed))
+    (!other).then(|| (name.to_owned(), speed))
 }
 
 fn speed(mbps: u32) -> String {

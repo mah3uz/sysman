@@ -81,6 +81,8 @@ pub fn temperature(celsius: f64, decimals: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Percent,
+    /// A percentage that matters below one.
+    SmallPercent,
     /// A 0–100 score shown without a sign, as on the pressure axis.
     Index,
     Bytes,
@@ -96,6 +98,7 @@ impl Unit {
     pub fn format(self, v: f64) -> String {
         match self {
             Self::Percent => format!("{v:.0}%"),
+            Self::SmallPercent => format!("{v:.1}%"),
             Self::Index => format!("{v:.0}"),
             Self::Bytes => bytes(v),
             Self::BytesPerSec => format!("{}/s", bytes(v)),
@@ -180,6 +183,7 @@ mod tests {
     #[test]
     fn units_carry_their_suffix() {
         assert_eq!(Unit::Percent.format(84.6), "85%");
+        assert_eq!(Unit::SmallPercent.format(0.4), "0.4%", "half the limit is not 0%");
         assert_eq!(Unit::Index.format(34.), "34");
         assert_eq!(Unit::BytesPerSec.format(164. * 1024.), "164.0 KB/s");
         assert_eq!(Unit::BytesPerSec.format(0.), "0 bytes/s");

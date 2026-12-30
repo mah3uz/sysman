@@ -23,6 +23,8 @@ pub enum Kind {
     RestartLoop,
     UnitFailed,
     Packages,
+    /// Read from the journal and the adapters' counters for the Network screen, never stored.
+    LinkDrop,
     Boot,
     Shutdown,
     Suspend,
@@ -62,6 +64,7 @@ impl Kind {
             Self::RestartLoop => IconName::RefreshCw,
             Self::UnitFailed => IconName::CircleX,
             Self::Packages => IconName::Blocks,
+            Self::LinkDrop => IconName::Unplug,
             Self::Boot => IconName::Play,
             Self::Shutdown | Self::Suspend | Self::Resume => IconName::Pause,
         }
@@ -70,7 +73,7 @@ impl Kind {
     pub fn color(self, t: &Theme) -> Hsla {
         match self {
             Self::CriticalAlert | Self::Crash | Self::Oom => t.red,
-            Self::Alert | Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed => t.orange,
+            Self::Alert | Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed | Self::LinkDrop => t.orange,
             Self::Packages => t.blue,
             _ => t.text_secondary,
         }

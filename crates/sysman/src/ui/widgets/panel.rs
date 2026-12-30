@@ -1,5 +1,5 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
@@ -16,24 +16,32 @@ pub fn panel(
     on_expand: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
-    let t = theme(cx);
     let title = title.into();
     let id = ElementId::Name(format!("expand-{title}").into());
     frame(cx).child(
-        heading(icon, title, cx).child(div().flex_1()).child(
-            div()
-                .id(id)
-                .p(rem_px(3.))
-                .rounded(rem_px(4.))
-                .text_color(t.text_tertiary)
-                .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                .child(Icon::new(IconName::Maximize2).xsmall())
-                .tooltip(|window, cx| {
-                    Tooltip::new("Opens a larger view with statistics and explanations").build(window, cx)
-                })
-                .on_click(on_expand),
-        ),
+        heading(icon, title, cx)
+            .child(div().flex_1())
+            .child(expand(id, on_expand, cx)),
     )
+}
+
+/// The arrow that opens a chart's larger view.
+pub fn expand(
+    id: impl Into<ElementId>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let hover = (t.card_hover, t.text);
+    div()
+        .id(id)
+        .p(rem_px(3.))
+        .rounded(rem_px(4.))
+        .text_color(t.text_tertiary)
+        .hover(move |d| d.bg(hover.0).text_color(hover.1))
+        .child(Icon::new(IconName::Maximize2).xsmall())
+        .tooltip(|window, cx| Tooltip::new("Opens a larger view with statistics and explanations").build(window, cx))
+        .on_click(on_click)
 }
 
 /// A titled panel with nothing to expand.

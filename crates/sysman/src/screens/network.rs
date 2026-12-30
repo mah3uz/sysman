@@ -1,3 +1,5 @@
+mod health;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -6,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -19,14 +21,17 @@ use schema::system::SystemMeta;
 use crate::charts::format::{Unit, bytes};
 use crate::charts::trend::{ChartState, TrendChart, YScale};
 use crate::data::desktop::IconIndex;
+use crate::data::events::{self, Event};
 use crate::data::helper;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
+use crate::data::link_drops::LinkDrop;
 use crate::data::live::Live;
 use crate::data::net::{self, Kind, counted, primary_route, retransmits_high, signal_quality, split_addresses};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
+use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
-use crate::ui::shell::Tab;
+use crate::ui::shell::{Paused, Tab, paused};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
@@ -35,7 +40,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::mark::{Tone, badge};
-use crate::ui::widgets::panel::{caption_label, panel, section};
+use crate::ui::widgets::panel::{caption_label, expand, panel, section};
 use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
 use crate::ui::widgets::text::{caption, key_value};
 
@@ -62,12 +67,17 @@ enum Key {
     Retrans,
     TcpSockets,
     UdpSockets,
+    Failed,
+    CutOff,
+    TurnedAway,
     Rx(String),
     Tx(String),
+    RxErrors(String),
+    TxErrors(String),
 }
 
 impl Key {
-    const FIXED: [Key; 7] = [
+    const FIXED: [Key; 10] = [
         Self::Down,
         Self::Up,
         Self::SegIn,
@@ -75,6 +85,9 @@ impl Key {
         Self::Retrans,
         Self::TcpSockets,
         Self::UdpSockets,
+        Self::Failed,
+        Self::CutOff,
+        Self::TurnedAway,
     ];
 
     fn source<'a>(&self, known: impl IntoIterator<Item = &'a str>) -> Source {
@@ -87,8 +100,13 @@ impl Key {
             Self::Retrans => one("/net/tcp/tcp_retransmits_ps"),
             Self::TcpSockets => one("/net/sockets/tcp_in_use"),
             Self::UdpSockets => one("/net/sockets/udp_in_use"),
+            Self::Failed => one("/net/tcp/tcp_failed_connects_ps"),
+            Self::CutOff => one("/net/tcp/tcp_resets_ps"),
+            Self::TurnedAway => one("/net/tcp/tcp_listen_drops_ps"),
             Self::Rx(seg) => one(&format!("{PREFIX}{seg}/rx_bps")),
             Self::Tx(seg) => one(&format!("{PREFIX}{seg}/tx_bps")),
+            Self::RxErrors(seg) => one(&format!("{PREFIX}{seg}/rx_errors")),
+            Self::TxErrors(seg) => one(&format!("{PREFIX}{seg}/tx_errors")),
         }
     }
 }
@@ -99,6 +117,8 @@ struct Stored {
     known: Vec<String>,
     buckets: HashMap<Key, Vec<Bucket>>,
     netinfo: Option<Netinfo>,
+    drops: Vec<LinkDrop>,
+    sleeps: Vec<Event>,
 }
 
 fn load(range: Range, to: i64) -> Result<Stored> {
@@ -111,6 +131,9 @@ fn load(range: Range, to: i64) -> Result<Stored> {
         let seg = &path[PREFIX.len()..path.len() - "/rx_bps".len()];
         keys.extend([Key::Rx(seg.to_owned()), Key::Tx(seg.to_owned())]);
     }
+    for seg in health::physical(known.iter().map(String::as_str)) {
+        keys.extend([Key::RxErrors(seg.clone()), Key::TxErrors(seg)]);
+    }
     let mut buckets = HashMap::new();
     for key in keys {
         let source = key.source(known.iter().map(String::as_str));
@@ -119,11 +142,18 @@ fn load(range: Range, to: i64) -> Result<Stored> {
     let netinfo = history
         .snapshot("netinfo")?
         .and_then(|(_, data)| serde_json::from_str(&data).ok());
+    let drops = health::stored_drops(&history, &known, from, to)?;
+    let sleeps = events::between(&history, from, to)?.unwrap_or_default();
     Ok(Stored {
         range,
         known,
         buckets,
         netinfo,
+        drops,
+        sleeps: sleeps
+            .into_iter()
+            .filter(|e| matches!(e.kind, events::Kind::Suspend | events::Kind::Resume))
+            .collect(),
     })
 }
 
@@ -152,6 +182,8 @@ pub struct Network {
     version: u64,
     charts: Charts,
     expanded: Option<String>,
+    health: Health,
+    scroll: ScrollHandle,
 }
 
 fn wall_clock() -> f64 {
@@ -164,6 +196,12 @@ impl Network {
     pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Paused>(|this, cx| {
+            if paused(cx) {
+                this.health.stop_ping();
+            }
+        })
+        .detach();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
@@ -183,7 +221,16 @@ impl Network {
             expanded: std::env::var("SYSMAN_DEV_EXPAND").ok(),
             #[cfg(not(debug_assertions))]
             expanded: None,
+            health: Health::new(cx),
+            scroll: ScrollHandle::new(),
         };
+        #[cfg(debug_assertions)]
+        if let Some(y) = std::env::var("SYSMAN_DEV_SCROLL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            this.scroll.set_offset(point(px(0.), px(-y)));
+        }
         this.refresh(cx);
         this
     }
@@ -241,6 +288,7 @@ impl Network {
         if stale && !self.loading {
             self.load(now, cx);
         }
+        self.scan_journal(now, cx);
         self.merge(now, cx);
         cx.notify();
     }
@@ -285,6 +333,10 @@ impl Network {
         if let Some(name) = &self.expanded {
             keys.extend([Key::Rx(escape(name)), Key::Tx(escape(name))]);
         }
+        let physical = health::physical(known.iter().copied());
+        for seg in &physical {
+            keys.extend([Key::RxErrors(seg.clone()), Key::TxErrors(seg.clone())]);
+        }
         self.merged.clear();
         for key in keys {
             let source = key.source(known.iter().copied());
@@ -292,8 +344,10 @@ impl Network {
             let merged = source.top_up(history, live, from, self.width_s);
             self.merged.insert(key, merged.into());
         }
+        let drops = health::live_drops(live, &physical);
         self.span = (from as f64, now);
         self.version += 1;
+        self.merge_health(&physical, drops);
     }
 
     fn data(&self, key: &Key) -> Rc<[Bucket]> {
@@ -427,6 +481,9 @@ impl Network {
                 r.interface.as_deref().unwrap_or("–"),
                 r.gateway.as_deref().unwrap_or("–")
             ),
+            None if self.health.router().is_some() => self.health.router().map_or_else(String::new, |r| {
+                format!("Primary: {} · Router {}", r.interface, r.address)
+            }),
             None if self.netinfo(cx).is_some() => "No default route".into(),
             None => "Primary: –".into(),
         };
@@ -856,7 +913,22 @@ impl Network {
                  mean a program is leaking connections.",
                 "The inuse counts of the TCP and UDP lines in /proc/net/sockstat, read at each sample.",
             ),
-            Key::Rx(seg) | Key::Tx(seg) => (
+            Key::Failed | Key::CutOff | Key::TurnedAway => (
+                "Failed connections".to_owned(),
+                IconName::Unplug,
+                Unit::Count,
+                vec![
+                    line(Key::Failed, "Not opened", t.orange),
+                    line(Key::CutOff, "Cut off", t.red),
+                    line(Key::TurnedAway, "Turned away", t.purple),
+                ],
+                "TCP connections per second that never opened, that ended with a reset instead of a goodbye, and \
+                 that a service on this machine was too busy to take. Connections within the machine count too, so \
+                 a local program that asks for a service that is not running shows up here.",
+                "The change in AttemptFails and EstabResets in /proc/net/snmp and in ListenDrops in \
+                 /proc/net/netstat between two samples, divided by the time between them.",
+            ),
+            Key::Rx(seg) | Key::Tx(seg) | Key::RxErrors(seg) | Key::TxErrors(seg) => (
                 format!("Adapter {}", seg.replace("%2F", "/")),
                 IconName::Network,
                 Unit::BytesPerSec,
@@ -958,16 +1030,7 @@ impl Network {
                 .items_center()
                 .child(caption_label("Throughput", cx))
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .id("adapter-expand")
-                        .p(rem_px(3.))
-                        .rounded(px(4.))
-                        .text_color(t.text_tertiary)
-                        .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                        .child(Icon::new(IconName::Maximize2).xsmall())
-                        .on_click(self.expand(Key::Rx(seg.clone()))),
-                ),
+                .child(expand("adapter-expand", self.expand(Key::Rx(seg.clone())), cx)),
         )
         .child(
             self.chart(&self.charts.adapter)
@@ -1137,6 +1200,7 @@ impl Render for Network {
             .child(
                 div()
                     .id("network-main")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -1150,6 +1214,7 @@ impl Render for Network {
                             .py(t.page_padding)
                             .child(self.header(sample, this.clone(), cx))
                             .child(self.throughput(cx))
+                            .child(self.health_panel(sample, cx))
                             .child(self.per_app_panel(sample, cx))
                             .child(self.adapters_panel(sample, &this, cx))
                             .child(self.configuration(cx)),

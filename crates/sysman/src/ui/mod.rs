@@ -112,6 +112,7 @@ gpui_kit_assets::icon_assets!(
         Hand,
         Router,
         User,
+        Unplug,
     ]
 );
 

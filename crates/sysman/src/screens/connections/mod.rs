@@ -45,7 +45,7 @@ use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, sidebar_list};
-use crate::ui::widgets::state::{State, banner, command, reading, state};
+use crate::ui::widgets::state::{RESTART, State, banner, command, needs_newer, reading, state};
 use crate::ui::widgets::table::{self as grid, Rows, Table};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector as panel};
@@ -53,7 +53,6 @@ use crate::ui::widgets::{hairline_bottom, inspector as panel};
 const SIDEBAR: Widths = Widths::new(184., 160., 340.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 const PAUSED_POLL: Duration = Duration::from_millis(250);
-const RESTART: &str = "systemctl --user restart sysmand";
 const SCOPE: &str = "UDP is listed only where it has one remote address. Containers have a network of their own and \
                      are not in this list.";
 
@@ -830,11 +829,7 @@ impl Connections {
             (Page::Missing(Problem::TooOld), _) => state(
                 State::Unavailable,
                 "The running collector is older than this app",
-                format!(
-                    "Connections need the sysmand that comes with sysman {}. After an update it keeps running as it \
-                     was until it is restarted:",
-                    env!("CARGO_PKG_VERSION")
-                ),
+                needs_newer("Connections"),
                 cx,
             )
             .child(div().flex().flex_row().items_center().children(command(RESTART, cx))),

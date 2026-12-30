@@ -851,9 +851,12 @@ impl TrendChart {
             .events
             .iter()
             .take(TIP_EVENTS)
-            .map(|e| {
-                let text = format!("{}  {}", clock(e.t as f64, pattern), e.summary);
-                (Some(e.kind.color(theme(cx))), text.into(), ink.text)
+            .flat_map(|e| {
+                let mut lines = e.summary.lines();
+                let first = format!("{}  {}", clock(e.t as f64, pattern), lines.next().unwrap_or_default());
+                let first = (Some(e.kind.color(theme(cx))), first.into(), ink.text);
+                let more = lines.map(|line| (None, SharedString::from(line.to_owned()), ink.secondary));
+                std::iter::once(first).chain(more).collect::<Vec<_>>()
             })
             .collect();
         if mark.events.len() > TIP_EVENTS {
@@ -927,6 +930,8 @@ fn paint_tip(
     } else {
         x + px(10.)
     };
+    // a small chart is narrower than some tips, and what lies left of it would cut them off
+    let left = left.max(plot.left());
     let tip = Bounds::new(point(left, plot.top() + px(4.)), box_size);
     window.paint_quad(
         fill(tip, ink.tooltip)

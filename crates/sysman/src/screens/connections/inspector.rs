@@ -14,6 +14,7 @@ use super::{Connections, Show};
 use crate::charts::format::{Unit, bytes, thousands};
 use crate::charts::trend::{TrendChart, YScale};
 use crate::data::connections::{look_up, service};
+use crate::data::net;
 use crate::data::open_files::started_at;
 use crate::data::why::{self, unescape};
 use crate::screens::processes::unit_logs_query;
@@ -73,13 +74,7 @@ fn place(row: &Row) -> &'static str {
     if row.within() {
         return "This machine";
     }
-    match row.c.remote.addr {
-        IpAddr::V4(a) if a.is_private() || a.is_link_local() || a.is_multicast() || a.is_broadcast() => "Local network",
-        // 100.64.0.0/10, which a provider or a VPN such as Tailscale hands out
-        IpAddr::V4(a) if a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 => "VPN or provider's network",
-        IpAddr::V6(a) if a.is_unique_local() || a.is_unicast_link_local() || a.is_multicast() => "Local network",
-        _ => "Internet",
-    }
+    net::place(row.c.remote.addr).label()
 }
 
 fn state_meaning(state: &str) -> &'static str {

@@ -322,7 +322,7 @@ impl Idle {
 }
 
 /// Set while live work is paused, for the animations that would otherwise keep asking for frames.
-struct Paused(bool);
+pub struct Paused(bool);
 
 impl Global for Paused {}
 
