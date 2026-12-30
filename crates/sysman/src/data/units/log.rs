@@ -7,9 +7,9 @@ use journal::reader::{Access, Fields, Filter, Seek};
 use super::Id;
 use crate::data::logs::{access, open_journal};
 
-const STARTING: &str = "7d4958e842da4a758f6c1cdc7b36dcc5";
+pub const STARTING: &str = "7d4958e842da4a758f6c1cdc7b36dcc5";
 pub const STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
-const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
+pub const START_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
 pub const PROCESS_EXIT: &str = "98e322203f7a4ed290d09fe03c09fe15";
 const SUCCESS: &str = "7ad2d189f7e94e70a38c781354912448";
 

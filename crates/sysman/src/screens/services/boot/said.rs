@@ -1,14 +1,12 @@
 use super::super::list::Kind;
 use super::list::{display_name, kind};
 use crate::charts::format::span;
-use crate::data::boot::{Activation, Boot, PhaseKind, Recorded};
+use crate::data::boot::{Activation, Boot, PhaseKind, Recorded, clearly_longer};
 
 /// What is usual is judged by the latest starts, or a change of months ago would hide one of today.
 const RECENT: usize = 30;
 const ENOUGH: usize = 3;
 const NAMES: usize = 3;
-/// Shorter than this, a difference between two starts is chance.
-const MORE_US: u64 = 5_000_000;
 /// The log keeps milliseconds, so the same start read from both may differ by as much.
 const SAME_US: u64 = 100_000;
 
@@ -173,7 +171,7 @@ pub fn usual(boots: &[Recorded]) -> Option<Usual> {
         return None;
     }
     let total_us = middle(before.iter().map(|r| r.total_us()).collect());
-    let longer = last.total_us() > total_us + (total_us / 5).max(MORE_US);
+    let longer = clearly_longer(last.total_us(), total_us);
     let grew = parts(last).into_iter().enumerate().filter_map(|(i, (kind, us))| {
         let usually = middle(before.iter().filter_map(|r| parts(r)[i].1).collect());
         Some((kind, us?, usually))
