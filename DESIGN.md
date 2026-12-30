@@ -546,7 +546,8 @@ already has its own row, so it is notified without a second one.
 Alerts still open are loaded at start, so a disk that is already full is not
 announced again on every boot. There are no reminders. An alert that clears and
 fires again within an hour is recorded but not notified, unless it is now
-critical.
+critical. A risen counter is notified at most once an hour per drive, critical
+or not, since a failing drive can add errors at every reading.
 
 ### Delivery
 

@@ -454,6 +454,14 @@ impl Alerts {
         let Some(storage) = record.get("storage") else {
             return;
         };
+        // the meta record is not remade on hotplug, so a name that comes back may be another drive
+        if let Some(devices) = storage["devices"].as_object() {
+            self.drives.retain(|dev, _| devices.contains_key(dev));
+            self.counters.retain(|key, _| {
+                key.strip_prefix("alerts/media_errors/dev:")
+                    .is_none_or(|dev| devices.contains_key(dev))
+            });
+        }
         let mut present = BTreeSet::new();
         for dev in storage["devices"].as_object().into_iter().flatten().map(|d| d.0) {
             if !self.muted([dev.as_str()]) {
@@ -498,7 +506,7 @@ impl Alerts {
             let last = self.counters.get(&key).copied();
             if let (Some(_), false) = (self.rise(key, errors, persist, out), muted) {
                 let last = last.unwrap_or_default();
-                out.push(event(
+                out.push(self.risen(
                     format!("{id}/media_errors"),
                     t,
                     (errors, last),
@@ -537,7 +545,7 @@ impl Alerts {
                     }
                 }
                 if !risen.is_empty() {
-                    out.push(event(
+                    out.push(self.risen(
                         format!("{entity}/errors"),
                         t,
                         (now, before),
@@ -548,6 +556,30 @@ impl Alerts {
             }
         }
         self.retain("drive_health", t, &present, out);
+    }
+
+    /// A risen counter: it fired and ended in the same moment. A failing drive's counters can rise at every reading,
+    /// so rises within an hour of a notified one are recorded only.
+    fn risen(&mut self, entity: String, t: f64, (value, last): (u64, u64), title: String, body: String) -> Change {
+        let key = ("drive_health".to_string(), entity);
+        let notify = self.ended_at.get(&key).is_none_or(|e| t - e >= REFIRE_QUIET_S);
+        if notify {
+            self.ended_at.insert(key.clone(), t);
+        }
+        Change::Fired(Notice {
+            alert: Alert {
+                rule: key.0,
+                entity: key.1,
+                severity: Severity::Critical,
+                value: value as f64,
+                threshold: last as f64,
+                start: t,
+                ended: Some(t),
+            },
+            notify,
+            title,
+            body,
+        })
     }
 
     fn verdict(&self, bad: bool) -> Reading {
@@ -686,24 +718,6 @@ impl Alerts {
         };
         self.step(key, t, reading, text, out);
     }
-}
-
-/// A risen counter: it fired and ended in the same moment.
-fn event(entity: String, t: f64, (value, last): (u64, u64), title: String, body: String) -> Change {
-    Change::Fired(Notice {
-        alert: Alert {
-            rule: "drive_health".into(),
-            entity,
-            severity: Severity::Critical,
-            value: value as f64,
-            threshold: last as f64,
-            start: t,
-            ended: Some(t),
-        },
-        notify: true,
-        title,
-        body,
-    })
 }
 
 fn size(bytes: u64) -> String {
@@ -963,6 +977,30 @@ mod tests {
             fired(&a.observe(&sample(300.0, smart("nvme0n1", true, &[], 2)))).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_drive_adding_errors_at_every_reading_is_announced_hourly() {
+        let mut a = plain();
+        let notified: Vec<f64> = (0..=65)
+            .flat_map(|i| a.observe(&sample(f64::from(i) * 60.0, smart("nvme0n1", true, &[], i as u64))))
+            .filter_map(|c| match c {
+                Change::Fired(n) if n.notify => Some(n.alert.start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notified, [60.0, 3660.0]);
+    }
+
+    #[test]
+    fn a_drive_plugged_in_under_a_used_name_does_not_inherit_the_old_ones_errors() {
+        for dev in ["nvme0n1", "sda"] {
+            let mut a = plain();
+            a.observe(&sample(0.0, smart(dev, true, &[], 1)));
+            a.observe(&sample(60.0, json!({"storage": {"devices": {}, "btrfs": {}}})));
+            let other = a.observe(&sample(120.0, smart(dev, true, &[], 50)));
+            assert_eq!(fired(&other), Vec::<&Notice>::new(), "{dev}");
+        }
     }
 
     #[test]
