@@ -58,11 +58,10 @@ const TABLES: [(&str, Protocol); 4] = [
     ("udp6", Protocol::Udp6),
 ];
 const TCP_LISTEN: &str = "0A";
-/// Every state of a TCP socket with a peer, from `SYN_SENT` to `LAST_ACK`; `TIME_WAIT` (06) is held by no process.
+// without TIME_WAIT (06), which no process holds
 const TCP_CONNECTED: [&str; 8] = ["01", "02", "03", "04", "05", "08", "09", "0B"];
 /// `TCP_CLOSE`, the state of a UDP socket with no remote address.
 const UDP_UNCONNECTED: &str = "07";
-/// `TCP_ESTABLISHED`, the state of a UDP socket with a remote address.
 const UDP_CONNECTED: &str = "01";
 
 /// Every listening TCP and bound, unconnected UDP socket in the `tcp`, `tcp6`, `udp` and `udp6` tables of a
@@ -82,7 +81,6 @@ pub fn read_net(dir: &Path) -> io::Result<Vec<Listener>> {
     Ok(found)
 }
 
-/// The inodes of every TCP and UDP socket with a remote peer in the same tables, failing as [`read_net`] does.
 pub fn read_connected(dir: &Path) -> io::Result<HashSet<u64>> {
     let mut inodes = HashSet::new();
     each_row(dir, |line, protocol| inodes.extend(connected_inode(line, protocol)))?;
@@ -117,7 +115,6 @@ fn each_row(dir: &Path, mut row: impl FnMut(&str, Protocol)) -> io::Result<()> {
     Ok(())
 }
 
-/// The inode of one row, if it is a socket with a remote peer that a process can hold.
 fn connected_inode(line: &str, protocol: Protocol) -> Option<u64> {
     let mut f = line.split_whitespace();
     let state = f.nth(3)?;
@@ -190,7 +187,6 @@ mod tests {
 
     #[test]
     fn a_row_is_listening_or_connected_and_never_both() {
-        // the helper answers each kind to a different request, so an overlap would leak one through the other
         for state in 0..=0xFFu32 {
             let state = format!("{state:02X}");
             let line = row("0100007F:0016").replace(" 0A ", &format!(" {state} "));

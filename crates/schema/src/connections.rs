@@ -33,10 +33,8 @@ pub struct Connection {
     pub uid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// From the cgroup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    /// Absent, like `start_ticks` and `comm`, when the holder cannot be named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,21 +51,16 @@ pub struct Connection {
     pub rtt_us: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retransmits: Option<u64>,
-    /// When `sysmand` first saw it, Unix seconds.
     pub since: u64,
 }
 
-/// The daemon's answer to `connections`, less its `type`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub t: f64,
     pub connections: Vec<Connection>,
-    /// How many there were before the cap.
     pub total: u64,
-    /// Why other users' processes may be unnamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holders_error: Option<String>,
-    /// Why UDP is missing from the list, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udp_error: Option<String>,
 }

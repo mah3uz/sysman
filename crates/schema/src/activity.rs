@@ -1,11 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-/// One program that was started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exec {
-    /// Unix seconds, with a fraction.
     pub t: f64,
-    /// Absent while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_end: Option<f64>,
     pub pid: u32,

@@ -286,7 +286,7 @@ socket its process has closed may be reported with uid 0 whoever owned it, so it
 has no `user`. Direction is `in` when the local port is one we listen on,
 `unknown` when the remote port could be the service just as well (below 512, or
 one we listen on ourselves), else `out`; a connection that outlives its listener
-therefore reads `out`. `since` is kept per client connection, so a client that
+therefore reads `out`. `since` is Unix seconds, kept per client connection, so a client that
 wants it keeps its connection open. At most 5,000 rows are sent, loopback
 dropped first; `total` counts them all. When only UDP cannot be
 listed (`udp_diag` is a module of its own), TCP is sent and `udp_error` says why. The reply is
@@ -318,6 +318,8 @@ these and nothing else.
   `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `ProtectKernelTunables`,
   `ProtectKernelModules`, `MemoryDenyWriteExecute` and a `@system-service`
   syscall filter plus `bpf`, no writable paths except its runtime directory.
+  `LimitMEMLOCK=infinity` matters only before Linux 5.11, which charges eBPF
+  maps to it: with the default of 8 MB `flows` would not start there.
   Device nodes stay visible (no `PrivateDevices`/`DevicePolicy`) because SMART
   opens them. It runs a fixed set of read-only queries; it never executes
   anything a client sends (the only child is `smartctl` with fixed arguments).
@@ -331,7 +333,7 @@ these and nothing else.
   a request line is at most 256 bytes.
 - **Protocol.** Line-delimited JSON, one request per line:
   `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`
-  and, once `flows` has been asked for, `flows` → works) and `errors` (feature
+  and, while flows are counted, `flows` → works) and `errors` (feature
   → why it is off or partial);
   `{"cmd":"read"}` → RAPL energy counters (µJ, per powercap zone, with
   `max_energy_range_uj`), per-process cumulative counters for every pid
@@ -368,13 +370,19 @@ these and nothing else.
   Like `connections` it ties every user's peers to processes, short and past
   connections included, for the same readers. The service port is the remote
   port of an outgoing flow and the local port of an incoming one; the client's
-  own port is not in the answer. Reading resets nothing, so any number of
-  clients may read. At most 16,384 flows are kept, about 3.5 MB of JSON; beyond
-  that one of the least recently used is dropped and `evicted` counts it. A
-  dropped flow that is used again starts from zero with a new `since_ns`, so a
+  own port is not in the answer. `comm` is the process's name when the flow
+  was first seen, and `remote` is unspecified (`0.0.0.0` or `::`) for UDP
+  received by a program that did not ask who sent it. Reading resets nothing, so any number of
+  clients may read. 16,384 flows are kept, about 3.5 MB of JSON; beyond
+  that one of the least recently used is dropped and `evicted` counts it; what
+  it counted after its last reading is lost. A dropped flow that is used again
+  starts from zero with a new `since_ns` (nanoseconds on the kernel's monotonic
+  clock, when the flow's counters started), so a
   reader takes the difference from its last reading only while `since_ns` is
   unchanged and the whole value otherwise, which also covers a restart of the
-  helper. When no program works the answer is an error. The types are
+  helper. Counting stops after two minutes without a `flows` request and the
+  next one starts it afresh, `evicted` from zero too, so a reader that wants
+  every flow asks more often than that. When no program works the answer is an error. The types are
   `schema::helper::{Request, Status, Reading, Sockets, Flows}`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
@@ -390,15 +398,24 @@ these and nothing else.
     opened. A skipped drive keeps its previous reading.
   - Network from a CO-RE eBPF program (`src/bpf/net.bpf.c`, skeleton generated
     by `libbpf-cargo` at build time, so building needs clang; linked against
-    the system libbpf): `fexit` on `tcp_sendmsg`, `tcp_cleanup_rbuf`,
-    `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg` and `udpv6_recvmsg` sums
-    bytes per tgid in a BPF hash map. Loopback is excluded when the socket's
+    the system libbpf): `fexit` on `tcp_sendmsg`, `tcp_recvmsg`,
+    `tcp_splice_read`, `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg` and
+    `udpv6_recvmsg`, and before Linux 6.5 on `tcp_sendpage`, which sends
+    what `sendfile` and `splice` give it, sums bytes per tgid in a BPF hash
+    map. What a call returned is counted, not what `tcp_cleanup_rbuf` is
+    told: a read that waits for more data (`MSG_WAITALL`) tells it the same
+    bytes several times over. Not counted: TLS done by the kernel (`flows` has it), MPTCP,
+    `TCP_ZEROCOPY_RECEIVE`, and the kernel's own TCP clients that bypass
+    `tcp_recvmsg`, such as NVMe over TCP. Loopback is excluded when the socket's
     destination or bound address, or a UDP message's address, is 127/8, `::1`
-    or v4-mapped 127/8. A `tp_btf/sched_process_exit` program removes a
+    or v4-mapped 127/8. A datagram to an IPv4 peer of an IPv6 socket passes
+    through both send functions and is counted by the IPv6 one; what is only
+    peeked at (`MSG_PEEK`) or comes from the error queue is not counted. A
+    `tp_btf/sched_process_exit` program removes a
     process's entry when it exits, keeping the map bounded and a reused pid at
     zero. Kernel structs are declared by hand with `preserve_access_index`, so
     no `vmlinux.h` is needed; the kernel must have BTF. An `fexit` program must
-    declare its function's exact arguments, and `udp_recvmsg`/`udpv6_recvmsg`
+    declare its function's exact arguments, and the `recvmsg` functions
     changed (6 with `noblock` before 5.19, then 5, then 4 without `addr_len`),
     so the object holds one program per signature and the loader reads each
     hooked function's argument count from `/sys/kernel/btf/vmlinux` and loads
@@ -408,9 +425,10 @@ these and nothing else.
     while both TCP programs work, with `errors.net` naming what is not counted
     (`UDP receive not counted: …`).
   - Flows from a second object (`src/bpf/flows.bpf.c`), loaded and attached by
-    the first `flows` request and kept until the helper stops, so its programs
-    cost nothing where nobody asks and no failure there reaches the byte
-    counters above. What it cannot count is in `errors.flows`.
+    a `flows` request and kept until two minutes pass without another; then the
+    programs are detached and the maps freed, so they cost nothing where nobody
+    asks. A request that meets the detaching starts a new set of its own. No
+    failure there reaches the byte counters above. What it cannot count is in `errors.flows`.
     - TCP from the `inet_sock_set_state` tracepoint, attached as `tp_btf`: the
       classic form needs `perf_event_open`, which the unit's syscall filter
       refuses, and the object needs BTF anyway, so nothing older is lost. An
@@ -425,7 +443,7 @@ these and nothing else.
       connections a second, so a reader must not wait for the two to be equal.
       `failed` ended straight from `SYN_SENT`:
       refused, timed out, or given up by the program.
-    - Not counted: a connection older than the first request, one the program
+    - Not counted: a connection older than the request that started counting, one the program
       never accepted, one refused before a SYN was sent (no route), and the
       bytes of the longest open beyond 16,384 at once.
     - UDP from `fexit` on the same four functions as above. The peer is the
@@ -433,8 +451,14 @@ these and nothing else.
       program did not choose is a client; on a chosen port whoever is seen to
       speak first is, so a server's exchange already under way when counting
       starts can look outgoing. UDP has no connections, so those counts stay 0.
-      An IPv4 peer of an IPv6 socket is counted once, as IPv4.
-    - Attached, it holds about 7 MB of kernel memory. In a virtual machine,
+      An IPv4 peer of an IPv6 socket is shown as IPv4.
+    - The kernel's least-recently-used map hands each CPU 128 free entries at a
+      time and evicts while others lie unused, so with 16,384 entries it would
+      start at 12,416 flows on 32 CPUs, near 8,000 on 64, and with older kernels
+      after a few hundred on 256. Both tables therefore get 128 entries more for each
+      possible CPU, and never evict below 16,384; up to that many more flows
+      may be kept.
+    - Attached, it holds about 7 MB of kernel memory with 4 CPUs. In a virtual machine,
       good for comparison only, 1,000 connections a second with both ends
       counted took 0.3% of one core, and each UDP datagram about 370 ns beside
       the 180 ns of the byte counters.

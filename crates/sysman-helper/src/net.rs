@@ -13,7 +13,6 @@ mod skel {
     include!(concat!(env!("OUT_DIR"), "/net.skel.rs"));
 }
 
-/// An eBPF program, and what is lost without it.
 pub struct Hook {
     pub prog: &'static str,
     /// The kernel function it hooks and that function's number of arguments, which the program must match.
@@ -21,7 +20,6 @@ pub struct Hook {
     pub lost: &'static str,
 }
 
-/// What is lost → why.
 pub type Lost = BTreeMap<&'static str, String>;
 
 const TCP_SEND: &str = "TCP send not counted";
@@ -34,9 +32,29 @@ const HOOKS: &[Hook] = &[
         lost: TCP_SEND,
     },
     Hook {
-        prog: "tcp_cleanup_rbuf_exit",
-        kernel: Some(("tcp_cleanup_rbuf", 2)),
+        prog: "tcp_sendpage_exit",
+        kernel: Some(("tcp_sendpage", 5)),
+        lost: TCP_SEND,
+    },
+    Hook {
+        prog: "tcp_recvmsg_exit",
+        kernel: Some(("tcp_recvmsg", 4)),
         lost: TCP_RECEIVE,
+    },
+    Hook {
+        prog: "tcp_recvmsg_addr_len_exit",
+        kernel: Some(("tcp_recvmsg", 5)),
+        lost: TCP_RECEIVE,
+    },
+    Hook {
+        prog: "tcp_recvmsg_noblock_exit",
+        kernel: Some(("tcp_recvmsg", 6)),
+        lost: TCP_RECEIVE,
+    },
+    Hook {
+        prog: "tcp_splice_read_exit",
+        kernel: Some(("tcp_splice_read", 5)),
+        lost: "spliced TCP receive not counted",
     },
     Hook {
         prog: "udp_sendmsg_exit",
@@ -178,7 +196,7 @@ fn load<'obj>(
     open.load().context("loading")
 }
 
-/// Drops the programs this kernel refuses. The verifier rejecting one fails the whole object, so each is loaded alone.
+// The verifier rejecting one program fails the whole object, so each is loaded alone.
 pub fn keep_loadable(
     hooks: &[Hook],
     enabled: &mut Vec<&'static str>,
@@ -194,7 +212,6 @@ pub fn keep_loadable(
     });
 }
 
-/// Attaches the `enabled` programs of a loaded object; they stay attached while their links live.
 pub fn attach(object: &libbpf_rs::Object, hooks: &[Hook], enabled: &[&str], why: &mut Lost) -> Vec<libbpf_rs::Link> {
     let mut links = Vec::new();
     for prog in object.progs_mut() {
@@ -284,14 +301,15 @@ fn parse_counts(v: &[u8]) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
-    fn kernel(udp_recvmsg: usize) -> HashMap<&'static str, usize> {
+    fn kernel(recvmsg: usize) -> HashMap<&'static str, usize> {
         HashMap::from([
             ("tcp_sendmsg", 3),
-            ("tcp_cleanup_rbuf", 2),
+            ("tcp_recvmsg", recvmsg),
+            ("tcp_splice_read", 5),
             ("udp_sendmsg", 3),
-            ("udp_recvmsg", udp_recvmsg),
+            ("udp_recvmsg", recvmsg),
             ("udpv6_sendmsg", 3),
-            ("udpv6_recvmsg", udp_recvmsg),
+            ("udpv6_recvmsg", recvmsg),
         ])
     }
 
@@ -313,7 +331,11 @@ mod tests {
             let receive: Vec<_> = enabled.iter().filter(|p| p.contains("recvmsg")).collect();
             assert_eq!(
                 receive,
-                [&format!("udp_recvmsg{suffix}"), &format!("udpv6_recvmsg{suffix}")],
+                [
+                    &format!("tcp_recvmsg{suffix}"),
+                    &format!("udp_recvmsg{suffix}"),
+                    &format!("udpv6_recvmsg{suffix}")
+                ],
                 "{args} arguments"
             );
             assert!(enabled.contains(&"tcp_sendmsg_exit") && enabled.contains(&"process_exit"));
@@ -321,16 +343,30 @@ mod tests {
     }
 
     #[test]
+    fn sendpage_is_counted_where_it_exists_and_not_missed_where_it_does_not() {
+        let (enabled, why) = choose(HOOKS, &kernel(4));
+        assert!(!enabled.contains(&"tcp_sendpage_exit") && why.is_empty(), "{why:?}");
+        let mut older = kernel(6);
+        older.insert("tcp_sendpage", 5);
+        let (enabled, why) = choose(HOOKS, &older);
+        assert!(enabled.contains(&"tcp_sendpage_exit") && enabled.contains(&"tcp_sendmsg_exit"));
+        assert!(why.is_empty(), "{why:?}");
+    }
+
+    #[test]
     fn an_unknown_signature_drops_only_its_own_count_with_a_reason() {
         let mut arities = kernel(7);
+        arities.insert("tcp_recvmsg", 4);
         arities.remove("udpv6_sendmsg");
         let (enabled, why) = choose(HOOKS, &arities);
         assert!(
-            !enabled.iter().any(|p| p.contains("recvmsg") || p.starts_with("udpv6")),
+            !enabled
+                .iter()
+                .any(|p| p.starts_with("udp_recvmsg") || p.starts_with("udpv6")),
             "{enabled:?}"
         );
         assert!(enabled.contains(&"udp_sendmsg_exit"));
-        assert!(enabled.contains(&"tcp_sendmsg_exit") && enabled.contains(&"tcp_cleanup_rbuf_exit"));
+        assert!(enabled.contains(&"tcp_sendmsg_exit") && enabled.contains(&"tcp_recvmsg_exit"));
         assert_eq!(why["UDP receive not counted"], "udp_recvmsg takes 7 arguments");
         assert_eq!(
             why["UDP over IPv6 send not counted"],
@@ -369,7 +405,7 @@ mod tests {
         assert!(enabled.contains(&"udp_recvmsg_exit") && enabled.contains(&"udpv6_recvmsg_exit"));
         assert_eq!(
             enabled.iter().filter(|p| p.contains("recvmsg")).count(),
-            2,
+            3,
             "{enabled:?}"
         );
     }
