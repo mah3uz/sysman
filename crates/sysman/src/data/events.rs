@@ -3,19 +3,22 @@ use std::cmp::Reverse;
 use anyhow::Result;
 use gpui::{Hsla, SharedString};
 use gpui_kit_assets::IconName;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
+use crate::ui::shell::{Focus, Tab};
 use crate::ui::theme::Theme;
 
 /// Declared most severe first, so ordering by kind ranks events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    CriticalAlert,
     Crash,
     /// A boot that ended with no shutdown recorded: a hang, a panic, a forced reset or a power cut.
     UncleanEnd,
     Oom,
+    Alert,
     RestartLoop,
     UnitFailed,
     Packages,
@@ -28,6 +31,8 @@ pub enum Kind {
 impl Kind {
     fn parse(kind: &str, data: &Value) -> Option<Self> {
         Some(match kind {
+            "alert" if data["severity"] == "critical" => Self::CriticalAlert,
+            "alert" => Self::Alert,
             "crash" => Self::Crash,
             "oom" => Self::Oom,
             "unit_failed" => Self::UnitFailed,
@@ -49,6 +54,7 @@ impl Kind {
 
     pub fn icon(self) -> IconName {
         match self {
+            Self::CriticalAlert | Self::Alert => IconName::Bell,
             Self::Crash => IconName::Skull,
             Self::UncleanEnd => IconName::TriangleAlert,
             Self::Oom => IconName::MemoryStick,
@@ -62,8 +68,8 @@ impl Kind {
 
     pub fn color(self, t: &Theme) -> Hsla {
         match self {
-            Self::Crash | Self::Oom => t.red,
-            Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed => t.orange,
+            Self::CriticalAlert | Self::Crash | Self::Oom => t.red,
+            Self::Alert | Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed => t.orange,
             Self::Packages => t.blue,
             _ => t.text_secondary,
         }
@@ -75,16 +81,61 @@ pub struct Event {
     pub t: i64,
     pub kind: Kind,
     pub summary: SharedString,
+    pub alert: Option<Alert>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alert {
+    pub rule: String,
+    pub active: bool,
 }
 
 impl Event {
     pub fn t_us(&self) -> u64 {
         self.t.max(0) as u64 * 1_000_000
     }
+
+    fn active(&self) -> bool {
+        self.alert.as_ref().is_some_and(|a| a.active)
+    }
+
+    /// An alert that has ended: shown as past.
+    pub fn over(&self) -> bool {
+        self.alert.as_ref().is_some_and(|a| !a.active)
+    }
+
+    /// Where clicking it leads: the screen for an alert's rule, else the log entry.
+    pub fn screen(&self) -> (Tab, Option<Focus>) {
+        match self.alert.as_ref().map(|a| a.rule.as_str()) {
+            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, None),
+            Some("memory") => (Tab::Processes, None),
+            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, None),
+            _ => (Tab::Logs, Some(Focus::LogEntry { t_us: self.t_us() })),
+        }
+    }
 }
 
 /// Events in `[from, to)`, oldest first; `None` when the collector predates the `events` table.
 pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event>>> {
+    query(
+        history,
+        "SELECT t, kind, summary, data FROM events WHERE t >= ?1 AND t < ?2 ORDER BY t, kind",
+        params![from, to],
+    )
+}
+
+/// Alerts not yet ended, however long ago they fired.
+pub fn active_alerts(history: &History) -> Result<Vec<Event>> {
+    // A scan is fine: the table holds a few thousand rows.
+    let alerts = query(
+        history,
+        "SELECT t, kind, summary, data FROM events WHERE kind = 'alert'",
+        params![],
+    )?;
+    Ok(alerts.unwrap_or_default().into_iter().filter(Event::active).collect())
+}
+
+fn query(history: &History, sql: &str, params: impl Params) -> Result<Option<Vec<Event>>> {
     let conn = history.conn();
     let exists = conn
         .query_row(
@@ -96,9 +147,8 @@ pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event
     if exists.is_none() {
         return Ok(None);
     }
-    let mut stmt =
-        conn.prepare_cached("SELECT t, kind, summary, data FROM events WHERE t >= ?1 AND t < ?2 ORDER BY t, kind")?;
-    let rows = stmt.query_map(params![from, to], |r| {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let rows = stmt.query_map(params, |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
@@ -115,10 +165,16 @@ pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event
                 Kind::UncleanEnd => unclean_end(&data),
                 _ => summary,
             };
+            let alert = matches!(kind, Kind::Alert | Kind::CriticalAlert).then(|| Alert {
+                rule: data["rule"].as_str().unwrap_or_default().to_string(),
+                // Only an explicit null, so a row we can't read is never pinned for good.
+                active: data.get("ended").is_some_and(Value::is_null),
+            });
             out.push(Event {
                 t,
                 kind,
                 summary: summary.into(),
+                alert,
             });
         }
     }
@@ -144,12 +200,13 @@ fn unclean_end(data: &Value) -> String {
         .join(" · ")
 }
 
-/// The `n` notable events most worth a look: most severe first, newest first within a kind.
-pub fn worst(events: &[Event], n: usize) -> Vec<&Event> {
-    let mut notable: Vec<&Event> = events.iter().filter(|e| e.kind.notable()).collect();
-    notable.sort_by_key(|e| (e.kind, Reverse(e.t)));
-    notable.truncate(n);
-    notable
+/// The `n` rows most worth a look: active alerts, then notable events; each most severe first, newest first within a kind.
+pub fn worst<'a>(events: &'a [Event], active: &'a [Event], n: usize) -> Vec<&'a Event> {
+    let mut rows: Vec<&Event> = active.iter().collect();
+    rows.extend(events.iter().filter(|e| e.kind.notable() && !e.active()));
+    rows.sort_by_key(|e| (!e.active(), e.kind, Reverse(e.t)));
+    rows.truncate(n);
+    rows
 }
 
 #[cfg(test)]
@@ -170,6 +227,7 @@ mod tests {
     fn a_database_from_before_events_reads_as_unavailable_not_as_an_error() {
         let (_dir, h) = history("CREATE TABLE series (id INTEGER PRIMARY KEY, path TEXT);");
         assert_eq!(between(&h, 0, 100).unwrap(), None);
+        assert_eq!(active_alerts(&h).unwrap(), []);
     }
 
     #[test]
@@ -201,6 +259,7 @@ mod tests {
             t,
             kind,
             summary: SharedString::default(),
+            alert: None,
         };
         let events = [
             e(1, Kind::Packages),
@@ -211,7 +270,7 @@ mod tests {
             e(6, Kind::Crash),
             e(7, Kind::UncleanEnd),
         ];
-        let got: Vec<_> = worst(&events, 4).iter().map(|e| (e.t, e.kind)).collect();
+        let got: Vec<_> = worst(&events, &[], 4).iter().map(|e| (e.t, e.kind)).collect();
         assert_eq!(
             got,
             [
@@ -222,6 +281,66 @@ mod tests {
             ],
             "a crash outranks a newer unclean end; packages fall off the end"
         );
+    }
+
+    fn alert_rows(rows: &str) -> (tempfile::TempDir, History) {
+        history(&format!("{}INSERT INTO events VALUES {rows};", schema::db::SCHEMA))
+    }
+
+    fn titles(events: &[&Event]) -> Vec<String> {
+        events.iter().map(|e| e.summary.to_string()).collect()
+    }
+
+    #[test]
+    fn an_active_alert_leads_however_old_and_an_ended_one_ranks_as_the_past_event_it_is() {
+        let (_dir, h) = alert_rows(
+            r#"(5, 'alert', 'a', 'b', 'old and active', '{"rule":"memory","severity":"normal","ended":null}'),
+               (500, 'alert', 'b', 'b', 'ended', '{"rule":"disk_space","severity":"normal","ended":600}'),
+               (550, 'crash', 'c', 'b', 'crash', '{}'),
+               (700, 'alert', 'd', 'b', 'critical and active', '{"rule":"drive_temp","severity":"critical","ended":null}')"#,
+        );
+        let ranged = between(&h, 100, 1000).unwrap().unwrap();
+        let active = active_alerts(&h).unwrap();
+        assert_eq!(
+            titles(&worst(&ranged, &active, 5)),
+            ["critical and active", "old and active", "crash", "ended"],
+            "the old active one is listed although outside the range, and the in-range one only once"
+        );
+        let over: Vec<_> = worst(&ranged, &active, 5).iter().map(|e| e.over()).collect();
+        assert_eq!(over, [false, false, false, true]);
+    }
+
+    #[test]
+    fn an_alert_row_with_unknown_or_missing_fields_is_still_listed_and_never_pinned() {
+        let (_dir, h) = alert_rows(
+            r#"(1, 'alert', 'a', 'b', 'odd severity', '{"severity":"dire","ended":null}'),
+               (2, 'alert', 'b', 'b', 'no fields', '{}'),
+               (3, 'alert', 'c', 'b', 'not json', 'nonsense')"#,
+        );
+        let ranged = between(&h, 0, 10).unwrap().unwrap();
+        let active = active_alerts(&h).unwrap();
+        assert_eq!(
+            titles(&worst(&ranged, &active, 5)),
+            ["odd severity", "not json", "no fields"]
+        );
+        assert_eq!(active.iter().map(|e| e.kind).collect::<Vec<_>>(), [Kind::Alert]);
+        assert_eq!(ranged[2].screen().0, Tab::Logs);
+    }
+
+    #[test]
+    fn an_alert_opens_the_screen_for_its_rule() {
+        for (rule, tab) in [
+            ("disk_space", Tab::Disk),
+            ("drive_health", Tab::Disk),
+            ("drive_temp", Tab::Disk),
+            ("memory", Tab::Processes),
+            ("custom.cpu-hot", Tab::Explorer),
+        ] {
+            let (_dir, h) = alert_rows(&format!(
+                r#"(1, 'alert', 'a', 'b', 't', '{{"rule":"{rule}","ended":null}}')"#
+            ));
+            assert_eq!(active_alerts(&h).unwrap()[0].screen().0, tab, "{rule}");
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::data::live::{Conn, Live};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
-use crate::ui::shell::{Focus, Tab, navigate};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
@@ -239,6 +239,7 @@ struct Stored {
     buckets: HashMap<Metric, Vec<Bucket>>,
     /// `None` when the collector has not made the `events` table.
     events: Option<Vec<Event>>,
+    active_alerts: Vec<Event>,
 }
 
 fn load(range: Range, to: i64) -> Result<Stored> {
@@ -254,11 +255,13 @@ fn load(range: Range, to: i64) -> Result<Stored> {
         buckets.insert(metric, source.query(&history, from, to, BUCKETS)?);
     }
     let events = events::between(&history, from, to + 1)?;
+    let active_alerts = events::active_alerts(&history)?;
     Ok(Stored {
         range,
         known,
         buckets,
         events,
+        active_alerts,
     })
 }
 
@@ -1217,9 +1220,15 @@ impl Dashboard {
     fn recent_events(&self, cx: &App) -> AnyElement {
         let t = theme(cx);
         let events = self.events();
+        // `events` is `Some` only for a stored read of the current range.
+        let active = self
+            .stored
+            .as_ref()
+            .filter(|_| events.is_some())
+            .map_or(&[][..], |s| s.active_alerts.as_slice());
         let worst = events
             .as_deref()
-            .map(|e| events::worst(e, EVENT_ROWS))
+            .map(|e| events::worst(e, active, EVENT_ROWS))
             .unwrap_or_default();
         let collecting = matches!(self.live.read(cx).conn, Conn::Connected);
         if worst.is_empty() {
@@ -1234,7 +1243,8 @@ impl Dashboard {
             };
             return caption(line, cx).into_any_element();
         }
-        let today = clock(self.now(cx), "%F");
+        let now = self.now(cx);
+        let today = clock(now, "%F");
         div()
             .flex()
             .flex_col()
@@ -1243,8 +1253,14 @@ impl Dashboard {
             .text_size(t.caption)
             .children(worst.into_iter().enumerate().map(|(i, e)| {
                 let at = e.t as f64;
-                let pattern = if clock(at, "%F") == today { "%H:%M" } else { "%a %H:%M" };
-                let t_us = e.t_us();
+                let pattern = if clock(at, "%F") == today {
+                    "%H:%M"
+                } else if now - at < 6. * 86400. {
+                    "%a %H:%M"
+                } else {
+                    "%-d %b"
+                };
+                let (tab, focus) = e.screen();
                 div()
                     .id(("recent-event", i))
                     .flex()
@@ -1260,9 +1276,16 @@ impl Dashboard {
                         Icon::new(e.kind.icon())
                             .size_3p5()
                             .flex_shrink_0()
-                            .text_color(e.kind.color(t)),
+                            .text_color(if e.over() { t.text_secondary } else { e.kind.color(t) }),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(e.summary.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(e.over(), |d| d.text_color(t.text_secondary))
+                            .child(e.summary.clone()),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1270,7 +1293,7 @@ impl Dashboard {
                             .font_features(t.numbers.clone())
                             .child(clock(at, pattern)),
                     )
-                    .on_click(move |_, _, cx| navigate(Tab::Logs, Some(Focus::LogEntry { t_us }), cx))
+                    .on_click(move |_, _, cx| navigate(tab, focus.clone(), cx))
             }))
             .into_any_element()
     }
