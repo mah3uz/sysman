@@ -1,3 +1,4 @@
+pub mod cron;
 pub mod desktop;
 pub mod diskmap;
 pub mod events;
@@ -15,5 +16,6 @@ pub mod process;
 pub mod source;
 pub mod systemd;
 pub mod test_alert;
+pub mod timers;
 pub mod units;
 pub mod why;

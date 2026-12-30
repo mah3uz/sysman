@@ -243,6 +243,11 @@ pub struct Handle {
     user: Sender<Msg>,
 }
 
+/// A connection to one manager, for a single read.
+pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
+    bus::connect(user)()
+}
+
 pub fn subscribe() -> (Handle, Receiver<Event>) {
     subscribe_with(bus::connect(false), bus::connect(true))
 }
@@ -532,7 +537,7 @@ fn which(user: bool) -> &'static str {
 }
 
 /// Unit file states by unit name. Aliases are left out, as they name a unit listed under its own name.
-fn unit_files(files: Vec<(String, String)>) -> HashMap<String, String> {
+pub(super) fn unit_files(files: Vec<(String, String)>) -> HashMap<String, String> {
     files
         .into_iter()
         .filter(|(_, state)| state != "alias")
@@ -586,7 +591,7 @@ fn merge_listed(
     units
 }
 
-fn get<T: TryFrom<OwnedValue>>(props: &Props, key: &str) -> Option<T> {
+pub(super) fn get<T: TryFrom<OwnedValue>>(props: &Props, key: &str) -> Option<T> {
     props.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
