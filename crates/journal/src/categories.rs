@@ -245,9 +245,7 @@ pub fn source(e: &Entry) -> &str {
     s.strip_suffix(".service").unwrap_or(s)
 }
 
-/// The unit an entry is about and that unit's invocation id. A manager's line names the unit it manages and a core
-/// dump the unit that crashed; any other line is about the unit that wrote it. `UNIT` and its like are believed only
-/// from those writers, judged from the fields journald sets itself, as any program can send them.
+// Any program can send `UNIT` and its like, so they are believed only from the managers and systemd-coredump.
 pub fn unit_and_run(e: &Entry) -> (Option<&str>, Option<&str>) {
     let own_unit = e.get("_SYSTEMD_USER_UNIT").or_else(|| e.get("_SYSTEMD_UNIT"));
     let object_run = e.get("OBJECT_SYSTEMD_INVOCATION_ID");

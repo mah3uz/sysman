@@ -9,8 +9,7 @@ use journal::reader::Boot;
 use super::accounts::Accounts;
 use super::query::{BootRef, Conditions, Query, level_name};
 
-/// One journal entry or package transaction, 40 bytes. Rows stay in scan order (journal order), which is time
-/// order except across clock jumps, so time ranges are tested row by row rather than by bisection.
+/// In journal order, which clock jumps make differ from time order, so time ranges are tested row by row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub t_us: u64,
@@ -20,9 +19,7 @@ pub struct Row {
     pub source: u32,
     /// Journal rows: interned syslog identifier. Package rows: index into [`Index::transactions`].
     pub extra: u32,
-    /// Who logged it, see [`Index::origin`]; 0 for kernel lines and packages, which nobody did.
     pub origin: u32,
-    /// The process that wrote it; 0 when the entry names none.
     pub pid: u32,
     pub categories: Categories,
     /// Index into [`Index::boot_ids`].
@@ -35,22 +32,19 @@ pub struct Row {
 const _: () = assert!(std::mem::size_of::<Row>() <= 40);
 
 const COMM_BYTES: usize = 15;
-/// Neither an account nor an audit session: the kernel's own word for "none", which `_AUDIT_SESSION` holds as such.
+// `_AUDIT_SESSION` and `_AUDIT_LOGINUID` hold this for "none", so it must never match.
 const NO_ID: u32 = u32::MAX;
 
-/// Who and what an entry came from. A scope holds few distinct ones, so rows share them. Name ids are 0 for none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Origin {
     uid: u32,
     gid: u32,
     login_uid: u32,
     session: u32,
-    /// The process the entry is about when another one wrote it, as for a core dump; 0 for none.
+    /// Set when another process wrote the entry, as for a core dump.
     about_pid: u32,
     pub exe: u32,
-    /// `_COMM`, at most 15 bytes.
     pub comm: u32,
-    /// The unit it is about, by [`unit_and_run`]'s rules.
     pub unit: u32,
     run: u128,
 }
@@ -94,7 +88,7 @@ impl Origin {
         (self.gid != NO_ID).then_some(self.gid)
     }
 
-    /// Who signed in, which stays the same through `sudo` and `su`.
+    /// Stays the same through `sudo` and `su`.
     pub fn login_uid(&self) -> Option<u32> {
         (self.login_uid != NO_ID).then_some(self.login_uid)
     }
@@ -103,7 +97,6 @@ impl Origin {
         (self.session != NO_ID).then_some(self.session)
     }
 
-    /// The invocation of [`Origin::unit`]; `{:032x}` is how the journal and `run:` write it.
     pub fn run(&self) -> Option<u128> {
         (self.run != 0).then_some(self.run)
     }
@@ -205,15 +198,13 @@ impl Bucket {
     }
 }
 
-/// What [`Index::top`] counts by; each value it gives is what the token of that name takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Unit,
     App,
     Exe,
-    /// By uid, as text. Work done through `sudo` counts for both users, as in `user:`.
+    /// Work done through `sudo` counts for both users, as in `user:`.
     User,
-    /// The syslog identifier.
     Source,
     /// Exactly that level, where `prio:` also takes the worse ones.
     Priority,
@@ -222,15 +213,12 @@ pub enum Field {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Count {
     pub value: String,
-    /// Its total is the count.
     pub by_priority: Bucket,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Top {
-    /// Largest first.
     pub values: Vec<Count>,
-    /// How many different values there are in all.
     pub distinct: usize,
 }
 
@@ -291,17 +279,13 @@ impl Skip {
     };
 }
 
-/// One side of a query against the names and origins of an index, so that testing a row compares only numbers.
 struct Side<'a> {
     c: &'a Conditions,
-    /// The answer of one kind of condition that settles a row: `false` for the query's own conditions, which must
-    /// all hold, and `true` for its exclusions, of which any hides.
+    /// `false` for the query's conditions, which must all hold; `true` for its exclusions, of which any hides.
     settling: bool,
-    /// Names that are a wanted unit's, `.service` or not.
     units: Vec<u32>,
     identifiers: Vec<u32>,
     boots: Vec<u16>,
-    /// By origin, when one is asked about: whether it settles the row.
     origins: Option<Vec<bool>>,
 }
 
@@ -326,7 +310,6 @@ struct Plan<'a> {
     q: &'a Query,
     hits: Option<&'a [u32]>,
     skip: Skip,
-    /// `None` when that side of the query asks nothing.
     only: Option<Side<'a>>,
     not: Option<Side<'a>>,
 }
@@ -350,7 +333,6 @@ impl Plan<'_> {
 }
 
 impl Index {
-    /// Whether it dropped rows to make room.
     pub(super) fn append(&mut self, b: Batch) -> bool {
         let dropped = self.dropped;
         if let Some(cap) = self.cap {
@@ -370,7 +352,7 @@ impl Index {
         self.dropped > dropped
     }
 
-    /// Drops the names and origins only dropped rows had, which a long journal has many of. Ids change, so whoever adds rows after this has to start from [`Index::names`] and [`Index::origins`].
+    // Changes the ids, so a [`Builder`](super::scan::Builder) that goes on must be resumed from this index.
     pub(super) fn forget_unused(&mut self) {
         let (mut names, mut origins) = (vec![0; self.names.len()], vec![0; self.origins.len()]);
         for r in &self.rows {
@@ -473,7 +455,6 @@ impl Index {
         self.names.get(id as usize).map_or("", |n| &**n)
     }
 
-    /// Who logged a row; every part of it is "none" for kernel lines and packages.
     pub fn origin(&self, r: &Row) -> &Origin {
         self.origins.get(r.origin as usize).unwrap_or(&Origin::NONE)
     }
@@ -677,8 +658,7 @@ impl Index {
         }
     }
 
-    /// The `n` most frequent values of `field` among the rows [`Index::matching`] shows for the same query, with
-    /// how many different ones there are. Adding a value's token to the query leaves exactly that many entries.
+    /// Adding a value's token to the query must leave exactly that many entries.
     pub fn top(&self, field: Field, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
         const NONE: u32 = u32::MAX;
         let mut labels: Vec<String> = vec![];
@@ -880,7 +860,6 @@ pub fn end_note(f: &Finding) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Adds to a vector that lives as long as the page, with room for an eighth more where `Vec` would double.
 fn extend<T>(to: &mut Vec<T>, more: Vec<T>) {
     if to.capacity() - to.len() < more.len() {
         to.reserve_exact(more.len() + to.len() / 8);
@@ -888,7 +867,7 @@ fn extend<T>(to: &mut Vec<T>, more: Vec<T>) {
     to.extend(more);
 }
 
-/// Keeps the items whose place in `ids` is not 0, and the first, and turns `ids` into where each went.
+// Turns `ids` from whether each item is used into where it went; item 0 means "none" and always stays.
 fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
     let (mut at, mut kept) = (0, 0);
     items.retain(|_| {
@@ -903,7 +882,6 @@ fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
     items.shrink_to_fit();
 }
 
-/// A unit's name as `unit:` compares it.
 fn bare(unit: &str) -> &str {
     unit.strip_suffix(".service").unwrap_or(unit)
 }
@@ -912,7 +890,7 @@ fn is_exe(path: &str, wanted: &str) -> bool {
     path == wanted || (!wanted.contains('/') && path.rsplit_once('/').is_some_and(|(_, last)| last == wanted))
 }
 
-/// The kernel cuts command names to 15 bytes, so a longer name is that program's when the cut part agrees.
+// The kernel cuts command names to 15 bytes.
 fn is_app(comm: &str, wanted: &str) -> bool {
     comm == wanted || (wanted.len() > COMM_BYTES && wanted.as_bytes().get(..COMM_BYTES) == Some(comm.as_bytes()))
 }
@@ -1273,8 +1251,6 @@ pub(super) mod tests {
     const RUN_A: &str = "11112222aaaaaaaaaaaaaaaaaaaaaaaa";
     const RUN_B: &str = "11113333aaaaaaaaaaaaaaaaaaaaaaaa";
 
-    /// 0 the kernel, 1 alice's app, 2 alice through sudo, 3 bob's app, 4 sshd as root, 5 PID 1 about sshd, 6 an
-    /// entry with no fields at all, 7 a core dump of alice's app.
     fn origins() -> Index {
         let by = |uid, login, session, exe, comm| {
             [
@@ -1420,7 +1396,6 @@ pub(super) mod tests {
         }
     }
 
-    /// As systemd 249 writes them on a kernel without audit: no login user, session, `OBJECT_` fields or run.
     #[test]
     fn entries_of_an_older_system_answer_with_what_they_have() {
         let idx = build(&[

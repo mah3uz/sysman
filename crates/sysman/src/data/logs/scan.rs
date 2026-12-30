@@ -18,13 +18,12 @@ use super::query::{Query, SearchSpec, Streamed};
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const CHECK_EVERY: u64 = 512;
 const FOLLOW_WAIT: Duration = Duration::from_millis(250);
-/// Each time costs a seek through every journal file, so the search follows more slowly than the scan.
+// Each round seeks through every journal file.
 const SEARCH_FOLLOW_WAIT: Duration = Duration::from_secs(1);
 /// The index keeps at most this many rows: the first pass keeps the newest, and following stops on reaching it, so
 /// a huge journal or one followed for days cannot grow memory without bound.
 pub const ROW_CAP: usize = 2_000_000;
 const FIELD_LIMIT: usize = 2048;
-/// How much of a message the search looks through.
 const SEARCH_LIMIT: usize = 64 * 1024;
 const HASH_BYTES: usize = 1024;
 const LOCATE_WINDOW: usize = 64;
@@ -36,7 +35,6 @@ const UNIT_FIELDS: &[&str] = &[
     "COREDUMP_UNIT",
     "COREDUMP_USER_UNIT",
 ];
-/// What [`identity`] is made of.
 const IDENTITY_FIELDS: &[&str] = &[
     "_TRANSPORT",
     "_SYSTEMD_USER_UNIT",
@@ -62,8 +60,7 @@ pub enum Span {
     Boot(String),
 }
 
-/// Journal-side narrowing from the query's own `unit:`, `source:` and `prio:`. With any of it, the index holds only
-/// those entries, no package rows are added and findings are incomplete, so changing it means a new scan.
+/// The index holds only the entries it lets through and findings are incomplete, so changing it means a new scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
     pub units: Vec<String>,
@@ -206,7 +203,6 @@ fn pid(e: &Entry) -> u32 {
     e.get("_PID").and_then(|p| p.parse().ok()).unwrap_or(0)
 }
 
-/// What ties an entry to its row: time, hash and pid.
 type Identity = (u64, u64, u32);
 
 fn identity(e: &Entry) -> Identity {
@@ -291,7 +287,6 @@ pub(super) struct Builder {
 }
 
 impl Default for Builder {
-    /// Id 0 is the empty name and the origin with nothing known, so either reads as "none".
     fn default() -> Self {
         Builder {
             names: HashMap::from([(String::new(), 0)]),
@@ -309,7 +304,6 @@ impl Default for Builder {
 }
 
 impl Builder {
-    /// Goes on adding to `index` under the ids it has.
     fn resume(index: &Index) -> Builder {
         Builder {
             names: index.names().iter().map(|n| n.to_string()).zip(0..).collect(),
@@ -361,7 +355,6 @@ impl Builder {
         self.add_hashed(e, entry_hash(e));
     }
 
-    /// `hash` is the entry's [`entry_hash`], which its reader has at hand.
     fn add_hashed(&mut self, e: &Entry, hash: u64) {
         let row = Row {
             t_us: e.t_us,
@@ -730,10 +723,7 @@ enum Locate {
     NeedMore,
 }
 
-/// Finds the row for an entry read in index order: from `from`, the first journal row with the same identity.
-/// Looking only `window` rows ahead, and in order, is what keeps entries with equal timestamps matched to their own
-/// rows: the n-th identical entry read is the n-th such row. Rows older than the entry are passed over for free, as
-/// the journal may have deleted any number of theirs since the scan.
+// Rows older than the entry are free to pass: the journal may have deleted any number of theirs since the scan.
 fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     let mut seen = 0;
     for (i, r) in rows.iter().enumerate().skip(from) {
@@ -751,16 +741,6 @@ fn locate(rows: &[Row], from: usize, window: usize, entry: Identity) -> Locate {
     Locate::NeedMore
 }
 
-/// A streaming search over the scan's scope: it re-reads the journal in the same order as the scan, checks each
-/// entry against the query's text, patterns and fields and records the ids of matching rows. Hits arrive in
-/// ascending row order about every 100 ms; package rows whose package names match are added when the first pass ends.
-/// While the scan follows, the search does too, and covers the rows it adds.
-///
-/// Fields an entry must have are matched by the journal itself, so only entries with them are read. An excluded
-/// field is compared with the first value an entry gives it.
-///
-/// An entry is tied to its index row by [`identity`], walking both in the same order, so equal timestamps resolve by
-/// position; the pid tells equal messages apart when the journal leaves some of them out.
 pub struct Search {
     hits: RwLock<Vec<u32>>,
     rows_done: AtomicU64,
@@ -839,7 +819,7 @@ impl Search {
                 {
                     let index = scan.index();
                     self.keep_up(&index, &mut c);
-                    // dropped before it was looked for, which with no window would take a walk over every row to see
+                    // dropped already, which without a window only a walk over every row would show
                     let gone = c.base > 0 && index.rows().first().is_some_and(|r| e.t_us < r.t_us);
                     if gone && window == usize::MAX {
                         break;
@@ -895,8 +875,6 @@ impl Search {
         self.follow(scan, spec, j, &fields, c.at)
     }
 
-    /// Searches the rows from `done` on as the scan adds them, until it stops. Each time the journal is read again
-    /// from the first of them, so a rotation in between changes nothing.
     fn follow(
         &self,
         scan: &Scan,
@@ -906,7 +884,7 @@ impl Search {
         mut done: usize,
     ) -> Result<ScanState> {
         loop {
-            // asked before the index is read, so the rows published before following ended are not left out
+            // asked before the index is read, so rows published before following ended are not left out
             let live = scan.state().is_following();
             let target = scan.index().len();
             if target > done {
@@ -965,14 +943,13 @@ impl Search {
         if !pending.is_empty() {
             let mut hits = self.hits.write().unwrap();
             hits.append(&mut pending);
-            // a package row past the first pass's last entry is in there already
+            // package rows further on are in there already
             hits.sort_unstable();
         }
         self.rows_done.store(new.end as u64, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Moves everything held as row ids along with rows dropped from the front of the index.
     fn keep_up(&self, index: &Index, c: &mut Cursor) {
         let shift = index.dropped() - c.base;
         if shift == 0 {
@@ -993,20 +970,15 @@ impl Search {
     }
 }
 
-/// Where a search stands in the index, as row ids.
 #[derive(Default)]
 struct Cursor {
-    /// [`Index::dropped`] when the ids were taken.
     base: usize,
-    /// The row after the last one found.
     at: usize,
-    /// Where to look for the entry in hand: rows before it are known not to be its.
     from: usize,
     pending: Vec<u32>,
 }
 
 impl SearchSpec {
-    /// The scope's filter with the fields an entry must have.
     fn add_to(&self, mut f: Filter) -> Filter {
         let mut names: Vec<&str> = self.only.fields.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
@@ -1025,8 +997,7 @@ impl SearchSpec {
         fields
     }
 
-    /// How far ahead an entry's row may be. With fields matched by the journal the entries in between are not read,
-    /// so it can be anywhere.
+    // The journal leaves out entries without the wanted fields, so the next one's row can be anywhere.
     fn window(&self) -> usize {
         if self.only.fields.is_empty() {
             LOCATE_WINDOW
@@ -1035,8 +1006,7 @@ impl SearchSpec {
         }
     }
 
-    /// Whether an entry the journal passed is one the query shows: every term and pattern in the message, and
-    /// nothing that is excluded.
+    /// `only.fields` is not checked: the journal's filter did.
     pub fn matches(&self, e: &Entry) -> bool {
         let message = e.message();
         self.only.all_in(message)
@@ -1061,7 +1031,6 @@ impl Streamed {
     }
 }
 
-/// `term` is lower case.
 fn contains(message: &str, term: &str) -> bool {
     if term.is_ascii() {
         contains_ascii_nocase(message, term)
@@ -1204,7 +1173,6 @@ mod tests {
                 bytes = bytes.max(scan.index().memory_bytes());
             }
         }
-        // each row has a source, a unit and an origin of its own
         assert!(names <= 3 * CAP, "{names} names held for {CAP} rows");
         assert!(bytes < 200_000, "{bytes} bytes after 100 times the cap");
         let index = scan.index();
@@ -1326,7 +1294,6 @@ mod tests {
         assert_eq!(replay(&mut resume, &[e.clone(), e]), ["x", "x"]);
     }
 
-    /// A scan that has read `entries` and follows.
     fn following(entries: &[Entry]) -> Scan {
         let mut b = Builder::default();
         entries.iter().for_each(|e| b.add_entry(e));
@@ -1456,7 +1423,6 @@ mod tests {
                 cancel: AtomicBool::new(false),
                 state: Mutex::new(ScanState::Running),
             };
-            // the first pass had read three rows; its place in the journal is somewhere else entirely
             search.catch_up(&scan, &spec, &mut j, &spec.reads(), 3..6).unwrap();
             assert_eq!(*search.hits(), want, "{text}");
             assert_eq!(search.rows_done(), 6);

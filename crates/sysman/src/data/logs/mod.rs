@@ -1,12 +1,4 @@
-//! The Logs screen's data: a compact index of journal entries and package transactions built by a cancellable
-//! background scan, and the pure queries the screen runs over it.
-//!
-//! Flow: [`Logs::scan`] starts a [`Scan`] of a [`Scope`] (cancelling the previous one); read its index while it
-//! fills with [`Scan::index`]; turn the search field's text into a [`Query`] with [`Query::parse`]; ask the
-//! [`Index`] for [`matching`](Index::matching) rows, [`category_counts`](Index::category_counts),
-//! [`histogram`](Index::histogram), [`lanes`](Index::lanes) and [`top`](Index::top) values. Text, patterns and
-//! `FIELD=value` need the entries themselves, which the index does not hold: [`Logs::search`] streams them and
-//! yields ascending row ids to pass back as `hits`. A [`Fetcher`] reads whole entries for visible rows and the inspector.
+//! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
 
 mod accounts;
 #[cfg(debug_assertions)]
@@ -127,7 +119,6 @@ impl Logs {
         self.scan.as_ref()
     }
 
-    /// Starts streaming `query`'s text, patterns and fields over the current scan, cancelling the previous search.
     /// `None` (and the old search cancelled) when the query needs none or there is no scan.
     pub fn search(&mut self, query: &Query) -> Option<Arc<Search>> {
         if let Some(old) = self.search.take() {

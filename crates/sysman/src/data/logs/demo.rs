@@ -44,7 +44,7 @@ pub fn get() -> Option<&'static Demo> {
     .as_ref()
 }
 
-/// The accounts of the made-up machine, so its uids are not shown as this machine's users.
+// Stand-ins for the accounts of this machine, whose names must not reach a screenshot.
 pub(super) fn users() -> Vec<User> {
     let user = |name: &str, uid, gid| User {
         name: name.into(),
@@ -54,7 +54,6 @@ pub(super) fn users() -> Vec<User> {
     vec![user("root", 0, 0), user("alex", 1000, 1000)]
 }
 
-/// Name, gid and listed members.
 pub(super) const GROUPS: [(&str, u32, &[&str]); 3] = [("root", 0, &[]), ("wheel", 998, &["alex"]), ("alex", 1000, &[])];
 
 fn build() -> Result<Demo> {
@@ -74,7 +73,6 @@ fn build() -> Result<Demo> {
     })
 }
 
-/// Writes entries in the journal export format as a journal file.
 pub(super) fn write_journal(path: &Path, export: &[u8]) -> Result<()> {
     let mut child = Command::new("/usr/lib/systemd/systemd-journal-remote")
         .arg(format!("--output={}", path.display()))
@@ -97,7 +95,6 @@ struct Week {
     pacman: String,
     seed: u64,
     pid: u32,
-    /// How often each unit has started.
     starts_of: HashMap<String, u32>,
 }
 
@@ -168,7 +165,6 @@ impl Week {
         self.entries.push((t, self.boot, all));
     }
 
-    /// What journald would add about the process behind an entry with these fields; nothing for the kernel.
     fn origin(&mut self, fields: &[(&str, &str)]) -> Fields {
         let get = |name: &str| fields.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
         let (Some(uid), Some(comm)) = (get("_UID"), get("_COMM")) else {
@@ -197,7 +193,6 @@ impl Week {
         out
     }
 
-    /// The invocation id of a unit's latest start in this boot.
     fn run(&self, unit: &str) -> String {
         let nth = self.starts_of.get(unit).copied().unwrap_or(0);
         let start = format!("{}/{nth}", BOOTS[self.boot]);

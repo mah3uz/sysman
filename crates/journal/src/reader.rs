@@ -234,8 +234,6 @@ pub fn access() -> Access {
     Access::Full
 }
 
-/// Whether journald accepts `name` as a field. Names starting with `__` are valid but are not data, so no filter can
-/// match them.
 pub fn valid_field(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64

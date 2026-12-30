@@ -11,20 +11,16 @@ use regex::{Regex, RegexBuilder};
 use super::accounts::Accounts;
 
 const REGEX_LIMIT: usize = 1 << 20;
-/// How far `around:` reaches each way when it does not say.
 const AROUND_US: u64 = 5 * 60 * 1_000_000;
-/// Two runs sharing this many digits of a random id is a one in four billion chance.
 const RUN_DIGITS: usize = 8;
 const LEVELS: [&str; 8] = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"];
 
-/// A boot named in a query: `0` is this boot, `-1` the one before, or a 32-digit boot id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootRef {
     Back(u32),
     Id(String),
 }
 
-/// A `/regex/` or `/regex/i` over the message.
 #[derive(Debug, Clone)]
 pub struct Pattern {
     source: String,
@@ -41,7 +37,6 @@ impl PartialEq for Pattern {
 impl Eq for Pattern {}
 
 impl Pattern {
-    /// The error is one line that says what is wrong with the expression.
     pub fn new(source: &str, ignore_case: bool) -> Result<Pattern, String> {
         let regex = RegexBuilder::new(source)
             .case_insensitive(ignore_case)
@@ -80,43 +75,29 @@ impl Pattern {
     }
 }
 
-/// What entries are tested for. As the query's own conditions the kinds AND together and the values of one kind OR,
-/// except text and patterns, which must all match; as its exclusions any single value hides an entry.
+/// As conditions, kinds AND and one kind's values OR, but all text must match; as exclusions, any value hides.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Conditions {
-    /// `cat:` keys.
     pub categories: Vec<Category>,
-    /// `prio:`: rows at this level or more severe (a number 0..=7 where lower is worse). Several values keep the
-    /// least strict.
+    /// That level and the more severe, lower ones.
     pub max_priority: Option<u8>,
-    /// `unit:`: a row's display source or the unit it is about, so `ssh` and `ssh.service` are the same and a
-    /// manager's lines about a unit count as the unit's.
+    /// Also matches a row's display source, so that `unit:kernel` works.
     pub units: Vec<String>,
-    /// `source:`: the syslog identifier.
     pub sources: Vec<String>,
     pub boots: Vec<BootRef>,
-    /// `user:`: a name or number, matched against who ran the process and who signed in to run it.
+    /// Also matches who signed in, so work done through `sudo` counts for who ran it.
     pub users: Vec<String>,
-    /// `group:`: a name or number, matched against the process's group and the groups of those users.
     pub groups: Vec<String>,
-    /// `exe:`: a whole path, or the name at its end.
     pub exes: Vec<String>,
-    /// `app:`: the command name, of which the kernel keeps 15 bytes.
     pub apps: Vec<String>,
-    /// `pid:`: the process that wrote the entry, or the one it is about.
     pub pids: Vec<u32>,
-    /// `session:`: the audit session of a sign-in.
     pub sessions: Vec<u32>,
-    /// `run:`: the first 8 or more hex digits of a unit's invocation id, in lower case.
     pub runs: Vec<String>,
-    /// `FIELD=value`: exact journal fields; one field's values OR, different fields AND.
     pub fields: Vec<(String, String)>,
-    /// Free text terms, matched anywhere in the message whatever the case. A quoted phrase is one term.
     pub text: Vec<String>,
     pub patterns: Vec<Pattern>,
 }
 
-/// A time as written: `us` since the epoch, and for `1h` and its like how long before now that was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
     pub us: u64,
@@ -129,7 +110,6 @@ impl Moment {
     }
 }
 
-/// `around:`: a moment and how far each way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Near {
     pub at: Moment,
@@ -142,17 +122,14 @@ impl Near {
     }
 }
 
-/// A part of the text that is not a condition: it filters nothing, and is never searched for as text.
+/// Filters nothing, and is never searched for as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// Where it stands in the parsed text, in bytes.
     pub at: Range<usize>,
     pub text: String,
-    /// One sentence for the person who typed it.
     pub why: String,
 }
 
-/// A parsed search string. Every part narrows the result. Empty means "no restriction".
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     pub only: Conditions,
@@ -160,14 +137,12 @@ pub struct Query {
     pub since: Option<Moment>,
     pub until: Option<Moment>,
     pub around: Option<Near>,
-    /// Indexes into the finding list: only those findings' entries.
     pub findings: Option<Vec<usize>>,
     pub problems: Vec<Problem>,
     pub(super) names: Names,
 }
 
-/// The answers about account names, and where the text named them. No part of what a query means, so it never makes
-/// two queries differ.
+/// Not part of what a query means, so it never makes two queries differ.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Names {
     pub accounts: Accounts,
@@ -188,7 +163,6 @@ impl PartialEq for Names {
 
 impl Eq for Names {}
 
-/// What only the entries themselves answer, for the streaming search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchSpec {
     pub(super) only: Streamed,
@@ -197,7 +171,6 @@ pub struct SearchSpec {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Streamed {
-    /// Lower case.
     pub terms: Vec<String>,
     pub patterns: Vec<Pattern>,
     pub fields: Vec<(String, String)>,
@@ -214,9 +187,6 @@ impl Streamed {
 }
 
 impl Query {
-    /// Parses `key:value` tokens, `FIELD=value`, `/regex/` and text; `-` before any of them excludes. Values may be
-    /// quoted, with `\"` and `\\` inside quotes, and a quoted word is always text. What looks like a token but is not
-    /// one becomes a [`Problem`]. `now_us` anchors `1h`-style times; `2026-10-15 20:00` is read in `tz`.
     pub fn parse(input: &str, now_us: u64, tz: &TimeZone) -> Query {
         let mut q = Query::default();
         for word in split(input) {
@@ -328,7 +298,6 @@ impl Query {
         Ok(())
     }
 
-    /// The query as text that parses back to it, problems included as they were typed. Findings have no text.
     pub fn to_text(&self, tz: &TimeZone) -> String {
         let mut out = vec![];
         self.only.write("", &mut out);
@@ -348,12 +317,10 @@ impl Query {
         out.join(" ")
     }
 
-    /// True when nothing restricts the query.
     pub fn is_empty(&self) -> bool {
         *self == Query::default()
     }
 
-    /// The part that needs the streaming search: text, patterns and fields. `None` when the index alone answers.
     pub fn search(&self) -> Option<SearchSpec> {
         let spec = SearchSpec {
             only: Streamed::of(&self.only),
@@ -363,8 +330,7 @@ impl Query {
         (spec.only != none || spec.not != none).then_some(spec)
     }
 
-    /// The `user:` and `group:` names this machine has no account for or could not ask about, which therefore match nothing. Kept apart
-    /// from [`Query::problems`] because looking them up can block: call it from a background task.
+    /// Kept apart from [`Query::problems`] because the lookup can block: call it from a background task.
     pub fn unknown_names(&self) -> Vec<Problem> {
         let accounts = &self.names.accounts;
         self.names
@@ -439,9 +405,7 @@ struct Word {
     at: Range<usize>,
     not: bool,
     text: String,
-    /// Where the first quoted part starts in `text`; nothing from there on is read as a key.
     quoted: Option<usize>,
-    /// `text` is a pattern: whether it ignores case.
     regex: Option<bool>,
 }
 
@@ -471,8 +435,7 @@ fn split(input: &str) -> Vec<Word> {
     out
 }
 
-/// A pattern at the start of `s` and its length: from `/` to the next unescaped one, which must end the word, so
-/// that a path stays text.
+// The closing `/` must end the word, so that a path stays text.
 fn regex_at(s: &str) -> Option<(&str, bool, usize)> {
     let body = s.strip_prefix('/')?;
     let mut escaped = false;
@@ -519,7 +482,6 @@ fn in_quotes(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The name `prio:` takes for a level.
 pub(super) fn level_name(priority: u8) -> &'static str {
     LEVELS[usize::from(priority.min(7))]
 }
@@ -586,7 +548,6 @@ fn time(value: &str, now_us: u64, tz: &TimeZone) -> Option<Moment> {
     u64::try_from(stamp.as_microsecond()).ok().map(Moment::at)
 }
 
-/// `20:00`, `20:00:30` or `20:00:30.123456`.
 fn clock_time(clock: &str) -> Option<Time> {
     let mut parts = clock.split(':');
     let (h, m) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
@@ -601,7 +562,7 @@ fn clock_time(clock: &str) -> Option<Time> {
     Time::new(h, m, s.parse().ok()?, format!("{fraction:0<9}").parse().ok()?).ok()
 }
 
-/// The local time to as many digits as it needs, or UTC for an hour the clock ran through twice.
+// UTC for an hour the clock ran through twice, which local time cannot tell apart.
 fn moment_text(m: &Moment, tz: &TimeZone) -> String {
     if let Some(ago) = m.ago_us {
         return span_text(ago);
@@ -649,7 +610,6 @@ mod tests {
         Query::parse(s, NOW, &TimeZone::UTC)
     }
 
-    /// The query's own conditions, or with `-` before each token its exclusions; the other side must stay empty.
     fn side(tokens: &str, not: bool) -> Conditions {
         let text: Vec<String> = split(tokens)
             .iter()

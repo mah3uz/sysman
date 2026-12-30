@@ -191,7 +191,6 @@ impl Logs {
             )
     }
 
-    /// What the search text says that is not a filter.
     pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
         let line = div()

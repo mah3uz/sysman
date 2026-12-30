@@ -1,5 +1,4 @@
-//! User and group names for the query's `user:` and `group:`. Lookups go through the system's account database,
-//! which covers directory servers as well as `/etc/passwd` and may block on them, so call from a background task.
+//! Lookups may ask a directory server and block: call them from a background task.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int};
@@ -8,11 +7,11 @@ use std::mem::MaybeUninit;
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// A group's record can name thousands of members.
+// A group's record can name thousands of members.
 const RECORD_LIMIT: usize = 16 << 20;
 const GROUPS_LIMIT: usize = 1 << 16;
 
-/// `Ok(None)` is an account that does not exist, `Err` one that could not be asked about.
+// `Err` is a lookup that failed, which says nothing about whether the account exists.
 pub(super) type Lookup<T> = Result<Option<T>, String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,12 +28,10 @@ struct Memo {
     member_of: HashMap<u32, Vec<u32>>,
 }
 
-/// Remembers each answer, so a query asks for a name once however often it is run. Copies share the answers.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Accounts(Arc<Mutex<Memo>>);
 
 impl Accounts {
-    /// The uid behind a name or a number; a number needs no account.
     pub fn uid(&self, user: &str) -> Lookup<u32> {
         if let Some(uid) = number(user) {
             return Ok(Some(uid));
@@ -46,7 +43,6 @@ impl Accounts {
             .clone()
     }
 
-    /// The gid behind a name or a number; a number needs no group.
     pub fn gid(&self, group: &str) -> Lookup<u32> {
         if let Some(gid) = number(group) {
             return Ok(Some(gid));
@@ -58,8 +54,7 @@ impl Accounts {
             .clone()
     }
 
-    /// Whether the user belongs to any of the groups, asked from the user's side: a directory server may leave the
-    /// members out of a group's own record. An account that is gone belongs to none.
+    // Asked from the user's side: a directory server may leave the members out of a group's own record.
     pub fn is_member(&self, uid: u32, gids: &[u32]) -> bool {
         let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let member_of = memo.member_of.entry(uid).or_insert_with(|| match user_by_id(uid) {
@@ -89,12 +84,11 @@ impl Accounts {
     }
 }
 
-/// The name of a user id seen in the journal; `None` once the account is gone.
 pub fn user_name(uid: u32) -> Option<String> {
     user_by_id(uid).ok().flatten().map(|u| u.name)
 }
 
-/// The highest id means "none" everywhere, so it names nobody.
+// The highest id means "none", so it names nobody.
 fn number(text: &str) -> Option<u32> {
     text.parse().ok().filter(|n| *n != u32::MAX)
 }
@@ -140,7 +134,6 @@ fn group_named(name: &str) -> Lookup<u32> {
     )
 }
 
-/// Every group of a user, the primary one included.
 fn groups_of(user: &User) -> Vec<u32> {
     #[cfg(debug_assertions)]
     if super::demo::get().is_some() {
@@ -168,7 +161,6 @@ fn groups_of(user: &User) -> Vec<u32> {
     }
 }
 
-/// Runs a `get*_r` call, growing its string buffer until the record fits, and reads the record while that lives.
 fn record<T, R>(call: impl Fn(*mut T, *mut c_char, usize, *mut *mut T) -> c_int, read: impl Fn(&T) -> R) -> Lookup<R> {
     let mut buf: Vec<c_char> = vec![0; 4096];
     loop {

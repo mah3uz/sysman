@@ -145,7 +145,6 @@ fn both_readers_give_the_same_rows_and_origins() {
     assert!(a.rows == b.rows && a.origins == b.origins && a.names == b.names);
 }
 
-/// Waits for the machine to log something by itself.
 #[test]
 #[ignore = "follows this machine's journal for up to two minutes"]
 fn a_search_keeps_up_with_the_rows_added_while_following() {

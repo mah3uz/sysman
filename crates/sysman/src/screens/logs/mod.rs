@@ -93,7 +93,6 @@ struct View {
     singles: Vec<Card>,
     tallies: Vec<(FindingKind, usize, usize)>,
     packages: Option<&'static str>,
-    /// What is wrong with the first part of the query that filters nothing.
     problem: Option<SharedString>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
     scanned: bool,
@@ -512,8 +511,6 @@ impl Logs {
         }
     }
 
-    /// Recomposes the query from the text and the controls; a change in what only the entries answer restarts the
-    /// search through them, anything else is answered from the index.
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.controls.apply(self.parsed.clone());
         if query == self.query {
