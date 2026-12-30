@@ -126,6 +126,21 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
         )
 }
 
+/// The columns of `all` that have room, given up from the end of `needed`, of which the first `least` always stay.
+pub fn fitting<C: Col>(all: &[C], needed: &[C], least: usize, room: f32) -> Vec<C> {
+    let mut left = room;
+    let kept: Vec<C> = needed
+        .iter()
+        .enumerate()
+        .take_while(|(i, c)| {
+            left -= c.width();
+            *i < least || left >= 0.
+        })
+        .map(|(_, c)| *c)
+        .collect();
+    all.iter().copied().filter(|c| kept.contains(c)).collect()
+}
+
 pub fn widths<C: Col>(cols: &[C], total: f32, scale: f32) -> Vec<f32> {
     let shares: f32 = cols.iter().map(|c| c.share()).sum();
     let fixed: f32 = cols.iter().filter(|c| c.share() == 0.).map(|c| c.width() * scale).sum();

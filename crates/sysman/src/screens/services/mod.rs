@@ -1,5 +1,6 @@
 mod inspector;
 mod list;
+mod scheduled;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,8 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use schema::listeners::{Holder, Listener};
+
+pub use self::scheduled::Scheduled;
 
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
 use crate::charts::trend::{ChartState, ago_label, clock, relative_ticks};
@@ -833,7 +836,7 @@ impl Services {
 }
 
 /// Without the error in brackets, which the page itself shows.
-fn short(reason: &str) -> String {
+pub(super) fn short(reason: &str) -> String {
     reason
         .split_once(" (")
         .map_or_else(|| reason.to_owned(), |(said, _)| format!("{said}."))
