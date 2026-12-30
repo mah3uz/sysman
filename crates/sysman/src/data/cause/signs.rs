@@ -58,14 +58,19 @@ fn say(text: &str) -> Try {
 }
 
 pub fn ago(us: u64, now: u64) -> String {
+    lasting(us, now).map_or_else(|| "a moment ago".into(), |time| format!("{time} ago"))
+}
+
+/// `None` for less than a minute and a half.
+fn lasting(us: u64, now: u64) -> Option<String> {
     let s = now.saturating_sub(us) / 1_000_000;
     let (n, unit) = match s {
-        0..=89 => return "a moment ago".into(),
+        0..=89 => return None,
         90..=5399 => ((s + 30) / 60, "minute"),
         5400..=129_599 => ((s + 1800) / 3600, "hour"),
         _ => ((s + 43_200) / 86_400, "day"),
     };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    Some(format!("{n} {unit}{}", if n == 1 { "" } else { "s" }))
 }
 
 // A command is only offered for a name that no shell can read as anything but a name.
@@ -321,10 +326,10 @@ impl Scope<'_> {
         let own = self.seen().into_iter().flat_map(|s| &s.recent);
         let own = own.filter(|l| l.unit.as_deref() == Some(&u.name) && l.user == u.user && l.program != "systemd");
         sign.said = own.take(EVIDENCE_LINES).map(|l| l.text.clone()).collect();
-        sign.why.extend(
-            u.since_us
-                .map(|t| format!("It has been so since {}.", ago(t, self.facts.now_us))),
-        );
+        sign.why.extend(u.since_us.map(|t| match lasting(t, self.facts.now_us) {
+            Some(time) => format!("It has been so for {time}."),
+            None => "It has been so for a moment.".into(),
+        }));
         if u.load != "not-found" {
             sign.tries = self.unit_tries(u, start);
         }

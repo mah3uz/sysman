@@ -1477,6 +1477,8 @@ mod tests {
                 shell.tab = Tab::Dashboard;
                 cx.notify();
             });
+            // the component library holds on to the last field that had the focus until another gets it
+            cx.update(|window, cx| gpui_component::WindowExt::close_all_dialogs(window, cx));
             settle(cx);
         };
         let visit = |tab, view, cx: &mut VisualTestContext| {

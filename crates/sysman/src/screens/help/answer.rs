@@ -6,7 +6,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::question::{self, Said, Sign, compare, screen, split, when};
-use super::{Asked, Before, Fold, Help, Question, Reply, Tried};
+use super::{Asked, Before, Fold, Help, Reply, Tried};
 use crate::data::cause::{Action, Answer, Cause, Outcome, Source, Thing, Try};
 use crate::data::logs::now_us;
 use crate::data::units::Verb;
@@ -121,15 +121,16 @@ impl Help {
         if !last && !self.is_open(i, &Fold::Whole) {
             return self.short(i, &reply, cx).into_any_element();
         }
+        let known = match &*reply {
+            Reply::Cause(answer) => !matches!(answer.outcome, Outcome::NotKnown(_)),
+            Reply::Changes(_) => false,
+        };
         let page = match &*reply {
             Reply::Changes(changes) => stack().child(self.changes(i, changes, cx)),
             Reply::Cause(answer) => self.causes(i, asked, answer, cx),
         };
         page.when(!last, |d| d.child(self.fold(i, "Show less", Fold::Whole, cx).1))
-            .when(
-                last && asked.done && matches!(asked.question, Question::Cause(_)),
-                |d| d.child(self.again(i, asked, cx)),
-            )
+            .when(last && asked.done && known, |d| d.child(self.again(i, asked, cx)))
             .into_any_element()
     }
 
@@ -174,7 +175,7 @@ impl Help {
         };
         let reading = so_far.then(|| {
             let text = format!(
-                "Still reading {}. That may change the answer.",
+                "Still reading: {}. That may change the answer.",
                 question::list(&answer.reading)
             );
             waiting(text, cx)
@@ -318,7 +319,8 @@ impl Help {
             _ if !done => None,
             Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(cx))),
             Outcome::NotPresent(_) if answer.outside.is_empty() => None,
-            _ => Some(outside("What to try", &answer.outside, cx)),
+            _ if answer.outside.is_empty() => Some(outside("What to try", &[], cx)),
+            _ => Some(outside("What to try outside the computer", &answer.outside, cx)),
         };
         let (open, line) = self.fold(i, "Details", Fold::LookedAt, cx);
         let details = (done && !unknown && !answer.looked_at.is_empty()).then(|| {
@@ -339,9 +341,9 @@ impl Help {
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
             .when(!detail.is_empty(), |d| d.child(body(detail, cx)))
             .children(bullets("What sysman sees", &answer.about, cx))
-            .children(tries)
             .children(looked.filter(|_| done && !unknown))
             .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
+            .children(tries)
             .children(details)
     }
 

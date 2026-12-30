@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
@@ -36,7 +36,7 @@ use crate::ui::places::{self, Keep};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::button::button;
+use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::text::{body, caption};
 use crate::ui::widgets::toolbar::{field, toolbar};
@@ -390,15 +390,12 @@ impl Help {
             .max_w_full()
             .pr(rem_px(6.))
             .child(
-                Button::new("help-ask")
-                    .small()
-                    .text_size(theme(cx).panel_title)
-                    .primary()
-                    .label("Ask")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                labelled(Button::new("help-ask").small().primary(), "Ask", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
                         let text = this.input.as_ref().map(|i| i.read(cx).value());
                         this.ask_words(&text.unwrap_or_default(), cx);
-                    })),
+                    },
+                )),
             )
     }
 
@@ -478,12 +475,6 @@ impl Render for Help {
             .size_full()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && !this.talk.asked.is_empty() {
-                    this.start_over(cx);
-                    cx.stop_propagation();
-                }
-            }))
             .child(bar)
             .child(
                 div()

@@ -544,7 +544,7 @@ impl Help {
                     ))
                     .child(row(
                         "What it can change",
-                        "Each change is shown to you first, and waits for your yes.".into(),
+                        "What it asks sysman to change is shown to you first, and only done if you allow it.".into(),
                     )),
             )
             .child(

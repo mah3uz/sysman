@@ -100,21 +100,28 @@ const SYMPTOMS: &[(Symptom, &[&str])] = &[
     (
         Symptom::Ended,
         &[
+            "close",
             "closed",
             "closes",
             "crashed",
             "crashes",
             "crash",
+            "die",
+            "dies",
             "quit",
             "quits",
             "disappeared",
             "died",
             "shut",
             "shuts",
+            "reboot",
             "rebooted",
             "reboots",
+            "restart",
             "restarted",
             "restarts",
+            "stop",
+            "stops",
             "stopped",
             "turned",
             "turns",
@@ -123,6 +130,20 @@ const SYMPTOMS: &[(Symptom, &[&str])] = &[
             "launch",
         ],
     ),
+];
+
+/// With nothing else said, these ask about all of it.
+const WHOLE: &[&str] = &[
+    "computer",
+    "pc",
+    "laptop",
+    "machine",
+    "something",
+    "anything",
+    "everything",
+    "wrong",
+    "broken",
+    "problem",
 ];
 
 const FILLER: &[&str] = &[
@@ -189,6 +210,13 @@ const FILLER: &[&str] = &[
     "computer",
     "pc",
     "laptop",
+    "machine",
+    "something",
+    "anything",
+    "everything",
+    "ok",
+    "okay",
+    "fine",
     "need",
     "uses",
     "using",
@@ -235,6 +263,7 @@ pub struct Asked {
     pub symptoms: BTreeSet<Symptom>,
     pub areas: Vec<usize>,
     pub unknown: Vec<String>,
+    pub whole: bool,
 }
 
 pub fn tokens(text: &str) -> Vec<String> {
@@ -310,6 +339,12 @@ pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
     }
     asked.things.sort();
     asked.things.dedup();
+    let named = !(asked.things.is_empty() && asked.kinds.is_empty() && asked.areas.is_empty());
+    let plain = asked.symptoms.iter().all(|s| *s == Symptom::About) && asked.unknown.is_empty();
+    asked.whole = !named && plain && words.iter().any(|w| WHOLE.contains(&w.as_str()));
+    if asked.whole {
+        asked.symptoms.clear();
+    }
     asked
 }
 

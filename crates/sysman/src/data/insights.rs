@@ -952,4 +952,24 @@ mod tests {
             [Kind::GpuThrottle, Kind::Swap]
         );
     }
+
+    #[test]
+    fn process_histories_group_minutes_by_instance_in_time_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(schema::db::SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO procs VALUES (1, 10, 5, 'a', NULL, NULL, 0, 600);
+             INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 600);
+             INSERT INTO proc_rollup_1m (proc_id, t, cpu_avg, rss_avg, count)
+             VALUES (1, 180, 1, 100, 30), (1, 120, 2, NULL, 30), (2, 120, 3, 300, 30), (2, 0, 9, 9, 30);",
+        )
+        .unwrap();
+        let h = proc_histories(&conn, 100).unwrap();
+        assert_eq!(h.len(), 2, "a reused pid is a separate instance");
+        assert_eq!((h[0].pid, h[0].start_time), (10, 5));
+        assert_eq!(h[0].minutes.iter().map(|m| m.t).collect::<Vec<_>>(), [120., 180.]);
+        assert_eq!(h[0].minutes[0].rss, None);
+        assert_eq!(h[1].minutes.len(), 1, "minutes before the window are not read");
+        assert_eq!(h[1].cmdline.as_deref(), Some("a --x"));
+    }
 }

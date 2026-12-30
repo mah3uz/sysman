@@ -389,7 +389,9 @@ impl<'a> Look<'a> {
         };
         let symptom = |s| words.symptoms.contains(&s);
         if matches!(start, Start::Words(_))
-            && (symptom(Symptom::StartUp) || symptom(Symptom::Hot) || (asked.is_empty() && !words.symptoms.is_empty()))
+            && (symptom(Symptom::StartUp)
+                || symptom(Symptom::Hot)
+                || (asked.is_empty() && (words.whole || !words.symptoms.is_empty())))
         {
             asked.insert(0, 0);
         }
@@ -694,6 +696,7 @@ fn name_of(thing: &Thing) -> String {
 fn state(node: &Node, now_us: u64) -> String {
     match &node.body {
         Body::Computer => String::new(),
+        Body::Unit(u) if u.active == u.sub => u.active.clone(),
         Body::Unit(u) => format!("{} ({})", u.active, u.sub),
         Body::Program(p) if p.all.is_empty() => "not running".into(),
         Body::Program(p) if p.all.len() == 1 => "running".into(),

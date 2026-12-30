@@ -297,6 +297,21 @@ fn the_way_from_the_question_to_the_cause_can_be_shown() {
 }
 
 #[test]
+fn the_whole_computer_can_be_asked_about_in_words() {
+    for words in [
+        "What is wrong with this computer?",
+        "something is wrong",
+        "is anything broken",
+    ] {
+        let mut asked = fixture("what_is_wrong_with_this_computer_when_a_service_began_to_fail_today");
+        (asked.words, asked.thing) = (Some(words.into()), None);
+        let answer = ask(asked, &Areas::built_in());
+        let first = answer.causes.first().map(|c| c.label.as_str());
+        assert_eq!(first, Some("night-copy.service"), "{words}: {answer:#?}");
+    }
+}
+
+#[test]
 fn a_password_in_the_log_is_not_shown() {
     let mut case = fixture("no_sound_because_the_sound_service_stopped_with_an_error");
     case.log.last_mut().unwrap().text = "login failed: password=hunter2".into();
