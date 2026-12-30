@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use jiff::civil::Date;
@@ -85,6 +85,22 @@ impl Jsonl {
             }
         }
     }
+}
+
+/// Several minutes of samples, on a machine with many devices too.
+const TAIL: u64 = 4 * 1024 * 1024;
+
+/// The end of the log of `day`; empty when there is none.
+pub fn tail(dir: &Path, day: Date) -> Result<Vec<u8>> {
+    let mut file = match File::open(dir.join(format!("{day}.jsonl"))) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file?,
+    };
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out)?;
+    Ok(out)
 }
 
 #[cfg(test)]

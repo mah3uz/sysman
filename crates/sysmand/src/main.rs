@@ -19,7 +19,7 @@ mod testutil;
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -43,6 +43,36 @@ fn main() {
     }
 }
 
+static HISTORY: OnceLock<db::Shared> = OnceLock::new();
+
+/// Writes the history still in memory when the service is stopped. Called before any other thread starts, as each
+/// inherits the mask that leaves the signal to this one.
+fn flush_on_stop() -> Result<()> {
+    // SAFETY: the set is initialised by sigemptyset before use, and all pointers are to locals that outlive the calls.
+    let stop = unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    thread::Builder::new().name("stop".into()).spawn(move || {
+        let mut signal = 0;
+        // SAFETY: both pointers are to initialised locals.
+        while unsafe { libc::sigwait(&stop, &mut signal) } != 0 {}
+        if let Some(Err(e)) = HISTORY.get().map(db::Shared::flush) {
+            eprintln!("db: {e:#}");
+        }
+        // SAFETY: neither signal has a handler, so raising it unblocked ends the process as it would have at first.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &stop, std::ptr::null_mut());
+            libc::raise(signal);
+        }
+    })?;
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mut config_path = config::config_path();
     let mut once = false;
@@ -62,6 +92,7 @@ fn run() -> Result<()> {
         }
     }
 
+    flush_on_stop()?;
     let config = Config::load(&config_path)?;
     let (fsync, retention) = (config.general.fsync, config.retention.clone());
     let mut daemon = Daemon::new(config, Sys::host(), MODULES)?;
@@ -93,7 +124,10 @@ fn run() -> Result<()> {
         .map(|s| s.name.to_string())
         .collect();
     let events_days = retention.events_days;
-    let db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    let mut db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    if let Err(e) = db.refill(&data.join("log")) {
+        eprintln!("db: reading the last samples back from the log: {e:#}");
+    }
     let saved = db.events_state()?;
     let events_state = events::State::from_rows(&saved);
     let counters = saved
@@ -112,6 +146,8 @@ fn run() -> Result<()> {
     let notifier = notify::spawn(history.sender(), open, kills, notify::Options::default());
     let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
+    let _ = hub.history.set(history.shared());
+    let _ = HISTORY.set(history.shared());
     match config::socket_path() {
         // two daemons would interleave writes to the same log and database
         Some(path) if socket::in_use(&path) => bail!("{} is in use; is another sysmand running?", path.display()),

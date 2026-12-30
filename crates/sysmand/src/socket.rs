@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::collectors::processes::ProcessScanner;
 use crate::connections::Connections;
 use crate::daemon::unix_now;
+use crate::db::Shared;
 use crate::notify::Handle;
 use crate::sys::Sys;
 
@@ -31,6 +32,7 @@ struct State {
 #[derive(Default)]
 pub struct Hub {
     state: Mutex<State>,
+    pub history: OnceLock<Shared>,
 }
 
 impl Hub {
@@ -122,9 +124,14 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
             },
+            Some("flush") => match hub.history.get().map(Shared::flush) {
+                Some(Ok(())) => json!({"type": "flush"}).to_string(),
+                Some(Err(e)) => error(&format!("{e:#}")),
+                None => error("no history yet"),
+            },
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, flush"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -267,6 +274,27 @@ mod tests {
             serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap()["cpu"],
             1
         );
+    }
+
+    #[test]
+    fn flush_answers_once_the_app_can_read_every_sample_so_far() {
+        let hub = Arc::new(Hub::default());
+        let (dir, path) = start(&hub);
+        assert_eq!(ask(&path, "flush")["error"], "no history yet");
+        let file = dir.path().join("h.db");
+        let mut db = crate::db::Db::open(&file, Default::default(), Default::default()).unwrap();
+        for t in [120., 122., 124.] {
+            db.write(&sample(t, "cpu", 5)).unwrap();
+        }
+        let writer = crate::db::Writer::spawn(db);
+        let _ = hub.history.set(writer.shared());
+        let stored = || -> i64 {
+            let db = rusqlite::Connection::open(&file).unwrap();
+            db.query_row("SELECT count(*) FROM points", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(stored(), 1, "the rest of the minute is held");
+        assert_eq!(ask(&path, "flush"), json!({"type": "flush"}));
+        assert_eq!(stored(), 3);
     }
 
     #[test]
