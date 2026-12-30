@@ -9,7 +9,7 @@ use journal::Entry;
 use journal::categories::source;
 use journal::findings::FindingKind;
 
-use super::list::priority_label;
+use super::export::{self, fields_json, text_line};
 use super::{Inspected, Logs, inspector, model};
 #[cfg(test)]
 use crate::data::systemd::Ran;
@@ -183,15 +183,6 @@ fn coredumpctl(pid: u32, t_us: u64) -> Result<String, String> {
     }
 }
 
-/// The entry as one would paste it into a bug report.
-pub(super) fn entry_text(time: &str, priority: u8, from: &str, message: &str) -> String {
-    format!("{time} {} {from}: {message}", priority_label(priority))
-}
-
-pub(super) fn fields_json(e: &Entry) -> String {
-    serde_json::to_string_pretty(&e.fields).unwrap_or_default()
-}
-
 pub(super) fn is_crash(e: &Entry) -> bool {
     e.get("COREDUMP_PID").is_some()
 }
@@ -222,8 +213,8 @@ impl Logs {
                 .unwrap_or_default()
         };
         let from = i.entry.as_deref().map_or(from, |e| source(e).to_string());
-        let time = model::clock(t_us, "%Y-%m-%d %H:%M:%S%.3f", &self.tz);
-        let text = entry_text(&time, priority, &from, &inspector::full_message(i));
+        let time = export::time(t_us, &self.tz);
+        let text = text_line(&time, priority, &from, &inspector::full_message(i));
         let kind = i.finding.and_then(|f| self.view.singles.get(f)).map(|c| c.kind);
         let target = i
             .entry
@@ -237,6 +228,14 @@ impl Logs {
                 i.entry
                     .as_deref()
                     .map(|e| copy("logs-copy-fields", "Copy fields", IconName::Copy, fields_json(e), cx)),
+            )
+            .children(self.marked(row).is_none().then(|| {
+                action("logs-bookmark", IconName::Bookmark, "Bookmark")
+                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_mark_of(row, window, cx)))
+            }))
+            .child(
+                action("logs-report", IconName::ClipboardList, "Report")
+                    .on_click(cx.listener(move |this, _, window, cx| this.report_row(row, window, cx))),
             )
             .children(crash.map(|e| {
                 action("logs-backtrace", IconName::ListTree, "Show backtrace")
@@ -544,7 +543,7 @@ mod tests {
     #[test]
     fn copied_entries_read_like_a_journal_line() {
         assert_eq!(
-            entry_text("2026-10-15 21:20:50.123", 3, "keyd", "boom"),
+            text_line("2026-10-15 21:20:50.123", 3, "keyd", "boom"),
             "2026-10-15 21:20:50.123 Error keyd: boom"
         );
         let e = entry(&[("MESSAGE", "boom"), ("_PID", "7")]);

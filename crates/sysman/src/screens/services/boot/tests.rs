@@ -37,7 +37,7 @@ fn phases(lengths: &[(PhaseKind, u64)]) -> Vec<Phase> {
         .collect()
 }
 
-fn machine() -> boot::Boot {
+pub(super) fn machine() -> boot::Boot {
     let s = S as i64;
     boot::Boot {
         phases: phases(&[
@@ -77,7 +77,7 @@ fn starting() -> boot::Boot {
     boot
 }
 
-fn recorded(n: u64, firmware: u64, kernel: u64) -> Recorded {
+pub(super) fn recorded(n: u64, firmware: u64, kernel: u64) -> Recorded {
     Recorded {
         id: n.to_string(),
         finished_us: (1_798_416_000 + n * 86_400) * S,
@@ -232,7 +232,7 @@ fn a_narrow_window_keeps_how_long_each_took() {
     assert_eq!(Col::fitting(2000.).len(), 4);
 }
 
-fn open(
+pub(super) fn open(
     boot: ReadBoot,
     trend: ReadTrend,
     link: Link,

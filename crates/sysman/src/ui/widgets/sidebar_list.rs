@@ -6,6 +6,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::chip::remove_button;
 
 pub fn sidebar_list(id: &'static str, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
@@ -117,6 +118,13 @@ fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> 
         .cursor_pointer()
         .when(selected, |d| d.bg(t.selection))
         .when(!selected, |d| d.hover(|d| d.bg(t.card)))
+}
+
+/// Takes an item out of the list; seen while the pointer is over `group`, which the item has to be.
+pub fn remove(id: impl Into<gpui::ElementId>, group: &'static str, tooltip: &'static str, cx: &App) -> Stateful<Div> {
+    remove_button(id, tooltip, cx)
+        .opacity(0.)
+        .group_hover(group, |d| d.opacity(1.))
 }
 
 pub fn item_count(n: impl Into<SharedString>, cx: &App) -> Div {

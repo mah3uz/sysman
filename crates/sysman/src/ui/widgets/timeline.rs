@@ -3,10 +3,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
+    App, Background, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -17,6 +18,7 @@ use crate::ui::widgets::mark::{Tone, dot, row_mark};
 const BARS_HEIGHT: f32 = 40.;
 const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
+const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
 pub const LANE: f32 = 17.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
@@ -46,6 +48,12 @@ impl Brush {
 
     pub fn dragged(&self) -> Option<(f32, f32)> {
         self.drag.map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    /// Which of `n` equal parts of the width the pointer is over.
+    pub fn at(&self, at: Point<Pixels>, n: usize) -> Option<usize> {
+        let inside = self.area.get().contains(&at);
+        inside.then(|| ((self.fraction(at) * n as f32) as usize).min(n.saturating_sub(1)))
     }
 
     fn fraction(&self, at: Point<Pixels>) -> f32 {
@@ -119,11 +127,34 @@ pub fn brushable<V: 'static>(
 pub fn bars<const N: usize>(
     id: impl Into<ElementId>,
     stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
-    colours: [Hsla; N],
+    colours: [impl Into<Background> + Copy; N],
+    cx: &App,
+) -> Stateful<Div> {
+    drawn_bars(id, stacks, colours, [0.; N], |share| share, cx)
+}
+
+/// [`bars`] on a square-root scale, so few stay in sight beside many; `least` is the pixels a part keeps.
+pub fn rooted_bars<const N: usize>(
+    id: impl Into<ElementId>,
+    stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
+    colours: [impl Into<Background> + Copy; N],
+    least: [f32; N],
+    cx: &App,
+) -> Stateful<Div> {
+    drawn_bars(id, stacks, colours, least, f32::sqrt, cx)
+}
+
+fn drawn_bars<const N: usize>(
+    id: impl Into<ElementId>,
+    stacks: impl ExactSizeIterator<Item = [u64; N]> + Clone,
+    colours: [impl Into<Background> + Copy; N],
+    least: [f32; N],
+    height: fn(f32) -> f32,
     cx: &App,
 ) -> Stateful<Div> {
     let total = |stack: &[u64; N]| stack.iter().sum::<u64>();
     let max = stacks.clone().map(|s| total(&s)).max().unwrap_or(0);
+    let share = move |stack: &[u64; N]| height(total(stack) as f32 / max.max(1) as f32);
     div()
         .id(id)
         .relative()
@@ -135,7 +166,7 @@ pub fn bars<const N: usize>(
         .items_end()
         .gap(px(1.))
         .cursor_col_resize()
-        .children(stacks.map(|s| stack(s, colours, max).flex_1()))
+        .children(stacks.map(|s| stack(s, colours, share(&s), least).flex_1()))
         .when(max == 0, |d| {
             d.child(
                 div()
@@ -149,11 +180,49 @@ pub fn bars<const N: usize>(
         })
 }
 
-fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], max: u64) -> Div {
-    let total = parts.iter().sum::<u64>() as f32;
+/// What each bar holds, over a row of `bars` and for its whole height, so that a low one can be pointed at too.
+pub fn tips(id: &'static str, count: usize, tip: impl Fn(usize, &App) -> Div + 'static, cx: &App) -> Div {
+    let (tip, hover) = (Rc::new(tip), theme(cx).card_hover);
     div()
-        .h(relative((total / max.max(1) as f32).min(1.)))
-        .when(total > 0., |d| d.min_h(px(1.)))
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_row()
+        .gap(px(1.))
+        .children((0..count).map(|i| {
+            let tip = Rc::clone(&tip);
+            div()
+                .id((id, i))
+                .flex_1()
+                .h_full()
+                .hover(|d| d.bg(hover))
+                .tooltip(move |window, cx| {
+                    let tip = Rc::clone(&tip);
+                    Tooltip::element(move |_, cx| tip(i, cx)).build(window, cx)
+                })
+        }))
+}
+
+/// Quiet marks above a row of bars, at fractions of the width.
+pub fn dots(at: impl IntoIterator<Item = f32>, cx: &App) -> Div {
+    let t = theme(cx);
+    div().relative().h(rem_px(DOT + 2.)).children(at.into_iter().map(|f| {
+        let mark = dot(t.text_secondary, DOT).absolute().top_0();
+        mark.left(relative(f)).ml(rem_px(-DOT / 2.))
+    }))
+}
+
+fn stack<const N: usize>(
+    parts: [u64; N],
+    colours: [impl Into<Background> + Copy; N],
+    share: f32,
+    least: [f32; N],
+) -> Div {
+    let total = parts.iter().sum::<u64>() as f32;
+    let needed: f32 = parts.iter().zip(least).filter(|(n, _)| **n > 0).map(|(_, l)| l).sum();
+    div()
+        .h(relative(share.min(1.)))
+        .when(total > 0., |d| d.min_h(px(needed.max(1.))))
         .flex()
         .flex_col_reverse()
         .rounded_t(px(1.5))
@@ -161,9 +230,15 @@ fn stack<const N: usize>(parts: [u64; N], colours: [Hsla; N], max: u64) -> Div {
         .children(
             parts
                 .into_iter()
-                .zip(colours)
+                .zip(colours.into_iter().zip(least))
                 .filter(|(n, _)| *n > 0)
-                .map(|(n, c)| div().w_full().h(relative(n as f32 / total)).bg(c)),
+                .map(|(n, (c, least))| {
+                    div()
+                        .w_full()
+                        .h(relative(n as f32 / total))
+                        .min_h(px(least))
+                        .bg(c.into())
+                }),
         )
 }
 
@@ -180,10 +255,11 @@ pub fn columns<const N: usize>(
     colours: [Hsla; N],
     usual: Option<u64>,
     on_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+    menu: impl Fn(usize, PopupMenu) -> PopupMenu + 'static,
     cx: &App,
 ) -> Div {
     let t = theme(cx);
-    let on_click = Rc::new(on_click);
+    let (on_click, menu) = (Rc::new(on_click), Rc::new(menu));
     let highest = columns.iter().map(|c| c.parts.iter().sum()).max().unwrap_or(0);
     let top = cut_above(usual, highest);
     let line = usual.map(|usual| {
@@ -196,10 +272,11 @@ pub fn columns<const N: usize>(
             .bg(t.text_secondary)
     });
     let count = columns.len() as f32;
+    let share = move |parts: &[u64; N]| parts.iter().sum::<u64>() as f32 / top.max(1) as f32;
     let drawn = columns.into_iter().enumerate().map(|(i, column)| {
         let Column { parts, marked, tip } = column;
         let cut = parts.iter().sum::<u64>() > top;
-        let on_click = Rc::clone(&on_click);
+        let (on_click, menu) = (Rc::clone(&on_click), Rc::clone(&menu));
         div()
             .id((id, i))
             .relative()
@@ -227,7 +304,7 @@ pub fn columns<const N: usize>(
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .child(stack(parts, colours, top).w_full())
+                    .child(stack(parts, colours, share(&parts), [0.; N]).w_full())
                     .children(cut.then(|| div().absolute().top(rem_px(5.)).w_full().h(px(2.)).bg(t.window))),
             )
             .tooltip(move |window, cx| {
@@ -235,6 +312,7 @@ pub fn columns<const N: usize>(
                 Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
             })
             .on_click(move |_, window, cx| on_click(i, window, cx))
+            .context_menu(move |shown, _, _| menu(i, shown))
     });
     div()
         .relative()
@@ -347,6 +425,18 @@ pub fn slice((from, to): (f32, f32)) -> Div {
         .w(relative((to - from).max(0.002)))
 }
 
+/// The part of a row of bars that is dragged out or in force.
+pub fn chosen(part: (f32, f32), cx: &App) -> Div {
+    let t = theme(cx);
+    slice(part)
+        .top(px(-2.))
+        .bottom(px(-2.))
+        .rounded(rem_px(3.))
+        .border_1()
+        .border_color(t.blue.opacity(0.8))
+        .bg(t.blue.opacity(0.08))
+}
+
 pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
     let t = theme(cx);
     div()
@@ -357,8 +447,8 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
                 .absolute()
                 .left(relative(f))
                 .top_0()
-                .ml(rem_px(-20.))
-                .w(rem_px(40.))
+                .ml(rem_px(-32.))
+                .w(rem_px(64.))
                 .text_center()
                 .text_size(t.axis)
                 .text_color(t.text_tertiary)
@@ -367,10 +457,13 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
         }))
 }
 
-/// Marks by lane, each lane's counts over the same buckets.
+/// Marks by lane over the same buckets, each lane to its own scale: the one crash of a week has to be seen.
 pub struct Lanes<L> {
     pub lanes: Arc<Vec<L>>,
-    pub colours: Vec<Hsla>,
+    /// How many there will be, before the first are counted.
+    pub count: usize,
+    /// The colour of a mark by its lane and bucket.
+    pub colour: Box<dyn Fn(usize, usize) -> Hsla>,
     /// Moments across every lane, as fractions of the width.
     pub rules: Vec<(f32, Hsla)>,
     pub hover: Option<(usize, usize)>,
@@ -394,8 +487,8 @@ impl<L: AsRef<[u32]> + 'static> Lanes<L> {
     }
 
     fn stripes(&self, area: Bounds<Pixels>, colour: Hsla, window: &mut Window) {
-        let height = area.size.height / self.colours.len() as f32;
-        for lane in (0..self.colours.len()).step_by(2) {
+        let height = area.size.height / self.count as f32;
+        for lane in (0..self.count).step_by(2) {
             let top = area.top() + height * lane as f32;
             let stripe = Bounds::new(point(area.left(), top), size(area.size.width, height));
             window.paint_quad(fill(stripe, colour));
@@ -405,23 +498,22 @@ impl<L: AsRef<[u32]> + 'static> Lanes<L> {
     fn marks(&self, area: Bounds<Pixels>, hovered: Hsla, window: &mut Window) {
         let (left, top) = (f32::from(area.left()), f32::from(area.top()));
         let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
-        let lane_height = height / self.colours.len() as f32;
+        let lane_height = height / self.count as f32;
         let counts = || self.lanes.iter().map(AsRef::as_ref);
-        let max = counts().flatten().copied().max().unwrap_or(0);
-        let scale = ((1 + max) as f32).ln().max(f32::EPSILON);
-        for (li, (counts, base)) in counts().zip(&self.colours).enumerate() {
+        let room = lane_height - 3.;
+        for (li, counts) in counts().enumerate() {
+            let bottom = top + (li + 1) as f32 * lane_height - 1.;
+            let max = counts.iter().copied().max().unwrap_or(0).max(1);
             let pitch = width / counts.len().max(1) as f32;
             let w = mark_width(pitch);
             for (b, &n) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
                 let x = left + (b as f32 + 0.5) * pitch - w / 2.;
-                let mark = Bounds::new(
-                    point(px(x), px(top + li as f32 * lane_height + 3.)),
-                    size(px(w), px(lane_height - 6.)),
-                );
+                let h = ((n as f32 / max as f32).sqrt() * room).max(MARK_MIN);
+                let mark = Bounds::new(point(px(x), px(bottom - h)), size(px(w), px(h)));
                 let colour = if self.hover == Some((li, b)) {
                     hovered
                 } else {
-                    base.opacity(base.a * (0.35 + 0.65 * ((1 + n) as f32).ln() / scale))
+                    (self.colour)(li, b)
                 };
                 window.paint_quad(fill(mark, colour).corner_radii(px(1.)));
             }
@@ -486,11 +578,17 @@ pub fn lane_label(icon: IconName, label: impl Into<SharedString>, n: impl Into<S
 }
 
 pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<SharedString>, cx: &App) -> Div {
+    tip(bucket, buckets, cx)
+        .top(rem_px(if lane == 0 { LANE + 3. } else { LANE * lane as f32 - 21. }))
+        .child(text.into())
+}
+
+/// What stands beside bucket `i` of `n` while the pointer is on it.
+pub fn tip(i: usize, n: usize, cx: &App) -> Div {
     let t = theme(cx);
-    let f = (bucket as f32 + 0.5) / buckets as f32;
+    let f = (i as f32 + 0.5) / n.max(1) as f32;
     div()
         .absolute()
-        .top(rem_px(if lane == 0 { LANE + 3. } else { LANE * lane as f32 - 21. }))
         .map(|d| {
             if f > 0.6 {
                 d.right(relative(1. - f)).mr(rem_px(6.))
@@ -507,7 +605,6 @@ pub fn mark_tip((lane, bucket): (usize, usize), buckets: usize, text: impl Into<
         .text_size(t.small_caption)
         .font_features(t.numbers.clone())
         .whitespace_nowrap()
-        .child(text.into())
 }
 
 #[cfg(test)]

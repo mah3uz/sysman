@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Help**, in place of Insights: say what is wrong in your own words, such as "no sound" or "it is slow", and sysman looks
+  for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
+  try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.
+  It restarts only your own services, and asks first. What Insights showed is under **Findings**.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).
@@ -25,20 +29,31 @@
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
 - **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Past connections:** look back over an hour, a day, a week or everything on record: which program talked to which address,
+  how much and when, with a chart you can drag across, connections that failed, and addresses a program contacted for the
+  first time. With a file you choose in Settings → Collector, each address also shows the company or network it belongs to.
 - **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
 - **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
+- **Collector memory:** it no longer grows with every program that asks it something. After hours of use it could hold more than 200 MB; now it stays near what it needs.
 - **Charts** of something recorded for less than their whole span are no longer drawn too coarsely.
 - **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.
 - **Scheduled jobs:** in Services, everything that runs by itself at a set time, from systemd timers and cron: when it last ran and how that went, when it runs next, what is overdue, and which jobs run at the same time.
 - **Startup:** in Services, everything that starts by itself: services, timers, cron jobs, desktop autostart, shell start-up files, kernel modules and SSH keys, with what each is for, which package it came from, and what is new since you last looked. Services, timers and autostart entries can be turned off there.
 - **Boot Time:** in Services, how long this computer took to start and what took the time, step by step, with the services that held up the start marked, and every recorded start beside the usual one, with package changes marked.
+- **Compare two starts:** in Boot Time, this start beside a usual one or any earlier one: what was changed in between, what took longer, and which services failed, messages appeared or devices were missing at only one of them.
 - **Dashboard:** one line says what needs attention now: failed services, crashes, programs killed for lack of memory, wrong passwords, a disk that will be full within two weeks, a restart that is due, a clock that is off. Each item opens the place that explains it, and the line says when something could not be checked. Insights shows the same list.
 - **Logs:** filters are now chips you can add, change and remove. Right-click a line to show only that program, service or user, or to hide it. The search field suggests names as you type, the side list counts them, and any filter can be copied as a `journalctl` command.
 - **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
 - **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
 - **Security:** in Logs, who signed in to this computer, from where and how, who is signed in now, what ran with administrator rights and what was refused, and changes to accounts. Passwords are taken out of commands. The many failed tries a server on the internet gets are one line.
 - **Security, Checks:** is this computer reasonably safe? Open ports, the firewall, SSH, administrators, updates, disk encryption and more, each marked fine, look at this or can't tell, with what was found, why it matters and how to change it. A row can be ignored. Nothing is changed from there.
+- **Logs, charts:** drag across the bars to zoom in, as deep as you like, with a way back. Split them by level, service, app or user. Beside them: who writes the most, at which hours it repeats, and what changed since the time before, which it only compares when it is fair to.
+- **Log files in Logs:** programs that write their own log file, such as a compositor, a game launcher or a web server, are listed by program with their size. They open in the same list, search and chart as the journal, alone or together with it in order of time. Older, compressed parts are read too, and any file or folder can be added. Files are read where they are and never copied.
 - **Logs, details of an entry:** what everything else logged just before and after it, the other runs of the same service and how each ended, the session it belongs to, and the catalog's explanation where there is one. A failed service's card shows its own error and whether it is still broken. The list can show the time between lines.
+- **Logs, keep and share:** select several entries to copy, save (text, CSV or JSON lines) or bookmark with a note. A **report**
+  puts them in order with what the computer was doing at the time, ready for a bug report or a message; names and addresses
+  of people and computers are replaced, and recognised passwords always are. Bookmarks keep their text after the log is gone.
+- **Saved files** can be read only by you, in every screen that saves.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also

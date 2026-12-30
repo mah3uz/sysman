@@ -4,7 +4,8 @@ use gpui::{
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Item, Now, Verdict};
-use crate::ui::shell::navigate;
+use crate::ui::context::Link;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::link_line::link_line;
@@ -21,21 +22,30 @@ pub fn verdict(verdict: Verdict) -> (IconName, Tone, &'static str) {
     }
 }
 
-pub fn line(id: impl Into<ElementId>, item: &Item, cx: &App) -> Stateful<Div> {
-    let (tab, link) = item.screen();
+pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx: &App) -> Stateful<Div> {
     let tint = item.severity.tone().colour(theme(cx));
     link_line(id, item.kind.icon(), tint, item.text.clone(), cx)
         .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
 }
 
-pub fn lines(id: &'static str, now: &Now, cx: &App) -> Div {
+/// To the screen that shows it.
+pub fn seen(item: &Item) -> (Tab, Link) {
+    item.screen()
+}
+
+/// To Help, which looks for the cause; what has none to look for goes to the screen that shows it.
+pub fn explained(item: &Item) -> (Tab, Link) {
+    item.question().map_or_else(|| item.screen(), |link| (Tab::Help, link))
+}
+
+pub fn lines(id: &'static str, now: &Now, to: fn(&Item) -> (Tab, Link), cx: &App) -> Div {
     let lines = now.items.iter().enumerate();
     div()
         .flex()
         .flex_col()
         .gap(rem_px(2.))
         .mx(rem_px(-6.))
-        .children(lines.map(|(i, item)| line((id, i), item, cx)))
+        .children(lines.map(|(i, item)| line((id, i), item, to(item), cx)))
 }
 
 pub fn checks(now: &Now, cx: &App) -> Div {

@@ -1,15 +1,18 @@
 //! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
 
 pub mod accounts;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 mod demo;
 mod fetch;
+pub mod files;
 mod index;
 mod journalctl;
+pub mod names;
 mod query;
 mod scan;
 pub mod session;
 pub mod time;
+mod walk;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,17 +23,20 @@ use journal::reader::{self, Access, Backend, Journal};
 pub use accounts::{People, group_name, is_user, user_name};
 pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
 pub use index::{
-    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Tally, Top, Visible,
-    end_note, same_value,
+    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, PARTS, Row, Split, Tally,
+    Top, Visible, bucket_span, buckets_in, end_note, same_value,
 };
 pub use journalctl::{Command, journalctl};
 pub use query::{
-    BootRef, Conditions, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
+    BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
     without_times, written,
 };
 #[cfg(test)]
 pub use scan::fake;
-pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, entry_hash, now_us};
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
+#[cfg(test)]
+pub use walk::made_up;
+pub use walk::{Chosen, Of, Read, only, still_there};
 
 /// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +81,10 @@ pub fn status() -> Status {
 pub fn open_journal() -> Result<Journal> {
     #[cfg(test)]
     anyhow::ensure!(!scan::fake::installed(), "the fake journal holds no messages");
+    #[cfg(test)]
+    if let Some(paths) = walk::made_up::instead() {
+        return Journal::open_files(&paths);
+    }
     #[cfg(debug_assertions)]
     if let Some(demo) = demo::get() {
         return Journal::open_files(std::slice::from_ref(&demo.journal));
@@ -144,7 +154,7 @@ impl Logs {
     /// A reader for whole entries over the current scan's index.
     pub fn fetcher(&self) -> Result<Fetcher> {
         match &self.scan {
-            Some(scan) => Fetcher::new(scan.clone()),
+            Some(scan) => Ok(Fetcher::new(scan.clone())),
             None => anyhow::bail!("no scan has been started"),
         }
     }

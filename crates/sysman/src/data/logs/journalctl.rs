@@ -1,7 +1,7 @@
 use jiff::tz::TimeZone;
 
 use super::index::{COMM_BYTES, is_exe};
-use super::query::{BootRef, Conditions, Moment, Part, Query, level_name, tokens, written};
+use super::query::{BootRef, Conditions, JOURNAL, Moment, Part, Query, level_name, tokens, written};
 use super::{Index, time};
 
 /// What `journalctl` can be asked for a query, and where its answer would differ.
@@ -114,6 +114,10 @@ pub fn journalctl(
     out.leaves_out.extend(hidden.map(|t| written(true, &t.part, &t.value)));
     if q.findings.is_some() {
         out.leaves_out.push("the chosen finding".into());
+    }
+    if c.files.iter().any(|f| f != JOURNAL) {
+        out.leaves_out
+            .push("the log files, which are not in the journal".into());
     }
     if !index.transactions().is_empty() && takes_packages(c) {
         out.leaves_out
@@ -240,7 +244,7 @@ fn grep(q: &Query) -> Option<Vec<String>> {
     Some(vec![format!("--case-sensitive={case}"), "-g".into(), pattern])
 }
 
-fn quoted(arg: &str) -> String {
+pub(super) fn quoted(arg: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "-_=./:@+,".contains(c);
     if !arg.is_empty() && arg.chars().all(safe) {
         return arg.to_string();

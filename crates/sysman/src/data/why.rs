@@ -1091,7 +1091,7 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
-fn tilde(path: &str) -> String {
+pub fn tilde(path: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && path.starts_with(&format!("{home}/")) => format!("~{}", &path[home.len()..]),
         _ => path.to_owned(),

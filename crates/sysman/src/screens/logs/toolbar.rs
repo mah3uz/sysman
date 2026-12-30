@@ -39,7 +39,7 @@ pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
 impl Logs {
     pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (selected, open) = (self.selected.is_some(), self.inspector_open());
+        let (selected, open) = (self.has_details(), self.inspector_open());
         let follows = self.span.reaches_now();
         let title = || {
             div()
@@ -93,9 +93,10 @@ impl Logs {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
             )
+            .child(self.marks_button(cx).ml_auto())
+            .child(self.export_menu(cx))
             .child(
                 inspector_button(Button::new("logs-inspector").small(), "entry", selected, open)
-                    .ml_auto()
                     .selected(open)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
@@ -203,7 +204,7 @@ impl Logs {
     /// What was not understood, and what was taken or is missing where the answer differs from what was asked.
     pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
-        let starts = self.view.starts_us.map(|us| {
+        let starts = self.view.starts_us.filter(|_| self.has_journal()).map(|us| {
             let at = model::clock(us, "%-d %b %Y %H:%M:%S", &self.tz);
             format!("The journal starts at {at}, after this range begins")
         });
@@ -218,6 +219,7 @@ impl Logs {
                     .map(|n| n.clone().into()),
             )
             .chain(self.nearest.clone())
+            .chain(self.file_notes().into_iter().map(Into::into))
             .chain(starts.map(Into::into))
             .collect();
         let line = div()
@@ -236,7 +238,9 @@ impl Logs {
     pub(super) fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let capped = self.scan.index().dropped() > 0;
         let cap = capped.then(|| self.cap_banner(cx));
-        let status = self.status;
+        let further = self.further_banner(cx);
+        let below = (cap.is_some() || further.is_some()).then(|| div().children(cap).children(further));
+        let status = self.status.filter(|_| self.has_journal());
         let own_only = status.is_some_and(|s| s.access == Access::OwnOnly);
         let (icon, text) = match status.map(|s| (s.backend, own_only)) {
             Some((None, _)) => (
@@ -248,10 +252,10 @@ impl Logs {
                 "Showing only your own entries; how boots ended needs the system journal. To read it, join the \
                  systemd-journal group and sign in again:",
             ),
-            _ => return cap.map(IntoElement::into_any_element),
+            _ => return below.map(IntoElement::into_any_element),
         };
         let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP, cx)));
-        Some(div().flex().flex_col().child(access).children(cap).into_any_element())
+        Some(div().flex().flex_col().child(access).children(below).into_any_element())
     }
 
     fn cap_banner(&self, cx: &Context<Self>) -> Div {
@@ -282,7 +286,7 @@ impl Logs {
         let t = theme(cx);
         let state = self.scan.state();
         let (tone, summary) = if self.reading().state().is_running() || self.stale() {
-            (Tone::Notice, "Reading the journal".to_string())
+            (Tone::Notice, format!("Reading {}", self.sources_name()))
         } else if let Some(e) = super::scan_failed(&state) {
             (Tone::Bad, format!("Could not read the journal: {e}"))
         } else if self.following() && state.is_following() {
@@ -307,14 +311,20 @@ impl Logs {
             };
             status(colour, model::tally_label(kind, n, units))
         });
+        let saving = self.saving_line(cx);
+        let idle = saving.is_none();
+        let tallies = tallies.filter(|_| idle);
         let backend = match (self.scan.backend(), self.status.and_then(|s| s.backend)) {
             (Some(Backend::Journalctl), _) | (None, Some(Backend::Journalctl)) => "Journal through journalctl",
             _ => "Journal",
         };
-        let mut source = match self.view.packages {
-            Some(p) => format!("{backend} and {p}"),
-            None => backend.to_string(),
-        };
+        let beside = self.view.packages.map(str::to_string).into_iter();
+        let named = self
+            .has_journal()
+            .then(|| backend.to_string())
+            .into_iter()
+            .chain(beside);
+        let mut source = named.chain(self.files_name()).collect::<Vec<_>>().join(" and ");
         let took = self.scan.elapsed();
         if !took.is_zero() {
             source.push_str(&format!(" · read {:.2} s", took.as_secs_f64()));
@@ -334,6 +344,7 @@ impl Logs {
             t,
         )
         .child(status(tone.colour(t), summary).min_w_0().truncate())
+        .children(saving)
         .children(tallies)
         .child(div().flex_1())
         .child(div().flex_shrink_0().child(source))

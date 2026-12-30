@@ -10,7 +10,7 @@ use crate::data::now::{Now, Verdict};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
-use crate::ui::widgets::now::{checks, line, lines, reading, verdict};
+use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict};
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::text::footnote;
 
@@ -45,10 +45,10 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
     let strip = strip.tooltip(move |window, cx| {
         let about = about.clone();
         Tooltip::element(move |_, cx| {
-            checks(&about, cx)
-                .max_w(rem_px(380.))
-                .py(rem_px(4.))
-                .child(footnote("Insights follows memory, CPU and GPU over time.", cx))
+            checks(&about, cx).max_w(rem_px(380.)).py(rem_px(4.)).child(footnote(
+                "Findings, in Help, follows memory, CPU and GPU over time.",
+                cx,
+            ))
         })
         .build(window, cx)
     });
@@ -67,7 +67,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                     .gap_x(rem_px(6.))
                     // a line that does not fit wraps out of sight, so only the first may take the focus
                     .children(now.items.iter().enumerate().map(|(i, item)| {
-                        line(("now-item", i), item, cx)
+                        line(("now-item", i), item, explained(item), cx)
                             .h(rem_px(LINE))
                             .max_w_full()
                             .truncate()
@@ -127,7 +127,7 @@ fn all(now: &Now, cx: &App) -> impl IntoElement + use<> {
                         .max_h(rem_px(260.))
                         .px(rem_px(6.))
                         .overflow_y_scroll()
-                        .child(lines("now-line", &now, cx)),
+                        .child(lines("now-line", &now, explained, cx)),
                 )
                 .child(checks(&now, cx))
         })
@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::data::insights::Severity;
     use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
-    use crate::screens::disk::Disk;
+    use crate::screens::help::Help;
     use crate::ui::shell::{settle, test_window};
 
     fn items(n: usize) -> Now {
@@ -176,7 +176,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_click_on_an_item_opens_what_explains_it(cx: &mut TestAppContext) {
+    fn a_click_on_an_item_asks_help_for_its_cause(cx: &mut TestAppContext) {
         let (shell, cx) = test_window(cx);
         let strip = strip(Some(items(3)), cx);
         cx.simulate_click(
@@ -184,6 +184,6 @@ mod tests {
             Modifiers::default(),
         );
         settle(cx);
-        assert!(shell.read_with(cx, |shell, _| shell.screen::<Disk>().is_some()));
+        assert!(shell.read_with(cx, |shell, _| shell.screen::<Help>().is_some()));
     }
 }

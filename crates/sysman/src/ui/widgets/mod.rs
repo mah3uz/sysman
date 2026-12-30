@@ -1,3 +1,4 @@
+pub mod answer;
 pub mod app_icon;
 pub mod button;
 pub mod callout;

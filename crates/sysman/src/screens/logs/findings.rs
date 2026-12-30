@@ -3,10 +3,13 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::FindingKind;
 
+use super::charts::short;
+use super::export::report_item;
 use super::list::STALE;
 use super::toolbar::severity_colour;
 use super::{Card, Logs, model, now_us, recorded};
@@ -39,7 +42,7 @@ impl Logs {
     /// for. The rules need the whole stream, so until the scan has ended it holds the cards it had, dimmed, or a
     /// row of empty ones on the first read.
     pub(super) fn findings(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        if super::scan_failed(&self.scan.state()).is_some() {
+        if super::scan_failed(&self.scan.state()).is_some() || !self.has_journal() {
             return None;
         }
         let t = theme(cx);
@@ -57,7 +60,14 @@ impl Logs {
             .clamp(1., 4.) as usize;
         let filtered = !self.parsed.is_empty() || self.controls.window.is_some();
         let outside = if stale { 0 } else { self.view.outside };
-        let fits = cols * if filtered { ROWS_FILTERED } else { ROWS };
+        let short = self.charts.open && short(window);
+        let rows = match () {
+            // the lanes are the tallest of what opens, and would leave the list no room
+            _ if short && self.lanes_open() => 0,
+            _ if short || filtered => ROWS_FILTERED,
+            _ => ROWS,
+        };
+        let fits = cols * rows;
         let shown = if self.findings_all {
             cards.len()
         } else {
@@ -159,7 +169,7 @@ impl Logs {
                         .child(div().text_size(t.small_caption).child(" ")),
                 )
         };
-        let grid = (!collapsed && (first || !cards.is_empty())).then(|| {
+        let grid = (!collapsed && (first && rows > 0 || shown > 0)).then(|| {
             div()
                 .grid()
                 .grid_cols(cols as u16)
@@ -242,6 +252,15 @@ impl Logs {
                                     .text_color(colour)
                                     .child(format!("×{}", card.count)),
                             )
+                        })
+                        .context_menu({
+                            let (logs, members) = (cx.entity().downgrade(), card.members.clone());
+                            move |menu, _, _| {
+                                let (logs, members) = (logs.clone(), members.clone());
+                                menu.item(report_item(move |window, cx| {
+                                    logs.update(cx, |l, cx| l.report_finding(&members, window, cx)).ok();
+                                }))
+                            }
                         })
                 }))
         });
@@ -327,6 +346,7 @@ impl Logs {
             1 => "1 entry".to_string(),
             n => format!("{n} entries"),
         };
+        let members = card.members.clone();
         let recorded = self.finding_rec.as_ref().map(|r| {
             div()
                 .flex()
@@ -389,6 +409,16 @@ impl Logs {
                                     .flex_wrap()
                                     .text_size(t.caption),
                             ),
+                    )
+                    .child(
+                        Button::new("logs-finding-report")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ClipboardList))
+                            .label("Report")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.report_finding(&members, window, cx);
+                            })),
                     )
                     .child(recorded::open_in_explorer(
                         "logs-finding-explorer",

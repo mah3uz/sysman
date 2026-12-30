@@ -1,372 +1,527 @@
-use gpui::{AnyElement, App, Context, Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, px};
+use gpui::{
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::invented::{Answer, Curve, Do, Figure, LogLine, Topic, Try, answer};
-use super::{Assistant, Help, Stage};
-use crate::charts::trend::{TrendChart, YScale};
+use super::question::{self, Said, Sign, compare, screen, split, when};
+use super::{Asked, Before, Fold, Help, Reply, Tried};
+use crate::data::cause::{Action, Answer, Cause, Outcome, Source, Thing, Try};
+use crate::data::logs::now_us;
+use crate::data::units::Verb;
+use crate::screens::processes::unit_logs_query;
+use crate::screens::services::{came_of, verb_label};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::answer::{bullet, headline, log_line, log_lines, part, step};
 use crate::ui::widgets::button::button;
-use crate::ui::widgets::callout::tile;
-use crate::ui::widgets::chain::chain;
+use crate::ui::widgets::callout::callout;
+use crate::ui::widgets::chain::{Part, chain};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
-use crate::ui::widgets::hairline_top;
-use crate::ui::widgets::inspector::{action, actions, copyable, fact, facts_card};
-use crate::ui::widgets::mark::{Tone, badge, dot, row_mark};
-use crate::ui::widgets::panel::{caption_label, frame};
-use crate::ui::widgets::rows::cell;
-use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::text::{body, caption, footnote, mono, proportion};
+use crate::ui::widgets::inspector::{action, actions, fact, facts_card, outcome};
+use crate::ui::widgets::mark::{Tone, badge};
+use crate::ui::widgets::panel::frame;
+use crate::ui::widgets::state::{command, spinner};
+use crate::ui::widgets::text::{body, caption, footnote};
 
-const CHART_HEIGHT: f32 = 110.;
-const FACT_LABEL: f32 = 110.;
+const FACT_LABEL: f32 = 130.;
 
-pub(super) fn part(label: &str, cx: &App) -> Div {
-    div().flex().flex_col().gap(rem_px(8.)).child(caption_label(label, cx))
+fn stack() -> Div {
+    div().flex().flex_col().gap(rem_px(12.))
 }
 
-pub(super) fn headline(icon: IconName, tint: gpui::Hsla, text: impl Into<gpui::SharedString>, cx: &App) -> Div {
-    let t = theme(cx);
+fn bullets(label: &str, lines: &[String], cx: &App) -> Option<Div> {
+    (!lines.is_empty()).then(|| part(label, cx).children(lines.iter().map(|line| bullet(line.clone(), cx))))
+}
+
+fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(rem_px(12.))
-        .child(tile(icon, tint))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(t.card_value)
-                .font_weight(t.weight_semibold)
-                .child(text.into()),
-        )
+        .gap(rem_px(8.))
+        .child(spinner(cx))
+        .child(footnote(text, cx).min_w_0())
 }
 
-/// A thing to do or that was done, what it means, and its button at the end.
-pub(super) fn step(first: bool, title: &'static str, detail: impl Into<gpui::SharedString>, cx: &App) -> Div {
-    let t = theme(cx);
+fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
+    let (title, detail) = split(says);
     div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem_px(12.))
-        .py(rem_px(8.))
-        .when(!first, |d| hairline_top(d, t))
+        .child(step(first, title.to_owned(), detail.to_owned(), cx).pb_0())
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(body(title, cx).font_weight(t.weight_medium))
-                .child(footnote(detail, cx)),
-        )
-}
-
-pub(super) fn lines(lines: &'static [LogLine], cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_col()
-        .gap(rem_px(4.))
-        .text_size(t.caption)
-        .font_features(t.numbers.clone())
-        .children(lines.iter().map(|l| {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem_px(10.))
-                .child(row_mark(l.tone, t))
-                .child(cell(l.at, 54., cx))
-                .child(cell(l.from, 80., cx).truncate())
-                .child(mono(l.text, cx).flex_1().min_w_0().truncate())
-        }))
+                .gap(rem_px(4.))
+                .py(rem_px(6.))
+                .children(command(journal::redact::command(text), cx)),
+        )
+}
+
+/// The log around the moment, of the service alone where it is one.
+fn logs(thing: &Thing, at_us: Option<u64>) -> Link {
+    let subject = match thing {
+        Thing::Unit { name, .. } => Some(Subject::LogQuery(unit_logs_query(name))),
+        _ => None,
+    };
+    Link {
+        at_us,
+        subject,
+        ..Link::default()
+    }
+}
+
+fn opens(id: &'static str, icon: IconName, (tab, link): (Tab, Link)) -> gpui_component::button::Button {
+    action(id, icon, format!("Open in {}", tab.label()))
+        .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+}
+
+fn further(cause: &Cause) -> impl Iterator<Item = (&str, &str)> {
+    cause.tries.iter().filter_map(|t| match t {
+        Try::Look { command, says } => Some((command.as_str(), says.as_str())),
+        _ => None,
+    })
 }
 
 impl Help {
-    pub(super) fn chart(&self, curve: &Curve, colour: gpui::Hsla, label: &'static str, cx: &App) -> TrendChart {
-        let t = theme(cx);
-        let mut chart = TrendChart::new(self.chart.clone(), 1, curve.span, curve.width_s as f64, 90.)
-            .line(curve.data.clone(), colour, label)
-            .fill()
-            .y(YScale::Fixed(0., 100.))
-            .height(px(CHART_HEIGHT));
-        for &(at, value) in &curve.peaks {
-            chart = chart.marker(at, value, Tone::Warning.colour(t));
-        }
-        chart
-    }
-
-    pub(super) fn answer(
+    pub(super) fn fold(
         &self,
         i: usize,
-        topic: Topic,
-        tried: Option<(usize, Stage)>,
-        open: bool,
+        label: impl Into<SharedString>,
+        fold_: Fold,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let a = answer(topic);
-        let t = theme(cx);
-        let tint = a.tone.colour(t);
-        let head = headline(a.icon, tint, a.problem, cx).child(badge(a.sure, t.text_secondary, cx).flex_shrink_0());
-        let why = part("Why sysman thinks so", cx).children(a.why.iter().map(|line| {
-            div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(rem_px(9.))
-                .child(dot(t.text_tertiary, 4.).mt(rem_px(8.)))
-                .child(body(*line, cx).min_w_0())
-        }));
-        let tries = part("What to try", cx).gap(px(2.)).children(
-            a.tries
-                .iter()
-                .enumerate()
-                .map(|(n, t)| self.attempt(n, t, tried.filter(|(at, _)| *at == n).map(|(_, s)| s), cx)),
-        );
+    ) -> (bool, Div) {
         let this = cx.entity().downgrade();
-        let details = div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(12.))
-            .child(fold(("help-details", i), "Details", open, move |_, cx| {
-                this.update(cx, |this, cx| this.toggle(i, cx)).ok();
-            }))
-            .when(open, |d| d.child(details(a, cx)));
-        frame(cx)
-            .gap(rem_px(14.))
-            .child(head)
-            .child(why)
-            .children(self.figure(a, topic, cx))
-            .child(tries)
-            .child(details)
+        let open = self.is_open(i, &fold_);
+        let id = format!("help-fold-{fold_:?}");
+        let line = fold(SharedString::from(id), label, open, move |_, cx| {
+            this.update(cx, |this, cx| this.toggle(i, fold_.clone(), cx)).ok();
+        });
+        (open, line)
     }
 
-    fn figure(&self, a: &'static Answer, topic: Topic, cx: &App) -> Option<Div> {
-        let t = theme(cx);
-        match a.figure {
-            Figure::None => None,
-            Figure::Chain(label) => Some(part(label, cx).child(chain(a.chain, cx))),
-            Figure::Shares(label, shares) => {
-                let shares =
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(rem_px(16.))
-                        .children(shares.iter().enumerate().map(|(n, &(name, value, share))| {
-                            let colour = if n == 0 { a.tone.colour(t) } else { t.text_tertiary };
-                            div()
-                                .flex_1()
-                                .min_w(rem_px(130.))
-                                .flex()
-                                .flex_col()
-                                .gap(rem_px(5.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap(rem_px(8.))
-                                        .text_size(t.caption)
-                                        .child(div().flex_1().min_w_0().truncate().child(name))
-                                        .child(
-                                            div()
-                                                .font_weight(t.weight_semibold)
-                                                .font_features(t.numbers.clone())
-                                                .child(value),
-                                        ),
-                                )
-                                .child(proportion(share, colour, cx))
-                        }));
-                let chart = (topic == Topic::Slow).then(|| {
-                    part("Processor in use, last hour", cx).child(self.chart(&self.curves.1, t.green, "Processor", cx))
-                });
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rem_px(18.))
-                        .child(part(label, cx).child(shares))
-                        .children(chart),
-                )
-            }
+    fn is_open(&self, i: usize, fold: &Fold) -> bool {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SYSMAN_DEV_HELP_OPEN").is_some() {
+            return true;
         }
+        self.talk.asked[i].open.contains(fold)
     }
 
-    fn attempt(&self, n: usize, t: &'static Try, stage: Option<Stage>, cx: &mut Context<Self>) -> AnyElement {
-        let row = step(n == 0, t.title, t.detail, cx);
-        let Some((label, act)) = &t.act else {
-            return row.into_any_element();
+    pub(super) fn reply(&self, i: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let asked = &self.talk.asked[i];
+        let Some(reply) = asked.reply.clone() else {
+            return waiting("Looking at this computer…", cx).into_any_element();
         };
-        let go = || button(("help-try", n), *label, cx);
-        let row = match act {
-            Do::Run { .. } => {
-                row.child(go().on_click(cx.listener(move |this, _, _, cx| this.change(cx, |talk| talk.try_out(n)))))
-            }
-            Do::Stop {
-                title, explain, action, ..
-            } => {
-                let this = cx.entity().downgrade();
-                row.child(go().on_click(move |_, window, cx| {
-                    let this = this.clone();
-                    Confirm {
-                        title: (*title).into(),
-                        explain: (*explain).into(),
-                        action,
-                        danger: true,
-                    }
-                    .ask(
-                        move |_, cx| {
-                            this.update(cx, |this, cx| this.change(cx, |talk| talk.try_out(n))).ok();
-                        },
-                        window,
-                        cx,
-                    )
-                }))
-            }
-            Do::Copy(text) => row.child(go().icon(Icon::new(IconName::Copy)).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string((*text).into()));
-                    this.change(cx, |talk| talk.try_out(n));
-                    this.change(cx, |talk| talk.advance());
-                },
-            ))),
-            Do::Open(tab, view) => row.child(go().on_click(move |_, _, cx| navigate(*tab, *view, Link::default(), cx))),
-            Do::Ask(text, topic) => {
-                row.child(go().on_click(cx.listener(move |this, _, _, cx| this.ask(text, Some(*topic), cx))))
-            }
+        if !last && !self.is_open(i, &Fold::Whole) {
+            return self.short(i, &reply, cx).into_any_element();
+        }
+        let known = match &*reply {
+            Reply::Cause(answer) => !matches!(answer.outcome, Outcome::NotKnown(_)),
+            Reply::Changes(_) => false,
         };
-        let outcome = stage.and_then(|stage| self.outcome(n, act, stage, cx));
-        div().child(row).children(outcome).into_any_element()
+        let helped = (asked.tried.as_ref()).is_some_and(|t| t.result == Some(Ok(())));
+        let page = match &*reply {
+            Reply::Changes(changes) => stack().child(self.changes(i, changes, cx)),
+            Reply::Cause(answer) => self.causes(i, asked, answer, cx),
+        };
+        page.when(!last, |d| d.child(self.fold(i, "Show less", Fold::Whole, cx).1))
+            .when(last && asked.done && known && !helped, |d| {
+                d.child(self.again(i, asked, cx))
+            })
+            .into_any_element()
     }
 
-    fn outcome(&self, n: usize, act: &'static Do, stage: Stage, cx: &mut Context<Self>) -> Option<Div> {
-        let (running, done, helped, undo) = match act {
-            Do::Run {
-                running,
-                done,
-                helped,
-                undo,
-            } => (*running, *done, *helped, *undo),
-            Do::Stop { done, .. } => ("Stopping it…", *done, true, false),
-            Do::Copy(_) => ("", "Copied. You can paste it into a message.", true, false),
-            Do::Open(..) | Do::Ask(..) => return None,
+    fn short(&self, i: usize, reply: &Reply, cx: &mut Context<Self>) -> Div {
+        let (icon, tone, text, sure) = match reply {
+            Reply::Changes(c) => (IconName::Calendar, Tone::Quiet, super::changed::title(c), None),
+            Reply::Cause(answer) => match answer.causes.first() {
+                Some(c) => (
+                    question::icon(&c.thing),
+                    question::tone(c.sure),
+                    c.sentence.clone(),
+                    Some(c.sure.words()),
+                ),
+                None => {
+                    let said = question::said(answer);
+                    (said.icon, said.tone, said.title, None)
+                }
+            },
         };
         let t = theme(cx);
-        let line = div()
+        div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(rem_px(7.))
-            .pb(rem_px(10.))
-            .text_size(t.caption);
-        Some(match stage {
-            Stage::Running => line.child(spinner(cx)).child(running),
-            Stage::Undone => line.text_color(t.text_secondary).child("Taken back."),
-            Stage::Done => {
-                let (icon, tone) = if helped {
-                    (IconName::Check, Tone::Good)
-                } else {
-                    (IconName::CircleAlert, Tone::Warning)
-                };
-                let colour = tone.colour(t);
-                line.child(Icon::new(icon).small().text_color(colour).flex_shrink_0())
-                    .child(div().min_w_0().child(done))
-                    .when(undo, |d| {
-                        d.child(
-                            action("help-try-undo", IconName::Undo2, "Take back").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.change(cx, |talk| {
-                                        if let Some(tried) = talk.tried() {
-                                            *tried = Some((n, Stage::Undone));
-                                        }
-                                    })
-                                },
-                            )),
-                        )
-                    })
-            }
-        })
+            .gap(rem_px(8.))
+            .child(Icon::new(icon).small().text_color(tone.colour(t)).flex_shrink_0())
+            .child(body(text, cx).min_w_0())
+            .children(sure.map(|sure| caption(sure, cx).flex_shrink_0()))
+            .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0())
     }
 
-    /// Under the newest answer: the way on when it was not enough.
-    pub(super) fn not_solved(&self, cx: &mut Context<Self>) -> Div {
-        let t = theme(cx);
-        let label = match self.talk.assistant {
-            Assistant::Missing => "Get more help".to_owned(),
-            _ => format!("Continue with {}", self.talk.chosen),
+    fn causes(&self, i: usize, asked: &Asked, answer: &Answer, cx: &mut Context<Self>) -> Div {
+        let so_far = !answer.reading.is_empty();
+        let compared = asked.before.as_ref().filter(|_| asked.done);
+        let compared: Vec<Div> = compared.map_or_else(Vec::new, |b| after(b, answer, cx));
+        let cards = answer.causes.iter().enumerate();
+        let cards: Vec<AnyElement> = cards.map(|(n, c)| self.cause(i, n, c, so_far, cx)).collect();
+        let rest = if answer.causes.is_empty() {
+            Some(self.no_cause(i, answer, cx))
+        } else {
+            beside(answer, cx)
         };
-        let note = match self.talk.assistant {
-            Assistant::Missing => "sysman has looked at everything it can by itself.",
-            _ => "It starts from what sysman found. Nothing is sent before you have seen it.",
+        let reading = so_far.then(|| {
+            let text = format!(
+                "Still reading: {}. That may change the answer.",
+                question::list(&answer.reading)
+            );
+            waiting(text, cx)
+        });
+        stack()
+            .children(compared)
+            .children(cards)
+            .children(rest)
+            .children(reading)
+    }
+
+    fn cause(&self, i: usize, n: usize, c: &Cause, so_far: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let tone = question::tone(c.sure);
+        let mut sure = c.sure.words().to_owned();
+        if so_far {
+            sure += ", so far";
+        }
+        let head = headline(question::icon(&c.thing), tone.colour(t), c.sentence.clone(), cx)
+            .child(badge(sure, t.text_secondary, cx).flex_shrink_0());
+        let card = frame(cx).child(head);
+        let card = if n > 0 {
+            let (open, line) = self.fold(i, "Why, and what to try", Fold::Cause(c.thing.clone()), cx);
+            let card = card.child(line);
+            if !open {
+                return card.into_any_element();
+            }
+            card
+        } else {
+            card
+        };
+        let why = question::why(c);
+        let (open, line) = self.fold(i, "Details", Fold::Details(c.thing.clone()), cx);
+        let details = stack().child(line).when(open, |d| d.child(details(c, cx)));
+        let card = card
+            .children(bullets("Why sysman thinks so", &why, cx))
+            .child(self.tries(i, c, cx))
+            .child(details);
+        div().id(("help-cause", n)).child(card).into_any_element()
+    }
+
+    fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
+        let tries: Vec<&Try> = c.tries.iter().filter(|t| !matches!(t, Try::Look { .. })).collect();
+        let none = tries.is_empty().then(|| {
+            footnote(
+                "sysman knows nothing safe to try here. Details has more to look at.",
+                cx,
+            )
+        });
+        let rows = tries.into_iter().enumerate().map(|(n, t)| match t {
+            Try::Act { action, says } => self.attempt(i, n, c, action, says, cx),
+            Try::Copy { command, says } | Try::Look { command, says } => command_row(n == 0, says, command, cx),
+            Try::Say(says) => {
+                let (title, detail) = split(says);
+                step(n == 0, title.to_owned(), detail.to_owned(), cx)
+            }
+        });
+        let rows: Vec<Div> = rows.collect();
+        part("What to try", cx).gap(gpui::px(2.)).children(rows).children(none)
+    }
+
+    fn attempt(&self, i: usize, n: usize, c: &Cause, act: &Action, says: &str, cx: &mut Context<Self>) -> Div {
+        let (title, detail) = split(says);
+        let row = step(n == 0, title.to_owned(), detail.to_owned(), cx);
+        let (verb, id) = match act {
+            Action::Restart(id) => (Verb::Restart, id.clone()),
+            Action::Start(id) => (Verb::Start, id.clone()),
+            // ending a program can lose work, so that stays where the program is seen
+            Action::End { pid, start_time } => {
+                let thing = Thing::Process {
+                    pid: *pid,
+                    start_time: *start_time,
+                };
+                let (tab, link) = screen(&thing, &c.label);
+                return row.child(
+                    button(("help-end", n), "Show in Processes", cx)
+                        .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx)),
+                );
+            }
+        };
+        let tried = self.talk.asked[i].tried.as_ref().filter(|t| t.id == id);
+        let running = tried.is_some_and(|t| t.result.is_none());
+        let result = tried.map(|t| {
+            let line = outcome(came_of(&t.id, t.verb, t.result.as_ref()), cx);
+            line.when(t.result == Some(Ok(())), |d| {
+                d.child(
+                    action("help-tried-again", IconName::RefreshCw, "Check again")
+                        .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx))),
+                )
+            })
+        });
+        let confirm = format!("{} {}?", verb_label(verb), id.name);
+        let explain = SharedString::from(says.to_owned());
+        let this = cx.entity().downgrade();
+        let thing = c.thing.clone();
+        let go = button(("help-try", n), verb_label(verb), cx)
+            .debug_selector(move || format!("help-try-{n}"))
+            .on_click(move |_, window, cx| {
+                if running {
+                    return;
+                }
+                let this = this.clone();
+                let tried = Tried {
+                    thing: thing.clone(),
+                    verb,
+                    id: id.clone(),
+                    result: None,
+                };
+                Confirm {
+                    title: confirm.clone().into(),
+                    explain: explain.clone(),
+                    action: verb_label(verb),
+                    danger: false,
+                }
+                .ask(
+                    move |_, cx| {
+                        this.update(cx, |this, cx| this.act(i, tried.clone(), cx)).ok();
+                    },
+                    window,
+                    cx,
+                )
+            });
+        div().child(row.child(go)).children(result.map(|r| r.mb(rem_px(8.))))
+    }
+
+    fn no_cause(&self, i: usize, answer: &Answer, cx: &mut Context<Self>) -> Div {
+        let Said {
+            icon,
+            tone,
+            title,
+            detail,
+        } = question::said(answer);
+        let done = answer.reading.is_empty();
+        let looked = (!answer.read.is_empty()).then(|| {
+            let text = question::list(&answer.read);
+            let text = text[..1].to_uppercase() + &text[1..] + ".";
+            part("What was looked at", cx).child(body(text, cx))
+        });
+        let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
+        let tries = match &answer.outcome {
+            _ if !done => None,
+            Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(cx))),
+            Outcome::NotPresent(_) if answer.outside.is_empty() => None,
+            _ if answer.outside.is_empty() => Some(outside("What to try", &[], cx)),
+            _ => Some(outside("What to try outside the computer", &answer.outside, cx)),
+        };
+        let (open, line) = self.fold(i, "Details", Fold::LookedAt, cx);
+        let details = (done && !unknown && !answer.looked_at.is_empty()).then(|| {
+            stack().child(line).when(open, |d| {
+                d.child(
+                    facts_card(cx).children(answer.looked_at.iter().enumerate().map(|(n, l)| {
+                        let (tab, link) = screen(&l.thing, &l.label);
+                        fact(l.label.clone(), l.state.clone(), FACT_LABEL * 2., cx)
+                            .id(("help-looked", n))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(theme(cx).card_hover))
+                            .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                    })),
+                )
+            })
+        });
+        frame(cx)
+            .child(headline(icon, tone.colour(theme(cx)), title, cx))
+            .when(!detail.is_empty(), |d| d.child(body(detail, cx)))
+            .children(bullets("What sysman sees", &answer.about, cx))
+            .children(looked.filter(|_| done && !unknown))
+            .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
+            .children(tries)
+            .children(details)
+    }
+
+    fn again(&self, i: usize, asked: &Asked, cx: &mut Context<Self>) -> Div {
+        let t = theme(cx);
+        let found = !asked.causes().is_empty();
+        let (title, note) = if found {
+            (
+                "Did something help?",
+                "sysman looks again and says whether the sign is gone.",
+            )
+        } else {
+            ("Is it still wrong?", "Some faults leave a sign only while they last.")
         };
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(rem_px(12.))
-            .pt(rem_px(12.))
             .px(t.panel_padding)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(body("Was this not enough?", cx).font_weight(t.weight_medium))
+                    .child(body(title, cx).font_weight(t.weight_medium))
                     .child(footnote(note, cx)),
             )
             .child(
-                button("help-go-on", label, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.change(cx, |talk| talk.go_on()))),
+                button("help-again", "Check again", cx)
+                    .debug_selector(|| "help-again".into())
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx))),
             )
     }
 }
 
-fn details(a: &'static Answer, cx: &App) -> Div {
-    let chained = !a.chain.is_empty() && !matches!(a.figure, Figure::Chain(_));
+fn outside(label: &str, tips: &[String], cx: &App) -> Div {
+    let later = [
+        "Ask again while it happens. Many faults leave a sign only while they last.".to_owned(),
+        "Ask by name. The name of the program, service or device tells sysman where to look closer.".to_owned(),
+    ];
+    let tips = if tips.is_empty() { &later[..] } else { tips };
+    part(label, cx)
+        .gap(gpui::px(2.))
+        .children(tips.iter().enumerate().map(|(n, tip)| {
+            let (title, detail) = split(tip);
+            step(n == 0, title.to_owned(), detail.to_owned(), cx)
+        }))
+}
+
+/// What belongs to the whole answer and not to one of its causes.
+fn beside(answer: &Answer, cx: &App) -> Option<Div> {
+    let about = bullets("What sysman sees", &answer.about, cx);
+    let elsewhere = (!answer.outside.is_empty() && answer.reading.is_empty())
+        .then(|| outside("If it is not that: outside the computer", &answer.outside, cx));
+    let unread = answer.unread.iter().filter(|u| question::matters(answer, u));
+    let unread = question::unread(&unread.cloned().collect::<Vec<_>>());
+    let unread = bullets("What could not be read", &unread, cx).filter(|_| answer.reading.is_empty());
+    let parts: Vec<Div> = [about, elsewhere, unread].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| frame(cx).children(parts))
+}
+
+fn details(c: &Cause, cx: &App) -> Div {
+    let now = now_us();
+    let last = c.chain.len().saturating_sub(1);
+    let parts: Vec<Part> = c
+        .chain
+        .iter()
+        .enumerate()
+        .map(|(n, l)| Part {
+            icon: question::icon(&l.thing),
+            name: l.label.clone().into(),
+            tone: if n == last { question::tone(c.sure) } else { Tone::Quiet },
+            word: l.state.clone().into(),
+            to: Some(screen(&l.thing, &l.label)),
+        })
+        .collect();
+    let (log, other): (Vec<_>, Vec<_>) = c.evidence.iter().partition(|e| e.source == Source::Log);
+    let lines = log.iter().enumerate().map(|(n, e)| {
+        let link = logs(&c.thing, e.at_us);
+        let at = e.at_us.map_or_else(String::new, |us| when(us, now));
+        div().child(
+            log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx)
+                .id(("help-log", n))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme(cx).card_hover))
+                .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, link.clone(), cx)),
+        )
+    });
+    let latest = c.evidence.iter().filter_map(|e| e.at_us).max();
+    let has_log = matches!(c.thing, Thing::Unit { .. }) || !log.is_empty();
+    let look: Vec<_> = further(c).collect();
     div()
         .flex()
         .flex_col()
         .gap(rem_px(16.))
-        .when(chained, |d| {
-            d.child(part("What depends on what", cx).child(chain(a.chain, cx)))
+        .when(parts.len() > 1, |d| {
+            d.child(part("How they are connected", cx).child(chain(&parts, cx)))
         })
-        .when(!a.lines.is_empty(), |d| {
+        .children(bullets("What else fails because of it", &c.results, cx))
+        .when(!log.is_empty(), |d| {
+            d.child(part("From the log", cx).child(log_lines(lines)))
+        })
+        .when(!other.is_empty(), |d| {
             d.child(
-                part("From the log", cx)
-                    .child(lines(a.lines, cx))
-                    .child(open_in_logs("help-details-log")),
+                part("What was read", cx).child(facts_card(cx).children(other.iter().map(|e| {
+                    let at = e.at_us.map_or_else(String::new, |us| format!(" ({})", when(us, now)));
+                    fact(e.source.title(), format!("{}{at}", e.text), FACT_LABEL, cx)
+                }))),
             )
         })
-        .child(facts_card(cx).children(a.facts.iter().map(|&(label, value)| fact(label, value, FACT_LABEL, cx))))
-        .children(
-            a.commands.iter().map(|&(label, command)| {
-                facts_card(cx).child(copyable(label, label, Some(command.to_owned()), "", cx))
-            }),
+        .when(!look.is_empty(), |d| {
+            d.child(
+                part("Commands that only look", cx).gap(gpui::px(2.)).children(
+                    look.into_iter()
+                        .enumerate()
+                        .map(|(n, (text, says))| command_row(n == 0, says, text, cx)),
+                ),
+            )
+        })
+        .child(
+            actions()
+                .child(opens("help-open", question::icon(&c.thing), screen(&c.thing, &c.label)))
+                .when(has_log, |d| {
+                    d.child(opens(
+                        "help-open-log",
+                        IconName::FileText,
+                        (Tab::Logs, logs(&c.thing, latest)),
+                    ))
+                }),
         )
 }
 
-pub(super) fn open_in_logs(id: &'static str) -> Div {
-    actions().child(action(id, IconName::FileText, "Open in Logs").on_click(|_, _, cx| {
-        let query = Subject::LogQuery("unit:wireplumber".into());
-        navigate(Tab::Logs, View::Main, query.into(), cx)
-    }))
-}
-
-pub(super) fn short(a: &'static Answer, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem_px(8.))
-        .child(Icon::new(a.icon).small().text_color(a.tone.colour(t)).flex_shrink_0())
-        .child(body(a.problem, cx).min_w_0())
-        .child(caption(a.sure, cx).flex_shrink_0())
+fn after(before: &Before, answer: &Answer, cx: &App) -> Vec<Div> {
+    let mut signs: Vec<(Sign, &Cause)> = (before.causes.iter())
+        .map(|c| (compare(c, before.at_us, answer), c))
+        .collect();
+    signs.sort_by_key(|(sign, _)| *sign);
+    let kinds = [Sign::Gone, Sign::Still, Sign::Older, Sign::Unread];
+    kinds
+        .into_iter()
+        .filter_map(|kind| {
+            let of: Vec<&str> = (signs.iter().filter(|(s, _)| *s == kind))
+                .map(|(_, c)| c.sentence.as_str())
+                .collect();
+            let (icon, tone, title, note) = match kind {
+                Sign::Gone => (
+                    IconName::CircleCheck,
+                    Tone::Good,
+                    "The sign is gone",
+                    "This was seen before and is not any more:",
+                ),
+                Sign::Still => (
+                    IconName::RotateCw,
+                    Tone::Warning,
+                    "The sign is still there",
+                    "As before:",
+                ),
+                Sign::Older => (
+                    IconName::Clock,
+                    Tone::Notice,
+                    "Nothing new since you asked",
+                    "Only the old sign is there. Do again what went wrong, then check once more:",
+                ),
+                Sign::Unread => (
+                    IconName::CircleSlash,
+                    Tone::Quiet,
+                    "It could not be checked this time",
+                    "What it was seen in could not be read:",
+                ),
+            };
+            (!of.is_empty()).then(|| {
+                let detail = format!("{note} {}", of.join(" "));
+                callout(icon, tone.colour(theme(cx)), title, detail, cx)
+            })
+        })
+        .collect()
 }

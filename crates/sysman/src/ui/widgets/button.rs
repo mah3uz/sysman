@@ -1,4 +1,4 @@
-use gpui::{App, ElementId, SharedString, Styled};
+use gpui::{App, ElementId, ParentElement, SharedString, Styled, div};
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -8,11 +8,10 @@ use crate::ui::widgets::hairline;
 /// A button inside a panel. The component library's plain one has almost the panel's own colour there.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     let t = theme(cx);
-    hairline(
+    let button = hairline(
         Button::new(id)
             .small()
             .flex_shrink_0()
-            .label(label)
             .custom(
                 ButtonCustomVariant::new(cx)
                     .color(t.card_hover)
@@ -23,5 +22,14 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
             .bg(t.card_hover)
             .border_color(t.control_border),
         t.hairline_width,
-    )
+    );
+    labelled(button, label, cx)
+}
+
+/// The component library sets its own size for a button's label, larger than the text around it here.
+pub fn labelled(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
+    let label = label.into();
+    button
+        .accessibility_label(label.clone())
+        .child(div().text_size(theme(cx).panel_title).child(label))
 }

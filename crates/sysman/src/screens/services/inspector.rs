@@ -7,7 +7,7 @@ use gpui_kit_assets::IconName;
 
 use super::frame::Framed;
 use super::list::{self, Kind, display_name, noun, word};
-use super::{Action, Id, Inspected, Services};
+use super::{Id, Inspected, Services};
 use crate::charts::format::{Unit as Figure, bytes, duration};
 use crate::charts::trend::{TrendChart, YScale, clock};
 use crate::data::units::about::{self, About};
@@ -41,7 +41,7 @@ const CHART_HEIGHT: f32 = 96.;
 /// Processes are recorded every ten seconds; a longer hole is one in which nothing ran.
 const GAP_S: f64 = 25.;
 
-pub(super) fn label(verb: Verb) -> &'static str {
+pub(crate) fn label(verb: Verb) -> &'static str {
     match verb {
         Verb::Start => "Start",
         Verb::Stop => "Stop",
@@ -280,17 +280,17 @@ pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
     facts_card(cx).child(caption(heading, cx)).children(rows)
 }
 
-pub(super) fn came_of(Action { id, verb, result }: &Action) -> Outcome {
+pub(crate) fn came_of(id: &Id, verb: Verb, result: Option<&Result<(), ActError>>) -> Outcome {
     let name = unescape(id.name.strip_suffix(".service").unwrap_or(&id.name));
-    let not = format!("{name} was not {}", done(*verb).to_lowercase());
-    let not = if *verb == Verb::ResetFailed {
+    let not = format!("{name} was not {}", done(verb).to_lowercase());
+    let not = if verb == Verb::ResetFailed {
         format!("The failure of {name} was not cleared")
     } else {
         not
     };
     match result {
-        None => Outcome::Running(format!("{} {name}…", doing(*verb))),
-        Some(Ok(())) => Outcome::Done(format!("{} {name}", done(*verb))),
+        None => Outcome::Running(format!("{} {name}…", doing(verb))),
+        Some(Ok(())) => Outcome::Done(format!("{} {name}", done(verb))),
         Some(Err(ActError::NoAgent { command })) => Outcome::NoAgent {
             title: not,
             command: command.clone(),
@@ -539,7 +539,7 @@ impl Services {
 
     fn outcome(&self, id: &Id, cx: &App) -> Option<Div> {
         let action = self.action.as_ref().filter(|a| a.id == *id)?;
-        Some(outcome(came_of(action), cx))
+        Some(outcome(came_of(&action.id, action.verb, action.result.as_ref()), cx))
     }
 
     fn facts(&self, u: &Unit, cx: &App) -> Div {

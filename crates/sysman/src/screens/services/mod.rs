@@ -7,6 +7,8 @@ mod startup;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use inspector::{came_of, label as verb_label};
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;

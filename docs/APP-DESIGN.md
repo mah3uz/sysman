@@ -58,11 +58,11 @@ crates/sysman/src/
   widths and collapsed state are remembered.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
-  Explorer `activity`, Insights `lightbulb`, GPU `monitor`, Energy `zap`,
+  Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map in Disk. The switch stands first in the header, in place
+  Overview · Disk Map in Disk, Ask · Findings in Help. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -72,8 +72,8 @@ crates/sysman/src/
   controls, finding, selected entry and scroll position, and scans the same
   span again; Processes its filter and the selected process by pid and start
   time (sort, columns and tree are preferences); Explorer its window, pin,
-  charts and compared processes; Connections its filters, grouping, selection
-  and which of its two lists showed; Security its range, search, selection and
+  charts and compared processes; Connections its filters, grouping, selection,
+  past range and which of its two lists showed; Security its range, search, selection and
   the filters and order of each part, with the check that was open. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
@@ -144,7 +144,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | --- | --- |
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
-| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest |
+| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
@@ -163,22 +163,28 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
-| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. Event marks on a chart come from `TrendChart` `tips` says what each bar holds, `dots` are quiet marks above them and `chosen` outlines the part in force. Event marks on a chart come from `TrendChart` |
+| What the parts of a chart are | `legend::item`: a swatch (`square`, `band` or `line`), then the name, in the order they are stacked from the top. The rest is "Other", in grey, and last |
+| Who or what a stacked chart is made of | `Theme::series` for the fills, five told apart by hue and by lightness or pattern, then grey for all the others; `legend::series` for each with its name and total, in the legend and in a tooltip |
+| The largest of many, by name | `charts::bars::bar`: name, a bar made of parts, the count. Ten at most, all against the largest of them; the note says how many there are |
+| When in the day something happens | `charts::heatmap::heatmap`: a row for each day, a cell for each hour, one hue, darker is more, with `shades` as its scale. An hour that was not measured is blank, not a zero |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
-| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted |
+| Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
+| The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
-| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour |
+| A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
-| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest |
-| Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open` |
+| The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
+| Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open`. One made to be shared is `text_sheet::preview`: what it may still hold is said above it, names are hidden until that is turned off, and it is saved or copied only from there |
+| A dialog with a title over something to read or a list | `sheet::titled`, its view as high as `sheet::room` says the window allows |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
-| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export` |
+| Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export`. Where a screen writes the file itself, it asks with `ask_path`, opens its menu from `share_button`, writes to a `data::draft::Draft` (for the owner alone, named only once all of it is there) and tells the end with `saved_note` |
 
 ## 5. Charts
 
@@ -224,11 +230,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   minutes that was Critical or stayed at Warning for a minute, programs killed for lack of
   memory (one kill counted once, whoever reported it), crashes and failed
   sign-ins of the last 24 hours, disks that will be full within 14 days, a restart that is
-  needed, a clock that is not synchronised. Each leads to the screen that
-  explains it; with more than one, "All 6" lists them. With none, "Nothing
+  needed, a clock that is not synchronised. Each asks Help for its cause, or,
+  where there is none to look for, leads to the screen that shows it; with more than one, "All 6" lists them. With none, "Nothing
   needs attention", with a green mark only when everything could be read.
   Hovering says what was checked and what could not be. The line has the same
-  height in every state. One reading, shared with Insights, is taken when
+  height in every state. One reading, shared with Help, is taken when
   either screen opens if the last is over a minute old, and every 5 minutes
   while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
@@ -418,7 +424,8 @@ data supports one.
 
 **Connections** (`screens/connections/`) answers which program talks to whom.
 The daemon is asked only while the view shows, at the user's refresh interval
-and never sooner than the last answer took; nothing is recorded.
+and never sooner than the last answer took. sysmand also records them, unless
+that is turned off, and a past range reads those records in the same list.
 
 - Header line: connections, incoming, TCP ports listening, how many of those
   the network can reach, and the rates of all. A bound UDP port is as often a
@@ -433,7 +440,7 @@ and never sooner than the last answer took; nothing is recorded.
   Connections within this machine are hidden, with their number beside the
   switch that shows them. The search field takes a word, an address, or
   `app:`, `user:`, `unit:`, `port:`, `address:`, `state:`, `direction:` and
-  `protocol:`.
+  `protocol:`, and `owner:` with a table of network owners.
 - A program that cannot be named shows its service, else "Unknown program",
   and one line above the table says why. A connection that winds down keeps the program it
   had, which the kernel no longer tells.
@@ -444,6 +451,29 @@ and never sooner than the last answer took; nothing is recorded.
   its process and logs; its other connections. It stays when the
   connection closes. Nothing here closes a connection.
 - An older daemon, no daemon, no match and a list cut at 5,000 each say so.
+- Looking back: Now, 1 hr, 6 hr, 24 hr, 7 day or All. Search, filters, grouping
+  and the selected program or address stay. A line is what one program did with
+  one port of one address: Received, Sent, Total, Connections, Failed, First,
+  Last. State, delay and rates are not recorded, so they have no column. The
+  daemon is not asked meanwhile and need not run.
+- Traffic over time is stacked by program: the five busiest and grey for the
+  rest. Dragging narrows the list and the totals and keeps the chart; the time
+  is then a chip in the search field. A double-click clears it.
+- "New" marks the first contact of a known program with an address it connected
+  to: a grey word, a dot over the chart and a filter, never an alarm. It is
+  said only when the records begin before the shown time; when a connection
+  without a program or a sum of further addresses may have been an earlier one,
+  the inspector says it is not certain.
+- Records are by the minute for a day and by the hour after that. The status bar
+  says how far back they go and what they miss. Of more than 20,000 lines
+  the largest are listed, and a filter then reads all of them.
+- Network owner: the name of the network an internet address is in, from a file
+  chosen in Settings, or `network-owners.tsv.gz` in the user's or a system's
+  `sysman` data folder. The format is that of iptoasn.com's
+  `ip2asn-combined.tsv.gz` (public domain). sysman downloads nothing, reads the
+  file only while the view is open (about 10 MB of memory), and does not use its
+  country column. Without a file there is no such column, and the inspector
+  offers to choose one.
 
 ### 6.6 Disk and Disk Map
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,
@@ -498,8 +528,36 @@ now"; otherwise the sentence names only the unit, app, container or session.
 Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
-### 6.9 Insights
-"What's happening" lists the same items as the Dashboard's line, and says
+### 6.9 Help
+Two views: Ask, and Findings, which looks after memory, processor and graphics
+over time.
+
+**Ask** answers "what is wrong?" from what this computer shows; nothing leaves
+it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
+
+- *Before a question*: the field; what sysman noticed (the Dashboard's items
+  and the two gravest findings, four of them and a fold for the rest), else
+  "All is well" in green only when everything could be read; questions often
+  asked; "It just happened" and "What changed since yesterday?".
+- *An answer* reads from plain to exact: what is wrong in one sentence with how
+  sure that is in words, why, what to try, then a fold with how the things are
+  connected, the log lines, what was read and commands that only look. Each of
+  them opens its screen. The first cause is open, a second and third are one
+  sentence until asked for. An earlier answer shrinks to one line.
+- *While reading*: the answer so far, marked "so far", with what is still read.
+- *Nothing found* is an answer too: what was looked at, what could not be read,
+  and what to try outside the computer. It is green only when all that matters
+  was read. A name nothing has is said to be unknown, with questions to pick.
+- *What to try*: a click does only what needs no administrator and harms
+  nothing, starting or restarting a service of the user's own, after the usual
+  question. All else is a command to copy, or words.
+- *Check again* asks the same anew and says of each former cause: the sign is
+  gone, still there, only the old trace is left, or it could not be checked.
+- *A link* from another screen fills in the question: a service, process,
+  program, disk, network card, mount, the whole computer (`Subject::Computer`),
+  the user's words (`Subject::Question`), or only a moment.
+
+**Findings**: "What's happening" lists the same items as the Dashboard's line, and says
 under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
 sustained high CPU process, memory growth (from `proc_rollup_1m` slope),
 thermal throttling (GPU throttle reasons). Memory pressure and out-of-memory
@@ -559,6 +617,31 @@ what sysman recorded at the same moment. Reading and the index live in
      the boot's own clock, so setting the clock does not change them; across
      boots, and for packages, they come from the computer's clock and say
      "clock".
+     Shift+click and Shift+arrows select a range, Ctrl+click and `x` one row
+     more, Ctrl+A all the filter shows; a plain click is one row again. A
+     folded row counts as all its lines. The selection is ranges of rows, not
+     a list of them, so selecting two million costs nothing; new lines do not
+     disturb it and another filter drops it.
+- *Copy and save* (the button beside the inspector's, a row's menu, the
+  inspector of several rows): what is selected, else all the list shows, as
+  text, JSON lines or CSV. Recognised passwords and keys leave as `***`. A
+  save goes on in the background, with its progress and Cancel in the status
+  bar, and leaves either the whole file or none.
+- *Report* (of an entry, a selection, what the list shows, or a finding, from
+  the same places and the finding's header): Markdown with the exact times and
+  their offset, the boot, the computer and its system, the filter, findings,
+  what sysman recorded and the lines, 250 from each end and never more than an
+  issue tracker takes. It is read in a preview first. "Hide names" is on: each
+  person, computer, address and network card gets a stand-in (`user1`,
+  `host1`, `ip1`, `mac1`), the same one throughout (`data/logs/names.rs`);
+  loopback addresses and system accounts stay.
+- *Bookmarks* (`b`, a row's menu, the inspector): the entry's text, at most
+  1,000 characters, and a note, kept in `bookmarks.toml` beside `ui.toml`, so
+  they outlive the journal. A bookmarked row has a mark at its end. The list,
+  behind the toolbar's button, is in order of time and holds those whose entry
+  is gone, too, saying so; a click goes to the entry or to its moment.
+  "Timeline" is the list as Markdown, through the same preview as a report. A
+  file that cannot be read is never written over.
 - *Inspector* (resizable, collapsible, shown only for a selection, like the
   process inspector): the finding the entry belongs to, if any; priority,
   source and time; the full message (multi-line, selectable); the time to the
@@ -762,7 +845,27 @@ opens and again on request (`data/boot.rs`).
   its log at that moment and the unit in Services.
 - *Earlier starts*: a column for each of the latest 60 at most, in the colours of
   the bar, with a dot over those that followed a package change. A click opens
-  the log of that start. It is folded in a low window.
+  the log of that start, and its menu (right-click) compares this start with it.
+  It is folded in a low window; "Compare with a usual start" stays. That takes
+  the latest start whose total is within a fifth or 5 s of the usual, with the
+  same kernel if there is one. With fewer than 3 to judge by it takes the start
+  before.
+- *Comparison* (`compare.rs`, read by `data/boot/compare`): takes the place of the
+  list until "Back to this start" or Esc. One sentence says what differs most.
+  Under it are what else changed between the two (nearest to a slow unit or a
+  missing device first, the rest folded), both starts on one axis with the units
+  that took much longer or ran at one only, units that failed at one only,
+  warnings of one only, and devices of one only. A line opens its place in Logs.
+  - Messages are compared as patterns, so other numbers, ids and addresses make
+    no difference. What the 4 starts before the earlier one also had now and then
+    is folded, as are units that timers and sockets start.
+  - A change is only ever "also changed", never the cause.
+  - A start that was cut short, pruned, not finished or without a sign-in is
+    never said to lack something it had no time for; a banner says what can't be
+    compared.
+  - The first 10 minutes of each are read, off the UI thread, and stopped when
+    left. Without a journal the kernel's log file gives devices, warnings and
+    kernel versions of the last two starts.
 - What is not known is said: no firmware or loader times, a container or a soft
   restart (services only), a machine still starting (no total, and what is not
   finished), one start in the log, or a log this user may not read. A unit
@@ -782,7 +885,7 @@ slowdowns.
 2. Processes (table, inspector, actions). Done.
 3. GPU, Network, Disk. Done.
 4. Energy, Hardware. Done.
-5. Explorer, Insights, Groups. Done.
+5. Explorer, Findings, Groups. Done.
 6. Disk Map. Done.
 7. Logs and event markers on charts. Done.
 

@@ -82,11 +82,15 @@ fn default_path() -> PathBuf {
         // mounted screens save as they go, which must not reach the user's own file
         return PathBuf::from("/dev/null/ui.toml");
     }
+    config_dir().join("ui.toml")
+}
+
+pub fn config_dir() -> PathBuf {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
         _ => std::env::home_dir().unwrap_or_default().join(".config"),
     };
-    base.join("sysman/ui.toml")
+    base.join("sysman")
 }
 
 /// The process-wide preferences, loaded on first use.

@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use super::areas::Areas;
@@ -344,6 +345,26 @@ impl World {
             }
         }
         reached
+    }
+
+    /// The things between, both ends included; empty when nothing links them.
+    pub fn path(&self, from: &[usize], to: usize) -> Vec<usize> {
+        let mut came: BTreeMap<usize, Option<usize>> = from.iter().map(|i| (*i, None)).collect();
+        let mut queue: VecDeque<usize> = from.iter().copied().collect();
+        while let Some(i) = queue.pop_front().filter(|_| !came.contains_key(&to)) {
+            for &(next, _) in &self.near[i] {
+                if let Entry::Vacant(way) = came.entry(next) {
+                    way.insert(Some(i));
+                    queue.push_back(next);
+                }
+            }
+        }
+        if !came.contains_key(&to) {
+            return Vec::new();
+        }
+        let mut path: Vec<usize> = std::iter::successors(Some(to), |i| came[i]).collect();
+        path.reverse();
+        path
     }
 
     pub fn above(&self, i: usize) -> BTreeSet<usize> {

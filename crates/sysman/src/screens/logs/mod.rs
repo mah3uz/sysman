@@ -1,9 +1,14 @@
 pub(crate) mod actions;
 mod around;
+mod bookmarks;
+mod charts;
 mod chips;
 mod command;
+mod compare;
 mod explain;
+mod export;
 mod facets;
+mod files;
 mod findings;
 mod gaps;
 mod inspector;
@@ -14,7 +19,9 @@ mod menu;
 pub(crate) mod model;
 mod picker;
 mod recorded;
+mod report;
 mod runs;
+mod selection;
 mod sources;
 mod strip;
 mod suggest;
@@ -39,24 +46,29 @@ use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
-    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, People, Problem, Query, Reach, Scan,
-    ScanState, Search, Status, Stop, now_us, without_times,
+    self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Chosen, Fetcher, Field, Lane, People, Problem, Query,
+    Reach, Scan, ScanState, Search, Split, Status, Stop, now_us, only, without_times,
 };
 use crate::data::prefs::prefs;
+use crate::ui::actions::{BookmarkRow, CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
 use crate::ui::context::Link;
+use crate::ui::shell::paused;
 use crate::ui::theme::theme;
-use crate::ui::widgets::rows::{self, ListKey, list_key};
+use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
+use charts::Charts;
 use explain::Explanation;
 use facets::Facets;
 use gaps::Text;
 use kept::{Back, Kept};
 use model::{
-    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref,
-    SAVED_KEY, Saved, SavedFilter, Span,
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LOG_FILES_KEY,
+    LanesPref, LogFilesPref, SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
+use selection::Several;
+use strip::Strip;
 use suggest::Suggest;
 
 const SIDEBAR: Widths = Widths::new(224., 184., 340.);
@@ -103,6 +115,7 @@ struct Key {
     hits: usize,
     settled: bool,
     lanes: bool,
+    split: Option<Field>,
 }
 
 /// The query's results over the index, computed on the background executor whenever the query changes or the
@@ -117,6 +130,9 @@ struct View {
     /// Filled only while the lanes view is open.
     lanes: Arc<Vec<Lane>>,
     range: (u64, u64),
+    /// The part of `range` the strip and the lanes draw, its end not included.
+    across: (u64, u64),
+    split: Option<Split>,
     boots: Vec<BootSummary>,
     /// The findings with an entry the query shows.
     cards: Vec<Card>,
@@ -134,6 +150,7 @@ struct View {
     people: HashMap<u32, String>,
     /// Where the journal starts, when that is after the range does.
     starts_us: Option<u64>,
+    files: Vec<data::files::FileRead>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
     scanned: bool,
 }
@@ -168,7 +185,7 @@ struct Dev {
     /// `nopolkit` shows what a restart without a polkit agent says.
     action: Option<String>,
     typed: Option<String>,
-    /// `right,x,y`, `left,x,y`, `alt,x,y`, `move,x,y` or `key,down`, separated by `;`.
+    /// `right,x,y`, `left,x,y`, `alt,x,y`, `ctrl,x,y`, `shift,x,y`, `move,x,y`, `drag,x,y,x,y` or `key,down`, separated by `;`.
     events: Option<String>,
 }
 
@@ -229,6 +246,8 @@ pub struct Logs {
     wanted: Vec<u32>,
     in_flight: HashSet<u32>,
     selected: Option<u32>,
+    several: Several,
+    marks: bookmarks::Marks,
     inspected: Option<Inspected>,
     /// Stops what is read for the selected row once another is selected.
     stop: Stop,
@@ -257,13 +276,15 @@ pub struct Logs {
     typed: u64,
     people: Arc<People>,
     facets: Facets,
+    files: files::LogFiles,
     suggest: Suggest,
     list: UniformListScrollHandle,
     /// Scroll to the newest row once the next results are in.
     stick: bool,
     keys: FocusHandle,
     brush: Brush,
-    lanes_open: bool,
+    strip: Strip,
+    charts: Charts,
     /// The lane and bucket of the mark under the pointer.
     lane_hover: Option<(usize, usize)>,
     entry_rec: Option<Recorded>,
@@ -298,7 +319,7 @@ impl Logs {
             }
         })
         .detach();
-        let (saved, findings, lanes, facets, gaps) = {
+        let (saved, findings, lanes, facets, gaps, files) = {
             let p = prefs().lock().unwrap_or_else(PoisonError::into_inner);
             (
                 p.get::<Saved>(SAVED_KEY).unwrap_or_default().filters,
@@ -306,6 +327,7 @@ impl Logs {
                 p.get::<LanesPref>(LANES_KEY).unwrap_or_default(),
                 p.get::<FacetsPref>(FACETS_KEY).unwrap_or_default(),
                 p.get::<GapsPref>(GAPS_KEY).unwrap_or_default(),
+                p.get::<LogFilesPref>(LOG_FILES_KEY).unwrap_or_default(),
             )
         };
         let status = cx.background_executor().spawn(async { data::status() });
@@ -334,7 +356,7 @@ impl Logs {
             ref s => s.clone(),
         };
         let span = model::span_for(&parsed, &kept.span, &before, now);
-        let scope = span.scope(now);
+        let scope = span.scope(now).with_files(files::asked(&parsed, 1));
         let controls = kept.controls(&scope);
         let from_us = start(&scope, now);
         let scan = logs.scan(scope);
@@ -371,6 +393,8 @@ impl Logs {
             wanted: vec![],
             in_flight: HashSet::new(),
             selected: None,
+            several: Several::default(),
+            marks: Default::default(),
             inspected: None,
             stop: Stop::default(),
             reach: around::REACHES[0].0,
@@ -395,12 +419,14 @@ impl Logs {
             typed: 0,
             people: Arc::default(),
             facets: Facets::load(&facets),
+            files: files::LogFiles::load(files),
             suggest: Suggest::default(),
             list: UniformListScrollHandle::new(),
             stick: true,
             keys: cx.focus_handle(),
             brush: Brush::default(),
-            lanes_open: lanes.open,
+            strip: Strip::load(lanes.split.as_deref()),
+            charts: Charts::load(&lanes),
             lane_hover: None,
             entry_rec: None,
             finding_rec: None,
@@ -421,6 +447,9 @@ impl Logs {
             this.dev_setup(cx);
         }
         this.refilter(cx);
+        if kept.files_open {
+            this.open_files(cx);
+        }
         if let Some(t_us) = kept.at_us {
             this.open_at(t_us, cx);
         } else {
@@ -429,6 +458,10 @@ impl Logs {
         }
         this.recompute(cx);
         this.watch(cx);
+        this.load_marks(cx);
+        if export::saving(cx).is_some() {
+            this.watch_saving(cx);
+        }
         this
     }
 
@@ -438,7 +471,8 @@ impl Logs {
     /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
     /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
-    /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends.
+    /// `_FILES` opens the list of log files and this program in it, `_ROOT` is where they are looked for in place of `/`.
+    /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends; `_SLOW` saves files slowly.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
         use crate::ui::widgets::range::Range;
@@ -467,6 +501,9 @@ impl Logs {
         if let Some(text) = var("QUERY") {
             self.text = text;
             self.apply_text(cx);
+        }
+        if let Some(program) = var("FILES") {
+            self.dev_files(program, cx);
         }
         self.dev.select = var("SELECT");
         self.dev.finding = var("FINDING").and_then(|f| f.parse().ok());
@@ -658,9 +695,16 @@ impl Logs {
             return;
         }
         let times = parsed.time_text(&self.tz);
+        let files = parsed.only.files != self.parsed.only.files;
         self.parsed = parsed;
+        if files {
+            self.files.reach = 1;
+        }
         if times == self.times {
-            self.refilter(cx);
+            match files {
+                true => self.rescan(cx),
+                false => self.refilter(cx),
+            }
             return;
         }
         self.times = times;
@@ -717,6 +761,7 @@ impl Logs {
         }
         self.query_gen += 1;
         self.stick = true;
+        self.drop_several(cx);
         self.recompute(cx);
         self.watch(cx);
         cx.notify();
@@ -830,6 +875,7 @@ impl Logs {
         if self.view.key.scan != self.scan_gen {
             return;
         }
+        let exact = self.wanted_line();
         let nearest = {
             let index = self.scan.index();
             let reached = self
@@ -845,9 +891,11 @@ impl Logs {
                 .min_by_key(|(_, d)| *d)
                 .map(|(r, _)| r)
         };
-        if let Some(row) = nearest {
+        if let Some(row) = exact.or(nearest) {
             self.pending = None;
+            self.marks.wanted = None;
             let got = self.scan.index().row(row).map(|r| r.t_us);
+            let got = got.filter(|_| exact.is_none());
             self.nearest = got.and_then(|got| model::nearest_note(t_us, got)).map(Into::into);
             self.select(Some(row), cx);
             self.reveal(row);
@@ -856,20 +904,9 @@ impl Logs {
         }
     }
 
-    fn set_lanes_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.lanes_open = open;
-        self.lane_hover = None;
-        prefs()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(LANES_KEY, &LanesPref { open });
-        self.recompute(cx);
-        cx.notify();
-    }
-
     /// CPU and temperature behind the lanes, re-read only when the scope has moved by more than a sliver.
     fn record_lanes(&mut self, cx: &mut Context<Self>) {
-        let (from, to) = (secs(self.view.range.0), secs(self.view.range.1));
+        let (from, to) = (secs(self.view.across.0), secs(self.view.across.1));
         if to <= from {
             return;
         }
@@ -906,12 +943,14 @@ impl Logs {
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
         let now = now_us();
-        let scope = self.span.scope(now);
+        let files = files::asked(&self.parsed, self.files.reach);
+        let scope = self.span.scope(now).with_files(files);
         self.from_us = start(&scope, now);
         let scan = self.logs.scan(scope);
         scan.set_follow(self.follow);
         self.scan_gen += 1;
         self.back = None;
+        self.drop_several(cx);
         // finding indexes and the strip's slice belong to the old index
         self.controls.finding = None;
         self.finding_rec = None;
@@ -1063,7 +1102,8 @@ impl Logs {
             dropped: scan.index().dropped(),
             hits: search.map_or(0, |s| s.hits().len()),
             settled: !scan.state().is_running() && !searching,
-            lanes: self.lanes_open,
+            lanes: self.lanes_open(),
+            split: self.strip.split.filter(|_| !self.lanes_open()),
         }
     }
 
@@ -1101,7 +1141,9 @@ impl Logs {
                     this.recompute(cx);
                     return;
                 }
-                let requery = view.key.query != this.query_gen || view.key.lanes != this.lanes_open;
+                let now = this.key();
+                let asked = |k: &Key| (k.query, k.lanes, k.split);
+                let requery = asked(&view.key) != asked(&now);
                 if this.stale() {
                     this.offer(view, cx);
                 } else {
@@ -1121,6 +1163,7 @@ impl Logs {
         let at_end = self.list.is_scrolled_to_end().unwrap_or(true);
         let fresh_query = view.key.query != self.view.key.query;
         self.view = view;
+        self.settle_split();
         self.first &= !self.view.key.settled;
         if self.view.scanned {
             self.held = None;
@@ -1136,12 +1179,14 @@ impl Logs {
             _ if self.stick || (at_end && self.following()) => self.list.scroll_to_bottom(),
             _ => {}
         }
-        if self.lanes_open && !self.view.lanes.is_empty() {
+        if self.lanes_open() && !self.view.lanes.is_empty() {
             self.record_lanes(cx);
         }
+        self.count_several(cx);
         self.settle_pending(cx);
         self.put_back(cx);
         self.count_facets(cx);
+        self.count_chart(cx);
         self.count_suggestions(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
@@ -1173,6 +1218,7 @@ impl Logs {
             self.forget_rows(cx);
         }
         let key = self.key();
+        self.target().0.set_hidden(paused(cx));
         let state = self.target().0.state();
         if key != self.latest() {
             self.recompute(cx);
@@ -1190,6 +1236,15 @@ impl Logs {
 
     fn select(&mut self, row: Option<u32>, cx: &mut Context<Self>) {
         if row == self.selected {
+            return self.drop_several(cx);
+        }
+        self.several = Several::default();
+        self.focus_row(row, cx);
+    }
+
+    /// Moves the row the keys start from, and leaves those picked as they are.
+    fn focus_row(&mut self, row: Option<u32>, cx: &mut Context<Self>) {
+        if row == self.selected {
             return;
         }
         self.selected = row;
@@ -1203,15 +1258,26 @@ impl Logs {
         if row.is_some() {
             self.stick = false;
         }
-        if let Some(row) = row {
-            self.inspect(row, cx);
-        }
+        self.read_selected(cx);
         self.sync_inspector(cx);
         cx.notify();
     }
 
+    fn read_selected(&mut self, cx: &mut Context<Self>) {
+        let unread = self
+            .selected
+            .filter(|_| self.inspected.is_none() && !self.several.many());
+        if let Some(row) = unread {
+            self.inspect(row, cx);
+        }
+    }
+
+    fn has_details(&self) -> bool {
+        self.selected.is_some() || self.several.many()
+    }
+
     fn inspector_open(&self) -> bool {
-        self.selected.is_some() && !self.folded
+        self.has_details() && !self.folded
     }
 
     fn sync_inspector(&mut self, cx: &mut Context<Self>) {
@@ -1312,17 +1378,8 @@ impl Logs {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let entry = |i: usize| match self.view.items[i] {
-            Item::Entry(v) => Some(v.row),
-            Item::BootEnd(_) => None,
-        };
-        let at = self
-            .selected
-            .and_then(|s| self.entry_rows().find(|(_, r)| *r == s))
-            .map(|(i, _)| i);
-        let next = rows::step(at, self.view.items.len(), by, |i| entry(i).is_some());
-        if let Some(i) = next {
-            self.select(entry(i), cx);
+        if let Some((i, row)) = self.row_from(self.selected, by) {
+            self.move_to(row, cx);
             self.list.scroll_to_item(i, ScrollStrategy::Nearest);
         }
     }
@@ -1350,6 +1407,7 @@ impl Logs {
             .into_iter()
             .flatten()
             .any(|i| i.read(cx).focus_handle(cx).contains_focused(window, cx))
+            || self.note_focused(window, cx)
     }
 }
 
@@ -1369,11 +1427,41 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
                     continue;
                 }
                 "right" => (point(at(1), at(2)), Some(MouseButton::Right)),
-                "left" | "alt" => (point(at(1), at(2)), Some(MouseButton::Left)),
+                "left" | "alt" | "ctrl" | "shift" => (point(at(1), at(2)), Some(MouseButton::Left)),
                 _ => (point(at(1), at(2)), None),
             };
+            if parts[0] == "drag" {
+                let to = point(at(3), at(4));
+                let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+                let drag = [
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: to,
+                        modifiers,
+                        pressed_button: Some(button),
+                    }),
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: to,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                ];
+                for input in drag {
+                    cx.update(|window, cx| window.dispatch_event(input, cx)).ok();
+                }
+                continue;
+            }
             let modifiers = Modifiers {
                 alt: parts[0] == "alt",
+                control: parts[0] == "ctrl",
+                shift: parts[0] == "shift",
                 ..Default::default()
             };
             let mut inputs = vec![PlatformInput::MouseMove(MouseMoveEvent {
@@ -1441,9 +1529,15 @@ fn compute(
         .first()
         .map(|b| b.first_us)
         .filter(|&s| scanned && asked_from.is_some_and(|from| s > from));
-    let buckets = index.histogram(q, hits, range.0, range.1.max(range.0 + 1), BUCKETS);
+    let from = q.since.map_or(range.0, |m| m.us.max(range.0));
+    let to = q.until.map_or(range.1, |m| m.us.min(range.1));
+    let across = (from, to.max(from) + 1);
+    let bars = data::buckets_in(across, BUCKETS);
+    let buckets = index.histogram(q, hits, across.0, across.1, bars);
+    let split = key.split.map(|f| index.split(f, q, hits, across, bars));
     let lanes = if key.lanes {
-        Arc::new(index.lanes(q, hits, range.0, range.1.max(range.0 + 1), LANE_BUCKETS))
+        let marks = data::buckets_in(across, LANE_BUCKETS);
+        Arc::new(index.lanes(q, hits, across.0, across.1, marks))
     } else {
         Arc::default()
     };
@@ -1481,6 +1575,8 @@ fn compute(
         buckets,
         lanes,
         range,
+        across,
+        split,
         tallies: model::tallies(findings),
         boots,
         cards,
@@ -1491,6 +1587,7 @@ fn compute(
         unknown: q.unknown_names(),
         people: people.of(index.uids()),
         starts_us,
+        files: scan.files(),
         scanned,
     }
 }
@@ -1547,7 +1644,7 @@ fn with_fetcher<T>(
 ) -> anyhow::Result<T> {
     let mut slot = fetcher.lock().unwrap_or_else(PoisonError::into_inner);
     if slot.is_none() {
-        *slot = Some(Fetcher::new(scan)?);
+        *slot = Some(Fetcher::new(scan));
     }
     Ok(f(slot.as_mut().expect("set above")))
 }
@@ -1679,6 +1776,7 @@ fn read_entry(scan: Arc<Scan>, fetcher: &Mutex<Option<Fetcher>>, row: u32, stop:
 impl Render for Logs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
+        self.ensure_note(window, cx);
         #[cfg(debug_assertions)]
         self.dev_action(window, cx);
         let toolbar = self.toolbar(window, cx).into_any_element();
@@ -1687,11 +1785,7 @@ impl Render for Logs {
         let sources = sidebar::sidebar(&self.left, sources, window, cx);
         let header = self.header(cx).into_any_element();
         let findings = self.findings(window, cx);
-        let strip = if self.lanes_open {
-            self.lanes(window, cx).into_any_element()
-        } else {
-            self.strip(cx).into_any_element()
-        };
+        let strip = self.over_time(window, cx);
         let strip = div().flex_shrink_0().relative().child(strip).when(self.stale(), |d| {
             d.opacity(list::STALE)
                 .child(div().id("logs-strip-stale").absolute().inset_0().occlude())
@@ -1709,13 +1803,25 @@ impl Render for Logs {
             .flex_col()
             .bg(t.window)
             .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &SelectAbove, _, cx| this.extend_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectBelow, _, cx| this.extend_by(1, cx)))
+            .when(self.selected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &SelectRow, _, cx| this.mark_row(cx)))
+                    .on_action(cx.listener(|this, _: &BookmarkRow, window, cx| this.toggle_mark(window, cx)))
+            })
+            .when(self.has_details(), |d| {
+                d.on_action(cx.listener(|this, _: &CopyRow, window, cx| this.copy_selected(window, cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
                     return;
                 }
                 match list_key(e) {
-                    Some(ListKey::Close) if this.selected.is_some() => this.select(None, cx),
+                    Some(ListKey::Close) if this.has_details() => this.select(None, cx),
+                    Some(ListKey::Step(by)) if e.keystroke.modifiers.shift => this.extend_by(by, cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),
+                    Some(ListKey::Copy) if this.has_details() => this.copy_selected(window, cx),
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -1740,8 +1846,9 @@ impl Render for Logs {
                             // so the arrow keys and Escape reach this screen after a row is clicked
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
                             .child(header)
-                            .children(findings)
+                            // above what a slice adds or takes away, or it would move under the pointer
                             .child(strip)
+                            .children(findings)
                             .children(group)
                             .child(list),
                     )

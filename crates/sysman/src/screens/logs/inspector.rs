@@ -7,6 +7,7 @@ use gpui_component::input::Textarea;
 use gpui_component::menu::ContextMenuExt;
 use gpui_kit_assets::IconName;
 use journal::Entry;
+use journal::packages::Transaction;
 
 use gpui_component::Icon;
 
@@ -45,17 +46,21 @@ fn since_boot(us: u64) -> String {
     }
 }
 
+pub(super) fn package_text(t: &Transaction) -> String {
+    let mut lines: Vec<String> = t.command.iter().map(|c| format!("$ {c}")).collect();
+    lines.extend(t.changes.iter().map(|c| match (&c.old, &c.new) {
+        (Some(old), Some(new)) => format!("{:?} {} {old} → {new}", c.action, c.name),
+        (_, Some(v)) | (Some(v), None) => format!("{:?} {} {v}", c.action, c.name),
+        (None, None) => format!("{:?} {}", c.action, c.name),
+    }));
+    lines.extend(t.warnings.iter().map(|w| format!("warning: {w}")));
+    lines.join("\n")
+}
+
 /// The whole text of the entry, or of the transaction behind a package row.
 pub(super) fn full_message(i: &Inspected) -> String {
     if let Some(t) = &i.transaction {
-        let mut lines: Vec<String> = t.command.iter().map(|c| format!("$ {c}")).collect();
-        lines.extend(t.changes.iter().map(|c| match (&c.old, &c.new) {
-            (Some(old), Some(new)) => format!("{:?} {} {old} → {new}", c.action, c.name),
-            (_, Some(v)) | (Some(v), None) => format!("{:?} {} {v}", c.action, c.name),
-            (None, None) => format!("{:?} {}", c.action, c.name),
-        }));
-        lines.extend(t.warnings.iter().map(|w| format!("warning: {w}")));
-        return lines.join("\n");
+        return package_text(t);
     }
     match (&i.entry, &i.error) {
         (Some(e), _) => model::plain(e.message().trim()),
@@ -76,6 +81,9 @@ pub(super) fn shown_message(i: &Inspected) -> String {
 
 impl Logs {
     pub(super) fn inspector(&self, cx: &Context<Self>) -> AnyElement {
+        if self.several.many() {
+            return self.several_panel(cx);
+        }
         let t = theme(cx);
         let frame = inspector("logs-inspector", cx);
         let Some(row) = self.selected else {
@@ -126,9 +134,11 @@ impl Logs {
         let explanation = inspected
             .and_then(|i| i.explanation.as_ref())
             .map(|x| self.explanation(x, cx));
+        let mark = self.mark_section(cx);
         let around = inspected.and_then(|i| self.around_section(i, cx));
         let run = inspected.and_then(|i| self.run_section(i, cx));
         let session = inspected.and_then(|i| self.session_section(i, cx));
+        let file = entry.and_then(|e| self.file_section(e, cx));
         let fields = entry.map(|e| self.fields(row, e, cx).into_any_element());
         frame
             .child(
@@ -146,6 +156,8 @@ impl Logs {
                             .children(now)
                             .children(actions),
                     )
+                    .children(mark)
+                    .children(file)
                     .children(around)
                     .children(explanation)
                     .children(run)
@@ -296,7 +308,10 @@ impl Logs {
                     .into_any_element(),
             }
         };
-        let rows = e.fields.iter().filter(|(k, _)| k.as_str() != "MESSAGE");
+        let rows = e
+            .fields
+            .iter()
+            .filter(|(k, _)| k.as_str() != "MESSAGE" && !k.starts_with("SYSMAN_"));
         let rows: Vec<AnyElement> = rows.enumerate().map(line).collect();
         section(IconName::List, "Fields", cx).gap(rem_px(4.)).children(rows)
     }

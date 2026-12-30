@@ -7,9 +7,9 @@ use gpui::{
 use jiff::tz::TimeZone;
 use journal::categories::Category;
 
-use super::Logs;
 use super::model::{self, Level};
-use crate::data::logs::{Part, Query, Token, now_us, same_value, time, tokens, written};
+use super::{Logs, files};
+use crate::data::logs::{JOURNAL, Part, Query, Token, now_us, same_value, time, tokens, written};
 use crate::ui::theme::theme;
 use crate::ui::widgets::chip::chip;
 use crate::ui::widgets::mark::Tone;
@@ -52,6 +52,10 @@ pub(super) fn dropped(text: &str, part: &Part, value: &str) -> String {
 
 pub(super) fn without_only(text: &str, part: &Part) -> String {
     kept(text, |t| t.part != *part || t.not)
+}
+
+pub(super) fn has(text: &str, part: &Part, same: impl Fn(&str) -> bool) -> bool {
+    tokens(text).iter().any(|t| !t.not && t.part == *part && same(&t.value))
 }
 
 pub(super) fn has_other(text: &str, part: &Part, value: &str) -> bool {
@@ -99,6 +103,8 @@ pub(super) fn label(t: &Token, tz: &TimeZone) -> Label {
         Part::Field(name) => (name.as_str(), v.to_string()),
         Part::Key(key @ ("app" | "unit")) => (if t.not { "" } else { key }, v.to_string()),
         Part::Key("exe") => ("program", v.to_string()),
+        Part::Key("file") if v == JOURNAL => ("", "with the journal".to_string()),
+        Part::Key("file") => ("file", files::name(v)),
         Part::Key("pid") => ("process", v.to_string()),
         Part::Key("run") => ("run", v.chars().take(RUN_SHOWN).collect()),
         Part::Key("cat") => {
@@ -172,7 +178,7 @@ impl Logs {
         let part = Part::Key("cat");
         let text = match category {
             Some(c) => only(&self.text, &part, c.key()),
-            None => without_only(&self.text, &part),
+            None => without_only(&without_only(&self.text, &part), &files::PART),
         };
         self.edit(text, cx);
     }

@@ -31,8 +31,9 @@ use crate::screens::explorer::Explorer;
 use crate::screens::gpu::Gpu;
 use crate::screens::groups::Groups;
 use crate::screens::hardware::Hardware;
+use crate::screens::help::Help;
 #[cfg(debug_assertions)]
-use crate::screens::help::{self, Help, cases::Cases};
+use crate::screens::help::picture;
 use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
 use crate::screens::network::Network;
@@ -69,7 +70,7 @@ pub enum Tab {
     Network,
     Disk,
     Explorer,
-    Insights,
+    Help,
     Gpu,
     Energy,
     Hardware,
@@ -84,7 +85,7 @@ impl Tab {
         Self::Network,
         Self::Disk,
         Self::Explorer,
-        Self::Insights,
+        Self::Help,
         Self::Gpu,
         Self::Energy,
         Self::Hardware,
@@ -99,9 +100,7 @@ impl Tab {
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Explorer => "Explorer",
-            #[cfg(debug_assertions)]
-            Self::Insights if help::on() => "Help",
-            Self::Insights => "Insights",
+            Self::Help => "Help",
             Self::Gpu => "GPU",
             Self::Energy => "Energy",
             Self::Hardware => "Hardware",
@@ -117,9 +116,7 @@ impl Tab {
             Self::Network => IconName::Network,
             Self::Disk => IconName::HardDrive,
             Self::Explorer => IconName::Activity,
-            #[cfg(debug_assertions)]
-            Self::Insights if help::on() => IconName::LifeBuoy,
-            Self::Insights => IconName::Lightbulb,
+            Self::Help => IconName::LifeBuoy,
             Self::Gpu => IconName::Monitor,
             Self::Energy => IconName::Zap,
             Self::Hardware => IconName::Cpu,
@@ -426,7 +423,7 @@ impl Shell {
                 .and_then(|name| views::named(&name))
         });
         #[cfg(debug_assertions)]
-        let place = place.or_else(help::place);
+        let place = place.or_else(picture::place);
         let (tab, view) = place.unwrap_or((Tab::Dashboard, View::Main));
         views::remember(tab, view, cx);
         let pause_after = PauseAfter::load();
@@ -463,15 +460,16 @@ impl Shell {
             #[cfg(debug_assertions)]
             frames: std::env::var_os("SYSMAN_DEV_FRAMES").map(|_| (Instant::now(), 0)),
         };
-        shell.sync_feed();
+        shell.sync_feed(cx);
         shell
     }
 
     /// Only the tabs that show the process table pay for the daemon's scan; Network shows it only via the helper.
-    fn sync_feed(&self) {
+    fn sync_feed(&self, cx: &App) {
         let ms = match self.tab {
             _ if self.paused => 0,
-            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Insights => self.refresh.0.as_millis() as u64,
+            Tab::Help if views::current(self.tab, cx) == View::Main => 0,
+            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Help => self.refresh.0.as_millis() as u64,
             Tab::Network if self.helper_running => self.refresh.0.as_millis() as u64,
             _ => 0,
         };
@@ -513,7 +511,7 @@ impl Shell {
     /// Takes up preferences that were edited by hand in `ui.toml`, already reloaded.
     pub fn prefs_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh = Refresh::load();
-        self.sync_feed();
+        self.sync_feed(cx);
         self.pause_after = PauseAfter::load();
         self.idle.after = self.pause_after.0;
         self.update_pause(cx);
@@ -576,7 +574,7 @@ impl Shell {
             eprintln!("SYSMAN_DEV_FRAMES: {}", if paused { "paused" } else { "resumed" });
         }
         cx.set_global(Paused(paused));
-        self.sync_feed();
+        self.sync_feed(cx);
         if !paused {
             self.live.update(cx, |live, _| live.resumed());
             // One catch-up render of the open tab; the rings kept ingesting, so it draws from memory.
@@ -658,7 +656,7 @@ impl Shell {
         let running = helper::running(self.live.read(cx).latest.as_deref());
         if running != self.helper_running {
             self.helper_running = running;
-            self.sync_feed();
+            self.sync_feed(cx);
         }
         self.update_pause(cx);
         if self.paused {
@@ -701,7 +699,7 @@ impl Shell {
     pub fn set_refresh(&mut self, refresh: Refresh, cx: &mut Context<Self>) {
         self.refresh = refresh;
         refresh.save();
-        self.sync_feed();
+        self.sync_feed(cx);
         cx.notify();
     }
 
@@ -738,7 +736,7 @@ impl Shell {
         // Disk draws both its views itself, so going back to the overview keeps the map as it was
         if !(same_tab && to.tab == Tab::Disk && *link == Link::default()) {
             self.feed_eager = true;
-            self.sync_feed();
+            self.sync_feed(cx);
             self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
             self.unfocused = true;
         }
@@ -1007,10 +1005,9 @@ fn mount(
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
         View::Security => return keeping(kept, cx, Security::new),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
-        #[cfg(debug_assertions)]
         View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
         #[cfg(debug_assertions)]
-        View::Cases => return Mounted::plain(cx.new(Cases::new)),
+        View::Cases => return Mounted::plain(cx.new(picture::cases::Cases::new)),
     }
     match tab {
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),
@@ -1023,8 +1020,8 @@ fn mount(
         Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
         Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
         #[cfg(debug_assertions)]
-        Tab::Insights if help::on() => keeping(kept, cx, Help::new),
-        Tab::Insights => Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
+        Tab::Help if picture::on() => keeping(kept, cx, picture::Help::new),
+        Tab::Help => keeping(kept, cx, |kept, cx| Help::new(live, kept, link, cx)),
         Tab::Logs => keeping(kept, cx, |kept, cx| Logs::new(kept, link, cx)),
     }
 }
@@ -1091,7 +1088,12 @@ fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
     cx.spawn_in(window, async move |_, cx| {
         cx.background_executor().timer(Duration::from_secs(4)).await;
         for key in keys.split_whitespace().filter_map(|k| gpui::Keystroke::parse(k).ok()) {
-            cx.update(|window, cx| window.dispatch_keystroke(key, cx)).ok();
+            cx.update(|window, cx| {
+                window.dispatch_keystroke(key.clone(), cx);
+                // a button is pressed when the key comes up
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }), cx);
+            })
+            .ok();
             cx.background_executor().timer(Duration::from_millis(80)).await;
         }
     })
@@ -1099,10 +1101,13 @@ fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 /// Development aid for measuring frame cost without input, sixty events a second: `scroll,x,y` wheels whatever is
-/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1.
+/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1; `menu,x,y` and `click,x,y` press once.
 #[cfg(debug_assertions)]
 fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
-    use gpui::{Modifiers, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, point};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+        ScrollWheelEvent, TouchPhase, point,
+    };
     let mut parts = spec.split(',');
     let kind = parts.next().unwrap_or_default().trim().to_owned();
     let n: Vec<f32> = parts.filter_map(|s| s.trim().parse().ok()).collect();
@@ -1129,8 +1134,44 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
                         modifiers: Modifiers::default(),
                     })
                 }
+                ("menu" | "click", &[x, y]) => {
+                    let at = point(px(x), px(y));
+                    let button = if kind == "menu" {
+                        MouseButton::Right
+                    } else {
+                        MouseButton::Left
+                    };
+                    let modifiers = Modifiers::default();
+                    let hover = MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers,
+                    };
+                    let press = MouseDownEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseMove(hover), cx))
+                        .ok();
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseDown(press), cx))
+                        .ok();
+                    let release = MouseUpEvent {
+                        button,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                    };
+                    cx.update(|window, cx| window.dispatch_event(PlatformInput::MouseUp(release), cx))
+                        .ok();
+                    return;
+                }
                 _ => {
-                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover,x0,x1,y");
+                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover,x0,x1,y or menu|click,x,y");
                     return;
                 }
             };
@@ -1480,6 +1521,8 @@ mod tests {
                 shell.tab = Tab::Dashboard;
                 cx.notify();
             });
+            // the component library holds on to the last field that had the focus until another gets it
+            cx.update(gpui_component::WindowExt::close_all_dialogs);
             settle(cx);
         };
         let visit = |tab, view, cx: &mut VisualTestContext| {
