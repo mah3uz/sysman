@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
+use crate::conn_history::History;
 use crate::connections::Connections;
 use crate::daemon::unix_now;
 use crate::notify::Handle;
@@ -69,7 +70,7 @@ pub fn in_use(path: &Path) -> bool {
 }
 
 /// Binds the socket and serves clients on background threads.
-pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()> {
+pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle, history: History) -> Result<()> {
     if in_use(path) {
         bail!("{} is in use; is another sysmand running?", path.display());
     }
@@ -79,16 +80,16 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()>
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     thread::Builder::new().name("socket".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (hub, sys, alerts) = (hub.clone(), sys.clone(), alerts.clone());
+            let (hub, sys, alerts, history) = (hub.clone(), sys.clone(), alerts.clone(), history.clone());
             let _ = thread::Builder::new().name("client".into()).spawn(move || {
-                let _ = client(stream, &hub, sys, &alerts);
+                let _ = client(stream, &hub, sys, &alerts, &history);
             });
         }
     })?;
     Ok(())
 }
 
-fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
+fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle, history: &History) -> Result<()> {
     let mut out = stream.try_clone()?;
     let mut scanner: Option<ProcessScanner> = None;
     let mut table = Connections::default();
@@ -122,9 +123,13 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
             },
+            Some("delete_connections") => match history.delete() {
+                Ok(()) => json!({"type": "delete_connections", "deleted": true}).to_string(),
+                Err(e) => error(&format!("connection history was not deleted: {e}")),
+            },
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, delete_connections"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -199,11 +204,52 @@ mod tests {
         notify::spawn(mpsc::sync_channel(1).0, Vec::new(), Vec::new(), Options::no_bus())
     }
 
+    fn no_history() -> History {
+        History::new(mpsc::sync_channel(1).0, Default::default())
+    }
+
     fn start(hub: &Arc<Hub>) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.sock");
-        serve(&path, hub.clone(), Sys::host(), no_alerts()).unwrap();
+        serve(&path, hub.clone(), Sys::host(), no_alerts(), no_history()).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn a_deletion_is_confirmed_only_once_nothing_of_it_is_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, path) = (dir.path().join("h.db"), dir.path().join("s.sock"));
+        let mut db = crate::db::Db::open(&file, Default::default(), Default::default()).unwrap();
+        let row = crate::conn_history::Row {
+            owner: Default::default(),
+            dir: schema::connections::Direction::Out,
+            proto: schema::connections::Proto::Tcp,
+            remote: Some([198, 51, 100, 77].into()),
+            port: 443,
+            sum: Default::default(),
+        };
+        db.write(&json!({"type": "connections", "t": 60, "rows": [row]}))
+            .unwrap();
+        let on_disk = || {
+            ["h.db", "h.db-wal"].iter().any(|f| {
+                let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+                bytes.windows(13).any(|w| w == b"198.51.100.77")
+            })
+        };
+        assert!(on_disk());
+        let writer = crate::db::Writer::spawn(db);
+        let history = History::new(writer.sender(), writer.deletions());
+        serve(&path, Arc::default(), Sys::host(), no_alerts(), history).unwrap();
+        assert_eq!(ask(&path, "delete_connections")["deleted"], true);
+        assert!(
+            !on_disk(),
+            "neither the rows nor what they leave in free pages and the log"
+        );
+
+        let stopped = dir.path().join("t.sock");
+        serve(&stopped, Arc::default(), Sys::host(), no_alerts(), no_history()).unwrap();
+        let error = ask(&stopped, "delete_connections")["error"].to_string();
+        assert!(error.contains("not deleted"), "{error}");
     }
 
     fn ask(path: &Path, cmd: &str) -> Value {
@@ -450,11 +496,11 @@ mod tests {
     fn refuses_to_steal_a_live_socket_but_replaces_a_stale_one() {
         let hub = Arc::new(Hub::default());
         let (_dir, path) = start(&hub);
-        assert!(serve(&path, hub.clone(), Sys::host(), no_alerts()).is_err());
+        assert!(serve(&path, hub.clone(), Sys::host(), no_alerts(), no_history()).is_err());
 
         let dir = tempfile::tempdir().unwrap();
         let stale = dir.path().join("s.sock");
         drop(UnixListener::bind(&stale).unwrap());
-        assert!(serve(&stale, hub, Sys::host(), no_alerts()).is_ok());
+        assert!(serve(&stale, hub, Sys::host(), no_alerts(), no_history()).is_ok());
     }
 }

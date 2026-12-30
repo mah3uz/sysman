@@ -74,3 +74,7 @@ pub const ADDED_COLUMNS: &[(&str, &str, &str)] = &[("procs", "ppid", "INTEGER"),
 
 /// Run after `ADDED_COLUMNS`, which it needs.
 pub const AFTER_ADDED: &str = "CREATE INDEX IF NOT EXISTS procs_cgroup ON procs (cgroup_id);";
+
+pub const CONNECTIONS_STORED: &str = "
+SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE aggregate = TRUE
+AND name IN ('conn_1m', 'conn_hourly', 'conn_owners', 'remotes', 'sqlite_autoindex_remotes_1')";

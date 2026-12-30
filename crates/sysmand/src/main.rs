@@ -2,6 +2,7 @@ mod alerts;
 mod collector;
 mod collectors;
 mod config;
+mod conn_history;
 mod connections;
 mod daemon;
 mod db;
@@ -93,7 +94,8 @@ fn run() -> Result<()> {
         .map(|s| s.name.to_string())
         .collect();
     let events_days = retention.events_days;
-    let db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    let mut db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    db.keep_connections(daemon.config().connections.clone());
     let saved = db.events_state()?;
     let events_state = events::State::from_rows(&saved);
     let counters = saved
@@ -109,6 +111,7 @@ fn run() -> Result<()> {
     let rules = &daemon.config().alerts;
     let announce_kills = rules.enabled && rules.oom;
     let mut history = db::Writer::spawn(db);
+    let connections = conn_history::History::new(history.sender(), history.deletions());
     let notifier = notify::spawn(history.sender(), open, kills, notify::Options::default());
     let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
@@ -116,7 +119,7 @@ fn run() -> Result<()> {
         // two daemons would interleave writes to the same log and database
         Some(path) if socket::in_use(&path) => bail!("{} is in use; is another sysmand running?", path.display()),
         Some(path) => {
-            if let Err(e) = socket::serve(&path, hub.clone(), Sys::host(), notifier.clone()) {
+            if let Err(e) = socket::serve(&path, hub.clone(), Sys::host(), notifier.clone(), connections.clone()) {
                 eprintln!("socket: {e:#}; running without it");
             }
         }
@@ -128,6 +131,9 @@ fn run() -> Result<()> {
         events_days,
         announce_kills.then_some(notifier),
     );
+    if daemon.config().connections.enabled {
+        conn_history::spawn(connections, Sys::host());
+    }
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
     loop {

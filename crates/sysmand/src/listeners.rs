@@ -68,24 +68,11 @@ pub fn holders(
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        // other users' fd directories are refused here; those are what the helper is asked for
-        let Ok(fds) = std::fs::read_dir(sys.path(format!("/proc/{pid}/fd"))) else {
+        let Some((instance, hits)) = held(sys, pid, wanted) else {
             continue;
         };
-        let Some((comm, start)) = identity(sys, pid) else {
-            continue;
-        };
-        let hits: Vec<u64> = fds
-            .flatten()
-            .filter_map(|e| socket_inode(&std::fs::read_link(e.path()).ok()?))
-            .filter(|n| wanted.contains(n))
-            .collect();
-        // links are read by path, so a pid reused during the read would lend its sockets to the old instance
-        if hits.is_empty() || identity(sys, pid).map(|i| i.1) != Some(start) {
-            continue;
-        }
         for n in hits {
-            found.entry(n).or_default().push(holder(pid, start, &comm));
+            found.entry(n).or_default().push(instance.clone());
         }
     }
 
@@ -114,6 +101,23 @@ pub fn holders(
         h.dedup_by_key(|h| h.pid);
     }
     (found, holders_error)
+}
+
+pub fn held(sys: &Sys, pid: u32, wanted: &HashSet<u64>) -> Option<(Instance, Vec<u64>)> {
+    // other users' fd directories are refused here; those are what the helper is asked for
+    let fds = std::fs::read_dir(sys.path(format!("/proc/{pid}/fd"))).ok()?;
+    let (comm, start_ticks) = identity(sys, pid)?;
+    let hits: Vec<u64> = fds
+        .flatten()
+        .filter_map(|e| socket_inode(&std::fs::read_link(e.path()).ok()?))
+        .filter(|n| wanted.contains(n))
+        .collect();
+    // links are read by path, so a pid reused during the read would lend its sockets to the old instance
+    if hits.is_empty() || identity(sys, pid).map(|i| i.1) != Some(start_ticks) {
+        return None;
+    }
+    let instance = Instance { pid, start_ticks, comm };
+    Some((instance, hits))
 }
 
 /// Boot time in Unix seconds and clock ticks per second, to turn `start_ticks` into `start_time` as the process
