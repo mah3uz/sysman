@@ -131,7 +131,6 @@ pub fn command(text: &'static str, cx: &App) -> impl IntoIterator<Item = AnyElem
 #[cfg(test)]
 mod tests {
     use gpui::AssetSource;
-    use gpui_kit_assets::IconNamed;
 
     use super::*;
 
