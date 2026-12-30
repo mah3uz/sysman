@@ -71,6 +71,7 @@ impl Logs {
         let more = (cards.len() > fits && !collapsed).then(|| {
             div()
                 .id("logs-findings-more")
+                .flex_shrink_0()
                 .text_size(t.caption)
                 .text_color(t.blue)
                 .cursor_pointer()
@@ -87,6 +88,7 @@ impl Logs {
         });
         let heading = div()
             .id("logs-findings-heading")
+            .min_w_0()
             .flex()
             .flex_row()
             .items_center()
@@ -104,6 +106,7 @@ impl Logs {
             .child(Icon::new(IconName::Sparkles).small().text_color(t.text_secondary))
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(t.panel_title)
                     .font_weight(t.weight_semibold)
                     .child("Worth a look"),
@@ -111,6 +114,8 @@ impl Logs {
             .children(stale.then(|| spinner(cx)))
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())

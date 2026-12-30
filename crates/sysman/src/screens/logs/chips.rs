@@ -103,7 +103,7 @@ pub(super) fn label(t: &Token, tz: &TimeZone) -> Label {
     let v = t.value.as_str();
     let (key, value) = match &t.part {
         Part::Text => ("", format!("“{}”", model::plain(v))),
-        Part::Pattern => ("", v.to_string()),
+        Part::Pattern => ("", model::pattern_words(v)),
         Part::Field(name) => (name.as_str(), v.to_string()),
         Part::Key(key @ ("app" | "unit")) => (if t.not { "" } else { key }, v.to_string()),
         Part::Key("exe") => ("program", v.to_string()),

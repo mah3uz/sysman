@@ -5,6 +5,7 @@ mod inspector;
 mod kept;
 mod lanes;
 mod list;
+mod menu;
 mod model;
 mod picker;
 mod recorded;
@@ -30,8 +31,8 @@ use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::{
-    self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, Problem, Query, Scan, ScanState,
-    Search, Status, now_us, without_times,
+    self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, People, Problem, Query, Scan,
+    ScanState, Search, Status, now_us, without_times,
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
@@ -102,6 +103,8 @@ struct View {
     packages: Option<&'static str>,
     /// Accounts the query names that this computer does not know.
     unknown: Vec<Problem>,
+    /// Account names by user id, for every user who wrote an entry.
+    people: HashMap<u32, String>,
     /// Where the journal starts, when that is after the range does.
     starts_us: Option<u64>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
@@ -210,6 +213,7 @@ pub struct Logs {
     message: Option<Entity<TextareaState>>,
     message_row: Option<u32>,
     typed: u64,
+    people: Arc<People>,
     list: UniformListScrollHandle,
     /// Scroll to the newest row once the next results are in.
     stick: bool,
@@ -334,6 +338,7 @@ impl Logs {
             message: None,
             message_row: None,
             typed: 0,
+            people: Arc::default(),
             list: UniformListScrollHandle::new(),
             stick: true,
             keys: cx.focus_handle(),
@@ -1021,9 +1026,10 @@ impl Logs {
             self.span.clone(),
             self.from_us,
         );
+        let people = self.people.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { compute(&scan, search.as_deref(), &query, &span, from, key) });
+            .spawn(async move { compute(&scan, search.as_deref(), &query, &span, from, key, &people) });
         cx.spawn(async move |this, cx| {
             let view = task.await;
             this.update(cx, |this, cx| {
@@ -1324,7 +1330,15 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
 
 /// The query's results over the index. Hits are copied out first: holding the search's lock while waiting on
 /// the index's could deadlock with the search thread, which takes them the other way round.
-fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us: u64, key: Key) -> View {
+fn compute(
+    scan: &Scan,
+    search: Option<&Search>,
+    q: &Query,
+    span: &Span,
+    from_us: u64,
+    key: Key,
+    people: &People,
+) -> View {
     let now = now_us();
     let scanned = !scan.state().is_running();
     let hits: Option<Vec<u32>> = search.map(|s| s.hits().clone());
@@ -1388,6 +1402,7 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         singles,
         packages,
         unknown: q.unknown_names(),
+        people: people.of(index.uids()),
         starts_us,
         scanned,
     }

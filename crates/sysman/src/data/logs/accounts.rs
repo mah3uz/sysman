@@ -92,6 +92,18 @@ pub fn user_name(uid: u32) -> Option<String> {
     user_by_id(uid).ok().flatten().map(|u| u.name)
 }
 
+/// Names of user ids, each looked up once; an id without an account is left out.
+#[derive(Debug, Default)]
+pub struct People(Mutex<HashMap<u32, Option<String>>>);
+
+impl People {
+    pub fn of(&self, uids: impl IntoIterator<Item = u32>) -> HashMap<u32, String> {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = |uid| Some((uid, known.entry(uid).or_insert_with(|| user_name(uid)).clone()?));
+        uids.into_iter().filter_map(name).collect()
+    }
+}
+
 pub fn group_name(gid: u32) -> Option<String> {
     #[cfg(debug_assertions)]
     if super::demo::get().is_some() {

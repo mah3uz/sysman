@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use journal::Entry;
 use journal::categories::{Categories, Category, unit_and_run};
@@ -472,6 +472,11 @@ impl Index {
 
     pub fn origin(&self, r: &Row) -> &Origin {
         self.origins.get(r.origin as usize).unwrap_or(&Origin::NONE)
+    }
+
+    pub fn uids(&self) -> HashSet<u32> {
+        let both = |o: &Origin| [o.uid(), o.login_uid()].into_iter().flatten();
+        self.origins.iter().flat_map(both).collect()
     }
 
     /// The syslog identifier of a journal row; empty for packages.

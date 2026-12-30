@@ -398,6 +398,40 @@ pub fn plain(message: &str) -> String {
     out
 }
 
+const ALIKE_WORDS: usize = 14;
+const ANY_WORD: &str = r"\S+";
+
+/// A pattern for messages like this one, open where the numbers, paths and ids stand that make each copy differ.
+pub fn alike(line: &str) -> Option<String> {
+    let varies = |w: &&str| w.contains(|c: char| c.is_ascii_digit() || matches!(c, '/' | '…'));
+    let words: Vec<&str> = line.split_whitespace().take(ALIKE_WORDS).collect();
+    let fixed = words.iter().filter(|w| !varies(w)).flat_map(|w| w.chars());
+    if fixed.filter(|c| c.is_alphabetic()).count() < 4 {
+        return None;
+    }
+    let word = |w: &&str| {
+        if varies(w) {
+            ANY_WORD.to_string()
+        } else {
+            regex::escape(w)
+        }
+    };
+    Some(format!("/{}/", words.iter().map(word).collect::<Vec<_>>().join(r"\s+")))
+}
+
+/// How a pattern from [`alike`] reads; any other is left as it was typed.
+pub fn pattern_words(pattern: &str) -> String {
+    let inner = pattern.strip_prefix('/').and_then(|p| p.strip_suffix('/'));
+    let Some(inner) = inner.filter(|p| p.contains(r"\s+") || p.contains(ANY_WORD)) else {
+        return pattern.to_string();
+    };
+    let words = inner.split(r"\s+").map(|w| match w {
+        ANY_WORD => "…".to_string(),
+        w => w.replace('\\', ""),
+    });
+    format!("“{}”", words.collect::<Vec<_>>().join(" "))
+}
+
 pub fn clock(us: u64, pattern: &str, tz: &TimeZone) -> String {
     Timestamp::from_microsecond(us as i64)
         .map(|t| t.to_zoned(tz.clone()).strftime(pattern).to_string())
@@ -549,6 +583,39 @@ mod tests {
             Some(&Item::BootEnd(0)),
             "a past boot read alone still says how it ended"
         );
+    }
+
+    #[test]
+    fn similar_text_is_open_only_where_copies_differ() {
+        for (line, other, reads) in [
+            (
+                "Supervising 8 threads of 5 processes of 1 users.",
+                "Supervising 12 threads of 7 processes of 2 users.",
+                "“Supervising … threads of … processes of … users.”",
+            ),
+            (
+                "usb 1-2:  device descriptor read/64, error -71",
+                "usb 3-1: device descriptor read/8, error -110",
+                "“usb … device descriptor … error …”",
+            ),
+            (
+                "Failed (a+b) [x] for 10.0.0.7",
+                "Failed (a+b) [x] for ::1",
+                "“Failed (a+b) [x] for …”",
+            ),
+        ] {
+            let pattern = alike(line).unwrap();
+            let q = Query::parse(&pattern, 0, &TimeZone::UTC);
+            assert_eq!(q.problems, [], "{pattern}");
+            assert!(
+                q.only.patterns[0].matches(line) && q.only.patterns[0].matches(other),
+                "{pattern}"
+            );
+            assert!(!q.only.patterns[0].matches("Failed for another reason"), "{pattern}");
+            assert_eq!(pattern_words(&pattern), reads);
+        }
+        assert_eq!(alike("12:30 0x7f"), None, "it would match every message");
+        assert_eq!(pattern_words("/a b|c/"), "/a b|c/");
     }
 
     #[test]
