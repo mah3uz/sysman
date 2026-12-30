@@ -52,7 +52,6 @@ const PATIENCE: Patience = Patience {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
     NotStarted(String),
-    /// It ended by itself; with its exit code or signal and the last it printed.
     Crashed {
         code: Option<i32>,
         signal: Option<i32>,
@@ -61,14 +60,10 @@ pub enum Trouble {
     NeedsLogin(String),
     /// It reports a failure while this computer has no way out to a network.
     NoNetwork(String),
-    /// It reports a failure, in its own words.
     Failed(String),
     Silent(Duration),
-    /// It speaks something else than the protocol.
     Garbled,
-    /// It sent more than a talk can hold.
     TooMuch,
-    /// It speaks another version of the protocol.
     OtherVersion(u64),
     /// It could not be put, or did not stay, in the mode in which it asks first.
     DoesNotAsk,
@@ -97,11 +92,8 @@ pub enum Answer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// It waits for a message. Nothing was sent to it yet.
     Ready(Held),
-    /// A piece of its answer; another number starts another paragraph.
     Text(u64, String),
-    /// A new step, or an earlier one with the same id that went on.
     Step(Step),
     Ask(Ask),
     /// This question is no longer open. Without an answer from the user it was not allowed.
@@ -109,7 +101,6 @@ pub enum Event {
     /// It asked only for a lasting permission, which is never given, so it was refused.
     RefusedForGood(Step),
     TurnOver(Stop),
-    /// The turn failed; the talk goes on.
     TurnFailed(Trouble),
     /// Nothing that it started runs any more. With `None` the user ended it.
     Ended(Option<Trouble>),
@@ -218,7 +209,6 @@ impl Talk {
         self.order(Order::Stop);
     }
 
-    /// `None` once it has ended.
     pub fn usage(&self) -> Option<Use> {
         tree::usage(self.keeper)
     }
@@ -273,10 +263,6 @@ impl Place {
 
 fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
     let hold = held.stops(Power::WriteFiles);
-    let mut env = launch.env.clone();
-    if hold {
-        env.extend(launch.env_held.clone());
-    }
     // Held, an agent could not make them itself.
     for folder in launch
         .own
@@ -300,7 +286,7 @@ fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
     Job {
         program: launch.program.clone(),
         args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
-        env,
+        env: launch.env.clone(),
         folder: place.work.clone(),
         writable,
         hold,

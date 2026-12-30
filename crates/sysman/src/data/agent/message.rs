@@ -1,7 +1,5 @@
-/// Something copied from this computer: log lines, a file, what a command printed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
-    /// "the log of pipewire.service"
     pub from: String,
     pub text: String,
 }
@@ -95,7 +93,6 @@ fn masked(text: &str) -> String {
     out
 }
 
-/// The end of what a program printed, for a few lines under an error.
 pub(super) fn last_words(bytes: &[u8]) -> String {
     masked(&plain(&String::from_utf8_lossy(bytes))).trim().to_owned()
 }

@@ -13,10 +13,12 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
+use super::limit::{self, Held, Power};
+
 const VERSION_TAKES: Duration = Duration::from_secs(15);
 const VERSION_BYTES: u64 = 4096;
 
-/// Below the home. Folders of shims are left out: those may download the program they stand for.
+/// Folders of shims are left out: those may download the program they stand for.
 const USUAL: &[&str] = &[
     ".local/bin",
     "bin",
@@ -32,7 +34,6 @@ const USUAL: &[&str] = &[
     ".opencode/bin",
     ".nix-profile/bin",
 ];
-/// Every version below each of these has its own `bin`.
 const VERSIONED: &[&str] = &[
     ".nvm/versions/node",
     ".local/share/mise/installs/node",
@@ -55,15 +56,13 @@ struct Known {
     adapter: Option<&'static str>,
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
-    /// Set only where the kernel holds the agent.
-    env_held: &'static [(&'static str, &'static str)],
-    /// The modes in which it asks, best first. Without any, `settings` make it ask.
+    /// Its asking mode counts on somebody else to hold it.
+    needs_hold: bool,
     modes: &'static [&'static str],
     /// A file beside its folder; [`SETTINGS`] in `args` stands for it.
     settings: Option<(&'static str, &'static str)>,
     meta: Option<fn() -> Value>,
     oldest: u32,
-    /// A variable, what it is without it, and what is below that.
     own: &'static [(&'static str, &'static str, &'static str)],
 }
 
@@ -73,7 +72,7 @@ const PLAIN: Known = Known {
     adapter: None,
     args: &[],
     env: &[],
-    env_held: &[],
+    needs_hold: false,
     modes: &[],
     settings: None,
     meta: None,
@@ -101,8 +100,9 @@ static KNOWN: &[Known] = &[
         name: "Codex",
         program: "codex",
         adapter: Some("codex-acp"),
-        env_held: &[("CODEX_ACP_EXTERNAL_SANDBOX", "true")],
-        modes: &["external-sandbox", "read-only"],
+        env: &[("CODEX_ACP_EXTERNAL_SANDBOX", "true")],
+        needs_hold: true,
+        modes: &["external-sandbox"],
         own: &[("CODEX_HOME", ".codex", "")],
         ..PLAIN
     },
@@ -185,9 +185,7 @@ const OPENCODE: &str = r#"{
 pub struct Agent {
     pub name: &'static str,
     pub program: PathBuf,
-    /// `None` when it did not say.
     pub version: Option<String>,
-    /// What starts a talk in sysman, or why there is none and only a terminal is left.
     pub hosting: Hosting,
 }
 
@@ -195,21 +193,19 @@ pub type Hosting = Result<Launch, Missing>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missing {
-    /// It needs this program beside it to speak the protocol.
     Adapter(&'static str),
     /// Only from this version on is it known how to make it ask.
     Newer(u32),
-    /// It was never tried whether it asks before it changes something.
+    /// It asks only where the kernel can hold it, and this one can't.
+    Hold,
     NotTried,
 }
 
-/// How an agent is started so that it asks before it acts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
-    pub(super) env_held: BTreeMap<String, String>,
     pub(super) modes: Vec<String>,
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
@@ -219,7 +215,10 @@ pub struct Launch {
 /// Asks each program found for its version, which can take seconds.
 pub fn find() -> Vec<Agent> {
     let home = env::home_dir().unwrap_or_default();
-    search(&folders(&env::var_os("PATH").unwrap_or_default(), &home))
+    search(
+        &folders(&env::var_os("PATH").unwrap_or_default(), &home),
+        &limit::held(),
+    )
 }
 
 fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
@@ -247,7 +246,7 @@ fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
     all
 }
 
-fn search(folders: &[PathBuf]) -> Vec<Agent> {
+fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
     let place = |name: &str| {
         folders.iter().map(|dir| dir.join(name)).find(|file| {
             file.metadata()
@@ -262,6 +261,7 @@ fn search(folders: &[PathBuf]) -> Vec<Agent> {
         let hosting = match (speaks, known.adapter) {
             (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
             (Some(_), _) if major(version.as_deref()) < known.oldest => Err(Missing::Newer(known.oldest)),
+            (Some(_), _) if known.needs_hold && !held.stops(Power::WriteFiles) => Err(Missing::Hold),
             (Some(speaks), _) => Ok(launch(known, speaks, folders)),
         };
         Some(Agent {
@@ -284,8 +284,7 @@ fn search(folders: &[PathBuf]) -> Vec<Agent> {
 }
 
 fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
-    let map = |pairs: &[(&str, &str)]| pairs.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
-    let mut env: BTreeMap<String, String> = map(known.env);
+    let mut env: BTreeMap<_, _> = known.env.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
     if let Some(path) = path_for(&program, folders).into_string().ok().filter(|p| !p.is_empty()) {
         env.insert("PATH".to_owned(), path);
     }
@@ -293,7 +292,6 @@ fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
         program,
         args: known.args.iter().map(|&a| a.to_owned()).collect(),
         env,
-        env_held: map(known.env_held),
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
         settings: known.settings.map(|(name, text)| (name.to_owned(), text.to_owned())),
         meta: known.meta.map(|make| make()),
@@ -373,7 +371,7 @@ mod tests {
         program(&bin, "claude", "echo '2.1.358 (Claude Code)'");
         program(&bin, "opencode", "echo 1.19.6");
         program(&bin, "copilot", "echo 1.0.129.");
-        let find = || search(std::slice::from_ref(&bin));
+        let find = || search(std::slice::from_ref(&bin), &limit::held());
         let found = find();
         let of = |name: &str| found.iter().find(|a| a.name == name).unwrap();
         assert_eq!(of("Claude").version.as_deref(), Some("2.1.358"));
@@ -395,6 +393,19 @@ mod tests {
         let launch = claude.hosting.as_ref().unwrap();
         assert_eq!(launch.program, bin.join("claude-agent-acp"));
         assert_eq!(launch.modes, ["default"], "the mode that asks is always set");
+    }
+
+    #[test]
+    fn codex_is_not_offered_where_nothing_holds_it() {
+        let home = tempfile::tempdir().unwrap();
+        program(home.path(), "codex-acp", "echo 2.18.0");
+        let hosting = |abi| search(&[home.path().to_owned()], &Held::under(abi)).remove(0).hosting;
+        assert_eq!(
+            hosting(0),
+            Err(Missing::Hold),
+            "its asking mode has no sandbox of its own"
+        );
+        assert!(hosting(1).is_ok());
     }
 
     #[test]

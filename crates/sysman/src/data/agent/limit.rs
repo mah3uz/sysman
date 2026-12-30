@@ -30,22 +30,17 @@ const DEVICES: [&str; 6] = [
     "/dev/pts",
 ];
 
-/// A way to change something on this computer without root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
-    /// Writing, making, moving and deleting files.
     WriteFiles,
     /// Cutting off what is in a file, which older kernels count apart from writing.
     EmptyFiles,
-    /// Stopping other programs.
     SignalPrograms,
-    /// Permissions, owner and times of a file.
     ChangeModes,
     /// Restarting a service, changing a setting over the bus and the like.
     AskServices,
 }
 
-/// What the kernel stops an agent from doing outside its own folders, and what it leaves open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub stopped: Vec<Power>,
@@ -53,7 +48,7 @@ pub struct Held {
 }
 
 impl Held {
-    fn under(abi: i64) -> Self {
+    pub(super) fn under(abi: i64) -> Self {
         let since = |power| match power {
             Power::WriteFiles => Some(1),
             Power::EmptyFiles => Some(3),
@@ -77,7 +72,6 @@ impl Held {
     }
 }
 
-/// What a talk started now would be held to.
 pub fn held() -> Held {
     Held::under(abi())
 }

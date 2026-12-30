@@ -1,7 +1,6 @@
 use std::fs;
 use std::time::Duration;
 
-/// What an agent and everything it started takes now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Use {
     pub programs: usize,

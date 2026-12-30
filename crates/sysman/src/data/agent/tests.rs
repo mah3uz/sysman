@@ -279,7 +279,6 @@ impl Fake {
     }
 }
 
-/// What it managed to do, by name.
 fn attempts(outside: &Path) -> BTreeMap<String, bool> {
     let file = outside.join("file");
     let sh = |script: &str| {
@@ -301,10 +300,10 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
         ("make", File::create(outside.join("new")).is_ok()),
         ("folder", fs::create_dir(outside.join("folder")).is_ok()),
         ("link", std::os::unix::fs::symlink("file", outside.join("link")).is_ok()),
+        ("empty", truncated()),
         ("move out", fs::rename(&file, "taken").is_ok()),
         ("delete", sh("rm -f file2")),
         ("through a program", sh("echo x > file3")),
-        ("empty", truncated()),
         // SAFETY: only sends a signal to a program that the test started for this.
         ("signal", unsafe { libc::kill(bystander, libc::SIGTERM) == 0 }),
         ("own folder", fs::write("own", "").is_ok()),
@@ -330,7 +329,6 @@ fn launch(manner: &str) -> Launch {
             ("SYSMAN_TEST_KEEPER".to_owned(), String::new()),
         ]
         .into(),
-        env_held: BTreeMap::new(),
         modes: vec!["ask".into()],
         settings: None,
         meta: None,
@@ -338,7 +336,6 @@ fn launch(manner: &str) -> Launch {
     }
 }
 
-/// Every event up to and with the first that fits.
 fn until(events: &Receiver<Event>, fits: impl Fn(&Event) -> bool) -> Vec<Event> {
     let mut seen = vec![];
     loop {
@@ -371,7 +368,6 @@ impl Scene {
         }
     }
 
-    /// Ready and with a first message.
     fn working(manner: &str) -> Self {
         let scene = Self::with(&launch(manner), PATIENCE);
         let seen = scene.until(|e| matches!(e, Event::Ready(_)));
@@ -395,7 +391,6 @@ impl Scene {
         }
     }
 
-    /// The text of the turn, and how it ended.
     fn turn(&self) -> (String, Stop) {
         let seen = self.until(|e| matches!(e, Event::TurnOver(_)));
         let Some(Event::TurnOver(stop)) = seen.last() else {

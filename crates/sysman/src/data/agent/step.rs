@@ -25,11 +25,9 @@ pub enum State {
     Failed,
 }
 
-/// A change to a file as the agent describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub file: String,
-    /// `None` for a new file.
     pub before: Option<String>,
     pub after: String,
 }
@@ -42,9 +40,7 @@ pub struct Step {
     pub title: String,
     pub kind: Kind,
     pub state: State,
-    /// In full, however long.
     pub command: Option<String>,
-    /// In full, however long.
     pub changes: Vec<Change>,
     pub files: Vec<String>,
     /// What the tool was given, when the command or the changes are not all of it.
@@ -70,7 +66,6 @@ impl Step {
     }
 }
 
-/// The fields of a tool call as they stand after all its updates.
 #[derive(Default)]
 pub(super) struct Fields(Map<String, Value>);
 

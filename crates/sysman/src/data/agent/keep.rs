@@ -33,7 +33,6 @@ pub(super) struct Job {
 pub(super) enum Word {
     Up,
     NotStarted(String),
-    /// Its exit code, or the signal that ended it.
     Over(Option<i32>, Option<i32>),
 }
 
@@ -111,7 +110,6 @@ fn hand_over(fds: [RawFd; 5]) -> io::Result<()> {
     Ok(())
 }
 
-/// The whole life of the small process between sysman and an agent. It never returns.
 pub fn run() -> ! {
     let Some(fds) = taken() else {
         std::process::exit(2);
