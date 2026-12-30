@@ -156,6 +156,7 @@ mod tests {
                             tx_dropped: 0,
                             link_quality: None,
                             signal_dbm: None,
+                            link_drops: None,
                         },
                     )
                 })
@@ -168,6 +169,9 @@ mod tests {
                 tcp_in_segments_ps: None,
                 tcp_out_segments_ps: None,
                 tcp_retransmits_ps: None,
+                tcp_failed_connects_ps: None,
+                tcp_resets_ps: None,
+                tcp_listen_drops_ps: None,
                 established: None,
             },
         }

@@ -133,6 +133,30 @@ use them too.
   matches no discovered sensor is printed to stderr at startup and otherwise
   ignored, since chips can be absent on a given boot.
 
+### Network counters
+
+`net` differences the kernel's counters itself, one key per source, so a counter
+that is missing leaves its series out and does not become a zero.
+
+- TCP, for the whole machine, loopback included: segments and retransmits
+  (`InSegs`, `OutSegs`, `RetransSegs`), connections that never opened
+  (`AttemptFails` → `tcp_failed_connects_ps`) and that ended with a reset
+  (`EstabResets` → `tcp_resets_ps`) from `/proc/net/snmp`, and connections a busy
+  service here did not take (`ListenDrops` → `tcp_listen_drops_ps`) from
+  `/proc/net/netstat`. The last three keep three decimals, so one event in a
+  minute-long interval is not rounded away.
+- Per adapter, `link_drops`: how often the link went down since the last sample,
+  from `carrier_down_count`, which also sees a link that was back within the
+  interval. It is written only when there were any. A steady adapter stores
+  nothing, and a rule on it (`above = 0`) sees no series until the first drop.
+- A counter that goes backwards (an adapter plugged in again) counts as none
+  for one sample.
+
+Cost of the three TCP series and the link counter, 2026-12-30 on the desktop
+below, five minutes, before and after side by side: 0.057 → 0.063% of one core
+and 22 MB with `net` alone; 2.34 → 2.39% and 65 → 69 MB for the whole daemon,
+where the difference is mostly noise. Each series is 43,200 points a day.
+
 ### Footprint budget
 
 `sysmand` is always running, and most people run it on a modest laptop. Every
