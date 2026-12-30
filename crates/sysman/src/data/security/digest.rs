@@ -20,6 +20,7 @@ const PROMPT_US: u64 = 300 * super::SECOND;
 pub const UNKNOWN_USER: &str = "Unknown user";
 pub const HERE: &str = "This computer";
 pub const SIGNED_IN: &str = "Signed in";
+const NO_PASSWORD: &str = "Not run: no password was given";
 pub const WRONG_PASSWORD: &str = "Wrong password";
 const NOT_LOGGED: &str = "Not logged";
 const RAN: &str = "Allowed";
@@ -265,9 +266,12 @@ fn rights(e: &AuthEvent, through: &'static str, names: &Names) -> Line {
     let who = person(e, names).or_else(|| e.user.as_ref().filter(|_| failed).and_then(asked));
     let command = e.command.as_deref().and_then(command);
     let detail = e.detail.as_deref().and_then(name);
+    // scripts ask with `sudo -n`, which is no refusal of a person
+    let unasked = detail.as_deref() == Some("a password is required");
     let result: Text = match (e.kind, through, detail) {
         (Kind::Elevated, ..) => RAN.into(),
         (Kind::ElevationRefused, "polkit", _) => "Refused: not authenticated".into(),
+        _ if unasked => NO_PASSWORD.into(),
         (Kind::ElevationRefused, _, Some(why)) => format!("Refused: {why}").into(),
         (Kind::ElevationRefused, ..) => "Refused".into(),
         _ => WRONG_PASSWORD.into(),
@@ -311,7 +315,7 @@ fn rights(e: &AuthEvent, through: &'static str, names: &Names) -> Line {
         part: Part::Rights,
         outcome: match e.kind {
             Kind::Elevated => Outcome::Allowed,
-            Kind::ElevationRefused => Outcome::Refused,
+            Kind::ElevationRefused if !unasked => Outcome::Refused,
             _ => Outcome::Failed,
         },
         network: None,
@@ -381,6 +385,9 @@ fn routine(e: &Entry) -> bool {
     let line = line.strip_prefix("error: ").unwrap_or(line);
     if let Some((scope, _)) = line.strip_prefix("pam_").and_then(|l| l.split_once("): ")) {
         return scope.ends_with(":session") || scope.ends_with(":setcred") || scope.ends_with("(sshd:auth");
+    }
+    if line.starts_with("gkr-pam: ") {
+        return true;
     }
     match program {
         "systemd-logind" | "polkitd" => true,
@@ -514,11 +521,14 @@ fn add_knocks(shelf: &mut Shelf, knocks: HashMap<From, Vec<u64>>) {
     }
 }
 
+fn typed_wrong(g: &Group) -> bool {
+    g.outcome == Outcome::Failed && g.get(Field::Result).is_some_and(|r| &**r == WRONG_PASSWORD)
+}
+
 fn wrong_times(groups: &[Group], part: Part, by: Field) -> HashMap<(Text, Text), Vec<(u64, u32)>> {
     let mut out: HashMap<(Text, Text), Vec<(u64, u32)>> = HashMap::new();
-    for g in groups.iter().filter(|g| g.part == part && g.outcome == Outcome::Failed) {
-        let wrong = g.get(Field::Result).is_some_and(|r| &**r == WRONG_PASSWORD);
-        if let (true, Some(user), Some(by)) = (wrong, g.get(Field::User), g.get(by)) {
+    for g in groups.iter().filter(|g| g.part == part && typed_wrong(g)) {
+        if let (Some(user), Some(by)) = (g.get(Field::User), g.get(by)) {
             let times = g.times.iter().map(|t| (t.t_us, t.n));
             out.entry((user.clone(), by.clone())).or_default().extend(times);
         }
@@ -534,7 +544,7 @@ fn after(groups: &mut [Group], part: Part, by: Field, within_us: u64) -> HashMap
     let wrong = wrong_times(groups, part, by);
     let mut ends: HashMap<Pair, Vec<(u64, usize, usize)>> = HashMap::new();
     for (gi, g) in groups.iter().enumerate() {
-        let ends_it = g.outcome == Outcome::Allowed || part == Part::Rights && g.outcome == Outcome::Refused;
+        let ends_it = g.outcome == Outcome::Allowed || part == Part::Rights && !typed_wrong(g);
         if g.part == part
             && ends_it
             && let (Some(user), Some(by)) = (g.get(Field::User), g.get(by))
@@ -568,10 +578,7 @@ fn note_tries(groups: &mut [Group]) {
 /// A wrong password at a prompt belongs to the command it was for, so it is not listed a second time.
 fn take_prompts(groups: &mut Vec<Group>) {
     let taken = after(groups, Part::Rights, Field::Through, PROMPT_US);
-    for g in groups
-        .iter_mut()
-        .filter(|g| g.part == Part::Rights && g.outcome == Outcome::Failed)
-    {
+    for g in groups.iter_mut().filter(|g| g.part == Part::Rights && typed_wrong(g)) {
         let (Some(user), Some(by)) = (g.get(Field::User), g.get(Field::Through)) else {
             continue;
         };

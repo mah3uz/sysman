@@ -173,6 +173,19 @@ fn a_mistyped_sudo_password_is_part_of_its_command_and_not_a_row_of_its_own() {
 }
 
 #[test]
+fn a_script_that_may_not_ask_is_not_told_as_a_refusal() {
+    let asked = "alex : a password is required ; PWD=/ ; USER=root ; COMMAND=/usr/bin/true";
+    let book = read(vec![line(9, SUDO, WRONG_SUDO), line(5, SUDO, asked)]);
+    assert_eq!(book.groups.len(), 1, "the wrong password belongs to it");
+    let g = &book.groups[0];
+    assert_eq!((g.outcome, g.times[0].wrong), (Outcome::Failed, 1));
+    assert_eq!(
+        g.get(Field::Result).map(|r| &**r),
+        Some("Not run: no password was given")
+    );
+}
+
+#[test]
 fn what_is_not_understood_is_counted_by_program() {
     const DROPBEAR: Writer = &[
         ("_UID", "0"),

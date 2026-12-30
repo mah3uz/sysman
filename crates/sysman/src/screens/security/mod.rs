@@ -296,9 +296,9 @@ impl Security {
         let Ok(which) = std::env::var("SYSMAN_DEV_SECURITY_SELECT") else {
             return;
         };
-        let key = match which.parse::<usize>() {
-            Ok(row) => self.list.read(cx).key(row),
-            Err(_) => Some(Key::Session(which)),
+        let key = match which.strip_prefix("session:") {
+            Some(id) => Some(Key::Session(id.to_owned())),
+            None => which.parse().ok().and_then(|row| self.list.read(cx).key(row)),
         };
         self.list.with(cx, |l| l.selected = key);
     }
@@ -525,7 +525,7 @@ impl Security {
                     say(count(Outcome::Refused, None), "refused", Outcome::Refused),
                 ];
                 let failed = count(Outcome::Failed, None);
-                told.extend((failed > 0).then(|| say(failed, "given up after a wrong password", Outcome::Failed)));
+                told.extend((failed > 0).then(|| say(failed, "not run", Outcome::Failed)));
                 told
             }
             Part::Accounts => vec![say(count(Outcome::Changed, None), "changes", Outcome::Changed)],

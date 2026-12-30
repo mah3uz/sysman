@@ -208,7 +208,9 @@ impl Security {
             )
             .child(div().flex_1().min_w_0().truncate().child(place(s)))
             .when(room >= SCREEN_TOO, |d| d.child(cell(screen(s), 140., cx).truncate()))
-            .child(cell(format!("since {}", when(s.since_us)), 124., cx).truncate())
+            .when(room >= IDLE_TOO, |d| {
+                d.child(cell(format!("since {}", when(s.since_us)), 124., cx).truncate())
+            })
             .when(room >= IDLE_TOO, |d| d.child(cell(idle(s), 90., cx).truncate()))
             .when(!selected, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {

@@ -168,7 +168,7 @@ pub fn outcome_label(o: Outcome, part: Part) -> &'static str {
         (Outcome::Allowed, Part::SignIns) => "Signed in",
         (Outcome::Allowed, _) => "Allowed",
         (Outcome::Failed, Part::SignIns) => "Did not get in",
-        (Outcome::Failed, _) => "Wrong password",
+        (Outcome::Failed, _) => "Not run",
         (Outcome::Refused, _) => "Refused",
         (Outcome::Changed, _) => "Changed",
     }
