@@ -25,7 +25,7 @@ crates/sysman/src/
   data/process.rs    socket `processes` + procs/proc_points queries
   ui/shell.rs        title bar, tab strip, refresh control; mounts only the active tab
   ui/theme.rs        tokens (§4)
-  ui/widgets/        metric card, panel, range picker, legend, key/value list, capsule badge
+  ui/widgets/        the pieces screens are built from (§4, Components)
   charts/            trend chart, sparkline, core bars, stacked bar, treemap, energy flow
   screens/           one module per tab
 ```
@@ -119,6 +119,28 @@ semibold; card label 10 semibold uppercase, secondary; card value 15 semibold;
 captions 10–11 secondary; axis labels 9. Spacing: page padding 20, column gap
 16, panel padding 16, card padding 11×13, rail width 300. Radii: panel 12, card
 10, sub-panel 8, capsule full.
+
+### Components
+
+A screen is put together from `ui/widgets/` and theme values. A piece two
+screens need moves there before the second one uses it, and no screen writes
+its own text size or colour where the theme has one.
+
+| For | Use |
+| --- | --- |
+| The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last |
+| Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
+| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead |
+| A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
+| A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read |
+| Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
+| Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one |
+| A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
+| A limit on everything below it | `state::banner`, with `state::command` when a command lifts it |
+| State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
+| Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
+| Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, and `brushable` for dragging out a `slice`. Event marks on a chart come from `TrendChart` |
+| Text another program wrote | `text::mono` |
 
 ## 5. Charts
 
