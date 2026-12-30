@@ -6,6 +6,8 @@ mod step;
 mod talk;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trial;
 mod tree;
 
 pub use find::{Agent, Hosting, Launch, Missing, find};
