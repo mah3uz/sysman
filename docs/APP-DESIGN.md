@@ -50,7 +50,7 @@ crates/sysman/src/
   right, the refresh control and a Settings button. Under Hyprland tiling, the
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
-  services, refresh interval), never as a tab.
+  services, refresh interval, alert rules), never as a tab.
 - Side panes (Explorer, Hardware, Groups, Logs, Disk Map rail, the process inspector)
   are resizable by dragging their edge and collapsible; widths and collapsed
   state are remembered.
@@ -111,7 +111,8 @@ treemap and energy flow are separate small elements.
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
 `section` / `section_with` (no arrow, optional subtitle); `card`; `segmented`;
 `range_picker`; `legend`; `text` (`caption`, `footnote`, `key_value`, `facts`,
-`proportion`); `helper_hint` (lock glyph, one line, "Enable…" opens Settings);
+`proportion`); `helper_hint` (lock glyph, one line, "Enable…" opens
+Settings at the helper's switch);
 `app_icon`; `sidebar`; `detail_sheet`.
 
 Detail sheet: every chart panel's expand arrow, and every metric card, opens a

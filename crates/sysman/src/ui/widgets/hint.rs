@@ -28,6 +28,6 @@ pub fn helper_hint<T: Into<SharedString>>(id: &'static str, text: T, cx: &App) -
                 .ghost()
                 .xsmall()
                 .label("Enable…")
-                .on_click(|_, _, cx| settings::open(cx)),
+                .on_click(|_, _, cx| settings::open_helper(cx)),
         )
 }

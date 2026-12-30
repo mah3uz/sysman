@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -18,8 +18,13 @@ use sysman_config::{General, Retention};
 use toml_edit::{Item, Value};
 
 use super::{error_row, footnote, group, group_title, row};
+use crate::data::live::Live;
 use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
+
+mod alerts;
+
+use alerts::{RuleEditor, Test};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Restart {
@@ -29,11 +34,12 @@ enum Restart {
     Failed(SharedString),
 }
 
-/// What a chip list holds: name prefixes, or seconds by name prefix.
+/// What a chip list holds: name prefixes, seconds by name prefix, or what alerts leave out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Chips {
     Prefixes,
     Seconds,
+    Muted,
 }
 
 type Entries = Vec<(String, Option<i64>)>;
@@ -42,6 +48,7 @@ type Entries = Vec<(String, Option<i64>)>;
 /// before every write, and following edits made to it by hand.
 pub struct CollectorForm {
     file: Watched,
+    live: Entity<Live>,
     runner: Arc<dyn Runner>,
     inputs: HashMap<String, Entity<InputState>>,
     /// Text in a field that is not a valid value for it; the draft keeps its last valid value meanwhile.
@@ -51,12 +58,17 @@ pub struct CollectorForm {
     /// A save happened since Settings opened, so the running collector may be out of date.
     saved: bool,
     restart: Restart,
+    rule: Option<RuleEditor>,
+    test: Test,
+    /// The Alerts tab's position, so an editor opened below the fold is brought into view.
+    pub scroll: ScrollHandle,
 }
 
 impl CollectorForm {
-    pub fn new(path: PathBuf, runner: Arc<dyn Runner>) -> Self {
+    pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>) -> Self {
         Self {
             file: Watched::open(path),
+            live,
             runner,
             inputs: HashMap::new(),
             invalid: HashMap::new(),
@@ -64,6 +76,9 @@ impl CollectorForm {
             save_error: None,
             saved: false,
             restart: Restart::Idle,
+            rule: None,
+            test: Test::Idle,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -106,6 +121,14 @@ impl CollectorForm {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.apply_rule(cx) {
+            self.save_error =
+                Some("The alert rule being edited has a mistake. Fix or cancel it on the Alerts tab.".into());
+            return;
+        }
+        if !self.file.dirty() {
+            return;
+        }
         match self.file.save() {
             Ok(()) => {
                 self.saved = true;
@@ -119,6 +142,7 @@ impl CollectorForm {
 
     fn revert(&mut self, cx: &mut Context<Self>) {
         self.file.reload();
+        self.rule = None;
         self.forget_fields(cx);
     }
 
@@ -182,7 +206,7 @@ impl CollectorForm {
         let value = self
             .explicit(&path)
             .and_then(Item::as_value)
-            .map(|v| v.to_string().trim().to_owned())
+            .map(bare)
             .unwrap_or_default();
         let field = key.clone();
         let state = self.input(
@@ -207,7 +231,7 @@ impl CollectorForm {
                 }
             },
         );
-        let control = text_field(&state, 96., cx);
+        let control = text_field(&state, 96., false, cx);
         with_error(row(label, control, cx), self.invalid.get(&key).cloned(), cx)
     }
 
@@ -222,7 +246,7 @@ impl CollectorForm {
 
     fn entries(&self, path: &[String], kind: Chips, default: &toml::Value) -> Entries {
         match (kind, self.explicit(path)) {
-            (Chips::Prefixes, Some(item)) => item
+            (Chips::Prefixes | Chips::Muted, Some(item)) => item
                 .as_array()
                 .map(|a| a.iter().filter_map(|v| Some((v.as_str()?.to_owned(), None))).collect())
                 .unwrap_or_default(),
@@ -230,7 +254,7 @@ impl CollectorForm {
                 .as_table_like()
                 .map(|t| t.iter().map(|(k, v)| (k.to_owned(), v.as_integer())).collect())
                 .unwrap_or_default(),
-            (Chips::Prefixes, None) => default
+            (Chips::Prefixes | Chips::Muted, None) => default
                 .as_array()
                 .map(|a| a.iter().filter_map(|v| Some((v.as_str()?.to_owned(), None))).collect())
                 .unwrap_or_default(),
@@ -242,16 +266,19 @@ impl CollectorForm {
     }
 
     fn store(&mut self, path: &[String], kind: Chips, entries: &Entries, cx: &mut Context<Self>) {
-        let value = match kind {
-            Chips::Prefixes => Value::Array(entries.iter().map(|(k, _)| k.as_str()).collect()),
-            Chips::Seconds => Value::InlineTable(
-                entries
-                    .iter()
-                    .map(|(k, s)| (k.as_str(), Value::from(s.unwrap_or(1))))
-                    .collect(),
-            ),
-        };
-        self.edit(path, Some(value), cx);
+        if kind == Chips::Seconds {
+            let table = entries
+                .iter()
+                .map(|(k, s)| (k.as_str(), Value::from(s.unwrap_or(1))))
+                .collect();
+            self.edit(path, Some(Value::InlineTable(table)), cx);
+        } else if let Ok(draft) = &mut self.file.draft {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let items: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+            draft.set_list(&path, &items);
+            self.save_error = None;
+            cx.notify();
+        }
     }
 
     /// Removable chips, and a field that adds one on Enter.
@@ -272,6 +299,7 @@ impl CollectorForm {
             match kind {
                 Chips::Prefixes => "Add a prefix".into(),
                 Chips::Seconds => "prefix=seconds".into(),
+                Chips::Muted => "/mnt/… or /dev/…".into(),
             },
             String::new(),
             window,
@@ -285,6 +313,7 @@ impl CollectorForm {
                     let entry = match kind {
                         Chips::Prefixes => parse_prefix(&text).map(|p| (p, None)),
                         Chips::Seconds => parse_pair(&text).map(|(p, s)| (p, Some(s))),
+                        Chips::Muted => alerts::parse_mute(&text).map(|p| (p, None)),
                     };
                     match entry {
                         Ok(entry) => {
@@ -305,6 +334,8 @@ impl CollectorForm {
                 _ => {}
             },
         );
+        let off = kind == Chips::Muted && !self.alerts_on();
+        let known = (kind == Chips::Muted).then(|| self.known_mutes(off, cx));
         let t = theme(cx);
         let chips = entries.iter().enumerate().map(|(i, (name, secs))| {
             let (path, fallback, name) = (path.clone(), default.clone(), name.clone());
@@ -324,19 +355,23 @@ impl CollectorForm {
                 .rounded(rem_px(5.))
                 .bg(t.card_hover)
                 .text_size(t.caption)
-                .child(text)
+                .max_w_full()
+                .child(div().min_w_0().truncate().child(text))
                 .child(
                     div()
                         .id(SharedString::from(format!("{key}{i}x")))
+                        .flex_shrink_0()
                         .rounded(rem_px(3.))
                         .text_color(t.text_secondary)
-                        .hover(|d| d.text_color(t.text))
                         .child(Icon::new(IconName::X).xsmall())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut entries = this.entries(&path, kind, &fallback);
-                            entries.retain(|(k, _)| *k != name);
-                            this.store(&path, kind, &entries, cx);
-                        })),
+                        .when(!off, |d| {
+                            d.hover(|d| d.text_color(t.text))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut entries = this.entries(&path, kind, &fallback);
+                                    entries.retain(|(k, _)| *k != name);
+                                    this.store(&path, kind, &entries, cx);
+                                }))
+                        }),
                 )
         });
         let body = div()
@@ -345,7 +380,14 @@ impl CollectorForm {
             .flex()
             .flex_col()
             .gap(rem_px(6.))
-            .child(div().text_size(t.panel_title).child(label))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(div().flex_1().text_size(t.panel_title).child(label))
+                    .children(known),
+            )
             .child(
                 div()
                     .flex()
@@ -354,7 +396,7 @@ impl CollectorForm {
                     .items_center()
                     .gap(rem_px(4.))
                     .children(chips)
-                    .child(text_field(&state, 150., cx)),
+                    .child(text_field(&state, 150., off, cx)),
             )
             .into_any_element();
         with_error(body, self.invalid.get(&key).cloned(), cx)
@@ -515,10 +557,10 @@ impl CollectorForm {
         ])
     }
 
-    /// Pinned under the Collector and Modules tabs: the outside-change notice, the save bar and the restart offer.
+    /// Pinned under the Collector, Modules and Alerts tabs: the outside-change notice, the save bar and the restart offer.
     pub fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let dirty = self.file.dirty();
+        let dirty = self.file.dirty() || self.rule.is_some();
         let check = self.draft().map(Draft::check);
         let invalid = self
             .save_error
@@ -572,20 +614,16 @@ impl CollectorForm {
                 Restart::Failed(e) => Some(div().text_color(t.red).child(e.clone()).into_any_element()),
             };
             bar = bar.child(
-                notice(
-                    t.blue,
-                    "Saved. Collection settings apply after the collector restarts.",
-                    cx,
-                )
-                .children(restart)
-                .child(
-                    Button::new("collector-restart")
-                        .small()
-                        .ghost()
-                        .label("Restart collector")
-                        .disabled(self.restart == Restart::Running)
-                        .on_click(cx.listener(|this, _, _, cx| this.restart_collector(cx))),
-                ),
+                notice(t.blue, "Saved. Changes apply after the collector restarts.", cx)
+                    .children(restart)
+                    .child(
+                        Button::new("collector-restart")
+                            .small()
+                            .ghost()
+                            .label("Restart collector")
+                            .disabled(self.restart == Restart::Running)
+                            .on_click(cx.listener(|this, _, _, cx| this.restart_collector(cx))),
+                    ),
             );
         }
         bar.child(
@@ -638,7 +676,7 @@ fn notice(tint: gpui::Hsla, text: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// A text field drawn like the title bar's controls, so it reads as editable on the grouped rows.
-fn text_field(state: &Entity<InputState>, width: f32, cx: &App) -> gpui::Div {
+fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) -> gpui::Div {
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
@@ -649,7 +687,7 @@ fn text_field(state: &Entity<InputState>, width: f32, cx: &App) -> gpui::Div {
             .border_color(t.control_border),
         t.hairline_width,
     )
-    .child(Input::new(state).small().appearance(false))
+    .child(Input::new(state).small().appearance(false).disabled(disabled))
 }
 
 fn tilde(path: &std::path::Path) -> String {
@@ -670,6 +708,13 @@ fn with_error(row: AnyElement, error: Option<SharedString>, cx: &App) -> AnyElem
             .child(div().mt(rem_px(-6.)).child(error_row(e, cx)))
             .into_any_element(),
     }
+}
+
+/// A value as written, without the comment that may follow it on its line.
+fn bare(value: &Value) -> String {
+    let mut value = value.clone();
+    value.decor_mut().clear();
+    value.to_string()
 }
 
 /// Empty means the default; anything else must be a whole number of at least `min`.
@@ -749,6 +794,13 @@ mod tests {
         assert_eq!(parse_number("", 1), Ok(None));
         assert_eq!(parse_number("  ", 1), Ok(None));
         assert_eq!(parse_number(" 15 ", 1), Ok(Some(15)));
+    }
+
+    #[test]
+    fn a_comment_beside_a_value_is_not_part_of_it() {
+        let draft = Draft::parse("[general]\ninterval = 5 # slow disk\n").unwrap();
+        let value = draft.get(&["general", "interval"]).and_then(Item::as_value).unwrap();
+        assert_eq!(bare(value), "5");
     }
 
     #[test]

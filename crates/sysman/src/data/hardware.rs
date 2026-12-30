@@ -1202,7 +1202,7 @@ pub fn fan_axis_top(max: f64) -> f64 {
 
 // ---------- sections ----------
 
-fn module<T: serde::de::DeserializeOwned>(meta: Option<&Meta>, name: &str) -> Option<T> {
+pub(crate) fn module<T: serde::de::DeserializeOwned>(meta: Option<&Meta>, name: &str) -> Option<T> {
     serde_json::from_value(meta?.modules.get(name)?.info.clone()?).ok()
 }
 
