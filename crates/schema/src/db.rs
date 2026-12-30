@@ -50,17 +50,16 @@ CREATE TABLE IF NOT EXISTS exec_hourly (
     unit_id INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL, first_us INTEGER NOT NULL,
     last_us INTEGER NOT NULL,
     PRIMARY KEY (t, uid, program_id, parent_id, unit_id)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS remotes (id INTEGER PRIMARY KEY, addr TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS conn_1m (
     t INTEGER NOT NULL, owner_id INTEGER NOT NULL, dir TEXT NOT NULL, proto TEXT NOT NULL,
-    remote_id INTEGER NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
+    remote BLOB NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
     rx INTEGER NOT NULL, tx INTEGER NOT NULL, retransmits INTEGER NOT NULL, rtt_min_us INTEGER,
-    PRIMARY KEY (t, owner_id, dir, proto, remote_id, port)) WITHOUT ROWID;
+    PRIMARY KEY (t, owner_id, dir, proto, remote, port)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conn_hourly (
     t INTEGER NOT NULL, owner_id INTEGER NOT NULL, dir TEXT NOT NULL, proto TEXT NOT NULL,
-    remote_id INTEGER NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
+    remote BLOB NOT NULL, port INTEGER NOT NULL, count INTEGER NOT NULL, failed INTEGER NOT NULL,
     rx INTEGER NOT NULL, tx INTEGER NOT NULL, retransmits INTEGER NOT NULL, rtt_min_us INTEGER,
-    PRIMARY KEY (t, owner_id, dir, proto, remote_id, port)) WITHOUT ROWID;
+    PRIMARY KEY (t, owner_id, dir, proto, remote, port)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conn_owners (
     id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, unit_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
     UNIQUE (uid, unit_id, program_id));
@@ -77,4 +76,4 @@ pub const AFTER_ADDED: &str = "CREATE INDEX IF NOT EXISTS procs_cgroup ON procs 
 
 pub const CONNECTIONS_STORED: &str = "
 SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE aggregate = TRUE
-AND name IN ('conn_1m', 'conn_hourly', 'conn_owners', 'remotes', 'sqlite_autoindex_remotes_1')";
+AND name IN ('conn_1m', 'conn_hourly', 'conn_owners')";
