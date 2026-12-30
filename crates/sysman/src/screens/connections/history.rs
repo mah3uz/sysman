@@ -110,6 +110,8 @@ struct Answer {
 pub(super) struct History {
     pub when: When,
     pub window: Option<Period>,
+    /// The list was read with a filter or is too long to hold, so another filter needs another reading.
+    cut: bool,
     problem: Option<Problem>,
     shown: Option<Shown>,
     /// The reading the chart is of; a narrower window keeps it.
@@ -128,12 +130,6 @@ impl History {
             window,
             ..Self::default()
         }
-    }
-
-    fn capped(&self) -> bool {
-        self.shown
-            .as_ref()
-            .is_some_and(|s| s.matched > conn_history::MOST_FLOWS)
     }
 
     fn chart(&self) -> Option<&Chart> {
@@ -262,7 +258,7 @@ impl Connections {
 
     /// The list holds only the largest of very many, so what a filter asks for has to be read.
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
-        if self.looking_back() && self.history.capped() {
+        if self.looking_back() && self.history.cut {
             self.read_past(false, TYPED, cx);
         }
     }
@@ -275,7 +271,7 @@ impl Connections {
         let told = stop.told();
         let (when, window) = (self.history.when, self.history.window);
         let drawn = self.history.chart().filter(|_| !whole).map(|c| (c.bar_s, c.period));
-        let fits = self.history.capped().then(|| self.past.read(cx).model.filter());
+        let fits = self.history.cut.then(|| self.past.read(cx).model.filter());
         let path = Self::history_path();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
@@ -319,8 +315,11 @@ impl Connections {
                 self.past.with(cx, |t| t.model.show(Vec::new(), 0));
             }
             Ok(Answer { past, rows, recording }) => {
-                let first = !self.history.capped();
+                let model = &self.past.read(cx).model;
+                let filtered = model.controls != Controls::default() || model.query != Default::default();
+                let first = !self.history.cut;
                 self.history.problem = None;
+                self.history.cut = !first && filtered || past.matched > conn_history::MOST_FLOWS;
                 self.history.shown = Some(Shown {
                     sums: past.sums,
                     matched: past.matched,
@@ -336,8 +335,6 @@ impl Connections {
                 #[cfg(debug_assertions)]
                 self.dev_past(cx);
                 self.mark_contacts(cx);
-                let model = &self.past.read(cx).model;
-                let filtered = model.controls != Controls::default() || model.query != Default::default();
                 if first && filtered {
                     self.refilter(cx);
                 }
@@ -647,9 +644,9 @@ impl Connections {
                     .on_click(|_, _, cx| settings::open_connections(cx)),
             )
         });
-        let capped = self.history.capped().then(|| {
+        let capped = (shown.matched > conn_history::MOST_FLOWS).then(|| {
             let text = format!(
-                "Listing the {} that moved most of {}. A filter looks through all of them.",
+                "Listing the {} that moved most of {}. A filter looks through all of them; first contacts are known only of those listed.",
                 thousands(conn_history::MOST_FLOWS as i64),
                 thousands(shown.matched as i64)
             );
@@ -696,7 +693,7 @@ impl Connections {
                 "sysmand records connections by the minute while it runs. Those within this machine are left out.",
                 cx,
             ),
-            Some(oldest) if rows.model.rows.is_empty() && !self.history.capped() => {
+            Some(oldest) if shown.sums.count == 0 => {
                 let title = match self.history.window {
                     Some(window) => format!("No connections in {}", period_text(window)),
                     None => format!("No connections {}", self.history.when.label()),
@@ -724,6 +721,7 @@ impl Connections {
         let shown = self.history.shown.as_ref();
         let since = shown.and_then(|s| s.oldest);
         let (tone, text) = match (since, &self.history.problem) {
+            (_, Some(Problem::NoHistory)) => (Tone::Quiet, "Nothing on record".to_owned()),
             (_, Some(_)) => (Tone::Bad, "Not reading".to_owned()),
             (Some(since), _) => {
                 let kept = shown.map_or(0, |s| s.recording.days);

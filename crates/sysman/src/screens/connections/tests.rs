@@ -220,3 +220,20 @@ fn records_are_shown_without_a_running_collector_and_a_missing_file_is_explained
     assert!(s.read_with(cx, |this, cx| this.past_state(cx).is_some()));
     assert!(remotes(&s, cx).is_empty(), "rows of the time before are not left there");
 }
+
+#[gpui::test]
+fn a_filter_looks_through_more_than_the_list_can_hold_and_gives_it_back(cx: &mut TestAppContext) {
+    let (db, now) = recorded();
+    for i in 0..150 {
+        db.add(now - 180, 3, "out", &format!("198.51.100.{i}"), 1000);
+    }
+    let (s, cx) = look_back(cx, When::Last(Range::H1));
+    assert_eq!(remotes(&s, cx).len(), 100);
+    assert!(!remotes(&s, cx).contains(&"192.0.2.1".to_owned()), "it moved least");
+    s.update(cx, |this, cx| this.filter("app:fox".into(), cx));
+    wait(cx);
+    assert_eq!(remotes(&s, cx), ["192.0.2.1"]);
+    s.update(cx, |this, cx| this.filter(String::new(), cx));
+    wait(cx);
+    assert_eq!(remotes(&s, cx).len(), 100);
+}

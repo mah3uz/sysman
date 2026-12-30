@@ -317,6 +317,7 @@ impl Settings {
             Target::Connections => {
                 self.tab = Tab::Collector;
                 self.scroll.scroll_to_bottom();
+                self.owners.reveal = true;
             }
             Target::NewAlert(series) => {
                 self.tab = Tab::Alerts;

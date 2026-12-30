@@ -15,7 +15,7 @@ use crate::data::why::unescape;
 /// The daemon keeps single minutes for a day, and hours for as long as the settings say.
 pub const MINUTES_S: i64 = 86400;
 pub const HOUR: i64 = 3600;
-pub const MOST_FLOWS: usize = 20_000;
+pub const MOST_FLOWS: usize = if cfg!(test) { 100 } else { 20_000 };
 pub const TOP: usize = 5;
 const MOST_BARS: i64 = 180;
 const BARS: [i64; 9] = [60, 300, 600, HOUR, 4 * HOUR, 86400, 7 * 86400, 28 * 86400, 91 * 86400];

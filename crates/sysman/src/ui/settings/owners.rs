@@ -27,6 +27,8 @@ pub(super) struct OwnerTable {
     path: Option<PathBuf>,
     read: Option<Result<usize, SharedString>>,
     _task: Option<Task<()>>,
+    /// The page was opened for this group, which grows once the file is read.
+    pub(super) reveal: bool,
 }
 
 impl Settings {
@@ -41,6 +43,9 @@ impl Settings {
             this.update(cx, |this, cx| {
                 (this.owners.path, this.owners.read) = (path, read.map(|r| r.map_err(SharedString::from)));
                 this.owners._task = None;
+                if std::mem::take(&mut this.owners.reveal) {
+                    this.scroll.scroll_to_bottom();
+                }
                 cx.notify();
             })
             .ok();
