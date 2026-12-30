@@ -2,6 +2,7 @@ mod alerts;
 mod collector;
 mod collectors;
 mod config;
+mod conn_history;
 mod connections;
 mod daemon;
 mod db;
@@ -140,6 +141,7 @@ fn run() -> Result<()> {
         .collect();
     let events_days = retention.events_days;
     let mut db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
+    db.keep_connections(daemon.config().connections.clone());
     if let Err(e) = db.refill(&data.join("log")) {
         eprintln!("db: reading the last samples back from the log: {e:#}");
     }
@@ -179,6 +181,9 @@ fn run() -> Result<()> {
         events_days,
         announce_kills.then_some(notifier),
     );
+    if daemon.config().connections.enabled {
+        conn_history::spawn(history.sender(), Sys::host());
+    }
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;
     loop {

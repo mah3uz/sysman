@@ -6,14 +6,15 @@ use std::thread;
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use schema::db::{ADDED_COLUMNS, AFTER_ADDED, SCHEMA};
+use schema::db::{ADDED_COLUMNS, AFTER_ADDED, CONNECTIONS_STORED, SCHEMA};
 use schema::processes::Process;
 use serde::Deserialize;
 use serde_json::Value;
 
 use schema::series::{escape, flatten};
 
-use crate::config::Retention;
+use crate::config::{Connections, Retention};
+use crate::conn_history::Row;
 use crate::events::{Event, crash_summary};
 
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
@@ -157,6 +158,9 @@ pub struct Db {
     /// The minute of the newest sample.
     current: i64,
     last_prune: i64,
+    connections: Connections,
+    last_connections_prune: i64,
+    connection_rows_since: usize,
 }
 
 const WAL_LIMIT: i64 = 64 * 1024 * 1024;
@@ -212,7 +216,14 @@ impl Db {
             held: Held::default(),
             current: i64::MIN,
             last_prune: 0,
+            connections: Connections::default(),
+            last_connections_prune: 0,
+            connection_rows_since: 0,
         })
+    }
+
+    pub fn keep_connections(&mut self, limits: Connections) {
+        self.connections = limits;
     }
 
     #[cfg(test)]
@@ -286,6 +297,11 @@ impl Db {
                 )?;
             }
             Some("events") => write_events(&tx, t, record)?,
+            Some("connections") => {
+                let rows = Vec::<Row>::deserialize(&record["rows"])?;
+                write_connections(&tx, t, &rows)?;
+                self.connection_rows_since += rows.len();
+            }
             other => anyhow::bail!("unknown record type {other:?}"),
         }
         tx.commit()?;
@@ -299,6 +315,15 @@ impl Db {
     }
 
     fn prune_if_due(&mut self, t: i64) -> Result<()> {
+        let grown = (self.connection_rows_since * CONN_ROW_BYTES) as i64 > self.max_connections() / 20;
+        if t - self.last_connections_prune >= 3600 || grown {
+            self.last_connections_prune = t;
+            self.connection_rows_since = 0;
+            // on its own, so that whatever goes wrong here costs no sample
+            if let Err(e) = self.prune_connections(t) {
+                eprintln!("db: pruning connection history: {e:#}");
+            }
+        }
         if t - self.last_prune < 3600 {
             return Ok(());
         }
@@ -439,6 +464,196 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+
+    fn max_connections(&self) -> i64 {
+        i64::from(self.connections.max_mb) * 1024 * 1024
+    }
+
+    // also while recording is off, so that what was recorded before still expires
+    fn prune_connections(&mut self, now: i64) -> Result<()> {
+        let max = self.max_connections();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM conn_1m WHERE t < ?1", [now - CONN_MINUTES_S])?;
+        // whole hours, so that every row of conn_1m has its hour, by which its remote is known to be in use
+        let expired = hour(now - i64::from(self.connections.days) * 86400);
+        let mut deleted = tx.execute("DELETE FROM conn_hourly WHERE t < ?1", [expired])?;
+        let size: i64 = tx.query_row(CONNECTIONS_STORED, [], |r| r.get(0))?;
+        // early, as this is not looked at again until a twentieth of the limit may have been added
+        if size > max / 10 * 9 {
+            let from = oldest_kept(&tx, (size - max / 10 * 8) as f64 / size as f64)?;
+            tx.execute("DELETE FROM conn_1m WHERE t < ?1", [from])?;
+            deleted += tx.execute("DELETE FROM conn_hourly WHERE t < ?1", [from])?;
+        }
+        if deleted > 0 {
+            forget_unused(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the storage page"))]
+    pub fn delete_connections(&mut self, from: Option<i64>, to: Option<i64>) -> Result<()> {
+        // otherwise the addresses stay readable in the file's free pages
+        self.conn.pragma_update(None, "secure_delete", true)?;
+        let result = self.delete_connections_in_steps(from.unwrap_or(i64::MIN), to.unwrap_or(i64::MAX));
+        self.conn.pragma_update(None, "secure_delete", false)?;
+        result
+    }
+
+    // small transactions, as each overwritten page goes through the write-ahead log, on a disk that may be full
+    fn delete_connections_in_steps(&mut self, from: i64, to: i64) -> Result<()> {
+        let hours: Vec<i64> = self
+            .conn
+            .prepare("SELECT DISTINCT t FROM conn_hourly WHERE t > ?1 AND t < ?2")?
+            .query_map([from.saturating_sub(3600), to], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for hour in hours {
+            let tx = self.conn.transaction()?;
+            let end = hour + 3600;
+            tx.execute(
+                "DELETE FROM conn_1m WHERE t >= ?1 AND t < ?2",
+                [hour.max(from), end.min(to)],
+            )?;
+            tx.execute("DELETE FROM conn_hourly WHERE t = ?1", [hour])?;
+            tx.execute(
+                "INSERT INTO conn_hourly
+                 SELECT ?1, owner_id, dir, proto, remote_id, port, sum(count), sum(failed), sum(rx), sum(tx),
+                   sum(retransmits), min(rtt_min_us)
+                 FROM conn_1m WHERE t >= ?1 AND t < ?2 GROUP BY owner_id, dir, proto, remote_id, port",
+                [hour, end],
+            )?;
+            tx.commit()?;
+        }
+        while self.conn.execute(
+            "DELETE FROM remotes WHERE id IN
+               (SELECT id FROM remotes WHERE id NOT IN (SELECT remote_id FROM conn_hourly) LIMIT 20000)",
+            [],
+        )? > 0
+        {}
+        let tx = self.conn.transaction()?;
+        forget_unused(&tx)?;
+        tx.commit()?;
+        // an app reading at this moment puts this off until the log is next reused, which is no failure
+        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+}
+
+const CONN_MINUTES_S: i64 = 86400;
+const CONN_ROW_BYTES: usize = 256;
+
+fn hour(t: i64) -> i64 {
+    t - t.rem_euclid(3600)
+}
+
+fn write_connections(tx: &Transaction, t: i64, rows: &[Row]) -> Result<()> {
+    let add = |table: &str| {
+        tx.prepare_cached(&format!(
+            "INSERT INTO {table} (t, owner_id, dir, proto, remote_id, port, count, failed, rx, tx, retransmits, rtt_min_us)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (t, owner_id, dir, proto, remote_id, port) DO UPDATE SET
+               count = count + excluded.count, failed = failed + excluded.failed,
+               rx = rx + excluded.rx, tx = tx + excluded.tx, retransmits = retransmits + excluded.retransmits,
+               rtt_min_us = coalesce(min(rtt_min_us, excluded.rtt_min_us), rtt_min_us, excluded.rtt_min_us)"
+        ))
+    };
+    let (mut minute, mut hourly) = (add("conn_1m")?, add("conn_hourly")?);
+    for r in rows {
+        let unit = match &r.owner.unit {
+            Some(name) => intern(
+                tx,
+                "SELECT id FROM units WHERE name = ?1",
+                "INSERT INTO units (name) VALUES (?1)",
+                [name],
+            )?,
+            None => 0,
+        };
+        let program = match &r.owner.program {
+            Some(p) => intern(
+                tx,
+                "SELECT id FROM programs WHERE exe = ?1 AND comm = ?2",
+                "INSERT INTO programs (exe, comm) VALUES (?1, ?2)",
+                [&p.exe, &p.comm],
+            )?,
+            None => 0,
+        };
+        let owner = intern(
+            tx,
+            "SELECT id FROM conn_owners WHERE uid = ?1 AND unit_id = ?2 AND program_id = ?3",
+            "INSERT INTO conn_owners (uid, unit_id, program_id) VALUES (?1, ?2, ?3)",
+            [r.owner.uid.map_or(-1, i64::from), unit, program],
+        )?;
+        let remote = match r.remote {
+            Some(addr) => intern(
+                tx,
+                "SELECT id FROM remotes WHERE addr = ?1",
+                "INSERT INTO remotes (addr) VALUES (?1)",
+                [addr.to_string()],
+            )?,
+            None => 0,
+        };
+        for (table, t) in [(&mut minute, t), (&mut hourly, hour(t))] {
+            table.execute(params![
+                t,
+                owner,
+                r.dir.name(),
+                r.proto.name(),
+                remote,
+                r.port,
+                r.sum.count as i64,
+                r.sum.failed as i64,
+                r.sum.rx as i64,
+                r.sum.tx as i64,
+                r.sum.retransmits as i64,
+                r.sum.rtt_min_us.map(|n| n as i64)
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+// ids are not remembered between records, as pruning may drop the row
+fn intern<P: rusqlite::Params + Clone>(tx: &Transaction, find: &str, insert: &str, key: P) -> Result<i64> {
+    let found = tx
+        .prepare_cached(find)?
+        .query_row(key.clone(), |r| r.get(0))
+        .optional()?;
+    if let Some(id) = found {
+        return Ok(id);
+    }
+    tx.prepare_cached(insert)?.execute(key)?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn oldest_kept(tx: &Transaction, share: f64) -> Result<i64> {
+    let hours: Vec<(i64, i64)> = tx
+        .prepare(
+            "SELECT t - t % 3600 AS hour, count(*)
+             FROM (SELECT t FROM conn_1m UNION ALL SELECT t FROM conn_hourly) GROUP BY hour ORDER BY hour",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut left = share * hours.iter().map(|(_, n)| *n as f64).sum::<f64>();
+    for (hour, n) in hours {
+        if left <= 0.0 {
+            return Ok(hour);
+        }
+        left -= n as f64;
+    }
+    Ok(i64::MAX)
+}
+
+fn forget_unused(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "DELETE FROM remotes WHERE id NOT IN (SELECT remote_id FROM conn_hourly);
+         DELETE FROM conn_owners WHERE id NOT IN (SELECT owner_id FROM conn_hourly);
+         DELETE FROM units WHERE id NOT IN (SELECT unit_id FROM conn_owners UNION SELECT unit_id FROM execs
+           UNION SELECT unit_id FROM exec_hourly);
+         DELETE FROM programs WHERE id NOT IN (SELECT program_id FROM conn_owners UNION SELECT program_id FROM execs
+           UNION SELECT parent_id FROM execs UNION SELECT program_id FROM exec_hourly
+           UNION SELECT parent_id FROM exec_hourly);",
+    )?;
+    Ok(())
 }
 
 fn proc_key(r: &Process) -> (i64, i64) {
@@ -1621,5 +1836,194 @@ mod tests {
         let v: Value = serde_json::from_str(&data).unwrap();
         assert!(v.get("table").is_none() && v["count"] == 1, "{data}");
         assert_eq!(count(&db, "procs"), 1, "the table still reached the history");
+    }
+
+    fn conn(remote: u32, rx: u64) -> Row {
+        Row {
+            owner: crate::conn_history::Owner {
+                uid: Some(1000),
+                unit: Some("web.scope".into()),
+                program: Some(crate::conn_history::Program {
+                    exe: "/opt/web".into(),
+                    comm: "web".into(),
+                }),
+            },
+            dir: schema::connections::Direction::Out,
+            proto: schema::connections::Proto::Tcp,
+            remote: Some(std::net::Ipv4Addr::from(remote).into()),
+            port: 443,
+            sum: crate::conn_history::Sum {
+                count: 1,
+                rx,
+                rtt_min_us: (rx > 5).then_some(rx),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn conns(t: i64, rows: Vec<Row>) -> Value {
+        json!({"type": "connections", "t": t, "rows": rows})
+    }
+
+    fn stored(db: &Db, table: &str) -> Vec<(i64, i64, i64, Option<i64>)> {
+        db.conn
+            .prepare(&format!("SELECT t, count, rx, rtt_min_us FROM {table} ORDER BY t"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn conn_minutes_add_up_in_their_hour_and_a_minute_written_twice_is_added_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&conns(3600, vec![conn(1, 10)])).unwrap();
+        drop(db);
+        let mut db = open(&dir);
+        db.write(&conns(3600, vec![conn(1, 3)])).unwrap();
+        db.write(&conns(7140, vec![conn(1, 8)])).unwrap();
+        assert_eq!(stored(&db, "conn_1m"), [(3600, 2, 13, Some(10)), (7140, 1, 8, Some(8))]);
+        assert_eq!(stored(&db, "conn_hourly"), [(3600, 3, 21, Some(8))]);
+        for table in ["remotes", "conn_owners", "units", "programs"] {
+            assert_eq!(count(&db, table), 1, "{table}");
+        }
+        let nobody = Row {
+            owner: Default::default(),
+            remote: None,
+            ..conn(1, 1)
+        };
+        db.write(&conns(7200, vec![nobody])).unwrap();
+        let ids: (i64, i64, i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT uid, unit_id, program_id, remote_id FROM conn_hourly JOIN conn_owners ON id = owner_id
+                 WHERE t = 7200",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(ids, (-1, 0, 0, 0), "uid 0 would say root");
+    }
+
+    #[test]
+    fn conn_history_expires_with_the_recording_off_and_takes_its_names_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let day = 86400;
+        db.write(&conns(10 * day, vec![conn(1, 1)])).unwrap();
+        db.write(&conns(12 * day, vec![conn(2, 1)])).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO programs (id, exe, comm) VALUES (77, '/bin/run', 'run');
+                 INSERT INTO exec_hourly VALUES (0, 0, 77, 0, 0, 1, 0, 0, 0);",
+            )
+            .unwrap();
+        db.write(&sample(13 * day + 60, 1.0)).unwrap();
+        assert_eq!(
+            (count(&db, "conn_1m"), count(&db, "conn_hourly")),
+            (0, 2),
+            "minutes for a day"
+        );
+        db.write(&sample(17 * day + 3600, 1.0)).unwrap();
+        assert_eq!(
+            (count(&db, "conn_hourly"), count(&db, "remotes")),
+            (1, 1),
+            "hours for 7 days"
+        );
+        db.write(&sample(30 * day, 1.0)).unwrap();
+        for table in ["conn_hourly", "remotes", "conn_owners", "units"] {
+            assert_eq!(count(&db, table), 0, "{table}");
+        }
+        let left: String = db
+            .conn
+            .query_row("SELECT comm FROM programs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, "run", "still in use by the program history");
+    }
+
+    #[test]
+    fn conn_history_stays_under_its_limit_however_fast_it_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.keep_connections(Connections {
+            max_mb: 4,
+            ..Default::default()
+        });
+        let max = 4 * 1024 * 1024;
+        let on_disk = || {
+            let len = |f| std::fs::metadata(dir.path().join(f)).unwrap().len();
+            (len("h.db"), len("h.db-wal"))
+        };
+        for minute in 0..300 {
+            let rows = (0..2000).map(|n| conn(minute * 2000 + n, 1)).collect();
+            db.write(&conns(86400 + i64::from(minute) * 60, rows)).unwrap();
+            let size: i64 = db.conn.query_row(CONNECTIONS_STORED, [], |r| r.get(0)).unwrap();
+            assert!(size <= max, "{size} bytes after minute {minute}");
+        }
+        let newest = stored(&db, "conn_1m").last().unwrap().0;
+        assert_eq!(newest, 86400 + 299 * 60, "the oldest go first");
+        let (file, wal) = on_disk();
+        assert!(file < 2 * max as u64, "{file} bytes: pages set free are used again");
+        assert!(wal < WAL_LIMIT as u64, "{wal} bytes of write-ahead log");
+    }
+
+    #[test]
+    fn conn_history_that_cannot_be_pruned_costs_no_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.conn.execute_batch("DROP TABLE conn_hourly").unwrap();
+        db.write(&sample(86400, 1.0)).unwrap();
+        assert!(db.write(&conns(86400, vec![conn(1, 1)])).is_err());
+        db.write(&sample(90000, 1.0)).unwrap();
+        assert_eq!(count(&db, "points"), 2);
+    }
+
+    #[test]
+    fn conn_history_deleted_for_a_range_leaves_nothing_of_it_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let day = 86400;
+        // the first of these hours has lost its minutes to age by the time the others are written
+        for (t, remote) in [(0, 1), (day * 2, 2), (day * 2 + 1800, 3), (day * 2 + 3600, 4)] {
+            db.write(&conns(t, vec![conn(remote, 9), conn(200, 1)])).unwrap();
+        }
+        let mut db = {
+            drop(db);
+            open(&dir)
+        };
+        let remotes = |db: &Db| -> Vec<String> {
+            db.conn
+                .prepare("SELECT addr FROM remotes ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let on_disk = |addr: &str| {
+            ["h.db", "h.db-wal"].iter().any(|f| {
+                let bytes = std::fs::read(dir.path().join(f)).unwrap_or_default();
+                bytes.windows(addr.len()).any(|w| w == addr.as_bytes())
+            })
+        };
+        assert!(on_disk("0.0.0.3"));
+        db.delete_connections(Some(day * 2 + 1800), Some(day * 2 + 3600))
+            .unwrap();
+        assert_eq!(remotes(&db), ["0.0.0.1", "0.0.0.200", "0.0.0.2", "0.0.0.4"]);
+        assert!(!on_disk("0.0.0.3"), "nor in free pages or the log");
+        let half: Vec<_> = stored(&db, "conn_hourly")
+            .into_iter()
+            .filter(|r| r.0 == day * 2)
+            .collect();
+        assert_eq!(half.iter().map(|r| r.2).sum::<i64>(), 10, "the half hour that stays");
+
+        db.delete_connections(None, Some(1)).unwrap();
+        assert_eq!(remotes(&db).len(), 3, "an hour whose minutes are gone goes whole");
+        db.delete_connections(None, None).unwrap();
+        for table in ["conn_1m", "conn_hourly", "remotes", "conn_owners", "units", "programs"] {
+            assert_eq!(count(&db, table), 0, "{table}");
+        }
     }
 }

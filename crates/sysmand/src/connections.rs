@@ -3,6 +3,7 @@ use std::io;
 use std::net::{IpAddr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirEntryExt, MetadataExt};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -22,15 +23,15 @@ const ATTEMPTS: usize = 4;
 /// The kernel builds a dump in messages of at most 32 KiB.
 const RECV_BUF: usize = 64 * 1024;
 
-const NLMSG_HDRLEN: usize = 16;
-const SOCK_DIAG_BY_FAMILY: u16 = 20;
+pub const NLMSG_HDRLEN: usize = 16;
+pub const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const REQ_LEN: usize = 56;
 const MSG_LEN: usize = 72;
 const INET_DIAG_INFO: u16 = 2;
 const INET_DIAG_CGROUP_ID: u16 = 21;
 
 const ESTABLISHED: u8 = 1;
-const SYN_SENT: u8 = 2;
+pub const SYN_SENT: u8 = 2;
 const FIN_WAIT1: u8 = 4;
 const FIN_WAIT2: u8 = 5;
 const CLOSE: u8 = 7;
@@ -57,8 +58,24 @@ const UDP_STATES: &[u8] = &[ESTABLISHED, CLOSE];
 pub struct Connections {
     /// By cookie and remote, since a UDP socket can be connected to another peer.
     since: HashMap<(u64, Endpoint), u64>,
-    units: HashMap<u64, Option<String>>,
+    cgroups: Cgroups,
     users: Users,
+}
+
+pub type Listening = HashMap<(Proto, u16), Vec<IpAddr>>;
+
+pub fn split(mut socks: Vec<Sock>) -> (Listening, Vec<Sock>) {
+    let mut listening = Listening::new();
+    let mut seen = HashSet::new();
+    socks.retain(|s| {
+        if s.listens() {
+            listening.entry((s.proto, s.local.port)).or_default().push(s.local.addr);
+            return false;
+        }
+        // the table can change between two messages of a dump, which repeats a row
+        seen.insert(s.cookie)
+    });
+    (listening, socks)
 }
 
 impl Connections {
@@ -71,17 +88,7 @@ impl Connections {
     }
 
     fn table(&mut self, sys: &Sys, socks: Vec<Sock>, now: f64) -> Table {
-        let mut listening: HashMap<(Proto, u16), Vec<IpAddr>> = HashMap::new();
-        let mut rows = Vec::new();
-        let mut seen = HashSet::new();
-        for s in socks {
-            if s.listens() {
-                listening.entry((s.proto, s.local.port)).or_default().push(s.local.addr);
-            // the table can change between two messages of a dump, which repeats a row
-            } else if seen.insert(s.cookie) {
-                rows.push(s);
-            }
-        }
+        let (listening, mut rows) = split(socks);
         self.since = rows
             .iter()
             .map(|s| {
@@ -98,13 +105,13 @@ impl Connections {
         let wanted: HashSet<u64> = rows.iter().map(|s| s.inode).filter(|&n| n != 0).collect();
         let (holders, holders_error) = holders(sys, &wanted, HelperClient::connections);
         self.users.refresh(sys);
-        self.learn_units(sys, &rows);
+        self.cgroups.learn(sys, rows.iter().filter_map(|s| s.cgroup).collect());
         let mut unit_of_pid = HashMap::new();
         let connections = rows
             .into_iter()
             .map(|s| {
                 let holder = holders.get(&s.inode).and_then(|h| main_holder(h));
-                let unit = s.cgroup.and_then(|id| self.units.get(&id)?.clone()).or_else(|| {
+                let unit = s.cgroup.and_then(|id| self.cgroups.unit(id)).or_else(|| {
                     let h = holder?;
                     unit_of_pid.entry(h.pid).or_insert_with(|| process_unit(sys, h)).clone()
                 });
@@ -140,20 +147,40 @@ impl Connections {
             udp_error: None,
         }
     }
+}
 
-    /// Walks the cgroup tree when a row has an id not looked up before; ids are never reused.
-    fn learn_units(&mut self, sys: &Sys, rows: &[Sock]) {
-        let ids: HashSet<u64> = rows.iter().filter_map(|s| s.cgroup).collect();
-        if ids.iter().all(|id| self.units.contains_key(id)) {
+#[derive(Default)]
+pub struct Cgroups {
+    paths: HashMap<u64, Option<String>>,
+}
+
+impl Cgroups {
+    // ids are never reused, so the tree is walked again only for a new one
+    pub fn learn(&mut self, sys: &Sys, ids: HashSet<u64>) {
+        if ids.iter().all(|id| self.paths.contains_key(id)) {
             return;
         }
-        let mut old = std::mem::replace(&mut self.units, walk_cgroups(sys));
+        let mut old = std::mem::replace(&mut self.paths, walk_cgroups(sys));
         for id in ids {
             // a removed cgroup can still have open sockets
-            self.units
+            self.paths
                 .entry(id)
                 .or_insert_with(|| old.remove(&id).unwrap_or_default());
         }
+    }
+
+    pub fn unit(&self, id: u64) -> Option<String> {
+        unit_name(self.paths.get(&id)?.as_deref()?)
+    }
+
+    pub fn pids(&self, sys: &Sys, id: u64) -> Option<Vec<u32>> {
+        let path = self.paths.get(&id)?.as_deref()?;
+        let file = cgroup_root(sys)?
+            .join(path.trim_start_matches('/'))
+            .join("cgroup.procs");
+        // gone with its last process
+        let procs = std::fs::read_to_string(file).unwrap_or_default();
+        Some(procs.lines().filter_map(|l| l.parse().ok()).collect())
     }
 }
 
@@ -163,26 +190,29 @@ fn main_holder(holders: &[Instance]) -> Option<&Instance> {
     holders.iter().min_by_key(|h| (h.pid == 1, h.start_ticks, h.pid))
 }
 
-fn process_unit(sys: &Sys, holder: &Instance) -> Option<String> {
+pub fn process_unit(sys: &Sys, holder: &Instance) -> Option<String> {
     let text = sys.read_opt(format!("/proc/{}/cgroup", holder.pid))?;
     // the pid may have been reused since it was found
     identity(sys, holder.pid).filter(|i| i.1 == holder.start_ticks)?;
     unit_name(cgroup_path(&text)?)
 }
 
-/// A cgroup's id is its directory's inode number.
-fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
+fn cgroup_root(sys: &Sys) -> Option<PathBuf> {
     // a hybrid host mounts v2 beside the v1 controllers
-    let root = ["/sys/fs/cgroup", "/sys/fs/cgroup/unified"]
+    ["/sys/fs/cgroup", "/sys/fs/cgroup/unified"]
         .into_iter()
         .map(|p| sys.path(p))
-        .find(|p| p.join("cgroup.controllers").exists());
+        .find(|p| p.join("cgroup.controllers").exists())
+}
+
+/// A cgroup's id is its directory's inode number.
+fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
     let mut found = HashMap::new();
-    let Some(root) = root else {
+    let Some(root) = cgroup_root(sys) else {
         return found;
     };
     if let Ok(m) = root.metadata() {
-        found.insert(m.ino(), None);
+        found.insert(m.ino(), Some("/".into()));
     }
     let mut pending = vec![(root, String::new())];
     while let Some((dir, path)) = pending.pop() {
@@ -191,7 +221,7 @@ fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
                 continue;
             }
             let path = format!("{path}/{}", e.file_name().to_string_lossy());
-            found.insert(e.ino(), unit_name(&path));
+            found.insert(e.ino(), Some(path.clone()));
             pending.push((e.path(), path));
         }
     }
@@ -216,24 +246,26 @@ pub fn unit_name(path: &str) -> Option<String> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Sock {
-    proto: Proto,
-    state: u8,
-    local: Endpoint,
-    remote: Endpoint,
-    uid: u32,
-    inode: u64,
-    cookie: u64,
-    cgroup: Option<u64>,
-    info: TcpInfo,
+pub struct Sock {
+    pub proto: Proto,
+    pub state: u8,
+    pub local: Endpoint,
+    pub remote: Endpoint,
+    pub uid: u32,
+    pub inode: u64,
+    pub cookie: u64,
+    pub cgroup: Option<u64>,
+    pub info: TcpInfo,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-struct TcpInfo {
-    rx_bytes: Option<u64>,
-    tx_bytes: Option<u64>,
-    rtt_us: Option<u64>,
-    retransmits: Option<u64>,
+pub struct TcpInfo {
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub rtt_us: Option<u64>,
+    pub rtt_min_us: Option<u64>,
+    pub retransmits: Option<u64>,
+    pub idle_ms: Option<u64>,
 }
 
 impl Sock {
@@ -253,7 +285,11 @@ impl Sock {
         }
     }
 
-    fn direction(&self, listening: &HashMap<(Proto, u16), Vec<IpAddr>>) -> Direction {
+    pub fn same_host(&self) -> bool {
+        self.remote.addr.is_loopback() || self.remote.addr == self.local.addr
+    }
+
+    pub fn direction(&self, listening: &Listening) -> Direction {
         let serves = |e: &Endpoint| {
             listening
                 .get(&(self.proto, e.port))
@@ -262,9 +298,9 @@ impl Sock {
         if self.state == SYN_SENT || !serves(&self.local) {
             return Direction::Out;
         }
-        let same_host = self.remote.addr.is_loopback() || self.remote.addr == self.local.addr;
         // clients that must use a reserved port (NFS, rsh) take 512 to 1023; below that it is a service's
-        if self.remote.port < 512 || (same_host && serves(&self.remote)) {
+        // 0 is a socket closed by a reset, which loses its peer's port
+        if (1..512).contains(&self.remote.port) || (self.same_host() && serves(&self.remote)) {
             Direction::Unknown
         } else {
             Direction::In
@@ -273,7 +309,7 @@ impl Sock {
 }
 
 /// `udp_diag` is a module of its own, which a host may lack, so UDP alone may be missing.
-fn dump_all(
+pub fn dump_all(
     mut dump: impl FnMut(Proto, bool, &[u8], Instant) -> Result<Option<Vec<Sock>>>,
 ) -> Result<(Vec<Sock>, Option<String>)> {
     let deadline = Instant::now() + TIMEOUT;
@@ -304,7 +340,7 @@ fn retry(mut dump: impl FnMut() -> Result<Option<Vec<Sock>>>) -> Result<Vec<Sock
     bail!("the table changed during each of {ATTEMPTS} reads")
 }
 
-fn dump(proto: Proto, v6: bool, states: &[u8], deadline: Instant) -> Result<Option<Vec<Sock>>> {
+pub fn dump(proto: Proto, v6: bool, states: &[u8], deadline: Instant) -> Result<Option<Vec<Sock>>> {
     // a socket of its own, so what is left of an interrupted dump cannot reach the next one
     let fd = open()?;
     let request = request(proto, v6, states);
@@ -331,7 +367,7 @@ fn dump(proto: Proto, v6: bool, states: &[u8], deadline: Instant) -> Result<Opti
     })
 }
 
-fn open() -> Result<OwnedFd> {
+pub fn open() -> Result<OwnedFd> {
     // SAFETY: socket takes no pointers, and the new fd is checked before it is owned.
     let fd = unsafe {
         let fd = libc::socket(
@@ -454,7 +490,7 @@ fn status(body: &[u8]) -> Result<()> {
     Err(e).context("the kernel refused")
 }
 
-fn parse_sock(proto: Proto, body: &[u8]) -> Option<Sock> {
+pub fn parse_sock(proto: Proto, body: &[u8]) -> Option<Sock> {
     let fixed = body.get(..MSG_LEN)?;
     let v6 = i32::from(fixed[0]) == libc::AF_INET6;
     let endpoint = |port: usize, addr: usize| {
@@ -494,7 +530,14 @@ fn parse_info(b: &[u8]) -> TcpInfo {
     TcpInfo {
         // zero until the first round trip has been timed
         rtt_us: u32_at(b, 68).filter(|&n| n != 0).map(u64::from),
+        // all ones until then
+        rtt_min_us: u32_at(b, 148).filter(|&n| n != 0 && n != u32::MAX).map(u64::from),
         retransmits: u32_at(b, 100).map(u64::from),
+        idle_ms: [44, 52, 56]
+            .into_iter()
+            .filter_map(|at| u32_at(b, at))
+            .min()
+            .map(u64::from),
         tx_bytes: u64_at(b, 120),
         rx_bytes: u64_at(b, 128),
     }
@@ -578,6 +621,10 @@ mod tests {
 
     fn tcp_info() -> Vec<u8> {
         let mut b = vec![0u8; 248];
+        for (at, ms) in [(44, 20u32), (52, 60), (56, 30)] {
+            b[at..at + 4].copy_from_slice(&ms.to_ne_bytes());
+        }
+        b[148..152].copy_from_slice(&900u32.to_ne_bytes());
         b[68..72].copy_from_slice(&1500u32.to_ne_bytes());
         b[100..104].copy_from_slice(&3u32.to_ne_bytes());
         b[120..128].copy_from_slice(&5000u64.to_ne_bytes());
@@ -628,7 +675,9 @@ mod tests {
                     rx_bytes: Some(7000),
                     tx_bytes: Some(5000),
                     rtt_us: Some(1500),
+                    rtt_min_us: Some(900),
                     retransmits: Some(3),
+                    idle_ms: Some(20),
                 },
             }
         );
@@ -699,7 +748,9 @@ mod tests {
                 rx_bytes: None,
                 tx_bytes: None,
                 rtt_us: Some(1500),
-                retransmits: Some(3)
+                rtt_min_us: None,
+                retransmits: Some(3),
+                idle_ms: Some(20),
             }
         );
     }
@@ -905,7 +956,11 @@ mod tests {
         later[1].cgroup = Some(u64::MAX);
         let t = client.table(&f.sys(), later, 2.0);
         assert_eq!(t.connections[2].unit.as_deref(), Some("web.service"));
-        assert_eq!(client.units[&u64::MAX], None, "looked for once, not on every request");
+        assert_eq!(
+            client.cgroups.paths[&u64::MAX],
+            None,
+            "looked for once, not on every request"
+        );
     }
 
     #[test]
