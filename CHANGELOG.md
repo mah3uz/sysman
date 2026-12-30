@@ -24,6 +24,8 @@
   filesystem until the next refresh.
 - **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
   IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
+- **The collector writes about five times less to disk:** samples are saved once a minute instead of at every reading.
+  After a crash, the last minute is read back from the crash log.
 - The history database's write-ahead file is cut back to 64 MB after a large write.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
