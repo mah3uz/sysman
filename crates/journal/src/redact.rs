@@ -388,8 +388,8 @@ const SECRET_KEYS: &[&str] = &[
     "session",
 ];
 const ABOUT: &[&str] = &[
-    "no", "ask", "show", "with", "without", "use", "prompt", "hide", "require", "allow", "disable", "enable",
-    "generate", "print",
+    "no", "ask", "show", "with", "without", "use", "prompt", "hide", "require", "allow", "list", "export", "delete",
+    "disable", "enable", "generate", "print",
 ];
 const PROPERTIES: &[&str] = &[
     "file",
@@ -621,6 +621,8 @@ impl<'a> Found<'a> {
             Form::Optional if separate && an_option => (false, None),
             // `--secret id=name,src=file`, as container builds take it
             Form::Optional if w.starts_with("id=") => (true, None),
+            // the first or second pass of a video encoder
+            Form::Optional if matches!(w, "1" | "2" | "3") => (true, None),
             Form::Attached | Form::Next | Form::Optional => {
                 self.hide(word.start..value_end(self.text, &word, limit));
                 (true, None)
@@ -1181,6 +1183,8 @@ mod tests {
             "sort --key=2,2 --bypass x --compass north",
             "app --password --verbose",
             "app --password",
+            "ffmpeg -i a.mkv -pass 1 -passlogfile log b.mp4",
+            "gpg --export-secret-keys me@h.example",
             "podman build --secret id=npm,src=.npmrc .",
             "singularity exec --pwd /data image",
         ]);
