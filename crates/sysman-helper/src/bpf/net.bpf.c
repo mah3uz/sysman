@@ -9,6 +9,10 @@
 
 #include "sock.bpf.h"
 
+struct socket {
+	struct sock *sk;
+} __attribute__((preserve_access_index));
+
 struct counts {
 	__u64 rx;
 	__u64 tx;
@@ -49,12 +53,20 @@ int BPF_PROG(tcp_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 size, 
 	return 0;
 }
 
-// Called once per recvmsg with the bytes copied to the reader, in the reader's context.
-SEC("fexit/tcp_cleanup_rbuf")
-int BPF_PROG(tcp_cleanup_rbuf_exit, struct sock *sk, int copied)
+// Before Linux 6.5 sendfile and splice send through here instead of tcp_sendmsg.
+SEC("fexit/tcp_sendpage")
+int BPF_PROG(tcp_sendpage_exit, struct sock *sk, void *page, int offset, __u64 size, int flags, int ret)
 {
 	if (!sock_loopback(sk))
-		add(true, copied);
+		add(false, ret);
+	return 0;
+}
+
+SEC("fexit/tcp_splice_read")
+int BPF_PROG(tcp_splice_read_exit, struct socket *sock, void *ppos, void *pipe, __u64 len, unsigned int flags, long ret)
+{
+	if (!sock_loopback(BPF_CORE_READ(sock, sk)))
+		add(true, ret);
 	return 0;
 }
 
@@ -84,6 +96,9 @@ int BPF_PROG(udpv6_sendmsg_exit, struct sock *sk, struct msghdr *msg, __u64 len,
 		return 0;                                                                                              \
 	}
 
+RECVMSG(tcp_recvmsg, _exit, int flags)
+RECVMSG(tcp_recvmsg, _addr_len_exit, int flags, int *addr_len)
+RECVMSG(tcp_recvmsg, _noblock_exit, int noblock, int flags, int *addr_len)
 RECVMSG(udp_recvmsg, _exit, int flags)
 RECVMSG(udp_recvmsg, _addr_len_exit, int flags, int *addr_len)
 RECVMSG(udp_recvmsg, _noblock_exit, int noblock, int flags, int *addr_len)

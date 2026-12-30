@@ -315,6 +315,8 @@ these and nothing else.
   `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `ProtectKernelTunables`,
   `ProtectKernelModules`, `MemoryDenyWriteExecute` and a `@system-service`
   syscall filter plus `bpf`, no writable paths except its runtime directory.
+  `LimitMEMLOCK=infinity` matters only before Linux 5.11, which charges eBPF
+  maps to it: with the default of 8 MB `flows` would not start there.
   Device nodes stay visible (no `PrivateDevices`/`DevicePolicy`) because SMART
   opens them. It runs a fixed set of read-only queries; it never executes
   anything a client sends (the only child is `smartctl` with fixed arguments).
@@ -391,9 +393,15 @@ these and nothing else.
     opened. A skipped drive keeps its previous reading.
   - Network from a CO-RE eBPF program (`src/bpf/net.bpf.c`, skeleton generated
     by `libbpf-cargo` at build time, so building needs clang; linked against
-    the system libbpf): `fexit` on `tcp_sendmsg`, `tcp_cleanup_rbuf`,
-    `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg` and `udpv6_recvmsg` sums
-    bytes per tgid in a BPF hash map. Loopback is excluded when the socket's
+    the system libbpf): `fexit` on `tcp_sendmsg`, `tcp_recvmsg`,
+    `tcp_splice_read`, `udp_sendmsg`, `udp_recvmsg`, `udpv6_sendmsg` and
+    `udpv6_recvmsg`, and before Linux 6.5 on `tcp_sendpage`, which sends
+    what `sendfile` and `splice` give it, sums bytes per tgid in a BPF hash
+    map. What a call returned is counted, not what `tcp_cleanup_rbuf` is
+    told: a read that waits for more data (`MSG_WAITALL`) tells it the same
+    bytes several times over. Not counted: TLS done by the kernel, MPTCP,
+    `TCP_ZEROCOPY_RECEIVE`, and the kernel's own TCP clients that bypass
+    `tcp_recvmsg`, such as NVMe over TCP. Loopback is excluded when the socket's
     destination or bound address, or a UDP message's address, is 127/8, `::1`
     or v4-mapped 127/8. A datagram to an IPv4 peer of an IPv6 socket passes
     through both send functions and is counted by the IPv6 one; what is only
@@ -402,7 +410,7 @@ these and nothing else.
     process's entry when it exits, keeping the map bounded and a reused pid at
     zero. Kernel structs are declared by hand with `preserve_access_index`, so
     no `vmlinux.h` is needed; the kernel must have BTF. An `fexit` program must
-    declare its function's exact arguments, and `udp_recvmsg`/`udpv6_recvmsg`
+    declare its function's exact arguments, and the `recvmsg` functions
     changed (6 with `noblock` before 5.19, then 5, then 4 without `addr_len`),
     so the object holds one program per signature and the loader reads each
     hooked function's argument count from `/sys/kernel/btf/vmlinux` and loads

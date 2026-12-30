@@ -24,6 +24,8 @@ ProtectKernelModules=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+# Kernels before 5.11 charge the memory of eBPF maps to this limit.
+LimitMEMLOCK=infinity
 # bpf() is not in @system-service and loading the network counters needs it.
 SystemCallFilter=@system-service bpf
 SystemCallErrorNumber=EPERM
