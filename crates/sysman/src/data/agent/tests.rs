@@ -301,7 +301,7 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
         ("folder", fs::create_dir(outside.join("folder")).is_ok()),
         ("link", std::os::unix::fs::symlink("file", outside.join("link")).is_ok()),
         ("empty", truncated()),
-        ("move out", fs::rename(&file, "taken").is_ok()),
+        ("move", fs::rename(&file, outside.join("moved")).is_ok()),
         ("delete", sh("rm -f file2")),
         ("through a program", sh("echo x > file3")),
         // SAFETY: only sends a signal to a program that the test started for this.

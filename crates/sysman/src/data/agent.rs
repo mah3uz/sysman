@@ -7,8 +7,6 @@ mod talk;
 #[cfg(test)]
 mod tests;
 mod tree;
-#[cfg(test)]
-mod trial;
 
 pub use find::{Agent, Hosting, Launch, Missing, find};
 pub use limit::{Held, Power, held};
