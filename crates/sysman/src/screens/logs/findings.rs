@@ -27,6 +27,7 @@ pub(super) fn kind_icon(kind: FindingKind) -> IconName {
         FindingKind::ThermalThrottle => IconName::Thermometer,
         FindingKind::HardwareError => IconName::CircuitBoard,
         FindingKind::FailedSignIns => IconName::Lock,
+        FindingKind::SignInAfterFailures => IconName::LogIn,
         FindingKind::PackageChange => IconName::Blocks,
     }
 }

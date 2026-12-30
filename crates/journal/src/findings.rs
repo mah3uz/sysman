@@ -1,5 +1,6 @@
 //! Rules over the journal that turn entries into findings, evaluated in one streaming pass.
 
+use crate::auth::{AuthEvent, From, Kind, auth_event};
 use crate::categories::{ids, source};
 use crate::entry::Entry;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -13,6 +14,10 @@ const USB_WINDOW_US: u64 = 60 * SECOND_US;
 const USB_STORM_MIN: usize = 5;
 const SIGNIN_WINDOW_US: u64 = 10 * 60 * SECOND_US;
 const SIGNIN_FAILURES_MIN: usize = 3;
+const SIGNIN_AFTER_US: u64 = 60 * 60 * SECOND_US;
+/// How many sources of failed sign-ins are told apart at once, and how many of their findings are kept. The rest
+/// share one finding: anyone on the internet can add a source.
+const SIGNIN_SOURCES_MAX: usize = 256;
 const OOM_MERGE_US: u64 = 5 * SECOND_US;
 // systemd-coredump logs a dump seconds after the kernel's line; a large process takes longer.
 const CRASH_DEDUP_US: u64 = 30 * SECOND_US;
@@ -74,12 +79,9 @@ const BLOCK_ERROR: &[&str] = &[
 ];
 // Empty optical drives, VM floppies and loop files fail reads routinely.
 const NOISY_DEVICES: &[&str] = &["fd", "sr", "loop"];
-const SIGNIN_FAILURE: &[&str] = &["Failed password", "authentication failure"];
-/// Programs that check a password for the user who runs them, so journald records that user rather than root.
-const PASSWORD_PROGRAMS: &[&str] = &["sudo", "sudo.ws", "sudo-rs", "su", "su-rs", "doas"];
 /// Where only root installs programs.
-const SYSTEM_PATHS: &[&str] = &["/usr/", "/bin/", "/nix/store/", "/run/wrappers/"];
-const DISPLAY_MANAGERS: &[&str] = &[
+pub(crate) const SYSTEM_PATHS: &[&str] = &["/usr/", "/bin/", "/nix/store/", "/run/wrappers/"];
+pub(crate) const DISPLAY_MANAGERS: &[&str] = &[
     "gdm",
     "gdm3",
     "sddm",
@@ -119,6 +121,8 @@ pub enum FindingKind {
     ThermalThrottle,
     HardwareError,
     FailedSignIns,
+    /// Signed in from an address that had failed repeatedly within the hour before.
+    SignInAfterFailures,
     /// Produced from the package history, never by a journal rule.
     PackageChange,
 }
@@ -130,7 +134,10 @@ impl FindingKind {
             | FindingKind::OomKill
             | FindingKind::BootWithoutShutdown
             | FindingKind::HardwareError => Severity::High,
-            FindingKind::FailedUnit | FindingKind::RestartLoop | FindingKind::FailedSignIns => Severity::Medium,
+            FindingKind::FailedUnit
+            | FindingKind::RestartLoop
+            | FindingKind::FailedSignIns
+            | FindingKind::SignInAfterFailures => Severity::Medium,
             FindingKind::ThermalThrottle | FindingKind::PackageChange => Severity::Low,
         }
     }
@@ -145,6 +152,7 @@ impl FindingKind {
             FindingKind::ThermalThrottle => "thermal",
             FindingKind::HardwareError => "hardware",
             FindingKind::FailedSignIns => "sign-ins",
+            FindingKind::SignInAfterFailures => "sign-in-after-failures",
             FindingKind::PackageChange => "packages",
         }
     }
@@ -190,8 +198,12 @@ impl Finding {
     }
 
     fn add(&mut self, t_us: u64, index: usize) {
+        self.add_times(t_us, index, 1);
+    }
+
+    fn add_times(&mut self, t_us: u64, index: usize, times: usize) {
         self.last_us = t_us;
-        self.count += 1;
+        self.count = self.count.saturating_add(times);
         if self.entries.len() < MAX_ENTRIES {
             self.entries.push(index);
         }
@@ -214,7 +226,7 @@ impl Finding {
                 format!("Critical temperature reached ({n})")
             }
             FindingKind::ThermalThrottle => format!("Thermal throttling ({n} events)"),
-            FindingKind::FailedSignIns => format!("Repeated failed sign-ins ({n})"),
+            FindingKind::FailedSignIns => signins_title(self),
             FindingKind::HardwareError if self.data.contains_key("device") => {
                 format!("{} disconnected {n} times in a minute", self.field("device"))
             }
@@ -244,6 +256,19 @@ fn oom_title(f: &Finding) -> String {
     }
 }
 
+fn signins_title(f: &Finding) -> String {
+    let n = f.count;
+    let user = match f.field("user") {
+        _ if f.data.contains_key("unknown_user") => " for unknown users".to_string(),
+        "" => String::new(),
+        user => format!(" for {user}"),
+    };
+    match f.field("from") {
+        "" => format!("{n} wrong passwords{user}"),
+        from => format!("{n} failed sign-ins{user} from {from}"),
+    }
+}
+
 /// Two entries from the same source with the same text, for folding repeats in the list.
 pub fn same_message(a: &Entry, b: &Entry) -> bool {
     source(a) == source(b) && a.message() == b.message()
@@ -258,7 +283,7 @@ pub fn trusted_manager_entry(e: &Entry, owner_uid: u32) -> bool {
     }
 }
 
-fn system_manager(e: &Entry) -> bool {
+pub(crate) fn system_manager(e: &Entry) -> bool {
     e.get("_PID") == Some("1") && e.get("_UID") == Some("0")
 }
 
@@ -474,6 +499,17 @@ type BurstKey = (&'static str, String, String);
 struct Hit {
     t: u64,
     index: usize,
+    times: usize,
+    cursor: Option<String>,
+}
+
+/// Wrong passwords from one address with no gap longer than [`SIGNIN_AFTER_US`].
+#[derive(Default)]
+struct Tries {
+    count: usize,
+    first_us: u64,
+    last_us: u64,
+    entries: Vec<usize>,
     cursor: Option<String>,
 }
 
@@ -496,6 +532,8 @@ pub struct Detector {
     failed: HashMap<(String, String), usize>,
     grouped: HashMap<(&'static str, String, String), usize>,
     bursts: HashMap<BurstKey, Burst>,
+    /// By address, for a sign-in that follows.
+    tries: HashMap<String, Tries>,
     /// Open OOM findings (index, sources already folded in), so a later line of another source joins the nearest one.
     open_ooms: Vec<(usize, u8)>,
     /// Kernel crash lines waiting to see whether a core dump of the same pid follows.
@@ -538,8 +576,12 @@ impl Detector {
         }
         if e.get("_TRANSPORT") == Some("kernel") {
             self.kernel_line(index, e, boot);
-        } else if SIGNIN_FAILURE.iter().any(|p| e.message().contains(p)) && checks_passwords(e) {
-            self.signin_failure(index, t, e, boot);
+        } else if let Some(a) = auth_event(e).filter(|a| a.trusted) {
+            if a.wrong_password() {
+                self.signin_failure(index, e, boot, &a);
+            } else if a.kind == Kind::SignedIn {
+                self.signed_in(index, e, boot, &a);
+            }
         }
         // A burst names its own first entry; every other new finding starts at this one.
         for f in &mut self.out[before..] {
@@ -572,6 +614,7 @@ impl Detector {
         self.crashes.retain(|k, _| k.0 == boot);
         self.bursts
             .retain(|k, b| b.events.back().is_some_and(|h| !ended(h.t, burst_window(k.0))));
+        self.tries.retain(|_, tries| !ended(tries.last_us, SIGNIN_AFTER_US));
         self.open_ooms
             .retain(|&(i, _)| !ended(self.out[i].last_us, OOM_MERGE_US));
 
@@ -611,6 +654,7 @@ impl Detector {
             .map(|i| self.out[i].first_us)
             .chain(quiet)
             .chain(pending)
+            .chain(self.tries.values().map(|tries| tries.first_us))
             .min()
     }
 
@@ -778,8 +822,8 @@ impl Detector {
     fn restart(&mut self, index: usize, e: &Entry, boot: &str) {
         let Some(unit) = unit_of(e) else { return };
         let key = ("restart", boot.to_string(), unit.to_string());
-        let hit = self.burst(&key, e, index, RESTART_WINDOW_US, RESTART_LOOP_MIN);
-        self.finish_burst(key, hit, e.t_us, index, |first| {
+        let hit = self.burst(&key, e, index, 1, RESTART_WINDOW_US, RESTART_LOOP_MIN);
+        self.finish_burst(key, hit, e.t_us, index, 1, |first| {
             Finding::new(
                 FindingKind::RestartLoop,
                 first,
@@ -792,24 +836,128 @@ impl Detector {
         });
     }
 
-    fn signin_failure(&mut self, index: usize, t: u64, e: &Entry, boot: &str) {
-        let key = ("signin", boot.to_string(), String::new());
-        let hit = self.burst(&key, e, index, SIGNIN_WINDOW_US, SIGNIN_FAILURES_MIN);
-        let service = pam_service(e.message());
-        self.finish_burst(key, hit, t, index, |first| {
-            let f = Finding::new(
+    /// One finding per source and account. Names that are no account here share one per source, so a list of guessed
+    /// names is one finding, and none of them reaches a title.
+    fn signin_failure(&mut self, index: usize, e: &Entry, boot: &str, a: &AuthEvent) {
+        let t = e.t_us;
+        let times = a.count as usize;
+        let unknown = a.kind == Kind::UserUnknown;
+        let user = a.user.as_deref().filter(|_| !unknown).unwrap_or_default();
+        let from = source_text(a);
+        if let Some(from) = &from {
+            self.count_tries(from, index, e, times);
+        }
+        let rule = if from.is_some() { "signin" } else { "password" };
+        let subject = format!("{}\0{user}\0{unknown}", from.as_deref().unwrap_or_default());
+        let mut key = (rule, boot.to_string(), subject);
+        let rest = self.signin_sources_full(&key, t);
+        if rest {
+            key.2 = String::new();
+        }
+        let hit = self.burst(&key, e, index, times, SIGNIN_WINDOW_US, SIGNIN_FAILURES_MIN);
+        self.finish_burst(key, hit, t, index, times, |first| {
+            let mut f = Finding::new(
                 FindingKind::FailedSignIns,
                 first,
                 index,
                 boot,
                 String::new(),
                 evidence(e.message()),
-            );
-            match service {
-                Some(s) => f.with("service", s),
-                None => f,
+            )
+            .with("service", a.service.as_str());
+            if let Some(from) = from {
+                f = f.with("from", if rest { "other addresses" } else { from.as_str() });
+            }
+            match (rest, unknown) {
+                (true, _) => f,
+                (false, true) => f.with("unknown_user", "true"),
+                (false, false) => f.with("user", user),
             }
         });
+    }
+
+    /// Whether a new source must share the finding for the rest. Sources whose window has passed make room.
+    fn signin_sources_full(&mut self, key: &BurstKey, t: u64) -> bool {
+        let live = |b: &Burst| {
+            b.events
+                .back()
+                .is_some_and(|h| t.saturating_sub(h.t) <= SIGNIN_WINDOW_US)
+        };
+        if self.bursts.get(key).is_some_and(live) {
+            return false;
+        }
+        let tracked = |bursts: &HashMap<BurstKey, Burst>| bursts.keys().filter(|k| k.0 == key.0).count();
+        if tracked(&self.bursts) >= SIGNIN_SOURCES_MAX {
+            self.bursts.retain(|k, b| k.0 != key.0 || live(b));
+        }
+        let remote = key.0 == "signin";
+        let kept = self
+            .out
+            .iter()
+            .filter(|f| f.kind == FindingKind::FailedSignIns && f.data.contains_key("from") == remote)
+            .count();
+        kept >= SIGNIN_SOURCES_MAX || tracked(&self.bursts) >= SIGNIN_SOURCES_MAX
+    }
+
+    /// When full, the address that failed least, then longest ago, is forgotten: many addresses that fail once must
+    /// not push out one that keeps trying.
+    fn count_tries(&mut self, from: &str, index: usize, e: &Entry, times: usize) {
+        let t = e.t_us;
+        let ended = |tries: &Tries| t.saturating_sub(tries.last_us) > SIGNIN_AFTER_US;
+        if !self.tries.contains_key(from) && self.tries.len() >= SIGNIN_SOURCES_MAX {
+            self.tries.retain(|_, tries| !ended(tries));
+            if self.tries.len() >= SIGNIN_SOURCES_MAX {
+                let least = self.tries.iter().min_by_key(|(_, tries)| (tries.count, tries.last_us));
+                if let Some(least) = least.map(|(from, _)| from.clone()) {
+                    self.tries.remove(&least);
+                }
+            }
+        }
+        let tries = self.tries.entry(from.to_string()).or_default();
+        if tries.count == 0 || ended(tries) {
+            *tries = Tries {
+                first_us: t,
+                cursor: e.get("__CURSOR").map(str::to_string),
+                ..Tries::default()
+            };
+        }
+        tries.count = tries.count.saturating_add(times);
+        tries.last_us = t;
+        // one place is left for the sign-in
+        if tries.entries.len() < MAX_ENTRIES - 1 {
+            tries.entries.push(index);
+        }
+    }
+
+    fn signed_in(&mut self, index: usize, e: &Entry, boot: &str, a: &AuthEvent) {
+        let Some(from) = source_text(a) else { return };
+        let Some(tries) = self.tries.remove(&from) else { return };
+        if tries.count < SIGNIN_FAILURES_MIN || e.t_us.saturating_sub(tries.last_us) > SIGNIN_AFTER_US {
+            return;
+        }
+        let user = a.user.as_deref().unwrap_or("a user");
+        let title = format!("Signed in after {} failed attempts: {user} from {from}", tries.count);
+        let mut f = Finding::new(
+            FindingKind::SignInAfterFailures,
+            tries.first_us,
+            index,
+            boot,
+            title,
+            evidence(e.message()),
+        )
+        .with("user", user)
+        .with("from", from)
+        .with("failures", tries.count.to_string())
+        .with("service", a.service.as_str());
+        if let Some(method) = &a.method {
+            f = f.with("method", method.as_str());
+        }
+        f.last_us = e.t_us;
+        f.count = tries.count.saturating_add(1);
+        f.entries = tries.entries;
+        f.entries.push(index);
+        f.cursor = tries.cursor;
+        self.out.push(f);
     }
 
     fn kernel_line(&mut self, index: usize, e: &Entry, boot: &str) {
@@ -838,8 +986,8 @@ impl Detector {
         if let Some(at) = message.find(USB_DISCONNECT) {
             let device = &message[..at];
             let key = ("usb", boot.to_string(), device.to_string());
-            let hit = self.burst(&key, e, index, USB_WINDOW_US, USB_STORM_MIN);
-            self.finish_burst(key, hit, e.t_us, index, |first| {
+            let hit = self.burst(&key, e, index, 1, USB_WINDOW_US, USB_STORM_MIN);
+            self.finish_burst(key, hit, e.t_us, index, 1, |first| {
                 Finding::new(
                     FindingKind::HardwareError,
                     first,
@@ -966,25 +1114,32 @@ impl Detector {
 
     /// Records an event in its sliding window; reports whether it extends an open episode or just
     /// reached the threshold. A gap longer than the window ends the episode.
-    fn burst(&mut self, key: &BurstKey, e: &Entry, index: usize, window: u64, min: usize) -> BurstHit {
+    fn burst(&mut self, key: &BurstKey, e: &Entry, index: usize, times: usize, window: u64, min: usize) -> BurstHit {
         let t = e.t_us;
         let b = self.bursts.entry(key.clone()).or_default();
         if b.events.back().is_some_and(|last| t.saturating_sub(last.t) > window) {
             b.events.clear();
             b.finding = None;
         }
+        if b.finding.is_some() {
+            // the finding holds the rest; only the latest is still needed, to see the episode end
+            b.events.clear();
+        }
         b.events.push_back(Hit {
             t,
             index,
+            times,
             cursor: e.get("__CURSOR").map(str::to_string),
         });
         while b.events.front().is_some_and(|first| t.saturating_sub(first.t) > window) {
             b.events.pop_front();
         }
+        let count = b.events.iter().fold(0, |n: usize, h| n.saturating_add(h.times));
         match b.finding {
             Some(i) => BurstHit::Extend(i),
-            None if b.events.len() >= min => BurstHit::Open {
+            None if count >= min => BurstHit::Open {
                 t: b.events[0].t,
+                count,
                 cursor: b.events[0].cursor.clone(),
                 entries: b.events.iter().map(|h| h.index).collect(),
             },
@@ -992,17 +1147,26 @@ impl Detector {
         }
     }
 
-    fn finish_burst(&mut self, key: BurstKey, hit: BurstHit, t: u64, index: usize, make: impl FnOnce(u64) -> Finding) {
+    fn finish_burst(
+        &mut self,
+        key: BurstKey,
+        hit: BurstHit,
+        t: u64,
+        index: usize,
+        times: usize,
+        make: impl FnOnce(u64) -> Finding,
+    ) {
         match hit {
             BurstHit::Quiet => {}
-            BurstHit::Extend(i) => self.out[i].add(t, index),
+            BurstHit::Extend(i) => self.out[i].add_times(t, index, times),
             BurstHit::Open {
                 t: first,
+                count,
                 cursor,
                 entries,
             } => {
                 let mut f = make(first);
-                f.count = entries.len();
+                f.count = count;
                 f.entries = entries;
                 f.cursor = cursor;
                 f.last_us = t;
@@ -1021,6 +1185,7 @@ enum BurstHit {
     Extend(usize),
     Open {
         t: u64,
+        count: usize,
         cursor: Option<String>,
         entries: Vec<usize>,
     },
@@ -1043,27 +1208,13 @@ fn unit_of(e: &Entry) -> Option<&str> {
     e.get("UNIT").or_else(|| e.get("USER_UNIT"))
 }
 
-/// Whether a program that really checks passwords wrote this, judged from the fields journald sets itself: any
-/// local user can log "Failed password" as `sshd`. A lock screen runs as its user, so its failures don't count.
-fn checks_passwords(e: &Entry) -> bool {
-    if e.get("_UID") == Some("0") {
-        return true;
+/// Where a sign-in came from, when it came over the network.
+fn source_text(a: &AuthEvent) -> Option<String> {
+    match &a.from {
+        Some(From::Address(ip)) => Some(ip.to_string()),
+        Some(From::Host(host)) => Some(host.clone()),
+        Some(From::Local) | None => None,
     }
-    // sudo also logs the command it was given, which is the caller's own text
-    let from_pam = e.message().starts_with("pam_");
-    from_pam
-        && e.get("_EXE").is_some_and(|exe| {
-            SYSTEM_PATHS.iter().any(|p| exe.starts_with(p))
-                && exe
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|name| PASSWORD_PROGRAMS.contains(&name))
-        })
-}
-
-fn pam_service(message: &str) -> Option<String> {
-    let rest = message.strip_prefix("pam_unix(")?;
-    Some(rest.split(':').next()?.to_string())
 }
 
 /// The hardware rule a kernel line belongs to, and whether it says the error was corrected.
@@ -2207,6 +2358,7 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Medium);
         assert_eq!(f[0].count, 4);
         assert_eq!(f[0].data["service"], "sudo");
+        assert_eq!(f[0].title, "4 wrong passwords for alice");
     }
 
     #[test]
@@ -2220,6 +2372,8 @@ mod tests {
                 &[
                     ("SYSLOG_FACILITY", "10"),
                     ("SYSLOG_IDENTIFIER", "sshd"),
+                    ("_UID", "0"),
+                    ("_EXE", "/usr/bin/sshd"),
                     ("MESSAGE", "Accepted publickey for alice from 192.0.2.1 port 22 ssh2"),
                 ],
             )
@@ -2236,6 +2390,7 @@ mod tests {
                 &[
                     ("SYSLOG_IDENTIFIER", "sshd-session"),
                     ("_UID", "0"),
+                    ("_EXE", "/usr/lib/ssh/sshd-session"),
                     (
                         "MESSAGE",
                         "Failed password for invalid user bob from 192.0.2.9 port 4000 ssh2",
@@ -2282,6 +2437,181 @@ mod tests {
         assert!(found("1000", "/usr/bin/sudo", PAM));
         assert!(found("1000", "/usr/lib/cargo/bin/su", PAM));
         assert!(found("0", "/usr/lib/ssh/sshd-session", SSHD));
+    }
+
+    fn sshd(t_s: u64, message: &str) -> Entry {
+        let fields = [
+            ("_UID", "0"),
+            ("_EXE", "/usr/lib/ssh/sshd-session"),
+            ("MESSAGE", message),
+        ];
+        ev(t_s, BOOT_A, &fields)
+    }
+
+    fn ssh_failed(t_s: u64, user: &str, address: &str) -> Entry {
+        sshd(
+            t_s,
+            &format!("Failed password for {user} from {address} port 4000 ssh2"),
+        )
+    }
+
+    fn ssh_accepted(t_s: u64, address: &str) -> Entry {
+        sshd(
+            t_s,
+            &format!("Accepted password for alice from {address} port 4000 ssh2"),
+        )
+    }
+
+    fn titles(f: &[Finding]) -> Vec<&str> {
+        f.iter().map(|f| f.title.as_str()).collect()
+    }
+
+    #[test]
+    fn failed_sign_ins_are_told_apart_by_address_and_account() {
+        let mut es = vec![];
+        for i in 0..4 {
+            es.push(ssh_failed(i * 4, "root", "203.0.113.5"));
+            es.push(ssh_failed(i * 4 + 1, "root", "2001:db8::5"));
+            es.push(ssh_failed(i * 4 + 2, "alice", "203.0.113.5"));
+            es.push(ssh_failed(i * 4 + 3, &format!("invalid user guess{i}"), "203.0.113.5"));
+        }
+        es.extend([ssh_failed(20, "root", "192.0.2.9"), ssh_failed(21, "root", "192.0.2.9")]);
+        let f = run(&es, Some(BOOT_A));
+        assert_eq!(
+            titles(&f),
+            [
+                "4 failed sign-ins for root from 203.0.113.5",
+                "4 failed sign-ins for root from 2001:db8::5",
+                "4 failed sign-ins for alice from 203.0.113.5",
+                "4 failed sign-ins for unknown users from 203.0.113.5",
+            ],
+            "guessed names are one finding, and two tries are none"
+        );
+    }
+
+    #[test]
+    fn a_line_standing_for_two_more_wrong_passwords_reaches_the_threshold() {
+        let mut more = failed_login(5);
+        let text = "pam_unix(sudo:auth): 2 more authentication failures; logname=alice uid=1000 euid=0 tty=/dev/pts/1 ruser=alice rhost=  user=alice";
+        more.fields.insert("MESSAGE".into(), text.into());
+        let f = run(&[failed_login(0), more.clone()], Some(BOOT_A));
+        assert_eq!(titles(&f), ["3 wrong passwords for alice"]);
+        let f = run(&[failed_login(0), more.clone(), more], Some(BOOT_A));
+        assert_eq!((f[0].count, f[0].entries.len()), (5, 3));
+    }
+
+    #[test]
+    fn a_lock_screens_failures_are_not_a_finding() {
+        let mut e = failed_login(0);
+        e.fields.insert("_EXE".into(), "/usr/bin/swaylock".into());
+        assert_eq!(auth_event(&e).map(|a| a.trusted), Some(false));
+        assert!(run(&vec![e; 5], Some(BOOT_A)).is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_after_failures_from_its_own_address_is_found_once() {
+        let mut es: Vec<_> = (0..14)
+            .map(|i| cursored(ssh_failed(i * 700, "root", "203.0.113.5"), i as usize))
+            .collect();
+        es.push(ssh_accepted(14 * 700, "192.0.2.9"));
+        es.push(ssh_accepted(14 * 700 + 1, "203.0.113.5"));
+        es.push(ssh_accepted(14 * 700 + 2, "203.0.113.5"));
+        let f = run(&es, Some(BOOT_A));
+        assert_eq!(
+            titles(&f),
+            ["Signed in after 14 failed attempts: alice from 203.0.113.5"],
+            "too slow for the other rule; another address and the next sign-in say nothing"
+        );
+        assert_eq!(f[0].kind, FindingKind::SignInAfterFailures);
+        assert_eq!((f[0].first_us, f[0].last_us), (0, (14 * 700 + 1) * S));
+        assert_eq!(f[0].entries, (0..14).chain([15]).collect::<Vec<_>>());
+        assert_eq!(f[0].cursor.as_deref(), Some("c0"));
+    }
+
+    #[test]
+    fn two_typing_errors_refused_keys_or_failures_long_ago_say_nothing_of_a_sign_in() {
+        let failed = |t| ssh_failed(t, "alice", "192.0.2.9");
+        let key = |t| {
+            sshd(
+                t,
+                "Failed publickey for alice from 192.0.2.9 port 4000 ssh2: RSA SHA256:abc",
+            )
+        };
+        let kinds = |es: &[Entry]| -> Vec<_> { run(es, Some(BOOT_A)).iter().map(|f| f.kind).collect() };
+        assert!(kinds(&[failed(0), failed(5), ssh_accepted(9, "192.0.2.9")]).is_empty());
+        assert!(kinds(&[key(0), key(1), key(2), key(3), ssh_accepted(4, "192.0.2.9")]).is_empty());
+        let old = [failed(0), failed(1), failed(2), ssh_accepted(3700, "192.0.2.9")];
+        assert_eq!(kinds(&old), [FindingKind::FailedSignIns]);
+    }
+
+    #[test]
+    fn thousands_of_addresses_share_one_finding_and_hold_little_memory() {
+        let mut d = Detector::for_owner(1000);
+        let mut index = 0;
+        let mut push = |d: &mut Detector, e: &Entry| {
+            d.push(index, e);
+            index += 1;
+        };
+        // one address keeps trying while each of the others tries three times
+        for i in 0..5000_u32 {
+            let t = u64::from(i / 20);
+            push(&mut d, &ssh_failed(t, "root", "192.0.2.9"));
+            for _ in 0..3 {
+                let address = std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) + u128::from(i));
+                push(&mut d, &ssh_failed(t, "root", &address.to_string()));
+            }
+        }
+        push(&mut d, &ssh_accepted(260, "192.0.2.9"));
+        assert!(d.bursts.len() <= SIGNIN_SOURCES_MAX + 1, "{}", d.bursts.len());
+        assert!(d.tries.len() <= SIGNIN_SOURCES_MAX);
+        assert!(d.bursts.values().all(|b| b.events.len() <= SIGNIN_FAILURES_MIN));
+
+        // hours later the kept findings still fill the list, and new sources go to the shared one
+        for i in 0..2000_u32 {
+            let address = std::net::Ipv4Addr::from(0xc633_6400 + i % 256);
+            push(&mut d, &ssh_failed(9000 + u64::from(i), "root", &address.to_string()));
+        }
+        let f = d.finish(Some(BOOT_A));
+        assert!(f.len() <= SIGNIN_SOURCES_MAX + 3, "{}", f.len());
+        let failures = f.iter().filter(|f| f.kind == FindingKind::FailedSignIns);
+        assert_eq!(
+            failures.map(|f| f.count).sum::<usize>(),
+            5000 * 4 + 2000,
+            "none is lost"
+        );
+        let rest: Vec<_> = f.iter().filter(|f| f.data["from"] == "other addresses").collect();
+        assert!(rest[0].title.ends_with(" failed sign-ins from other addresses"));
+        assert!(titles(&f).contains(&"5000 failed sign-ins for root from 192.0.2.9"));
+        assert!(titles(&f).contains(&"Signed in after 5000 failed attempts: alice from 192.0.2.9"));
+    }
+
+    #[test]
+    fn strangers_do_not_push_out_a_local_wrong_password() {
+        let mut es: Vec<_> = (0..2000_u32)
+            .map(|i| ssh_failed(0, "root", &std::net::Ipv4Addr::from(0xcb00_7100 + i / 3).to_string()))
+            .collect();
+        es.extend([failed_login(1), failed_login(2), failed_login(3)]);
+        let f = run(&es, Some(BOOT_A));
+        assert!(titles(&f).contains(&"3 wrong passwords for alice"));
+    }
+
+    #[test]
+    fn a_drained_follow_still_finds_a_sign_in_after_failures_and_then_forgets_the_address() {
+        let mut d = Detector::for_owner(1000);
+        for i in 0..3 {
+            d.push(i, &ssh_failed(100 + i as u64, "root", "203.0.113.5"));
+        }
+        assert_eq!(d.drain(1000 * S).len(), 1);
+        assert_eq!(d.open_since(), Some(100 * S), "reading again from here finds it too");
+        d.push(3, &ssh_accepted(1001, "203.0.113.5"));
+        let f = d.drain(1002 * S);
+        assert_eq!(
+            titles(&f),
+            ["Signed in after 3 failed attempts: alice from 203.0.113.5"]
+        );
+        d.push(4, &ssh_failed(2000, "root", "203.0.113.5"));
+        d.drain(9000 * S);
+        assert!(d.tries.is_empty() && d.open_since().is_none());
     }
 
     #[test]
@@ -2680,6 +3010,7 @@ mod tests {
             FindingKind::ThermalThrottle,
             FindingKind::HardwareError,
             FindingKind::FailedSignIns,
+            FindingKind::SignInAfterFailures,
             FindingKind::PackageChange,
         ];
         let mut keys: Vec<_> = kinds.iter().map(|k| k.key()).collect();
