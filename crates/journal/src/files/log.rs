@@ -332,7 +332,7 @@ mod tests {
         log.older(10).unwrap();
         add(&path, "2026-12-30 10:00:01 ERROR two\n  at x\n");
         rename(&path, dir.path().join("a.log.1")).unwrap();
-        add(&path, "{\"ts\":1798624802,\"msg\":\"three\"}\n");
+        add(&path, "banner\n{\"ts\":1798624802,\"msg\":\"three\"}\n");
         let mut got = Vec::new();
         let mut restarted = None;
         for _ in 0..4 {
@@ -340,7 +340,7 @@ mod tests {
             restarted = restarted.or(n.restarted);
             got.extend(n.entries);
         }
-        assert_eq!(messages(&got), ["two\n  at x", "three"]);
+        assert_eq!(messages(&got), ["two\n  at x", "banner", "three"]);
         assert_eq!(restarted, Some(Restart::Replaced));
 
         fs::write(&path, "2026-12-30 10:00:03 INFO 4\n").unwrap();
