@@ -380,11 +380,32 @@ what sysman recorded at the same moment. Reading and the index live in
   `coredumpctl info <pid>` output, in a sheet), Restart unit (failed units,
   through the same systemctl runner Settings uses, confirmed first).
 
-**Query tokens** (also what saved filters store): `unit:`, `prio:` (a level
-name or number, meaning that level and more severe), `boot:` (`0`, `-1`, …),
-`source:` (syslog identifier), `cat:` (a category key), `pid:`, `since:` /
-`until:` (`1h`, `2026-10-15 20:00`), free text matched case-insensitively
-against the message. Tokens AND together; a token's repeated values OR.
+**Query tokens** (also what saved filters store). `-` before any token or
+word excludes. Repeats of one key OR, different keys AND, every exclusion
+applies, and excluding never hides an entry that lacks the field.
+
+| Token | Matches |
+| --- | --- |
+| `unit:` | the unit an entry is about, `.service` optional, or its display source; a manager's lines about a unit and its core dumps count as the unit's |
+| `source:` `cat:` `boot:` | syslog identifier; category key; `0`, `-1`, … or a boot id |
+| `prio:` | a level name or number, meaning that level and more severe |
+| `user:` | name or number: who ran the process, or who signed in, so work through `sudo` counts for both |
+| `group:` | name or number: the process's group, or a group either user belongs to |
+| `exe:` `app:` | a whole path or the name at its end; the command name (the kernel keeps 15 bytes) |
+| `pid:` `session:` `run:` | the process that wrote an entry or the one it is about; audit session; invocation id, 8 or more digits |
+| `since:` `until:` | `1h`, `2026-10-15`, `"2026-10-15 20:00"`, or a timestamp with its offset |
+| `around:` | the same times, 5 minutes each way, or `around:1h~10s` |
+| `FIELD=value` | any journal field in upper case, exactly |
+| `word` `"a phrase"` `/regex/` `/regex/i` | the message, up to 64 kB; words in any case; all must match |
+
+`\"` and `\\` work inside quotes, and a quoted word is always text. What looks
+like a token but is not one (`usr:x`, a value that does not parse, a bad
+regex, a name no account has) filters nothing or matches nothing, is never
+searched for as text, and is explained in a line under the search field.
+`UNIT` and its like are believed only from PID 1, a user manager or
+systemd-coredump, since any program can send them. Names are looked up through
+the system's account database, directory servers included, off the UI thread;
+numbers need no account. `Query::to_text` writes a query back as text.
 
 **Findings** (rules in `crates/journal`, not guesses): crash (coredump entry;
 "Second Hyprland crash this boot" when repeated), OOM kill (kernel or
@@ -404,11 +425,16 @@ segfault lines where systemd-coredump isn't installed, repeated
 failed sign-ins, package changes (a transaction's upgraded packages; flagged
 when a finding follows within the same boot).
 
-**Scale.** A scan builds a compact index of the scope (time, priority,
-category bits, interned source; about 16 bytes an entry) on the background
-executor, showing progress; filters, counts and the strip are computed from
-the index, messages are read only for visible rows (by seeking), and free-text
-search streams matches as it scans. The default scope is This boot (about
+**Scale.** A scan builds a compact index of the scope on the background
+executor, showing progress: 40 bytes an entry (time, priority, category bits,
+pid, interned source) plus one shared record per distinct origin (users,
+session, executable, command, unit, run). It keeps the newest 2 M entries, about
+80 MB; the names of entries dropped to stay within that go with them, so memory
+does not follow the journal's size. Filters, counts, the strip and top values
+are computed from the index, and messages are read only for visible rows (by
+seeking). Text, patterns and `FIELD=value` stream through the journal, which
+itself picks out a field that must match, and go on with the entries added
+while following. The default scope is This boot (about
 100 k entries here); 7 days is about 1 M. A new scope cancels the running
 scan.
 
