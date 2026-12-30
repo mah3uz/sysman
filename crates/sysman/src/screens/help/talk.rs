@@ -6,15 +6,15 @@ use gpui_component::input::Textarea;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::answer::{lines, open_in_logs, part, short, step};
-use super::invented::{ASSISTANTS, Card, OFTEN, SOUND_LINES, answer, topic_of};
+use super::answer::{headline, lines, open_in_logs, part, short, step};
+use super::invented::{ASSISTANTS, Card, SOUND_LINES, answer};
 use super::{Assistant, Body, Entry, Help, Next, Reply, Who, column};
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::button::button;
-use crate::ui::widgets::callout::{callout, tile};
+use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::inspector::{action, fact, facts_card};
 use crate::ui::widgets::mark::Tone;
@@ -295,11 +295,10 @@ impl Help {
         };
         let changed = {
             let undo = match card.permission().take_back {
-                _ if undone => "Taken back",
                 Ok(_) => "A copy of what was there before is kept.",
                 Err(text) => text,
             };
-            step(true, card.result(), undo, cx).when(card.permission().take_back.is_ok() && !undone, |d| {
+            step(true, card.result(), undo, cx).when(card.permission().take_back.is_ok(), |d| {
                 d.child(
                     button("help-undo", "Take back", cx)
                         .icon(Icon::new(IconName::Undo2))
@@ -352,49 +351,33 @@ impl Help {
                 }
             })),
         );
-        div().flex().flex_col().gap(rem_px(12.)).child(head).child(
-            frame(cx)
-                .gap(rem_px(14.))
-                .child(part("What was changed", cx).gap(px(2.)).child(changed))
-                .when(!undone, |d| {
-                    d.child(part("Before you go", cx).gap(px(2.)).child(keep).child(watch))
-                }),
-        )
+        let rest = frame(cx)
+            .gap(rem_px(14.))
+            .child(part("What was changed", cx).gap(px(2.)).child(changed))
+            .child(part("Before you go", cx).gap(px(2.)).child(keep).child(watch));
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(12.))
+            .child(head)
+            .when(!undone, |d| d.child(rest))
     }
 
     fn not_found(&self, asked: &SharedString, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         frame(cx)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(12.))
-                    .child(tile(IconName::Search, t.text_tertiary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(t.card_value)
-                            .font_weight(t.weight_semibold)
-                            .child(format!("sysman found nothing about “{asked}”.")),
-                    ),
-            )
+            .child(headline(
+                IconName::Search,
+                t.text_tertiary,
+                format!("sysman found nothing about “{asked}”."),
+                cx,
+            ))
             .child(body(
                 "It looked for these words among your programs, devices and services, and for anything unusual in the \
                  last hour. Other words may help, such as the name of the program.",
                 cx,
             ))
-            .child(
-                part("Or is it one of these?", cx).child(div().flex().flex_row().flex_wrap().gap(rem_px(8.)).children(
-                    OFTEN.into_iter().map(|(icon, text)| {
-                        button(text, text, cx)
-                            .icon(Icon::new(icon))
-                            .on_click(cx.listener(move |this, _, _, cx| this.ask(text, topic_of(text), cx)))
-                    }),
-                )),
-            )
+            .child(part("Or is it one of these?", cx).child(self.often(cx)))
     }
 
     fn no_assistant(&self, i: usize, open: bool, cx: &mut Context<Self>) -> Div {
@@ -402,20 +385,7 @@ impl Help {
         let this = cx.entity().downgrade();
         frame(cx)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(12.))
-                    .child(tile(IconName::LifeBuoy, Tone::Notice.colour(t)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(t.card_value)
-                            .font_weight(t.weight_semibold)
-                            .child("This is as far as sysman gets by itself."),
-                    ),
+                headline(IconName::LifeBuoy, Tone::Notice.colour(t), "This is as far as sysman gets by itself.", cx),
             )
             .child(
                 part("What you can do now", cx)
@@ -475,6 +445,42 @@ impl Help {
             )
     }
 
+    fn sent(&self, i: usize, name: &str, maker: &str, open: bool, cx: &mut Context<Self>) -> Div {
+        let t = theme(cx);
+        let this = cx.entity().downgrade();
+        let text = self.message.as_ref().map(|m| m.read(cx).value()).unwrap_or_default();
+        frame(cx)
+            .gap(rem_px(10.))
+            .py(rem_px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(10.))
+                    .child(
+                        Icon::new(IconName::Share)
+                            .small()
+                            .text_color(t.text_secondary)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(body(format!("The first message was sent to {name}"), cx))
+                            .child(footnote(format!("{maker} gets what {name} reads here."), cx)),
+                    )
+                    .child(
+                        fold(("help-sent", i), "Details", open, move |_, cx| {
+                            this.update(cx, |this, cx| this.toggle(i, cx)).ok();
+                        })
+                        .flex_shrink_0(),
+                    ),
+            )
+            .when(open, |d| d.child(facts_card(cx).child(footnote(text, cx))))
+    }
+
     fn first_use(&self, i: usize, open: bool, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let last = i + 1 == self.talk.entries.len() && self.talk.next.is_none();
@@ -484,42 +490,37 @@ impl Help {
             .unwrap_or(ASSISTANTS[0]);
         let this = cx.entity().downgrade();
         let choose = this.clone();
+        if !last {
+            return self.sent(i, name, maker, open, cx);
+        }
         let row = |label: &'static str, text: String| fact(label, text, 130., cx).text_size(t.panel_title);
         frame(cx)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(12.))
-                    .child(tile(IconName::Share, Tone::Notice.colour(t)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(t.card_value)
-                            .font_weight(t.weight_semibold)
-                            .child(format!("What you share when you continue with {name}")),
-                    )
-                    .when(last, |d| {
-                        d.child(
-                            segmented(
-                                "help-assistant",
-                                ASSISTANTS.map(|(name, _)| (name, name)),
-                                &self.talk.chosen,
-                                move |chosen, _, cx| {
-                                    choose
-                                        .update(cx, |this, cx| {
-                                            this.talk.chosen = chosen;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                                cx,
-                            )
-                            .flex_shrink_0(),
+                headline(
+                    IconName::Share,
+                    Tone::Notice.colour(t),
+                    format!("What you share when you continue with {name}"),
+                    cx,
+                )
+                .when(last, |d| {
+                    d.child(
+                        segmented(
+                            "help-assistant",
+                            ASSISTANTS.map(|(name, _)| (name, name)),
+                            &self.talk.chosen,
+                            move |chosen, _, cx| {
+                                choose
+                                    .update(cx, |this, cx| {
+                                        this.talk.chosen = chosen;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                            cx,
                         )
-                    }),
+                        .flex_shrink_0(),
+                    )
+                }),
             )
             .child(
                 facts_card(cx)
@@ -578,13 +579,9 @@ impl Help {
             .child(
                 part("First message", cx)
                     .children(self.message.as_ref().map(|m| {
-                        facts_card(cx).p(rem_px(4.)).child(
-                            Textarea::new(m)
-                                .small()
-                                .appearance(false)
-                                .text_size(t.panel_title)
-                                .disabled(!last),
-                        )
+                        facts_card(cx)
+                            .p(rem_px(4.))
+                            .child(Textarea::new(m).small().appearance(false).text_size(t.panel_title))
                     }))
                     .child(footnote("You can change it or take anything out.", cx)),
             )

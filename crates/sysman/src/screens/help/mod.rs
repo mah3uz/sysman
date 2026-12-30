@@ -261,6 +261,13 @@ impl Talk {
         })
     }
 
+    fn tried_out(&self) -> Option<(usize, Stage)> {
+        self.entries.iter().rev().find_map(|e| match &e.body {
+            Body::Answer { tried, .. } => *tried,
+            _ => None,
+        })
+    }
+
     fn try_out(&mut self, i: usize) {
         if let Some(tried) = self.tried() {
             *tried = Some((i, Stage::Running));
@@ -291,8 +298,14 @@ impl Talk {
             }
             None => "sysman found nothing about it.".to_owned(),
         };
+        let tried = match (self.topic(), self.tried_out()) {
+            (Some(topic), Some((n, Stage::Done))) => {
+                format!("\nAlready tried: {}.", invented::answer(topic).tries[n].title)
+            }
+            _ => String::new(),
+        };
         format!(
-            "{}\n{found}\nPlease find the cause, and ask me before you change anything.",
+            "{}\n{found}{tried}\nPlease find the cause, and ask me before you change anything.",
             asked.unwrap_or_default()
         )
     }

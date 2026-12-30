@@ -1,6 +1,6 @@
 use gpui::{App, ElementId, SharedString, Styled};
 use gpui_component::Sizable;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
 use crate::ui::theme::theme;
 use crate::ui::widgets::hairline;
@@ -13,6 +13,13 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
             .small()
             .flex_shrink_0()
             .label(label)
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(t.card_hover)
+                    .foreground(t.text)
+                    .hover(t.selection)
+                    .active(t.card),
+            )
             .bg(t.card_hover)
             .border_color(t.control_border),
         t.hairline_width,

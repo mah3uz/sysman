@@ -57,17 +57,7 @@ impl Help {
                 cx,
             ))
         };
-        let often = section().child(caption_label("Often asked", cx)).child(
-            div()
-                .grid()
-                .grid_cols(3)
-                .gap(rem_px(8.))
-                .children(OFTEN.into_iter().map(|(icon, text)| {
-                    button(text, text, cx)
-                        .icon(Icon::new(icon))
-                        .on_click(cx.listener(move |this, _, _, cx| this.ask(text, topic_of(text), cx)))
-                })),
-        );
+        let often = section().child(caption_label("Often asked", cx)).child(self.often(cx));
         let moment = section()
             .child(caption_label("Did something odd just happen?", cx))
             .child(
@@ -94,5 +84,16 @@ impl Help {
             .child(known)
             .child(often)
             .child(moment)
+    }
+    pub(super) fn often(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .grid()
+            .grid_cols(3)
+            .gap(rem_px(8.))
+            .children(OFTEN.into_iter().map(|(icon, text)| {
+                button(text, text, cx)
+                    .icon(Icon::new(icon))
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask(text, topic_of(text), cx)))
+            }))
     }
 }

@@ -40,7 +40,7 @@ pub struct Cases {
 
 impl Cases {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let kept = matches!(super::scene(), Some(Scene::Cases | Scene::Fixed));
+        let kept = super::scene() != Some(Scene::Well);
         Self::with(if kept { CASES.to_vec() } else { vec![] }, cx)
     }
 

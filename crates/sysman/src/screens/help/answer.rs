@@ -29,6 +29,24 @@ pub(super) fn part(label: &str, cx: &App) -> Div {
     div().flex().flex_col().gap(rem_px(8.)).child(caption_label(label, cx))
 }
 
+pub(super) fn headline(icon: IconName, tint: gpui::Hsla, text: impl Into<gpui::SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(12.))
+        .child(tile(icon, tint))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(t.card_value)
+                .font_weight(t.weight_semibold)
+                .child(text.into()),
+        )
+}
+
 /// A thing to do or that was done, what it means, and its button at the end.
 pub(super) fn step(first: bool, title: &'static str, detail: impl Into<gpui::SharedString>, cx: &App) -> Div {
     let t = theme(cx);
@@ -97,21 +115,7 @@ impl Help {
         let a = answer(topic);
         let t = theme(cx);
         let tint = a.tone.colour(t);
-        let head = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(12.))
-            .child(tile(a.icon, tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(t.card_value)
-                    .font_weight(t.weight_semibold)
-                    .child(a.problem),
-            )
-            .child(badge(a.sure, t.text_secondary, cx).flex_shrink_0());
+        let head = headline(a.icon, tint, a.problem, cx).child(badge(a.sure, t.text_secondary, cx).flex_shrink_0());
         let why = part("Why sysman thinks so", cx).children(a.why.iter().map(|line| {
             div()
                 .flex()
