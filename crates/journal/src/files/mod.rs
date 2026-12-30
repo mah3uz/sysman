@@ -1,12 +1,17 @@
 pub mod find;
 mod glob;
 mod known;
+mod level;
 mod name;
+mod parse;
 pub mod read;
+pub mod records;
+mod stamp;
 mod text;
 
 pub use find::{Found, Listing, Options, Part, Places, Source, Why, sources};
 pub use read::{Chunk, Follow, Line, News, Reader, Restart};
+pub use records::{Clock, Record};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
