@@ -523,8 +523,9 @@ impl CollectorForm {
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
             footnote(
-                "Every module samples on a multiple of this interval. Syncing keeps the crash log intact through a \
-                 power loss, at the cost of a disk write each sample. An empty field uses the default shown.",
+                "Every module samples on a multiple of this interval. The crash log is forced to disk \
+             every 30 seconds, and at every reading while something looks risky, so a power cut loses \
+             little. An empty field uses the default shown.",
                 cx,
             )
             .into_any_element(),
