@@ -183,7 +183,7 @@ impl Scope<'_> {
     fn unit_lines(&self, u: &UnitFact) -> Vec<Evidence> {
         let lines = self.seen().into_iter().flat_map(|s| &s.recent);
         let own = lines.filter(|l| l.unit.as_deref() == Some(&u.name) && l.user == u.user);
-        own.take(EVIDENCE_LINES).map(|l| log_line(l)).collect()
+        own.take(EVIDENCE_LINES).map(log_line).collect()
     }
 
     fn unit_tries(&self, u: &UnitFact, start: bool) -> Vec<Try> {
@@ -645,14 +645,19 @@ impl Scope<'_> {
         let [one] = p.all.as_slice() else {
             return None;
         };
-        (one.mine && one.pid > 1 && one.start_time > 0 && one.unit.as_deref().is_none_or(|u| !u.ends_with(".service")))
-            .then(|| Try::Act {
-                action: Action::End {
-                    pid: one.pid,
-                    start_time: one.start_time,
-                },
-                says: format!("End {}. What was not saved in it is lost.", clean(&one.name)),
-            })
+        // what a login session or a service holds may be the desktop itself
+        let own = one.user_unit
+            && one
+                .unit
+                .as_deref()
+                .is_some_and(|u| u.ends_with(".scope") && !u.starts_with("session-"));
+        (own && one.mine && one.pid > 1 && one.start_time > 0).then(|| Try::Act {
+            action: Action::End {
+                pid: one.pid,
+                start_time: one.start_time,
+            },
+            says: format!("End {}. What was not saved in it is lost.", clean(&one.name)),
+        })
     }
 
     // `None` when the use is as usual for this program, or small.
@@ -711,6 +716,16 @@ impl Scope<'_> {
         Some(sign)
     }
 
+    fn often_heavy(&self, i: usize, node: &Node, p: &Program) -> Option<Sign> {
+        let used = p.cpu_pct.filter(|c| *c >= 50.)? / f64::from(self.facts.cores.max(1));
+        let label = clean(&node.label);
+        let says = format!("{label} uses {used:.0} % of the processor, as it often does.");
+        let mut sign = self.sign(i, Weight::Weak, None, says);
+        sign.tries
+            .push(say("Wait until it is done, or close it if you do not need it now."));
+        Some(sign)
+    }
+
     fn computer(&self, out: &mut Vec<Sign>) {
         let measure = |what| self.measures(&Thing::Computer).find(|m| m.what == what);
         let all = self.symptoms.is_empty();
@@ -734,7 +749,7 @@ impl Scope<'_> {
                 let mut top: Vec<(usize, &Node, &Program, f64)> = self.top(|p| p.cpu_pct.unwrap_or(0.));
                 top.truncate(1);
                 for (i, node, p, use_now) in top {
-                    let Some(mut sign) = self.heavy(i, node, p, false) else {
+                    let Some(mut sign) = self.heavy(i, node, p, false).or_else(|| self.often_heavy(i, node, p)) else {
                         continue;
                     };
                     // a little load that may well be usual is not worth a word

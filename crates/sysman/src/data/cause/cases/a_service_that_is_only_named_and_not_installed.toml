@@ -1,0 +1,5 @@
+words = "papertray does not work"
+unit = [{ name = "papertray.service", load = "not-found", active = "inactive", sub = "dead" }]
+[expect]
+outcome = "not_known"
+present = ["papertray"]

@@ -1,5 +1,5 @@
 words = "why is it so slow now"
-process = [{ pid = 3000, ppid = 1500, start_time = 1759999000, name = "fileindex", command = "/usr/bin/fileindex", state = "R", cpu_pct = 710, memory = 400000000, mine = true, net_bps = 0 }]
+process = [{ pid = 3000, ppid = 1500, start_time = 1759999000, name = "fileindex", command = "/usr/bin/fileindex", state = "R", cpu_pct = 710, memory = 400000000, mine = true, net_bps = 0, unit = "app-fileindex-3000.scope", user_unit = true }]
 measure = [
   { of = "computer", what = "cpu", label = "Processor", now = 97, usual = { low = 2, typical = 8, high = 45, days = 14 } },
   { of = "program:fileindex", what = "cpu", label = "fileindex", now = 710, usual = { low = 0, typical = 2, high = 60, days = 14 } },

@@ -1,0 +1,5 @@
+thing = "computer"
+without = ["system:odd-job.service"]
+device = [{ id = "bt:hci0", label = "Acme Bluetooth radio", kind = "bluetooth adapter", names = ["hci0"], off = "it is switched off", turn_on = "rfkill unblock bluetooth" }]
+[expect]
+outcome = "nothing"

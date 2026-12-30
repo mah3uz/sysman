@@ -405,6 +405,7 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
         Outcome::NothingUnusual => "nothing",
         Outcome::NotPresent(_) => "not_present",
         Outcome::NotKnown(_) => "not_known",
+        Outcome::NotRead(_) => "not_read",
     };
     let expected = expect.outcome.as_deref().unwrap_or("found");
     if outcome != expected {
@@ -419,7 +420,7 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
         let missing = parts.iter().find(|p| !text.to_lowercase().contains(&p.to_lowercase()));
         missing.map_or(Ok(()), |p| Err(format!("{name}: {what} lacks {p:?}\n{answer:#?}")))
     };
-    if let Outcome::NotPresent(w) | Outcome::NotKnown(w) = &answer.outcome {
+    if let Outcome::NotPresent(w) | Outcome::NotKnown(w) | Outcome::NotRead(w) = &answer.outcome {
         has("what is missing", w, &expect.present)?;
     }
     if answer.causes.len() > expect.at_most.unwrap_or(3) {
@@ -480,6 +481,12 @@ macro_rules! cases {
 }
 
 cases! {
+    it_just_happened_and_what_was_always_so_is_not_blamed,
+    what_is_wrong_with_this_computer_when_bluetooth_was_switched_off_on_purpose,
+    a_service_that_is_only_named_and_not_installed,
+    a_service_that_runs_once_and_ended_is_not_called_broken,
+    why_is_it_slow_now_while_a_program_does_its_usual_heavy_work,
+    no_sound_when_the_hardware_could_not_be_read,
     what_is_wrong_with_this_computer_when_three_services_report_one_fault,
     it_just_happened_and_a_service_failed_but_runs_again,
     wifi_is_not_blamed_for_what_the_firewall_logs,
@@ -586,10 +593,16 @@ fn sysman_only_offers_to_act_on_what_belongs_to_the_user() {
             }
         }
     }
-    let mut other = fixture("why_is_it_slow_now_when_one_program_takes_the_processor");
-    other.process.iter_mut().for_each(|p| p.mine = false);
-    let tries = ask(other, &areas).causes.remove(0).tries;
-    assert!(!tries.iter().any(|t| matches!(t, Try::Act { .. })), "{tries:?}");
+    let changed = |change: fn(&mut ProcessFact)| {
+        let mut other = fixture("why_is_it_slow_now_when_one_program_takes_the_processor");
+        other.process.iter_mut().for_each(change);
+        ask(other, &areas).causes.remove(0).tries
+    };
+    let acts = |tries: &[Try]| tries.iter().any(|t| matches!(t, Try::Act { .. }));
+    assert!(acts(&changed(|_| {})));
+    assert!(!acts(&changed(|p| p.mine = false)));
+    let desktop = changed(|p| p.unit = Some("session-2.scope".into()));
+    assert!(!acts(&desktop), "ending it could end the whole session: {desktop:?}");
 }
 
 struct Slow(Fixture, Duration);

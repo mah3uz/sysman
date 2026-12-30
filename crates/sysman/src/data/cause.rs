@@ -160,6 +160,7 @@ pub enum Outcome {
     #[default]
     NothingUnusual,
     NotPresent(String),
+    NotRead(String),
     NotKnown(String),
 }
 
@@ -267,12 +268,12 @@ impl<'a> Look<'a> {
                 found.extend(own.map(|(i, _)| i));
                 let lost = world.nodes.iter().enumerate().filter(|(_, n)| {
                     let label = words::tokens(&n.label);
-                    let said = |k: &&str| {
+                    let said = |k: &str| {
                         GROUPS
                             .iter()
-                            .any(|g| g.kind == *k && g.named.iter().any(|w| label.iter().any(|l| l == w)))
+                            .any(|g| g.kind == k && g.named.iter().any(|w| label.iter().any(|l| l == w)))
                     };
-                    matches!(n.body, Body::Lost { .. }) && words.kinds.iter().any(|k| said(&k))
+                    matches!(n.body, Body::Lost { .. }) && words.kinds.iter().any(|k| said(k))
                 });
                 found.extend(lost.map(|(i, _)| i));
                 found.extend(&words.things);
@@ -366,6 +367,9 @@ impl<'a> Look<'a> {
             .filter(|_| !self.asked.iter().any(|i| *i != 0 && self.is_running(*i)))
         {
             return Outcome::NotPresent(kind.to_owned());
+        }
+        if let Some(kind) = self.words.kinds.first().filter(|_| self.asked.is_empty()) {
+            return Outcome::NotRead((*kind).to_owned());
         }
         if self.asked.is_empty() {
             return Outcome::NotKnown(self.words.unknown.join(" "));

@@ -179,8 +179,7 @@ impl World {
         let mut programs: BTreeMap<&str, Program> = BTreeMap::new();
         for p in facts.programs.iter().flat_map(|(rows, _)| rows) {
             let of = programs.entry(&p.name).or_default();
-            let add = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| a + b).or(a).or(b);
-            of.cpu_pct = add(of.cpu_pct, p.cpu_pct);
+            of.cpu_pct = p.cpu_pct.map_or(of.cpu_pct, |n| Some(of.cpu_pct.unwrap_or(0.) + n));
             of.memory += p.memory;
             of.write_bps += p.write_bps.unwrap_or(0);
             of.net_bps = p.net_bps.map_or(of.net_bps, |n| Some(of.net_bps.unwrap_or(0) + n));

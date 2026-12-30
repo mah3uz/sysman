@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,10 @@ impl Gather {
         let (machine, halt, tx) = (self.machine.clone(), self.halt.0.clone(), self.tx.clone());
         self.waiting.push(source);
         // its own thread, so that a source which hangs only leaves itself out of the answer
-        thread::spawn(move || tx.send((source, read(&*machine, &halt))));
+        thread::spawn(move || {
+            // nobody listens any more once the answer was given
+            let _ = tx.send((source, read(&*machine, &halt)));
+        });
     }
 
     fn once(&mut self, key: String) -> bool {
@@ -121,10 +124,7 @@ impl Gather {
     // Waits a short time for the next part and takes all that are there.
     pub fn next(&mut self) -> bool {
         let mut any = false;
-        let mut part = match self.rx.recv_timeout(POLL) {
-            Ok(part) => Some(part),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
-        };
+        let mut part = self.rx.recv_timeout(POLL).ok();
         while let Some((source, p)) = part {
             if let Some(at) = self.waiting.iter().position(|s| *s == source) {
                 self.waiting.remove(at);
