@@ -69,6 +69,11 @@ fn start_ticks(pid: u32, start_time: u64) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm may contain spaces and parentheses, so fields are counted from the last ")"
     let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    // the kernel works the boot time out again from a clock that is being corrected, so it can move by a second
+    (started_at(ticks)?.abs_diff(start_time) <= 1).then_some(ticks)
+}
+
+pub fn started_at(start_ticks: u64) -> Option<u64> {
     let system = std::fs::read_to_string("/proc/stat").ok()?;
     let boot: u64 = system
         .lines()
@@ -80,8 +85,7 @@ fn start_ticks(pid: u32, start_time: u64) -> Option<u64> {
     let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
         .ok()
         .filter(|&n| n > 0)?;
-    // the kernel works the boot time out again from a clock that is being corrected, so it can move by a second
-    ((boot + ticks / per_second).abs_diff(start_time) <= 1).then_some(ticks)
+    Some(boot + start_ticks / per_second)
 }
 
 pub fn users_of(target: Target, cancel: &Cancel) -> Result<Users, String> {

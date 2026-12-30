@@ -1,5 +1,7 @@
 pub mod boot;
 pub mod changes;
+#[cfg(debug_assertions)]
+pub mod connections;
 pub mod cron;
 pub mod desktop;
 pub mod diskmap;
