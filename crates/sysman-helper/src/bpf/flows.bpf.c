@@ -149,7 +149,7 @@ static __always_inline void closed(struct sock *sk, struct conn *c, bool failed)
 	if (!f)
 		return;
 	// the peer's FIN takes a sequence number, which bytes_received counts as a byte
-	if (rx && (BPF_CORE_READ(sk, sk_flags) & (1UL << SOCK_DONE)))
+	if (rx && (BPF_CORE_READ(sk, __sk_common.skc_flags) & (1UL << SOCK_DONE)))
 		rx--;
 	__sync_fetch_and_add(&f->closed, 1);
 	if (failed)

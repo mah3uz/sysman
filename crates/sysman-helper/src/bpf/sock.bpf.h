@@ -21,13 +21,13 @@ struct sock_common {
 	__be16 skc_dport;
 	__u16 skc_num;
 	unsigned char skc_state;
+	unsigned long skc_flags;
 } __attribute__((preserve_access_index));
 
 struct sock {
 	struct sock_common __sk_common;
 	__u16 sk_protocol;
 	__u8 sk_userlocks;
-	unsigned long sk_flags;
 } __attribute__((preserve_access_index));
 
 struct msghdr {
