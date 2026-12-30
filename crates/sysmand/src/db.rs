@@ -142,7 +142,8 @@ pub struct Db {
     conn: Connection,
     retention: Retention,
     snapshot_modules: HashSet<String>,
-    series: HashMap<String, i64>,
+    /// Path to (id, last_t); only those of the last hour, as containers and VPNs come and go under new names.
+    series: HashMap<String, (i64, i64)>,
     /// Open 1-minute buckets by (series id, bucket start).
     minute: HashMap<(i64, i64), Acc>,
     /// (pid, start time) to (id, last_t); only processes seen within raw retention are kept.
@@ -234,10 +235,6 @@ impl Db {
         // a page split leaves copies a later delete could not reach; "fast" wipes them only where the page is written anyway
         conn.pragma_update(None, "secure_delete", "fast")?;
         migrate(&mut conn).context("updating the database schema")?;
-        let series = conn
-            .prepare("SELECT path, id FROM series")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
         settle_alive(&mut conn)?;
         // relative to the newest process rather than the clock, so the window follows the data
         let newest: Option<i64> = conn.query_row("SELECT max(last_t) FROM procs", [], |r| r.get(0))?;
@@ -256,7 +253,7 @@ impl Db {
             conn,
             retention,
             snapshot_modules,
-            series,
+            series: HashMap::new(),
             minute,
             without_origin: procs.values().map(|(id, _)| *id).collect(),
             procs,
@@ -384,6 +381,8 @@ impl Db {
         tx.commit()?;
         let raw = t - i64::from(self.retention.raw_hours) * 3600;
         self.procs.retain(|_, (_, last)| *last >= raw);
+        self.series.retain(|_, (_, last)| *last >= t - 3600);
+        self.series.shrink_to_fit();
         self.last_prune = t;
         Ok(())
     }
@@ -401,11 +400,13 @@ impl Db {
             Some(table) => Vec::<Process>::deserialize(table)?,
             None => Vec::new(),
         };
-        self.add_series(&points)?;
+        self.add_series(t, &points)?;
         self.add_procs(t, &table)?;
 
         for (path, v) in points {
-            let id = self.series[&path];
+            let (id, last) = self.series.get_mut(&path).expect("added above");
+            *last = t;
+            let id = *id;
             self.held.points.push((id, t, v));
             add_point(&mut self.minute, id, t, v);
         }
@@ -446,7 +447,7 @@ impl Db {
         Ok(())
     }
 
-    fn add_series(&mut self, points: &[(String, f64)]) -> Result<()> {
+    fn add_series(&mut self, t: i64, points: &[(String, f64)]) -> Result<()> {
         let new: Vec<&String> = points
             .iter()
             .map(|(path, _)| path)
@@ -458,8 +459,11 @@ impl Db {
         let tx = self.conn.transaction()?;
         let mut added = Vec::new();
         for path in new {
-            tx.execute("INSERT INTO series (path) VALUES (?1)", params![path])?;
-            added.push((path.clone(), tx.last_insert_rowid()));
+            let (find, insert) = (
+                "SELECT id FROM series WHERE path = ?1",
+                "INSERT INTO series (path) VALUES (?1)",
+            );
+            added.push((path.clone(), (intern(&tx, find, insert, [path])?, t)));
         }
         tx.commit()?;
         self.series.extend(added);
@@ -496,9 +500,9 @@ impl Db {
         let written = self.write_held();
         let full = self.held.bytes() > HELD_MAX;
         if written.is_ok() || full {
-            let held = std::mem::take(&mut self.held);
+            let mut held = std::mem::take(&mut self.held);
             if written.is_ok() {
-                self.alive = held.scan.unwrap_or(std::mem::take(&mut self.alive));
+                self.alive = held.scan.take().unwrap_or(std::mem::take(&mut self.alive));
             } else {
                 // a process that got no row is new again at the next scan, and leaves nothing under the id it had
                 let lost: HashSet<i64> = held.new_procs.iter().map(|(id, _, _)| *id).collect();
@@ -507,6 +511,12 @@ impl Db {
             }
             self.minute.retain(|(_, t), _| *t >= self.current);
             self.proc_minute.retain(|(_, t), _| *t >= self.current);
+            shrink(&mut self.minute);
+            shrink(&mut self.proc_minute);
+            if !full {
+                self.held.points.reserve(held.points.len());
+                self.held.proc_points.reserve(held.proc_points.len());
+            }
         }
         if full {
             written.context("readings dropped")
@@ -1053,6 +1063,13 @@ fn add_proc_point(minute: &mut HashMap<(i64, i64), ProcAcc>, id: i64, t: i64, p:
         .entry((id, t - t.rem_euclid(60)))
         .and_modify(|a| a.add(p))
         .or_insert_with(|| ProcAcc::new(p));
+}
+
+/// After a start that found many minutes open, or a moment with many processes.
+fn shrink<T>(minute: &mut Open<T>) {
+    if minute.capacity() > 4 * minute.len() {
+        minute.shrink_to(2 * minute.len());
+    }
 }
 
 fn add_point(minute: &mut HashMap<(i64, i64), Acc>, id: i64, t: i64, v: f64) {
@@ -1634,6 +1651,35 @@ mod tests {
             times_of(&dir, Kind::ProcPoints),
             [resumed + 60],
             "retention finds readings by their process, so one without it would stay for ever"
+        );
+    }
+
+    #[test]
+    fn names_that_come_and_go_take_no_memory_for_long_and_keep_their_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        for i in 0..200 {
+            let mut sample = sample(120 + i * 60, 1.0);
+            sample["network"] = json!({format!("veth{i}"): 1.0});
+            db.write(&sample).unwrap();
+        }
+        assert!(db.series.len() < 130, "{} names in memory", db.series.len());
+        let mut back = sample(120 + 200 * 60, 1.0);
+        back["network"] = json!({"veth0": 2.0});
+        db.write(&back).unwrap();
+        db.flush().unwrap();
+        let rows = readings(&db.conn, Kind::Points);
+        let id: i64 = (db.conn)
+            .query_row("SELECT id FROM series WHERE path = '/network/veth0'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows.keys()
+                .iter()
+                .filter(|k| k.0 == id)
+                .map(|k| k.1)
+                .collect::<Vec<_>>(),
+            [120, 120 + 200 * 60],
+            "a name that returns goes on with its own line"
         );
     }
 
