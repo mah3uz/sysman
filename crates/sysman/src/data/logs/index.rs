@@ -1080,6 +1080,39 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_units_entries_are_told_apart_by_run_and_what_it_logged_never_joins_another_units() {
+        let (one, two) = ("1".repeat(32), "2".repeat(32));
+        let web = |t, prio, run: &str| {
+            let of = [("_SYSTEMD_UNIT", "web.service"), ("_SYSTEMD_INVOCATION_ID", run)];
+            entry(t, prio, "web", &format!("at {t}"), &of)
+        };
+        let db = [
+            ("_SYSTEMD_UNIT", "db.service"),
+            ("_SYSTEMD_INVOCATION_ID", one.as_str()),
+        ];
+        let by_systemd = [
+            ("_PID", "1"),
+            ("_UID", "0"),
+            ("UNIT", "web.service"),
+            ("INVOCATION_ID", one.as_str()),
+        ];
+        let idx = build(&[
+            web(10, 6, &one),
+            entry(15, 2, "db", "another unit", &db),
+            web(20, 3, &one),
+            entry(21, 4, "systemd", "Failed with result", &by_systemd),
+            web(30, 6, &two),
+        ]);
+        let runs = idx.runs("web.service");
+        let told: Vec<_> = runs
+            .iter()
+            .map(|t| (t.row, t.first_us, t.last_us, t.entries, t.worst))
+            .collect();
+        assert_eq!(told, [(0, 10, 21, 3, 3), (4, 30, 30, 1, 6)]);
+        assert!(idx.runs("gone.service").is_empty());
+    }
+
+    #[test]
     fn a_huge_scan_keeps_the_newest_rows_in_bounded_memory() {
         const CAP: usize = 2_000_000;
         let row = |t: u64| Row {

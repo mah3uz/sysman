@@ -28,7 +28,7 @@ const FADE: Duration = Duration::from_millis(160);
 const TIME_WIDTH: f32 = 56.;
 const DATED_TIME_WIDTH: f32 = 96.;
 const SOURCE_WIDTH: f32 = 120.;
-const GAP_WIDTH: f32 = 72.;
+const GAP_WIDTH: f32 = 82.;
 
 /// Info and debug stay unmarked so the eye goes to what matters.
 pub(super) fn priority_tone(p: u8) -> Tone {

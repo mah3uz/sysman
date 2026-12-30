@@ -699,7 +699,11 @@ impl Week {
                 5,
                 unit,
                 &format!("{unit}: Main process exited, code=exited, status=1/FAILURE"),
-                &[("MESSAGE_ID", PROCESS_EXIT), ("EXIT_CODE", "exited"), ("EXIT_STATUS", "1")],
+                &[
+                    ("MESSAGE_ID", PROCESS_EXIT),
+                    ("EXIT_CODE", "exited"),
+                    ("EXIT_STATUS", "1"),
+                ],
             );
             let failed = [("MESSAGE_ID", ids::UNIT_FAILURE), ("UNIT_RESULT", "exit-code")];
             self.manager(

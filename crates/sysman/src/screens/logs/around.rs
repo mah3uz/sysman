@@ -71,7 +71,11 @@ fn line(e: &Entry, of: Stamp, unit: Option<&str>) -> Line {
         hash: entry_hash(e),
         priority: e.priority(),
         source: source(e).to_string().into(),
-        message: model::plain(e.message()).chars().take(TIP_CHARS).collect::<String>().into(),
+        message: model::plain(e.message())
+            .chars()
+            .take(TIP_CHARS)
+            .collect::<String>()
+            .into(),
         unit: unit.filter(|u| unit_and_run(e).0 == Some(u)).map(|u| format!("{u}: ")),
     }
 }
@@ -145,7 +149,9 @@ impl Lines {
             out.push("The journal starts here: what came before was removed or never kept.".into());
         }
         if self.start == End::Cut || self.end == End::Cut {
-            out.push(format!("There was more in this time: only the nearest are shown, {NEAR_MAX} at most each side."));
+            out.push(format!(
+                "There was more in this time: only the nearest are shown, {NEAR_MAX} at most each side."
+            ));
         }
         if self.by_clock() {
             out.push("“clock”: from another boot or the package log, measured by the computer's clock.".into());
@@ -181,7 +187,10 @@ impl Logs {
             async move {
                 let read = with_fetcher(scan.clone(), &fetcher, |f| f.around(row, reach, &stop));
                 let read = read.and_then(|r| r).map_err(|e| format!("{e:#}"))?;
-                let unit = entry.as_deref().and_then(|e| unit_and_run(e).0).filter(|u| unit_shown(u));
+                let unit = entry
+                    .as_deref()
+                    .and_then(|e| unit_and_run(e).0)
+                    .filter(|u| unit_shown(u));
                 Ok(read.map(|a| lines(a, unit, &scan.index())))
             }
         });
@@ -235,7 +244,11 @@ impl Logs {
             }
             Some(Ok(Some(lines))) => lines,
         };
-        let width = if lines.by_clock() { CLOCK_OFFSET_WIDTH } else { OFFSET_WIDTH };
+        let width = if lines.by_clock() {
+            CLOCK_OFFSET_WIDTH
+        } else {
+            OFFSET_WIDTH
+        };
         let me = match (i.entry.as_deref(), &i.transaction) {
             (Some(e), _) => Line {
                 offset: "0 s".into(),
@@ -247,11 +260,18 @@ impl Logs {
                 hash: 0,
                 priority: 6,
                 source: "packages".into(),
-                message: transaction.as_ref().map(model::transaction_line).unwrap_or_default().into(),
+                message: transaction
+                    .as_ref()
+                    .map(model::transaction_line)
+                    .unwrap_or_default()
+                    .into(),
                 unit: None,
             },
         };
-        let unit = me.unit.as_deref().map(|u| format!(" Bold: {}.", model::short_unit(u.trim_end_matches(": "))));
+        let unit = me
+            .unit
+            .as_deref()
+            .map(|u| format!(" Bold: {}.", model::short_unit(u.trim_end_matches(": "))));
         let head = format!("No filter applies here.{}", unit.unwrap_or_default());
         let before = lines.before.len();
         let rows = lines
@@ -264,7 +284,12 @@ impl Logs {
                 let mine = n == before;
                 let key = (l.stamp.t_us, l.hash);
                 let first = l.message.trim_start().lines().next().unwrap_or_default();
-                let first = l.unit.as_deref().and_then(|u| first.strip_prefix(u)).unwrap_or(first).to_string();
+                let first = l
+                    .unit
+                    .as_deref()
+                    .and_then(|u| first.strip_prefix(u))
+                    .unwrap_or(first)
+                    .to_string();
                 let tip = SharedString::from(format!(
                     "{} · {}\n{}",
                     model::clock(l.stamp.t_us, "%b %-d %H:%M:%S%.6f", &self.tz),
@@ -303,7 +328,9 @@ impl Logs {
                             .w(rem_px(SOURCE_WIDTH))
                             .truncate()
                             .text_color(t.text_secondary)
-                            .when(l.unit.is_some(), |d| d.text_color(t.text).font_weight(t.weight_semibold))
+                            .when(l.unit.is_some(), |d| {
+                                d.text_color(t.text).font_weight(t.weight_semibold)
+                            })
                             .child(l.source.clone()),
                     )
                     .child(
@@ -316,7 +343,10 @@ impl Logs {
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             });
-        let notes = lines.notes(self.reach, self.own_only()).into_iter().map(|n| caption(n, cx));
+        let notes = lines
+            .notes(self.reach, self.own_only())
+            .into_iter()
+            .map(|n| caption(n, cx));
         Some(
             out.child(caption(head, cx))
                 .child(div().flex().flex_col().gap(px(1.)).children(rows))
@@ -356,7 +386,10 @@ mod tests {
         let rotated = read(End::Journal, End::Reached).notes(NEAREST, false);
         assert!(rotated.iter().any(|n| n.starts_with("The journal starts here")));
         let cut = read(End::Cut, End::Reached).notes(two, false);
-        assert!(!cut.iter().any(|n| n.starts_with("Nothing")), "nothing read is not nothing logged");
+        assert!(
+            !cut.iter().any(|n| n.starts_with("Nothing")),
+            "nothing read is not nothing logged"
+        );
         let own = read(End::Reached, End::Reached).notes(two, true);
         assert!(own[0].contains("may not be read"));
     }

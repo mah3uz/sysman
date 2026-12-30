@@ -87,9 +87,19 @@ impl Logs {
             .small()
             .icon(Icon::new(IconName::Timer))
             .selected(shown)
-            .tooltip(if shown { "Hide the time between rows" } else { "Show the time between rows" })
+            .tooltip(if shown {
+                "Hide the time between rows"
+            } else {
+                "Show the time between rows"
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.set_gaps(!shown, cx)));
-        div().flex().flex_row().flex_shrink_0().items_center().children(from).child(toggle)
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .children(from)
+            .child(toggle)
     }
 
     pub(super) fn measure_item(menu: PopupMenu, logs: gpui::WeakEntity<Logs>, row: u32) -> PopupMenu {
@@ -97,5 +107,41 @@ impl Logs {
         menu.item(item.on_click(move |_, _, cx| {
             logs.update(cx, |l, cx| l.measure_from(row, cx)).ok();
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::testing::{entries, open};
+    use super::*;
+    use crate::ui::shell::settle;
+
+    #[gpui::test]
+    fn measuring_from_an_entry_counts_both_ways_from_it_and_off_again_from_the_row_above(cx: &mut TestAppContext) {
+        let (logs, cx) = open(entries(), cx);
+        logs.update(cx, |logs, _| logs.gaps = true);
+        settle(cx);
+        let rows = logs.read_with(cx, |logs, _| {
+            let row = |i: &Item| match i {
+                Item::Entry(v) => Some(v.row),
+                Item::BootEnd(_) => None,
+            };
+            logs.view.items.iter().filter_map(row).collect::<Vec<_>>()
+        });
+        let gap = |logs: &Logs, ix: usize| logs.gap(&logs.view.items, ix, rows[ix]).unwrap();
+        logs.read_with(cx, |logs, _| {
+            let text = gap(logs, 3);
+            assert_eq!(
+                text, "1.000 s clock",
+                "these entries came without their boot's own clock"
+            );
+        });
+        logs.update(cx, |logs, cx| logs.measure_from(rows[3], cx));
+        logs.read_with(cx, |logs, _| {
+            assert!(gap(logs, 1).starts_with("−2.000 s"));
+            assert!(gap(logs, 5).starts_with("+2.000 s"));
+        });
     }
 }

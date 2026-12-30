@@ -109,8 +109,7 @@ impl Fetcher {
         Ok(Some(entry))
     }
 
-    /// What the journal holds around `row`, with no filter; around its time for a package row, which is in no journal.
-    /// `None` when the entry has left the journal.
+    /// The journal around `row`, or around the time of a package row. `None` when the entry has left the journal.
     pub fn around(&mut self, row: u32, reach: Reach, stop: &Stop) -> Result<Option<Around>> {
         let package = {
             let index = self.scan.index();
@@ -271,7 +270,11 @@ mod tests {
         let near = read(&flood, &me, Reach::Within(2_000_000));
         assert_eq!((near.entries.len(), near.end), (NEAR_MAX, End::Cut));
         let near = read(&flood[..3], &me, Reach::Entries(6));
-        assert_eq!((near.entries.len(), near.end), (3, End::Journal), "older ones were removed");
+        assert_eq!(
+            (near.entries.len(), near.end),
+            (3, End::Journal),
+            "older ones were removed"
+        );
         let mut stream = flood.iter().cloned();
         let read = |stop: &Stop| {
             side(

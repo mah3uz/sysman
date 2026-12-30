@@ -53,8 +53,8 @@ use facets::Facets;
 use gaps::Text;
 use kept::{Back, Kept};
 use model::{
-    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref, SAVED_KEY, Saved,
-    SavedFilter, Span,
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref,
+    SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
 use suggest::Suggest;

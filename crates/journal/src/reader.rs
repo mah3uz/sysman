@@ -31,8 +31,7 @@ pub enum Seek {
     Cursor(String),
 }
 
-/// Which fields an entry is read with. `All` is every data field plus `__CURSOR` and [`MONOTONIC`]; `Only` reads just
-/// the listed ones, those two included only when listed. `t_us` is always filled.
+/// `All` is every data field plus `__CURSOR` and [`MONOTONIC`]; `Only` has those two only when listed.
 #[derive(Debug, Clone, Copy)]
 pub enum Fields<'a> {
     All,

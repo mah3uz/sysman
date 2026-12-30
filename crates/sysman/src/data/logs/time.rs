@@ -331,7 +331,7 @@ fn in_zone(dt: DateTime, zone: &str, tz: &TimeZone) -> Option<Read> {
 mod tests {
     use super::*;
 
-    fn at(t_us: u64, boot: u128, mono: u64) -> Stamp {
+    fn logged(t_us: u64, boot: u128, mono: u64) -> Stamp {
         Stamp {
             t_us,
             boot: Some((boot, mono)),
@@ -340,8 +340,8 @@ mod tests {
 
     #[test]
     fn setting_the_clock_does_not_falsify_what_was_measured_within_a_boot() {
-        let before = at(1_000_000_000, 1, 5_000_000);
-        let after = at(1_000_000_000 - 3_600_000_000, 1, 6_204_000);
+        let before = logged(9_000_000_000, 1, 5_000_000);
+        let after = logged(9_000_000_000 - 3_600_000_000, 1, 6_204_000);
         let offset = before.to(after);
         assert_eq!(offset.signed(), "+1.204 s", "the clock went back an hour in between");
         assert_eq!(after.to(before).signed(), "−1.204 s");
@@ -349,8 +349,8 @@ mod tests {
 
     #[test]
     fn across_a_restart_only_the_clock_can_tell_and_the_offset_says_so() {
-        let old = at(1_000_000_000, 1, 900_000_000);
-        let new = at(1_125_000_000, 2, 1_000_000);
+        let old = logged(1_000_000_000, 1, 900_000_000);
+        let new = logged(1_125_000_000, 2, 1_000_000);
         assert_eq!(
             old.to(new).signed(),
             "+2m 5s clock",

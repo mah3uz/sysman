@@ -206,7 +206,10 @@ impl Logs {
                                 .line_clamp(3)
                                 .child(self.card_title(card)),
                         )
-                        .child(self.evidence_line(card, div().child(self.evidence(card)), cx).flex_wrap())
+                        .child(
+                            self.evidence_line(card, div().child(self.evidence(card)), cx)
+                                .flex_wrap(),
+                        )
                         .child(
                             div()
                                 .pt(px(2.))
@@ -236,7 +239,9 @@ impl Logs {
             ),
             None => exact(e.t_us),
         };
-        let boot = e.monotonic_us().map(|us| format!(" · {} after the boot", since_boot(us)));
+        let boot = e
+            .monotonic_us()
+            .map(|us| format!(" · {} after the boot", since_boot(us)));
         caption(format!("{at}{}", boot.unwrap_or_default()), cx).font_features(theme(cx).numbers.clone())
     }
 
@@ -310,7 +315,11 @@ mod tests {
 
     #[test]
     fn an_entry_that_waited_shows_both_its_times_and_an_ordinary_one_shows_one() {
-        assert_eq!(sent_at(&entry(5_000_000, "4999100")), None, "under a millisecond is how it always is");
+        assert_eq!(
+            sent_at(&entry(5_000_000, "4999100")),
+            None,
+            "under a millisecond is how it always is"
+        );
         let sent = sent_at(&entry(5_000_000, "3796000"));
         assert_eq!(sent, Some(3_796_000));
         assert_eq!(late(3_796_000, 5_000_000), "1.204 s earlier");

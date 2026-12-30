@@ -154,7 +154,9 @@ impl Sparkline {
             paths: Vec::new(),
             end: None,
         };
-        let mark = self.dot_at.map(|t| left + width * ((t - from) / (to - from).max(1.)) as f32);
+        let mark = self
+            .dot_at
+            .map(|t| left + width * ((t - from) / (to - from).max(1.)) as f32);
         for run in runs(&ts, self.gap_s) {
             let p: Vec<(f32, f32)> = run.map(|i| at(visible[i])).collect();
             match mark {

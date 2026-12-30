@@ -82,7 +82,9 @@ fn place(events: impl Iterator<Item = AuthEvent>) -> Option<String> {
 
 /// Whether logind still holds the session, for one that began in the running boot.
 pub fn is_open(id: u32) -> bool {
-    std::path::Path::new("/run/systemd/sessions").join(id.to_string()).exists()
+    std::path::Path::new("/run/systemd/sessions")
+        .join(id.to_string())
+        .exists()
 }
 
 #[cfg(test)]
@@ -110,8 +112,14 @@ mod tests {
     #[test]
     fn a_remote_sign_in_is_told_from_one_at_the_computer() {
         let ssh = [
-            root("sshd-session", "Accepted publickey for alex from 192.0.2.7 port 50412 ssh2: ED25519 SHA256:x"),
-            root("gdm-session-wor", "pam_unix(gdm-password:session): session opened for user alex(uid=1000) by alex(uid=0)"),
+            root(
+                "sshd-session",
+                "Accepted publickey for alex from 192.0.2.7 port 50412 ssh2: ED25519 SHA256:x",
+            ),
+            root(
+                "gdm-session-wor",
+                "pam_unix(gdm-password:session): session opened for user alex(uid=1000) by alex(uid=0)",
+            ),
         ];
         let [remote, local] = ssh;
         let from = place([local.clone(), remote].into_iter()).unwrap();

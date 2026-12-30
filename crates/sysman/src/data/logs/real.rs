@@ -73,8 +73,11 @@ fn measure_scans_queries_and_fetches_on_the_local_journal() {
         timed("fetch 60 rows cached", || {
             visible.iter().for_each(|r| drop(fetcher.entry(*r).unwrap()))
         });
-        let around = timed("around(6)", || fetcher.around(visible[30], 6).unwrap());
-        assert_eq!((around.before.len(), around.after.len()), (6, 6));
+        let around = timed("around(6)", || {
+            let read = fetcher.around(visible[30], Reach::Entries(6), &Stop::default());
+            read.unwrap().unwrap()
+        });
+        assert_eq!((around.before.entries.len(), around.after.entries.len()), (6, 6));
         for r in visible.iter().take(20) {
             let index = scan.index();
             let row = index.row(*r).unwrap();

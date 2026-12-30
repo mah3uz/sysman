@@ -144,7 +144,7 @@ fn states(ids: &[Id]) -> Vec<Option<Result<Unit, ReadError>>> {
     }
     #[cfg(debug_assertions)]
     if let Some(answer) = invented() {
-        return ids.iter().map(|id| answer(id)).collect();
+        return ids.iter().map(answer).collect();
     }
     let mut managers = [None, None];
     ids.iter()
@@ -214,14 +214,20 @@ pub(super) struct About {
 }
 
 fn read_unit(scan: &Scan, of: &Of, at_us: u64, tz: &TimeZone, stop: &Stop) -> UnitRead {
-    let state = mine(of).then(|| states(std::slice::from_ref(&of.id)).remove(0)).flatten();
+    let state = mine(of)
+        .then(|| states(std::slice::from_ref(&of.id)).remove(0))
+        .flatten();
     let now = state.map(|s| now_of(s, of.run.as_deref(), at_us, |us| moment(us, tz)));
     let told = if of.run.is_some() && !stop.is_set() {
         log::runs_around(&of.id, of.uid, at_us).unwrap_or_default()
     } else {
         vec![]
     };
-    let here = if of.run.is_some() { scan.index().runs(&of.id.name) } else { vec![] };
+    let here = if of.run.is_some() {
+        scan.index().runs(&of.id.name)
+    } else {
+        vec![]
+    };
     let runs = merged(told, here);
     let at = of.run.as_ref().and_then(|run| runs.iter().position(|r| &r.run == run));
     UnitRead { runs, at, now }
@@ -245,7 +251,9 @@ pub(super) struct Failing {
 
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 impl Logs {
@@ -263,7 +271,11 @@ impl Logs {
             let stop = stop.clone();
             async move {
                 let unit = of.as_ref().map(|of| read_unit(&scan, of, entry.t_us, &tz, &stop));
-                let session = if stop.is_set() { None } else { read_session(&scan.index(), row) };
+                let session = if stop.is_set() {
+                    None
+                } else {
+                    read_session(&scan.index(), row)
+                };
                 let session = session.map(|(boot, id, here)| {
                     let current = scan.index().boot_summaries().iter().any(|b| b.current && b.id == boot);
                     SessionRead {
@@ -297,7 +309,11 @@ impl Logs {
             .cards
             .iter()
             .filter_map(|c| Some((c.failing()?, c)))
-            .filter(|(key, _)| self.failing.get(key).is_none_or(|(scan, _)| *scan != self.view.key.scan))
+            .filter(|(key, _)| {
+                self.failing
+                    .get(key)
+                    .is_none_or(|(scan, _)| *scan != self.view.key.scan)
+            })
             .take(CARDS)
             .filter_map(|(key, c)| {
                 let last = index.findings().get(c.members[0])?.entries.last()?;
@@ -466,7 +482,10 @@ impl Logs {
                 .child(kv("Last entry", self.precise(ran.end_us.unwrap_or(ran.start_us)))),
             (Some(_), end) => facts
                 .child(kv("Started", self.precise(ran.start_us)))
-                .children(end.zip(lasted(ran)).map(|(end, l)| kv("Ended", format!("{} · after {l}", self.precise(end)))))
+                .children(
+                    end.zip(lasted(ran))
+                        .map(|(end, l)| kv("Ended", format!("{} · after {l}", self.precise(end)))),
+                )
                 .child(kv("How it ended", capitalised(&ending(ran, running(ran)).1))),
         };
         let facts = facts.children(ran.here.map(|t| self.tally(&t, cx)));
@@ -485,9 +504,17 @@ impl Logs {
         let buttons = actions()
             .children(only)
             .children(step("logs-run-previous", IconName::StepBack, "Previous run", earlier))
-            .children(step("logs-run-next", IconName::StepForward, "Next run", read.runs.get(at + 1)));
+            .children(step(
+                "logs-run-next",
+                IconName::StepForward,
+                "Next run",
+                read.runs.get(at + 1),
+            ));
         let untold = ran.ending.is_none().then(|| {
-            caption("When it started and how it ended is not in the part of the journal that may be read.", cx)
+            caption(
+                "When it started and how it ended is not in the part of the journal that may be read.",
+                cx,
+            )
         });
         Some(
             head()
@@ -499,7 +526,10 @@ impl Logs {
     }
 
     fn tally(&self, here: &Tally, cx: &Context<Self>) -> Div {
-        let (n, worst) = (model::thousands(here.entries), priority_label(here.worst).to_lowercase());
+        let (n, worst) = (
+            model::thousands(here.entries),
+            priority_label(here.worst).to_lowercase(),
+        );
         fact("Entries", format!("{n} in this range · worst: {worst}"), FACT_LABEL, cx)
     }
 
@@ -518,13 +548,17 @@ impl Logs {
         let to = if last {
             now
         } else {
-            read.runs[shown.end - 1].end_us.unwrap_or(read.runs[shown.end - 1].start_us)
+            read.runs[shown.end - 1]
+                .end_us
+                .unwrap_or(read.runs[shown.end - 1].start_us)
         };
         let length = to.saturating_sub(from).max(1) as f64;
         let place = |us: u64| (us.saturating_sub(from) as f64 / length).clamp(0., 1.) as f32;
         let told = |r: &Ran| {
             let (tone, how) = ending(r, running(r));
-            let lasted = r.end_us.map(|end| format!("{}, ", elapsed(end.saturating_sub(r.start_us))));
+            let lasted = r
+                .end_us
+                .map(|end| format!("{}, ", elapsed(end.saturating_sub(r.start_us))));
             (tone, format!("{}{how}", lasted.unwrap_or_default()))
         };
         let bars = read.runs[shown.clone()].iter().map(|r| {
@@ -629,4 +663,84 @@ fn ending(r: &Ran, running: bool) -> (Tone, String) {
 /// Whether a card is about a unit that failed, which has a state now.
 pub(super) fn is_failure(kind: FindingKind) -> bool {
     matches!(kind, FindingKind::FailedUnit | FindingKind::RestartLoop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAILED_US: u64 = 10_000 * SETTLE_US;
+
+    fn unit(active: &str, sub: &str, since_us: u64, run: &str) -> Unit {
+        Unit {
+            active: active.into(),
+            sub: sub.into(),
+            load: "loaded".into(),
+            since: Some(since_us),
+            invocation: Some(run.into()),
+            ..Unit::default()
+        }
+    }
+
+    fn told(read: Result<Unit, ReadError>) -> (Tone, String) {
+        let now = now_of(read, Some("a"), FAILED_US, |us| format!("{}", us / SETTLE_US));
+        (now.tone, now.text)
+    }
+
+    #[test]
+    fn a_unit_restarted_after_its_failure_reads_as_running_and_one_left_alone_as_still_failed() {
+        let later = FAILED_US + 5 * SETTLE_US;
+        let running = told(Ok(unit("active", "running", later, "b")));
+        assert_eq!(running, (Tone::Good, "Running since 10005".into()));
+        let failed = told(Ok(unit("failed", "failed", FAILED_US + 1000, "a")));
+        assert_eq!(failed, (Tone::Bad, "Still failed".into()));
+        let again = told(Ok(unit("failed", "failed", later, "b")));
+        assert_eq!(
+            again.1, "Failed at 10005",
+            "it ran in between, so this is another failure"
+        );
+        let waiting = told(Ok(unit("activating", "auto-restart", later, "a")));
+        assert_eq!(waiting, (Tone::Warning, "Restarting".into()));
+    }
+
+    #[test]
+    fn a_removed_unit_is_gone_and_one_that_could_not_be_asked_about_is_not() {
+        assert_eq!(told(Err(ReadError::Gone)).1, "Gone");
+        let unread = told(Err(ReadError::Failed("timed out".into())));
+        assert!(unread.1.contains("could not be read"));
+        let mut leftover = unit("inactive", "dead", FAILED_US, "a");
+        leftover.load = "not-found".into();
+        assert_eq!(told(Ok(leftover)).1, "Gone");
+    }
+
+    #[test]
+    fn a_run_whose_start_was_not_kept_is_still_listed_with_what_is_known() {
+        let run = |n: u128| format!("{n:032x}");
+        let tally = |n: u128, first_us| Tally {
+            run: n,
+            row: n as u32,
+            first_us,
+            last_us: first_us + 5,
+            entries: 2,
+            worst: 3,
+        };
+        let life = Run {
+            invocation: run(2),
+            start_us: 100,
+            end_us: Some(200),
+            ending: Ending::Clean,
+        };
+        let runs = merged(vec![life], vec![tally(1, 50), tally(2, 110)]);
+        let told: Vec<_> = runs
+            .iter()
+            .map(|r| (r.run.clone(), r.start_us, r.ending.is_some(), r.here.is_some()))
+            .collect();
+        assert_eq!(told, [(run(1), 50, false, true), (run(2), 100, true, true)]);
+    }
+
+    #[test]
+    fn a_sign_in_session_is_not_taken_for_a_program_that_ran() {
+        assert!(!unit_shown("session-2.scope") && !unit_shown("init.scope"));
+        assert!(unit_shown("app-gnome-firefox-4127.scope"));
+    }
 }
