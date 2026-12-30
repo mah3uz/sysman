@@ -727,7 +727,7 @@ fn the_agent_and_its_programs_write_only_where_they_may() {
 #[test]
 fn the_folder_goes_when_it_is_empty_and_stays_when_something_was_written() {
     let mut launch = launch("asks");
-    launch.settings = Some(("agent.json".into(), json!({ "ask": true })));
+    launch.settings = Some(("agent.json".into(), "{}".into()));
     for answer in [Answer::No, Answer::AllowOnce] {
         let mut scene = Scene::with(&launch, PATIENCE);
         scene.talk().say(Message::new("go"));

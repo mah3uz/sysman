@@ -47,6 +47,8 @@ const SYSTEM: &[&str] = &[
     "/home/linuxbrew/.linuxbrew/bin",
 ];
 
+pub(super) const SETTINGS: &str = "{settings}";
+
 struct Known {
     name: &'static str,
     program: &'static str,
@@ -57,7 +59,8 @@ struct Known {
     env_held: &'static [(&'static str, &'static str)],
     /// The modes in which it asks, best first. Without any, `settings` make it ask.
     modes: &'static [&'static str],
-    settings: Option<(&'static str, fn() -> Value)>,
+    /// A file beside its folder; [`SETTINGS`] in `args` stands for it.
+    settings: Option<(&'static str, &'static str)>,
     meta: Option<fn() -> Value>,
     oldest: u32,
     /// A variable, what it is without it, and what is below that.
@@ -106,8 +109,9 @@ static KNOWN: &[Known] = &[
     Known {
         name: "Gemini",
         program: "gemini",
-        args: &["--acp", "--approval-mode", "default"],
+        args: &["--acp", "--approval-mode", "default", "--admin-policy", SETTINGS],
         modes: &["default"],
+        settings: Some(("policy.toml", GEMINI)),
         own: &[("GEMINI_CLI_HOME", "", ".gemini")],
         ..PLAIN
     },
@@ -115,14 +119,13 @@ static KNOWN: &[Known] = &[
         name: "OpenCode",
         program: "opencode",
         args: &["acp"],
-        settings: Some(("opencode.json", opencode)),
+        settings: Some(("opencode.json", OPENCODE)),
         oldest: 2,
         own: &[
             ("XDG_CONFIG_HOME", ".config", "opencode"),
             ("XDG_DATA_HOME", ".local/share", "opencode"),
             ("XDG_STATE_HOME", ".local/state", "opencode"),
             ("XDG_CACHE_HOME", ".cache", "opencode"),
-            ("", ".opencode", ""),
         ],
         ..PLAIN
     },
@@ -158,18 +161,25 @@ fn claude() -> Value {
     json!({ "claudeCode": { "options": { "settingSources": [], "allowDangerouslySkipPermissions": false } } })
 }
 
-fn opencode() -> Value {
-    json!({
-        "$schema": "https://opencode.ai/config.json",
-        "permissions": [
-            { "action": "*", "resource": "*", "effect": "ask" },
-            { "action": "read", "resource": "*", "effect": "allow" },
-            { "action": "glob", "resource": "*", "effect": "allow" },
-            { "action": "grep", "resource": "*", "effect": "allow" },
-            { "action": "external_directory", "resource": "*", "effect": "allow" },
-        ],
-    })
+/// Of the highest rank, so that nothing the user allowed beforehand passes unasked.
+const GEMINI: &str = r#"[[rule]]
+toolName = ["run_shell_command", "write_file", "replace", "web_fetch", "invoke_agent", "activate_skill", "mcp_*"]
+decision = "ask_user"
+priority = 999
+"#;
+
+/// The last rule that fits wins, and a file nearer to the folder comes after the user's own.
+const OPENCODE: &str = r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "ask" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "external_directory", "resource": "*", "effect": "allow" }
+  ]
 }
+"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -201,7 +211,7 @@ pub struct Launch {
     pub(super) env: BTreeMap<String, String>,
     pub(super) env_held: BTreeMap<String, String>,
     pub(super) modes: Vec<String>,
-    pub(super) settings: Option<(String, Value)>,
+    pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
     pub(super) own: Vec<PathBuf>,
 }
@@ -285,7 +295,7 @@ fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
         env,
         env_held: map(known.env_held),
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
-        settings: known.settings.map(|(name, make)| (name.to_owned(), make())),
+        settings: known.settings.map(|(name, text)| (name.to_owned(), text.to_owned())),
         meta: known.meta.map(|make| make()),
         own: known
             .own

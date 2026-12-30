@@ -10,11 +10,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
-use super::find::Launch;
+use super::find::{Launch, SETTINGS};
 use super::keep::{self, Job, Kept, Word};
 use super::limit::{self, Held, Power};
 use super::message::{Message, last_words, plain};
-use super::step::{Fields, Step};
+use super::step::{Fields, Kind, Step};
 use super::tree::{self, Use};
 use crate::data::router::{self, Way};
 
@@ -247,15 +247,15 @@ struct Place {
 }
 
 impl Place {
-    fn make(state: &Path, settings: Option<&(String, Value)>) -> io::Result<Self> {
+    fn make(state: &Path, settings: Option<&(String, String)>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let folder = state.join(format!("{}-{}", now.as_nanos(), std::process::id()));
         let work = folder.join("work");
         fs::create_dir_all(&work)?;
         let settings = settings
-            .map(|(name, value)| {
+            .map(|(name, text)| {
                 let file = folder.join(name);
-                fs::write(&file, value.to_string()).map(|()| file)
+                fs::write(&file, text).map(|()| file)
             })
             .transpose()?;
         Ok(Self { folder, work, settings })
@@ -277,6 +277,15 @@ fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
     if hold {
         env.extend(launch.env_held.clone());
     }
+    // Held, an agent could not make them itself.
+    for folder in launch
+        .own
+        .iter()
+        .filter(|own| own.extension().is_none() && !own.exists())
+    {
+        fs::create_dir_all(folder).ok();
+    }
+    let settings = place.settings.as_deref().unwrap_or(Path::new("")).to_string_lossy();
     let temporary = [
         std::env::temp_dir(),
         "/tmp".into(),
@@ -290,7 +299,7 @@ fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
     writable.push(place.work.clone());
     Job {
         program: launch.program.clone(),
-        args: launch.args.clone(),
+        args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
         env,
         folder: place.work.clone(),
         writable,

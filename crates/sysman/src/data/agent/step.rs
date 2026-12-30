@@ -3,7 +3,6 @@ use serde_json::{Map, Value};
 use super::message::{plain, revealed};
 
 const OUTPUT_BYTES: usize = 64 * 1024;
-const TITLE_CHARS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -39,6 +38,7 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub id: String,
+    /// In full. Some agents put the command here and nowhere else.
     pub title: String,
     pub kind: Kind,
     pub state: State,
@@ -47,7 +47,7 @@ pub struct Step {
     /// In full, however long.
     pub changes: Vec<Change>,
     pub files: Vec<String>,
-    /// What the tool was given, when that is neither a command nor a change.
+    /// What the tool was given, when the command or the changes are not all of it.
     pub input: Option<String>,
     /// Cut at the front when it is long.
     pub output: String,
@@ -111,7 +111,12 @@ impl Fields {
         let input = self.0.get("rawInput");
         let command = input.and_then(command);
         let changes: Vec<Change> = self.list("content").iter().filter_map(change).collect();
-        let told = command.is_some() || !changes.is_empty();
+        let told = !changes.is_empty()
+            || command.is_some()
+                && input.and_then(Value::as_object).is_some_and(|given| {
+                    let shown = ["command", "cmd", "description"];
+                    given.keys().all(|name| shown.contains(&name.as_str()))
+                });
         let mut output: String = self
             .list("content")
             .iter()
@@ -123,7 +128,7 @@ impl Fields {
         }
         Step {
             id: id.to_owned(),
-            title: revealed(self.text("title")).chars().take(TITLE_CHARS).collect(),
+            title: revealed(self.text("title")),
             kind: match self.text("kind") {
                 "read" => Kind::Read,
                 "search" => Kind::Search,
