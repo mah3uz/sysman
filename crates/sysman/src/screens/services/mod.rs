@@ -659,7 +659,7 @@ impl Services {
         let range = self.range.label();
         let summary = match read {
             None => "Reading what failed…".to_owned(),
-            Some((.., Err(_))) => "Failures are not recorded: sysman's collector has not run yet".to_owned(),
+            Some((.., Err(e))) => format!("Past failures could not be read: {e}"),
             Some((.., Ok(None))) => "This collector is too old to record failures; restart it after the update".into(),
             Some((.., Ok(Some(f)))) => match f.len() {
                 0 => format!("No unit failed in the last {range}"),
