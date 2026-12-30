@@ -1,17 +1,96 @@
-use gpui::{Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, relative};
+use gpui::{
+    Anchor, AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px, relative,
+};
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
+use journal::categories::Category;
 
-use super::model::{self, Span, thousands};
-use super::{Item, Logs};
-use crate::data::logs::now_us;
-use crate::ui::theme::{rem_px, theme};
+use super::facets::{key_of, title};
+use super::menu::{Choice, choice_menu};
+use super::model::{self, Level, Span, rough, thousands};
+use super::{BUCKETS, Item, LANE_BUCKETS, Logs, chips};
+use crate::data::logs::{Bucket, Field, PARTS, Part, bucket_span, now_us};
+use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
+use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
+use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::timeline::{self, Brushed, brushable};
+
+pub(super) const HINT: &str = "Drag across to zoom in";
+const SPLITS: [Option<Field>; 5] = [
+    None,
+    Some(Field::Unit),
+    Some(Field::App),
+    Some(Field::User),
+    Some(Field::Category),
+];
+const AXIS: f32 = 34.;
+const ERRORS_LEAST: f32 = 3.;
+const UNLIT: f32 = 0.25;
+/// The room one name needs to have its count beside it.
+const COUNTED: f32 = 90.;
+
+type Slice = (u64, u64);
+
+#[derive(Default)]
+pub(super) struct Strip {
+    /// `None` is by level.
+    pub split: Option<Field>,
+    /// The values that hold the hues, so one keeps its hue when others come and go.
+    hues: [Option<String>; PARTS],
+    /// Where in the split's values each hue's is.
+    places: [Option<usize>; PARTS],
+    hover: Option<usize>,
+    lit: Option<usize>,
+    /// The slices that were zoomed out of to reach this one, the widest first.
+    trail: Vec<Slice>,
+}
+
+impl Strip {
+    pub fn load(split: Option<&str>) -> Strip {
+        let split = SPLITS.into_iter().flatten().find(|f| Some(key_of(*f)) == split);
+        Strip {
+            split,
+            ..Strip::default()
+        }
+    }
+}
+
+/// Which value each hue is for: those seen before keep theirs, new ones take what is free, the largest first.
+fn places(before: &[Option<String>; PARTS], now: &[&str]) -> [Option<usize>; PARTS] {
+    let mut out = before
+        .each_ref()
+        .map(|name| now.iter().position(|n| Some(*n) == name.as_deref()));
+    for i in 0..now.len() {
+        if !out.contains(&Some(i))
+            && let Some(free) = out.iter_mut().find(|p| p.is_none())
+        {
+            *free = Some(i);
+        }
+    }
+    out
+}
+
+enum Click {
+    Level(Level),
+    Value(Choice),
+    Nothing,
+}
+
+/// One of the things the bars are made of.
+struct Made {
+    name: SharedString,
+    colour: Hsla,
+    count: u64,
+    click: Click,
+}
 
 impl Logs {
     /// How the scope reads mid-sentence: "this boot", "the last 24 hr", "boot −1".
@@ -181,15 +260,22 @@ impl Logs {
         out
     }
 
+    pub(super) fn bars_across(&self) -> usize {
+        let most = if self.lanes_open { LANE_BUCKETS } else { BUCKETS };
+        crate::data::logs::buckets_in(self.view.across, most)
+    }
+
     pub(super) fn brushed(&mut self, brushed: Brushed, cx: &mut Context<Self>) {
-        let (from, to) = self.view.range;
         match brushed {
-            Brushed::Slice(a, b) if to > from => {
-                let at = |f: f32| from + ((to - from) as f64 * f as f64) as u64;
-                self.set_controls(|c| c.window = Some((at(a), at(b))), cx);
+            Brushed::Slice(a, b) if !self.view.buckets.is_empty() => {
+                let n = self.bars_across();
+                let first = ((a * n as f32) as usize).min(n - 1);
+                let last = ((b * n as f32).ceil() as usize).clamp(first + 1, n) - 1;
+                let span = |i| bucket_span(i, self.view.across, n);
+                self.zoom(Some((span(first).0, span(last).1)), cx);
             }
             Brushed::DoubleClick => {
-                self.set_controls(|c| c.window = None, cx);
+                self.zoom(None, cx);
                 if self.lanes_open {
                     self.set_category(None, cx);
                 }
@@ -204,39 +290,324 @@ impl Logs {
         }
     }
 
-    /// The dragged-out or applied slice as fractions of the scope.
+    /// Shows only this slice, or with `None` the whole range again.
+    pub(super) fn zoom(&mut self, to: Option<Slice>, cx: &mut Context<Self>) {
+        let now = self.controls.window;
+        if to == now {
+            return;
+        }
+        let trail = &mut self.strip.trail;
+        match (now, to) {
+            (None, _) | (_, None) => trail.clear(),
+            (Some(now), Some(to)) => match trail.iter().position(|w| *w == to) {
+                Some(back) => trail.truncate(back),
+                None => trail.push(now),
+            },
+        }
+        self.strip.hover = None;
+        self.lane_hover = None;
+        self.set_controls(|c| c.window = to, cx);
+    }
+
+    /// What is being dragged out, or a slice whose bars are still to come, as fractions of what is drawn.
     pub(super) fn slice(&self) -> Option<(f32, f32)> {
-        let (from, to) = self.view.range;
-        match (self.brush.dragged(), self.controls.window) {
-            (Some(drag), _) => Some(drag),
-            (None, Some((a, b))) if to > from => {
-                let f = |x: u64| (x.saturating_sub(from) as f32 / (to - from) as f32).clamp(0., 1.);
-                Some((f(a), f(b)))
+        let (from, to) = self.view.across;
+        if let Some(drag) = self.brush.dragged() {
+            return Some(drag);
+        }
+        let (a, b) = self.controls.window.filter(|_| to > from)?;
+        let f = |x: u64| (x.saturating_sub(from) as f32 / (to - from) as f32).clamp(0., 1.);
+        Some((f(a), f(b + 1))).filter(|s| *s != (0., 1.))
+    }
+
+    /// The way back from a slice; `hint` stands there while nothing is sliced, so nothing moves.
+    pub(super) fn trail(&self, hint: &'static str, cx: &Context<Self>) -> Div {
+        let t = theme(cx);
+        let row = div()
+            .flex_1()
+            .min_w_0()
+            .h(rem_px(18.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(5.))
+            .text_size(t.small_caption)
+            .font_features(t.numbers.clone())
+            .text_color(t.text_tertiary);
+        let Some(window) = self.controls.window else {
+            return row.child(div().min_w_0().truncate().child(hint));
+        };
+        let back = |id: &'static str, to: Option<Slice>, name: String, tip: &'static str| {
+            ring(div().id(id), t.blue)
+                .flex_shrink_0()
+                .rounded(rem_px(3.))
+                .text_color(t.blue)
+                .cursor_pointer()
+                .hover(|d| d.underline())
+                .child(name)
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.zoom(to, cx)))
+        };
+        let step = || div().flex_shrink_0().child("›");
+        let mut whole = self.scope_name();
+        if let Some(first) = whole.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let trail = &self.strip.trail;
+        let earlier = trail.last().map(|&w| {
+            back(
+                "logs-trail-back",
+                Some(w),
+                model::between(w.0, w.1, &self.tz),
+                "Back to the slice before",
+            )
+        });
+        row.child(back("logs-trail-whole", None, whole, "Back to the whole range"))
+            .children((trail.len() > 1).then(|| step().child(" …")))
+            .children(earlier.map(|e| {
+                let row = div().flex_shrink_0().flex().flex_row().gap(rem_px(5.));
+                row.child(step()).child(e)
+            }))
+            .child(step())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(t.weight_medium)
+                    .text_color(t.text)
+                    .child(model::between(window.0, window.1, &self.tz)),
+            )
+    }
+
+    fn set_split(&mut self, split: Option<Field>, cx: &mut Context<Self>) {
+        self.strip.split = split;
+        self.strip.lit = None;
+        self.save_lanes();
+        self.recompute(cx);
+        cx.notify();
+    }
+
+    /// Gives the values of a new split their hues.
+    pub(super) fn settle_split(&mut self) {
+        let Some(split) = &self.view.split else { return };
+        let names: Vec<&str> = split.values.iter().map(|v| v.value.as_str()).collect();
+        let places = places(&self.strip.hues, &names);
+        self.strip.hues = places.map(|p| p.map(|i| names[i].to_string()));
+        self.strip.places = places;
+    }
+
+    /// What the bars are made of from the top down, and how much of each is in every bar.
+    fn made_of(&self, t: &Theme) -> (Vec<Made>, Vec<[u64; PARTS + 1]>) {
+        let Some(split) = &self.view.split else {
+            let bands = |b: &Bucket| [b.errors, b.warnings, b.notices, b.info, 0, 0].map(u64::from);
+            let bars: Vec<_> = self.view.buckets.iter().map(bands).collect();
+            let levels = [
+                ("Errors", t.red, Level::Errors),
+                ("Warnings", t.orange, Level::Warning),
+                ("Notices", t.blue, Level::Notice),
+                ("Info", t.text_tertiary.opacity(0.35), Level::All),
+            ];
+            let made = levels.into_iter().enumerate().map(|(i, (name, colour, level))| Made {
+                name: name.into(),
+                colour,
+                count: bars.iter().map(|b| b[i]).sum(),
+                click: Click::Level(level),
+            });
+            return (made.collect(), bars);
+        };
+        let hues = [t.blue, t.teal, t.indigo, t.green, t.purple];
+        let mut made: Vec<Made> = vec![];
+        let mut order = vec![];
+        for (place, colour) in self.strip.places.iter().zip(hues) {
+            let Some((i, v)) = place.and_then(|i| Some((i, split.values.get(i)?))) else {
+                continue;
+            };
+            let (value, shown) = match split.field {
+                Field::User => {
+                    let name = v.value.parse().map_or(v.value.clone(), |uid| self.person(uid));
+                    (name.clone(), name)
+                }
+                Field::Category => {
+                    let known = Category::from_key(&v.value);
+                    let label = known.map_or_else(|| v.value.clone(), |c| model::category_label(c).to_string());
+                    (v.value.clone(), label)
+                }
+                _ => (v.value.clone(), v.value.clone()),
+            };
+            order.push(i);
+            made.push(Made {
+                name: model::plain(&shown).into(),
+                colour,
+                count: v.by_priority.total().into(),
+                click: Click::Value(Choice::new(title(split.field), Part::Key(key_of(split.field)), value)),
+            });
+        }
+        let other: u64 = split.buckets.iter().map(|b| u64::from(b[PARTS])).sum();
+        if other > 0 {
+            order.push(PARTS);
+            made.push(Made {
+                name: "Other".into(),
+                colour: t.text_tertiary.opacity(0.35),
+                count: other,
+                click: Click::Nothing,
+            });
+        }
+        let bar = |b: &[u32; PARTS + 1]| {
+            let mut out = [0; PARTS + 1];
+            for (to, &from) in out.iter_mut().zip(&order) {
+                *to = u64::from(b[from]);
             }
-            _ => None,
+            out
+        };
+        (made, split.buckets.iter().map(bar).collect())
+    }
+
+    fn click_on(&mut self, click: &Click, event: &gpui::ClickEvent, cx: &mut Context<Self>) {
+        match click {
+            Click::Level(level) => self.set_level(*level, cx),
+            Click::Value(choice) => self.pick(choice, self.names(choice), event, cx),
+            Click::Nothing => {}
         }
     }
 
-    /// Entries per bucket over the scope, stacked by priority, with the dragged slice outlined.
-    pub(super) fn strip(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// Whether the query already asks for this value.
+    pub(super) fn names(&self, choice: &Choice) -> bool {
+        chips::has(&self.text, &choice.part, |v| self.same(&choice.part, v, &choice.value))
+    }
+
+    fn made_item(&self, i: usize, made: Made, counted: bool, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let (from, to) = self.view.range;
-        let stacks = self.view.buckets.iter();
-        let stacks = stacks.map(|b| [b.info, b.notices, b.warnings, b.errors].map(u64::from));
-        let colours = [t.text_tertiary.opacity(0.35), t.blue, t.orange, t.red];
-        let bars = timeline::bars("logs-strip", stacks, colours, cx).children(self.slice().map(|s| {
-            timeline::slice(s)
-                .top(px(-2.))
-                .bottom(px(-2.))
-                .rounded(rem_px(3.))
-                .border_1()
-                .border_color(t.blue.opacity(0.8))
-                .bg(t.blue.opacity(0.08))
-        }));
-        let bars = brushable(bars, |this| &mut this.brush, Self::brushed, cx).tooltip(|window, cx| {
-            gpui_component::tooltip::Tooltip::new("Drag across to narrow the time · double-click to clear")
-                .build(window, cx)
+        let Made {
+            name,
+            colour,
+            count,
+            click,
+        } = made;
+        let n = div()
+            .flex_shrink_0()
+            .text_color(t.text_tertiary)
+            .child(thousands(count));
+        let item = legend::item(legend::square(colour), name.clone())
+            .children(counted.then_some(n))
+            .px(rem_px(4.))
+            .rounded(rem_px(3.))
+            .min_w_0()
+            .id(("logs-made-of", i))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                let lit = over.then_some(i);
+                if this.strip.lit != lit && (*over || this.strip.lit == Some(i)) {
+                    this.strip.lit = lit;
+                    cx.notify();
+                }
+            }));
+        let tip = match &click {
+            Click::Level(Level::All) => "click to show every level",
+            Click::Level(_) => "click to show only these and worse",
+            Click::Value(choice) if self.names(choice) => "click to take this filter out",
+            Click::Value(_) => "click to show only this, Alt+click to hide it",
+            Click::Nothing => "all the rest, and entries that name none",
+        };
+        let tip = format!("{name}: {} · {tip}", thousands(count));
+        let item = item.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        let offered = match &click {
+            Click::Nothing => return item.into_any_element(),
+            Click::Level(_) => None,
+            Click::Value(choice) => Some(choice.clone()),
+        };
+        let item = ring(item, t.blue)
+            .cursor_pointer()
+            .hover(|d| d.bg(t.card_hover))
+            .on_click(cx.listener(move |this, e, _, cx| this.click_on(&click, e, cx)));
+        let logs = cx.entity().downgrade();
+        match offered {
+            Some(choice) => item
+                .context_menu(move |menu, window, cx| choice_menu(menu, &logs, |_| vec![choice.clone()], window, cx))
+                .into_any_element(),
+            None => item.into_any_element(),
+        }
+    }
+
+    /// Entries over time, with what they are of, the dragged slice and the way back from one.
+    pub(super) fn strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let (from, to) = self.view.across;
+        let (made, bars) = self.made_of(t);
+        let most = bars.iter().map(|b| b.iter().sum::<u64>()).max().unwrap_or(0);
+        let lit = self.strip.lit;
+        let mut colours = [t.text_tertiary; PARTS + 1];
+        for (i, (to, made)) in colours.iter_mut().zip(&made).enumerate() {
+            let dim = lit.is_some_and(|lit| lit != i);
+            *to = made.colour.opacity(if dim { UNLIT } else { 1. });
+        }
+        colours.reverse();
+        let mut least = [0.; PARTS + 1];
+        if self.view.split.is_none() {
+            least[PARTS] = ERRORS_LEAST;
+        }
+        let stacks = bars.iter().map(|b| {
+            let mut up = *b;
+            up.reverse();
+            up
         });
+        let n = bars.len();
+        let hover = self.strip.hover.filter(|i| *i < n && self.brush.dragged().is_none());
+        let drawn = timeline::rooted_bars("logs-strip", stacks, colours, least, cx)
+            .children(hover.map(|i| {
+                timeline::slice((i as f32 / n as f32, (i + 1) as f32 / n as f32))
+                    .top_0()
+                    .bottom_0()
+                    .bg(t.wash.opacity(0.10))
+            }))
+            .children(self.slice().map(|s| {
+                timeline::slice(s)
+                    .top(px(-2.))
+                    .bottom(px(-2.))
+                    .rounded(rem_px(3.))
+                    .border_1()
+                    .border_color(t.blue.opacity(0.8))
+                    .bg(t.blue.opacity(0.08))
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.strip.hover.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        let drawn = brushable(drawn, |this| &mut this.brush, Self::brushed, cx).on_mouse_move(cx.listener(
+            move |this, e: &MouseMoveEvent, _, cx| {
+                let hover = this.brush.at(e.position, n);
+                if hover != this.strip.hover {
+                    this.strip.hover = hover;
+                    cx.notify();
+                }
+            },
+        ));
+        let tip = hover.map(|i| deferred(self.bar_tip(i, &made, &bars[i], cx).top(relative(1.)).mt(rem_px(4.))));
+        let mark = |n: u64| div().child(rough(n));
+        let axis = div()
+            .id("logs-strip-axis")
+            .w(rem_px(AXIS))
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_end()
+            .justify_between()
+            .pr(rem_px(6.))
+            .text_size(t.axis)
+            .line_height(relative(1.))
+            .text_color(t.text_tertiary)
+            .font_features(t.numbers.clone())
+            .when(most > 0, |d| d.child(mark(most)))
+            .when(most >= 8, |d| d.child(mark((most as f64 / 4.).round() as u64)))
+            .child(mark(0))
+            .tooltip(|window, cx| {
+                Tooltip::new("Square-root scale: a bar half as high holds a quarter, so quiet times stay in sight")
+                    .build(window, cx)
+            });
+        let width = self.brush.area().size.width;
+        let counts = width <= px(0.) || width >= rem_px(COUNTED).to_pixels(window.rem_size()) * made.len() as f32;
+        let made = made.into_iter().enumerate();
+        let made = made.map(|(i, m)| self.made_item(i, m, counts, cx));
         hairline_bottom(
             div()
                 .flex_shrink_0()
@@ -244,20 +615,172 @@ impl Logs {
                 .flex_col()
                 .gap(rem_px(3.))
                 .px(rem_px(14.))
-                .pt(rem_px(4.))
-                .pb(rem_px(6.)),
+                .pt(rem_px(3.))
+                .pb(rem_px(5.)),
             t,
         )
         .child(
-            div().flex().flex_row().items_end().gap(rem_px(8.)).child(bars).child(
-                Button::new("logs-lanes")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::ChevronDown))
-                    .tooltip("Lanes by category, with what sysman recorded")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_lanes_open(true, cx))),
-            ),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem_px(8.))
+                .child(self.trail(HINT, cx))
+                .child(self.split_button(cx))
+                .child(
+                    Button::new("logs-lanes")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ChevronDown))
+                        .tooltip("Lanes by category, with what sysman recorded")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_lanes_open(true, cx))),
+                ),
         )
-        .child(timeline::ticks(model::ticks(from, to, &self.tz), cx).mr(rem_px(30.)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .child(axis)
+                .child(div().relative().flex_1().min_w_0().flex().child(drawn).children(tip)),
+        )
+        .child(timeline::ticks(model::ticks(from, to, &self.tz), cx).ml(rem_px(AXIS)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .h(rem_px(16.))
+                .ml(rem_px(AXIS - 4.))
+                .gap(rem_px(8.))
+                .overflow_hidden()
+                .text_size(t.small_caption)
+                .text_color(t.text_secondary)
+                .font_features(t.numbers.clone())
+                .children(made),
+        )
+    }
+
+    fn bar_tip(&self, i: usize, made: &[Made], bar: &[u64; PARTS + 1], cx: &Context<Self>) -> Div {
+        let t = theme(cx);
+        let (from, to) = bucket_span(i, self.view.across, self.view.buckets.len());
+        let total: u64 = bar.iter().sum();
+        let entries = if total == 1 { "entry" } else { "entries" };
+        let of = made.iter().zip(bar).filter(|(_, n)| **n > 0).map(|(m, n)| {
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .gap(rem_px(12.))
+                .child(legend::item(legend::square(m.colour), m.name.clone()))
+                .child(thousands(*n))
+        });
+        let levels = self.view.split.as_ref().and_then(|_| {
+            let b = self.view.buckets.get(i)?;
+            let some = [(b.errors, "errors"), (b.warnings, "warnings")];
+            let said: Vec<String> = some
+                .into_iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, name)| format!("{} {name}", thousands(n.into())))
+                .collect();
+            (!said.is_empty()).then(|| format!("of them {}", said.join(", ")))
+        });
+        timeline::tip(i, self.view.buckets.len(), cx)
+            .py(rem_px(5.))
+            .flex()
+            .flex_col()
+            .gap(rem_px(2.))
+            .child(
+                div()
+                    .font_weight(t.weight_medium)
+                    .child(model::between(from, to + 1, &self.tz)),
+            )
+            .child(
+                div()
+                    .text_color(t.text_secondary)
+                    .child(format!("{} {entries}", thousands(total))),
+            )
+            .children(of)
+            .children(levels.map(|l| div().text_color(t.text_secondary).child(l)))
+    }
+
+    fn split_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let name = |f: Option<Field>| f.map_or("Level", title);
+        let split = self.strip.split;
+        let logs = cx.entity().downgrade();
+        Button::new("logs-split")
+            .ghost()
+            .xsmall()
+            .label(format!("By {}", name(split).to_lowercase()))
+            .dropdown_caret(true)
+            .tooltip("What the bars are coloured by")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                SPLITS.into_iter().fold(menu, |menu, f| {
+                    let logs = logs.clone();
+                    let item = PopupMenuItem::new(name(f)).checked(f == split);
+                    menu.item(item.on_click(move |_, _, cx| {
+                        logs.update(cx, |l, cx| l.set_split(f, cx)).ok();
+                    }))
+                })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::super::testing::{entries, open, shown};
+    use super::*;
+
+    #[test]
+    fn a_name_keeps_its_hue_when_others_come_and_go() {
+        let hues = |names: [&str; 5]| names.map(|n| (!n.is_empty()).then(|| n.to_string()));
+        let first = places(&hues([""; 5]), &["a", "b", "c", "d", "e"]);
+        assert_eq!(first, [0, 1, 2, 3, 4].map(Some));
+        let next = places(&hues(["a", "b", "c", "d", "e"]), &["e", "x", "c"]);
+        assert_eq!(
+            next,
+            [Some(1), None, Some(2), None, Some(0)],
+            "zooming in must not repaint what is still there"
+        );
+    }
+
+    #[gpui::test]
+    fn a_slice_zooms_to_what_it_held_and_leaves_a_way_back(cx: &mut TestAppContext) {
+        let (logs, cx) = open(entries(), cx);
+        let all = shown(&logs, cx);
+        let bars = |logs: &Logs| -> u64 { logs.view.buckets.iter().map(|b| u64::from(b.total())).sum() };
+        logs.read_with(cx, |l, _| assert_eq!(bars(l), all));
+        logs.update(cx, |l, cx| l.brushed(Brushed::Slice(0., 0.5), cx));
+        shown(&logs, cx);
+        let first = logs.read_with(cx, |l, _| l.controls.window);
+        logs.update(cx, |l, cx| l.brushed(Brushed::Slice(0., 0.5), cx));
+        let some = shown(&logs, cx);
+        logs.read_with(cx, |l, _| {
+            assert!(some < all && some > 0, "{some}");
+            assert_eq!(bars(l), some, "the strip shows the slice and nothing else");
+            assert_eq!(l.strip.trail, [first.unwrap()]);
+        });
+        logs.update(cx, |l, cx| l.zoom(first, cx));
+        logs.read_with(cx, |l, _| assert!(l.strip.trail.is_empty()));
+        logs.update(cx, |l, cx| l.brushed(Brushed::DoubleClick, cx));
+        assert_eq!(shown(&logs, cx), all);
+    }
+
+    #[gpui::test]
+    fn a_name_under_the_strip_shows_as_many_as_it_says(cx: &mut TestAppContext) {
+        let (logs, cx) = open(entries(), cx);
+        for split in [Field::Unit, Field::App, Field::User, Field::Category] {
+            logs.update(cx, |l, cx| l.set_split(Some(split), cx));
+            shown(&logs, cx);
+            let made = logs.update(cx, |l, cx| l.made_of(theme(cx)).0);
+            assert!(made.len() > 1, "{split:?}");
+            for made in made.iter().filter(|m| matches!(m.click, Click::Value(_))) {
+                let click = gpui::ClickEvent::default();
+                logs.update(cx, |l, cx| l.click_on(&made.click, &click, cx));
+                assert_eq!(shown(&logs, cx), made.count, "{split:?} {}", made.name);
+                logs.update(cx, |l, cx| l.click_on(&made.click, &click, cx));
+                logs.read_with(cx, |l, _| assert_eq!(l.text, "", "a second click takes it out"));
+            }
+        }
     }
 }

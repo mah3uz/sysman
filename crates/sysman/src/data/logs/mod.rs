@@ -20,8 +20,8 @@ use journal::reader::{self, Access, Backend, Journal};
 pub use accounts::{People, group_name, is_user, user_name};
 pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
 pub use index::{
-    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Tally, Top, Visible,
-    end_note, same_value,
+    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, PARTS, Row, Split, Tally,
+    Top, Visible, bucket_span, buckets_in, end_note, same_value,
 };
 pub use journalctl::{Command, journalctl};
 pub use query::{

@@ -34,6 +34,7 @@ const _: () = assert!(std::mem::size_of::<Row>() <= 40);
 pub(super) const COMM_BYTES: usize = 15;
 // `_AUDIT_SESSION` and `_AUDIT_LOGINUID` hold this for "none", so it must never match.
 const NO_ID: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Origin {
@@ -245,6 +246,8 @@ pub enum Field {
     Source,
     /// Exactly that level, where `prio:` also takes the worse ones.
     Priority,
+    /// Counts for every category an entry is in, as in `cat:`.
+    Category,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +266,66 @@ pub struct Top {
 pub struct Lane {
     pub category: Category,
     pub counts: Vec<u32>,
+    /// The worst priority in each bucket.
+    pub worst: Vec<u8>,
+}
+
+pub const PARTS: usize = 5;
+
+/// A [`Index::histogram`] by the most frequent values of a field, where each entry is counted once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    pub field: Field,
+    /// At most [`PARTS`], counted as in [`Index::top`].
+    pub values: Vec<Count>,
+    /// By the place in `values`; the last is for entries with none of them.
+    pub buckets: Vec<[u32; PARTS + 1]>,
+}
+
+struct Keys<'a> {
+    field: Field,
+    index: &'a Index,
+    labels: Vec<String>,
+    by_origin: Vec<[u32; 2]>,
+    by_name: Vec<u32>,
+}
+
+impl Keys<'_> {
+    fn len(&self) -> usize {
+        match self.field {
+            Field::Source => self.index.names.len(),
+            _ => self.labels.len(),
+        }
+    }
+
+    fn label(&self, i: usize) -> &str {
+        match self.field {
+            Field::Source => self.index.name(i as u32),
+            _ => &self.labels[i],
+        }
+    }
+
+    fn each(&self, r: &Row, mut f: impl FnMut(usize)) {
+        let [a, b] = match self.field {
+            Field::Category => {
+                for c in Category::ALL.into_iter().filter(|c| r.categories.contains(*c)) {
+                    f(c as usize);
+                }
+                return;
+            }
+            Field::Priority => [u32::from(r.priority), NONE],
+            Field::Source if r.package || self.index.name(r.extra).is_empty() => [NONE; 2],
+            Field::Source => [r.extra, NONE],
+            Field::Unit => [self.by_origin[r.origin as usize][0], self.by_name[r.source as usize]],
+            Field::User | Field::Group | Field::App | Field::Exe => self.by_origin[r.origin as usize],
+        };
+        if a != NONE {
+            f(a as usize);
+        }
+        if b != NONE && b != a {
+            f(b as usize);
+        }
+    }
 }
 
 impl AsRef<[u32]> for Lane {
@@ -713,12 +776,7 @@ impl Index {
         }
     }
 
-    /// Adding a value's token to the query must leave exactly that many entries.
-    pub fn top(&self, field: Field, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
-        const NONE: u32 = u32::MAX;
-        if field == Field::Group {
-            return self.top_groups(q, hits, n);
-        }
+    fn keys(&self, field: Field) -> Keys<'_> {
         let mut labels: Vec<String> = vec![];
         let mut slots: HashMap<&str, u32> = HashMap::new();
         let mut by_name = vec![NONE; self.names.len()];
@@ -731,7 +789,8 @@ impl Index {
         };
         match field {
             Field::Priority => labels.extend((0..=7).map(|p| level_name(p).to_string())),
-            Field::Source => {}
+            Field::Category => labels.extend(Category::ALL.map(|c| c.key().to_string())),
+            Field::Source | Field::Group => {}
             Field::User => {
                 let mut uids: HashMap<u32, u32> = HashMap::new();
                 let mut slot = |uid: Option<u32>| match uid {
@@ -745,7 +804,6 @@ impl Index {
                     *keys = [slot(o.uid()), slot(o.login_uid())];
                 }
             }
-            Field::Group => {}
             Field::Unit | Field::App | Field::Exe => {
                 for (keys, o) in by_origin.iter_mut().zip(&self.origins) {
                     let id = match field {
@@ -766,32 +824,88 @@ impl Index {
                 }
             }
         }
-        let len = if field == Field::Source {
-            self.names.len()
-        } else {
-            labels.len()
-        };
-        let mut counts = vec![Bucket::default(); len];
+        Keys {
+            field,
+            index: self,
+            labels,
+            by_origin,
+            by_name,
+        }
+    }
+
+    /// Adding a value's token to the query must leave exactly that many entries.
+    pub fn top(&self, field: Field, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
+        if field == Field::Group {
+            return self.top_groups(q, hits, n);
+        }
+        let keys = self.keys(field);
+        let counts = self.counts(&keys, q, hits);
+        largest(&counts, |i| keys.label(i), n)
+    }
+
+    fn counts(&self, keys: &Keys, q: &Query, hits: Option<&[u32]>) -> Vec<Bucket> {
+        let mut counts = vec![Bucket::default(); keys.len()];
         self.for_each(&self.plan(q, hits, Skip::NONE), |_, r| {
-            let [a, b] = match field {
-                Field::Priority => [u32::from(r.priority), NONE],
-                Field::Source if r.package || self.name(r.extra).is_empty() => [NONE; 2],
-                Field::Source => [r.extra, NONE],
-                Field::Unit => [by_origin[r.origin as usize][0], by_name[r.source as usize]],
-                Field::User | Field::Group | Field::App | Field::Exe => by_origin[r.origin as usize],
-            };
-            if let Some(c) = counts.get_mut(a as usize) {
-                c.add(r.priority);
-            }
-            if let Some(c) = counts.get_mut(b as usize).filter(|_| b != a) {
-                c.add(r.priority);
+            keys.each(r, |i| counts[i].add(r.priority));
+        });
+        counts
+    }
+
+    /// An entry of two values, as work done through `sudo` has two users, goes to the rarer, which says more.
+    pub fn split(
+        &self,
+        field: Field,
+        q: &Query,
+        hits: Option<&[u32]>,
+        (from_us, to_us): (u64, u64),
+        buckets: usize,
+    ) -> Split {
+        let keys = self.keys(field);
+        let counts = self.counts(&keys, q, hits);
+        let mut place = vec![usize::MAX; keys.len()];
+        let mut found = order(&counts, |i| keys.label(i));
+        found.truncate(PARTS);
+        for (at, &i) in found.iter().enumerate() {
+            place[i] = at;
+        }
+        let mut out = vec![[0; PARTS + 1]; buckets];
+        self.for_each(&self.plan(q, hits, Skip::TIME), |_, r| {
+            if let Some(b) = bucket_of(r.t_us, from_us, to_us, buckets) {
+                let mut part = None;
+                keys.each(r, |i| part = part.max(Some(place[i]).filter(|p| *p < PARTS)));
+                out[b][part.unwrap_or(PARTS)] += 1;
             }
         });
-        let label = |i: usize| match field {
-            Field::Source => self.name(i as u32),
-            _ => labels[i].as_str(),
+        let value = |&i: &usize| Count {
+            value: keys.label(i).to_string(),
+            by_priority: counts[i],
         };
-        largest(&counts, label, n)
+        Split {
+            field,
+            values: found.iter().map(value).collect(),
+            buckets: out,
+        }
+    }
+
+    /// Entries between each two of `edges`, which ascend. The query's own time range is ignored.
+    pub fn between(&self, q: &Query, hits: Option<&[u32]>, edges: &[u64]) -> Vec<Bucket> {
+        let mut out = vec![Bucket::default(); edges.len().saturating_sub(1)];
+        let mut at = 0;
+        self.for_each(&self.plan(q, hits, Skip::TIME), |_, r| {
+            if at >= out.len() || !(edges[at]..edges[at + 1]).contains(&r.t_us) {
+                at = edges.partition_point(|e| *e <= r.t_us).wrapping_sub(1);
+            }
+            if let Some(b) = out.get_mut(at) {
+                b.add(r.priority);
+            }
+        });
+        out
+    }
+
+    /// Whether every entry the journal has from this time is here.
+    pub fn covers(&self, from_us: u64, to_us: u64) -> bool {
+        let c = self.coverage;
+        c.unfiltered && c.from_us <= from_us && c.to_us >= to_us
     }
 
     fn top_groups(&self, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
@@ -886,6 +1000,7 @@ impl Index {
             .map(|category| Lane {
                 category,
                 counts: vec![0; buckets],
+                worst: vec![7; buckets],
             })
             .collect();
         self.for_each(&plan, |_, r| {
@@ -893,6 +1008,7 @@ impl Index {
                 for (lane, c) in lanes.iter_mut().zip(Category::ALL) {
                     if r.categories.contains(c) {
                         lane.counts[b] += 1;
+                        lane.worst[b] = lane.worst[b].min(r.priority);
                     }
                 }
             }
@@ -988,12 +1104,17 @@ fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
     items.shrink_to_fit();
 }
 
-fn largest<'a>(counts: &[Bucket], label: impl Fn(usize) -> &'a str, n: usize) -> Top {
+fn order<'a>(counts: &[Bucket], label: impl Fn(usize) -> &'a str) -> Vec<usize> {
     let mut found: Vec<usize> = (0..counts.len()).filter(|&i| counts[i].total() > 0).collect();
     found.sort_unstable_by(|&a, &b| {
         let most = counts[b].total().cmp(&counts[a].total());
         most.then_with(|| label(a).cmp(label(b)))
     });
+    found
+}
+
+fn largest<'a>(counts: &[Bucket], label: impl Fn(usize) -> &'a str + Copy, n: usize) -> Top {
+    let found = order(counts, label);
     let value = |i: usize| Count {
         value: label(i).to_string(),
         by_priority: counts[i],
@@ -1033,6 +1154,19 @@ fn bucket_of(t: u64, from: u64, to: u64, n: usize) -> Option<usize> {
         return None;
     }
     Some(((u128::from(t - from) * n as u128) / u128::from(to - from)) as usize)
+}
+
+const FINEST_US: u64 = 10_000;
+
+/// How many buckets a span is worth, `most` at the most: none is under 10 ms wide.
+pub fn buckets_in((from, to): (u64, u64), most: usize) -> usize {
+    (to.saturating_sub(from) / FINEST_US).clamp(1, most as u64) as usize
+}
+
+/// The first and last microsecond that count into bucket `i` of `n`.
+pub fn bucket_span(i: usize, (from, to): (u64, u64), n: usize) -> (u64, u64) {
+    let start = |i: usize| from + (u128::from(to - from) * i as u128).div_ceil(n as u128) as u64;
+    (start(i), (start(i + 1) - 1).max(start(i)))
 }
 
 #[cfg(test)]
@@ -1383,6 +1517,87 @@ pub(super) mod tests {
                 info: 2
             }
         );
+    }
+
+    #[test]
+    fn every_entry_is_in_the_bar_whose_times_hold_it() {
+        let times = [100, 101, 7_033, 9_999, 10_000, 33_433, 33_434, 100_000, 100_099];
+        let idx = build(&times.map(|t| kernel(t, 6, "m")));
+        let across = (100, 100_100);
+        for n in [1, 3, 7, 10] {
+            let bars = idx.histogram(&q(""), None, across.0, across.1, n);
+            let all: u32 = bars.iter().map(Bucket::total).sum();
+            assert_eq!(all as usize, times.len(), "{n} bars lose an entry");
+            let mut next = across.0;
+            for (i, bar) in bars.iter().enumerate() {
+                let (from, to) = bucket_span(i, across, n);
+                assert_eq!(from, next, "a time between two bars belongs to neither");
+                next = to + 1;
+                let mut only = q("");
+                (only.since, only.until) = (Some(Moment::at(from)), Some(Moment::at(to)));
+                assert_eq!(
+                    idx.matching(&only, None).entries,
+                    u64::from(bar.total()),
+                    "zooming into bar {i} of {n} shows what it counted"
+                );
+            }
+            assert_eq!(next, across.1);
+        }
+    }
+
+    #[test]
+    fn no_bar_is_finer_than_the_clock_is_worth() {
+        assert_eq!(buckets_in((0, 50_000), 120), 5, "10 ms each");
+        assert_eq!(buckets_in((0, 7), 120), 1, "a single moment is one bar");
+        assert_eq!(buckets_in((0, 3_600_000_000), 120), 120);
+    }
+
+    #[test]
+    fn a_split_strip_counts_each_entry_once() {
+        let by = |t, prio, comm: &str, uid: &str, login: &str| {
+            let of = [("_COMM", comm), ("_UID", uid), ("_AUDIT_LOGINUID", login)];
+            entry(t, prio, comm, "m", &of)
+        };
+        let mut all = vec![by(1, 6, "sudo", "0", "1000"), kernel(2, 3, "no app, no user")];
+        for (i, comm) in ["a", "b", "c", "d", "e", "f"].into_iter().enumerate() {
+            let t = 3 + i as u64;
+            all.extend((0..=i).map(|_| by(t, 4, comm, "0", "0")));
+        }
+        let idx = build(&all);
+        for field in [Field::Unit, Field::App, Field::User, Field::Category] {
+            for within in ["", "prio:warning"] {
+                let split = idx.split(field, &q(within), None, (0, 10), 4);
+                let whole = idx.histogram(&q(within), None, 0, 10, 4);
+                for (parts, bar) in split.buckets.iter().zip(&whole) {
+                    assert_eq!(parts.iter().sum::<u32>(), bar.total(), "{field:?} {within}");
+                }
+            }
+        }
+        let apps = idx.split(Field::App, &q(""), None, (0, 10), 1);
+        let names: Vec<&str> = apps.values.iter().map(|v| v.value.as_str()).collect();
+        assert_eq!(names, ["f", "e", "d", "c", "b"]);
+        assert_eq!(
+            apps.buckets[0],
+            [6, 5, 4, 3, 2, 3],
+            "the rest is said to be other, not left out"
+        );
+        let users = idx.split(Field::User, &q(""), None, (0, 10), 1);
+        assert_eq!(
+            users.buckets[0][..2],
+            [21, 1],
+            "what alex did through sudo is drawn as alex's, not lost in root's"
+        );
+    }
+
+    #[test]
+    fn entries_out_of_time_order_still_fall_between_their_own_edges() {
+        let idx = build(&[25, 5, 15, 16, 40, 10].map(|t| kernel(t, 6, "m")));
+        let counts: Vec<u32> = idx
+            .between(&q(""), None, &[10, 20, 20, 30])
+            .iter()
+            .map(Bucket::total)
+            .collect();
+        assert_eq!(counts, [3, 0, 1], "a clock set back must not put them in another hour");
     }
 
     #[test]

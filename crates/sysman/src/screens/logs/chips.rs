@@ -54,6 +54,10 @@ pub(super) fn without_only(text: &str, part: &Part) -> String {
     kept(text, |t| t.part != *part || t.not)
 }
 
+pub(super) fn has(text: &str, part: &Part, same: impl Fn(&str) -> bool) -> bool {
+    tokens(text).iter().any(|t| !t.not && t.part == *part && same(&t.value))
+}
+
 pub(super) fn has_other(text: &str, part: &Part, value: &str) -> bool {
     tokens(text)
         .iter()

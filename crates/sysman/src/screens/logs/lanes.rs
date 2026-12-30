@@ -9,13 +9,17 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::categories::Category;
 
+use super::Logs;
+use super::list::{priority_label, priority_tone};
 use super::model::{self, thousands};
 use super::sources::category_icon;
-use super::{LANE_BUCKETS, Logs};
+use crate::charts::format::temperature;
 use crate::data::history::Bucket;
-use crate::data::logs::BootEnd;
+use crate::data::logs::{BootEnd, bucket_span};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
+use crate::ui::widgets::legend;
+use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
@@ -23,6 +27,9 @@ const LABELS: f32 = 128.;
 const FLAGS: f32 = 15.;
 /// Between a boot rule and its label.
 const FLAG_MARGIN: f32 = 4.;
+// From idle to throttling on every CPU sysman reads, in °C.
+const COOLEST: f64 = 20.;
+const WARMTH: f64 = 80.;
 
 struct Overlay {
     cpu: Rc<[Bucket]>,
@@ -71,9 +78,8 @@ impl Overlay {
                 window.paint_path(path, self.cpu_fill);
             }
         }
-        // 20–100 °C covers idle to throttling on every CPU sysman reads
         for run in runs(&self.temp).iter().filter(|r| r.len() > 1) {
-            let y = |v: f64| top + height * (1. - ((v - 20.) / 80.).clamp(0., 1.) as f32);
+            let y = |v: f64| top + height * (1. - ((v - COOLEST) / WARMTH).clamp(0., 1.) as f32);
             let mut line = PathBuilder::stroke(px(1.25));
             line.move_to(point(px(x(&run[0])), px(y(run[0].avg))));
             for b in &run[1..] {
@@ -87,20 +93,12 @@ impl Overlay {
 }
 
 impl Logs {
-    fn bucket_span(&self, b: usize) -> (u64, u64) {
-        let (from, to) = self.view.range;
-        let step = (to.saturating_sub(from)) as f64 / LANE_BUCKETS as f64;
-        let at = |i: usize| from + (step * i as f64) as u64;
-        (at(b), at(b + 1))
-    }
-
     /// A click on a mark: the list narrows to that bucket of that lane.
     pub(super) fn narrow_to_mark(&mut self, (li, b): (usize, usize), cx: &mut Context<Self>) {
         let Some(category) = self.view.lanes.get(li).map(|l| l.category) else {
             return;
         };
-        let window = self.bucket_span(b);
-        self.set_controls(|c| c.window = Some(window), cx);
+        self.zoom(Some(bucket_span(b, self.view.across, self.bars_across())), cx);
         self.set_category(Some(category), cx);
     }
 
@@ -108,7 +106,7 @@ impl Logs {
     /// rules.
     pub(super) fn lanes(&self, window: &mut Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (from, to) = self.view.range;
+        let (from, to) = self.view.across;
         let frac = |us: u64| {
             if to <= from {
                 0.
@@ -161,7 +159,7 @@ impl Logs {
         style.font_features = t.numbers.clone();
         let margin = f32::from(rem_px(FLAG_MARGIN).to_pixels(window.rem_size()));
         let measured: Vec<Placed> = flags
-            .iter()
+            .iter_mut()
             .map(|(f, texts, _, right, _)| {
                 let w = texts.clone().map(|text| {
                     let run = style.to_run(text.len());
@@ -172,9 +170,11 @@ impl Logs {
                             .width,
                     )
                 });
+                let (at, widths) = (*f * width, w.map(|w| w + margin));
+                *right |= at + widths[0] > width;
                 Placed {
-                    at: f * width,
-                    widths: w.map(|w| w + margin),
+                    at,
+                    widths,
                     right: *right,
                 }
             })
@@ -194,28 +194,25 @@ impl Logs {
             .collect();
         let data = self.lanes_rec.as_ref().and_then(|r| r.data());
         let recorded = data.filter(|d| !d.is_empty());
-        let span_s = self
-            .lanes_rec
-            .as_ref()
-            .map_or((0., 1.), |r| (r.ask.span.0 as f64, r.ask.span.1 as f64));
         let overlay = recorded.map(|d| Overlay {
             cpu: d.cpu.clone(),
             temp: d.temp.clone(),
             width_s: d.width_s,
-            span_s,
+            span_s: (from as f64 / 1e6, to as f64 / 1e6),
             cpu_fill: t.blue.opacity(0.16),
             temp_line: t.orange.opacity(0.7),
         });
-        let colours = Category::ALL.map(|c| {
-            if c == Category::Crashes {
-                t.red
-            } else {
-                t.text_secondary
-            }
-        });
+        let worst = lanes.clone();
+        let levels: Vec<_> = (0..=7)
+            .map(|p| match priority_tone(p) {
+                Tone::Quiet => t.text_secondary,
+                tone => tone.colour(t),
+            })
+            .collect();
         let surface = Lanes {
             lanes: lanes.clone(),
-            colours: colours.to_vec(),
+            count: Category::ALL.len(),
+            colour: Box::new(move |lane, b| levels[usize::from(worst[lane].worst[b].min(7))]),
             rules,
             hover: self.lane_hover,
         }
@@ -260,49 +257,34 @@ impl Logs {
         let tip = self.lane_hover.and_then(|(li, b)| {
             let lane = self.view.lanes.get(li)?;
             let count = *lane.counts.get(b)?;
-            let (a, z) = self.bucket_span(b);
+            let (a, z) = bucket_span(b, self.view.across, lane.counts.len());
+            let worst = priority_label(*lane.worst.get(b)?).to_lowercase();
             let text = format!(
-                "{} {} · {} · {}–{}",
+                "{} {} · {} · worst: {worst} · {}",
                 thousands(u64::from(count)),
                 if count == 1 { "entry" } else { "entries" },
                 lane.category.label(),
-                model::clock(a, "%H:%M:%S", &self.tz),
-                model::clock(z, "%H:%M:%S", &self.tz),
+                model::between(a, z + 1, &self.tz),
             );
             Some(mark_tip((li, b), lane.counts.len(), text, cx))
         });
+        let temperatures = format!(
+            "CPU temperature {}–{}",
+            temperature(COOLEST, 0),
+            temperature(COOLEST + WARMTH, 0)
+        );
         let legend = div()
-            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .flex()
             .flex_row()
             .items_center()
             .gap(rem_px(12.))
             .text_size(t.small_caption)
             .text_color(t.text_secondary)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(5.))
-                    .child(
-                        div()
-                            .w(rem_px(12.))
-                            .h(rem_px(8.))
-                            .rounded(px(2.))
-                            .bg(t.blue.opacity(0.3)),
-                    )
-                    .child("CPU"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(5.))
-                    .child(div().w(rem_px(12.)).h(px(2.)).bg(t.orange))
-                    .child("CPU temperature"),
-            )
+            .child(legend::item(legend::band(t.blue.opacity(0.3)), "CPU 0–100%"))
+            .child(legend::item(legend::line(t.orange), temperatures))
             .child(div().text_color(t.text_tertiary).child(match data {
                 Some(d) if d.is_empty() => "not recorded then",
                 _ => "recorded by sysman",
@@ -353,15 +335,7 @@ impl Logs {
                 .items_center()
                 .gap(rem_px(10.))
                 .child(div().w(rem_px(LABELS)).child(caption_label("Lanes", cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(t.small_caption)
-                        .text_color(t.text_tertiary)
-                        .child("Drag across to narrow the time · click a mark for its entries · double-click to clear"),
-                )
+                .child(self.trail("Drag across to zoom in · click a mark for its entries", cx))
                 .child(legend)
                 .child(
                     Button::new("logs-lanes")

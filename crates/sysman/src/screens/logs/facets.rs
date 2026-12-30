@@ -14,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use super::menu::{Choice, Verb, choice_menu};
 use super::model::{FACETS_KEY, FacetsPref, thousands};
 use super::{Key, Logs, chips};
-use crate::data::logs::{Field, Part, Query, Scan, Search, group_name, tokens, user_name};
+use crate::data::logs::{Count, Field, Part, Query, Scan, Search, Top, group_name, tokens, user_name};
 use crate::data::prefs::prefs;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::sidebar_list::{fold, item_count, item_note, more, value_item};
@@ -44,10 +44,11 @@ pub(super) fn key_of(field: Field) -> &'static str {
         Field::Group => "group",
         Field::Source => "source",
         Field::Priority => "prio",
+        Field::Category => "cat",
     }
 }
 
-fn title(field: Field) -> &'static str {
+pub(super) fn title(field: Field) -> &'static str {
     match field {
         Field::Unit => "Unit",
         Field::App => "App",
@@ -56,12 +57,22 @@ fn title(field: Field) -> &'static str {
         Field::Group => "Group",
         Field::Source => "Source",
         Field::Priority => "Level",
+        Field::Category => "Category",
     }
 }
 
 /// Counts every value of `field`. Reads the whole index, so call it from a background task.
 pub(super) fn count(scan: &Scan, search: Option<&Search>, q: &Query, field: Field) -> Values {
-    let hits = search.map(|s| s.hits().clone());
+    let top = top(scan, search, q, field);
+    let value = |c: Count| Value {
+        count: c.by_priority.total().into(),
+        value: c.value,
+    };
+    Arc::new(top.values.into_iter().map(value).collect())
+}
+
+/// The query without what it asks of `field`, so a chosen value stays beside the others.
+pub(super) fn beside(q: &Query, field: Field) -> Query {
     let mut q = q.clone();
     match field {
         Field::Unit => q.only.units.clear(),
@@ -71,21 +82,27 @@ pub(super) fn count(scan: &Scan, search: Option<&Search>, q: &Query, field: Fiel
         Field::Group => q.only.groups.clear(),
         Field::Source => q.only.sources.clear(),
         Field::Priority => q.only.max_priority = None,
+        Field::Category => q.only.categories.clear(),
     }
-    let top = scan.index().top(field, &q, hits.as_deref(), usize::MAX);
-    let named = |value: String| {
+    q
+}
+
+/// Every value of `field` with its entries, by name.
+pub(super) fn top(scan: &Scan, search: Option<&Search>, q: &Query, field: Field) -> Top {
+    let hits = search.map(|s| s.hits().clone());
+    let q = beside(q, field);
+    let mut top = scan.index().top(field, &q, hits.as_deref(), usize::MAX);
+    for c in &mut top.values {
         let name = match field {
-            Field::User => value.parse().ok().and_then(user_name),
-            Field::Group => value.parse().ok().and_then(group_name),
+            Field::User => c.value.parse().ok().and_then(user_name),
+            Field::Group => c.value.parse().ok().and_then(group_name),
             _ => None,
         };
-        name.unwrap_or(value)
-    };
-    let value = |c: crate::data::logs::Count| Value {
-        count: c.by_priority.total().into(),
-        value: named(c.value),
-    };
-    Arc::new(top.values.into_iter().map(value).collect())
+        if let Some(name) = name {
+            c.value = name;
+        }
+    }
+    top
 }
 
 struct Counted {
@@ -243,7 +260,8 @@ impl Logs {
         cx.notify();
     }
 
-    fn pick(&mut self, choice: &Choice, named: bool, click: &ClickEvent, cx: &mut Context<Self>) {
+    /// A click on a value: only it, all but it with Alt, or its filter taken out where it is `named`.
+    pub(super) fn pick(&mut self, choice: &Choice, named: bool, click: &ClickEvent, cx: &mut Context<Self>) {
         if named {
             let text = chips::dropped(&self.text, &choice.part, &choice.value);
             self.edit(text, cx);
@@ -344,7 +362,7 @@ impl Logs {
     }
 
     /// Whether two values name the same thing, a user's number and name included.
-    fn same(&self, part: &Part, a: &str, b: &str) -> bool {
+    pub(super) fn same(&self, part: &Part, a: &str, b: &str) -> bool {
         let name = |v: &str| match (part, v.parse()) {
             (Part::Key("user"), Ok(uid)) => self.person(uid),
             _ => v.to_string(),
