@@ -125,12 +125,15 @@ impl Help {
             Reply::Cause(answer) => !matches!(answer.outcome, Outcome::NotKnown(_)),
             Reply::Changes(_) => false,
         };
+        let helped = (asked.tried.as_ref()).is_some_and(|t| t.result == Some(Ok(())));
         let page = match &*reply {
             Reply::Changes(changes) => stack().child(self.changes(i, changes, cx)),
             Reply::Cause(answer) => self.causes(i, asked, answer, cx),
         };
         page.when(!last, |d| d.child(self.fold(i, "Show less", Fold::Whole, cx).1))
-            .when(last && asked.done && known, |d| d.child(self.again(i, asked, cx)))
+            .when(last && asked.done && known && !helped, |d| {
+                d.child(self.again(i, asked, cx))
+            })
             .into_any_element()
     }
 

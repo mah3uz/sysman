@@ -287,7 +287,12 @@ impl Help {
                     continue;
                 };
                 let shown = this.update(cx, |this, cx| {
+                    let last = this.talk.asked.len().saturating_sub(1);
                     if let Some(asked) = this.talk.asked.last_mut() {
+                        if asked.reply.is_none() {
+                            // the page was too short to bring the question to the top before
+                            this.show = Some(last);
+                        }
                         asked.reply = Some(Rc::new(reply));
                         asked.done = done;
                     }

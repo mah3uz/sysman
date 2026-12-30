@@ -1088,7 +1088,12 @@ fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
     cx.spawn_in(window, async move |_, cx| {
         cx.background_executor().timer(Duration::from_secs(4)).await;
         for key in keys.split_whitespace().filter_map(|k| gpui::Keystroke::parse(k).ok()) {
-            cx.update(|window, cx| window.dispatch_keystroke(key, cx)).ok();
+            cx.update(|window, cx| {
+                window.dispatch_keystroke(key.clone(), cx);
+                // a button is pressed when the key comes up
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }), cx);
+            })
+            .ok();
             cx.background_executor().timer(Duration::from_millis(80)).await;
         }
     })
