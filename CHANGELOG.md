@@ -15,6 +15,8 @@
 - **Logs:** "Repeated failed sign-ins" counts only failures logged by a program that checks passwords; any program could
   fake it before. Failures at a lock screen that runs as you no longer count towards it.
 - **Recorded processes:** passwords and access tokens in command lines are replaced with `***` before anything is stored.
+- **Logs search** also filters by user, program, process and service run, leaves matches out with a leading `-`, takes
+  times such as `since:` and `around:`, and says when a name is unknown.
 - **Logs:** a finding for a successful sign-in that follows repeated failures.
 - **Logs:** clearing a filter keeps the selected entry in view.
 - **Explorer** no longer crashes when wide side panels leave the charts almost no room.
