@@ -19,7 +19,6 @@ pub const WINDOW_S: f64 = 30. * 60.;
 const RING_CAPACITY: usize = (WINDOW_S as usize) / 2;
 const BACKOFF_START: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
-/// The daemon's answer to `latest` before its first sample.
 const NO_SAMPLE_YET: &str = r#"{"error":"no sample yet"}"#;
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
 
@@ -172,7 +171,6 @@ impl Live {
         }
     }
 
-    /// Whether the daemon runs `module` but has not reported it yet, so nothing can be said about what it finds.
     pub fn awaits(&self, module: &str, reported: impl Fn(&Sample) -> bool) -> bool {
         if self
             .latest
@@ -276,7 +274,6 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5)).expect("event")
     }
 
-    /// Serves one subscriber: checks the requests, writes `lines`, then hangs up.
     fn serve(listener: &UnixListener, lines: &[String]) {
         let (stream, _) = listener.accept().unwrap();
         let mut requests = BufReader::new(&stream).lines().map(Result::unwrap);

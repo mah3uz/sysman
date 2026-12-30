@@ -15,18 +15,15 @@ use crate::helper::HelperClient;
 use crate::listeners::{Instance, holders, identity};
 use crate::sys::Sys;
 
-/// Rows in one answer.
 const MAX_ROWS: usize = 5000;
 /// For all four socket tables; the app waits up to 5 s and the helper may take 3 of them.
 const TIMEOUT: Duration = Duration::from_millis(1500);
-/// Times one table is read again because it changed while the kernel was listing it.
 const ATTEMPTS: usize = 4;
 /// The kernel builds a dump in messages of at most 32 KiB.
 const RECV_BUF: usize = 64 * 1024;
 
 const NLMSG_HDRLEN: usize = 16;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
-/// `struct inet_diag_req_v2` and `struct inet_diag_msg`.
 const REQ_LEN: usize = 56;
 const MSG_LEN: usize = 72;
 const INET_DIAG_INFO: u16 = 2;
@@ -56,18 +53,15 @@ const TCP_STATES: &[u8] = &[
 /// `CLOSE` is a UDP socket with no remote address.
 const UDP_STATES: &[u8] = &[ESTABLISHED, CLOSE];
 
-/// One client's view of the connection table: what must outlive a request to answer the next one.
 #[derive(Default)]
 pub struct Connections {
     /// By cookie and remote, since a UDP socket can be connected to another peer.
     since: HashMap<(u64, Endpoint), u64>,
-    /// Cgroup id → its unit; `None` for one that names no unit or was not found.
     units: HashMap<u64, Option<String>>,
     users: Users,
 }
 
 impl Connections {
-    /// Every open TCP and connected UDP socket in the daemon's network namespace.
     pub fn scan(&mut self, sys: &Sys) -> Result<Table> {
         let (socks, udp_error) = dump_all(dump)?;
         Ok(Table {
@@ -176,7 +170,7 @@ fn process_unit(sys: &Sys, holder: &Instance) -> Option<String> {
     unit_name(cgroup_path(&text)?)
 }
 
-/// Cgroup id → its unit, for every cgroup of the v2 hierarchy. The id is the directory's inode number.
+/// A cgroup's id is its directory's inode number.
 fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
     // a hybrid host mounts v2 beside the v1 controllers
     let root = ["/sys/fs/cgroup", "/sys/fs/cgroup/unified"]
@@ -204,8 +198,7 @@ fn walk_cgroups(sys: &Sys) -> HashMap<u64, Option<String>> {
     found
 }
 
-/// The systemd unit a cgroup path belongs to, a user's own unit before the `user@` service that runs it. Whatever
-/// is below a unit was made by the unit itself and names nothing.
+/// What is below a unit was made by the unit itself and names nothing.
 fn unit_name(path: &str) -> Option<String> {
     let mut comps = path.split('/').filter(|c| !c.is_empty() && !c.ends_with(".slice"));
     let is_unit = |c: &&str| {
@@ -235,7 +228,6 @@ struct Sock {
     info: TcpInfo,
 }
 
-/// What an older kernel's shorter `struct tcp_info` lacks is absent, as is all of it for UDP.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct TcpInfo {
     rx_bytes: Option<u64>,
@@ -280,8 +272,7 @@ impl Sock {
     }
 }
 
-/// The TCP tables, complete or an error, and the UDP tables, complete or why they are missing: `udp_diag` is a module
-/// of its own, which a host may lack.
+/// `udp_diag` is a module of its own, which a host may lack, so UDP alone may be missing.
 fn dump_all(
     mut dump: impl FnMut(Proto, bool, &[u8], Instant) -> Result<Option<Vec<Sock>>>,
 ) -> Result<(Vec<Sock>, Option<String>)> {
@@ -304,7 +295,6 @@ fn dump_all(
     }
 }
 
-/// Runs `dump` until the table holds still for one, a bounded number of times.
 fn retry(mut dump: impl FnMut() -> Result<Option<Vec<Sock>>>) -> Result<Vec<Sock>> {
     for _ in 0..ATTEMPTS {
         if let Some(socks) = dump()? {
@@ -374,8 +364,7 @@ fn open() -> Result<OwnedFd> {
     // SAFETY: sockaddr_nl is plain data for which all zeroes is a valid value.
     let mut kernel: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     kernel.nl_family = libc::AF_NETLINK as _;
-    // connected to port 0, so only the kernel's messages are delivered
-    // SAFETY: the pointer and size are those of a live sockaddr_nl.
+    // SAFETY: a live sockaddr_nl; port 0 is the kernel, so only its messages are delivered.
     let connected = unsafe {
         libc::connect(
             fd.as_raw_fd(),
@@ -389,7 +378,6 @@ fn open() -> Result<OwnedFd> {
     Ok(fd)
 }
 
-/// A `struct nlmsghdr` and `struct inet_diag_req_v2` asking for every socket in `states`.
 fn request(proto: Proto, v6: bool, states: &[u8]) -> [u8; NLMSG_HDRLEN + REQ_LEN] {
     let mut m = [0u8; NLMSG_HDRLEN + REQ_LEN];
     let len = m.len() as u32;
@@ -407,7 +395,6 @@ fn request(proto: Proto, v6: bool, states: &[u8]) -> [u8; NLMSG_HDRLEN + REQ_LEN
     m
 }
 
-/// Reads messages from `recv` to the end of the dump; `None` when the kernel says the table changed meanwhile.
 /// `recv` returns a message's full length even when it did not fit.
 fn read_dump(proto: Proto, mut recv: impl FnMut(&mut [u8]) -> io::Result<usize>) -> Result<Option<Vec<Sock>>> {
     let mut buf = vec![0u8; RECV_BUF];
@@ -454,7 +441,6 @@ fn read_dump(proto: Proto, mut recv: impl FnMut(&mut [u8]) -> io::Result<usize>)
     }
 }
 
-/// The negative errno that starts a DONE or ERROR message.
 fn status(body: &[u8]) -> Result<()> {
     let code = u32_at(body, 0).context("a netlink status was cut short")? as i32;
     if code == 0 {
@@ -468,7 +454,6 @@ fn status(body: &[u8]) -> Result<()> {
     Err(e).context("the kernel refused")
 }
 
-/// A `struct inet_diag_msg` and its attributes; `None` when any length does not fit.
 fn parse_sock(proto: Proto, body: &[u8]) -> Option<Sock> {
     let fixed = body.get(..MSG_LEN)?;
     let v6 = i32::from(fixed[0]) == libc::AF_INET6;
@@ -571,7 +556,6 @@ mod tests {
         a
     }
 
-    /// `struct inet_diag_msg` in the kernel's layout, for uid 1000, inode 77 and cookie 0x2_0000_0001.
     fn record(state: u8, local: (&[u8], u16), remote: (&[u8], u16)) -> Vec<u8> {
         let family = if local.0.len() == 16 {
             libc::AF_INET6
@@ -585,7 +569,6 @@ mod tests {
             b.extend(addr);
             b.resize(b.len() + 16 - addr.len(), 0);
         }
-        // interface, cookie, expires, rqueue, wqueue, uid, inode
         for n in [0u32, 1, 2, 0, 0, 0, 1000, 77] {
             b.extend(n.to_ne_bytes());
         }
@@ -593,7 +576,6 @@ mod tests {
         b
     }
 
-    /// `struct tcp_info`: 1.5 ms round trip, 3 retransmits, 5000 bytes sent and 7000 received.
     fn tcp_info() -> Vec<u8> {
         let mut b = vec![0u8; 248];
         b[68..72].copy_from_slice(&1500u32.to_ne_bytes());
@@ -606,13 +588,11 @@ mod tests {
     fn tcp4() -> Vec<u8> {
         let mut b = record(ESTABLISHED, (&[192, 0, 2, 1], 40000), (&[198, 51, 100, 2], 443));
         b.extend(attr(INET_DIAG_INFO, &tcp_info()));
-        // one the parser does not know, of a length that needs padding
         b.extend(attr(8, &[1]));
         b.extend(attr(INET_DIAG_CGROUP_ID, &9001u64.to_ne_bytes()));
         b
     }
 
-    /// What the parser makes of `datagrams`, received one by one and then nothing more.
     fn parse(proto: Proto, datagrams: &[Vec<u8>]) -> Result<Option<Vec<Sock>>> {
         let mut left = datagrams.iter();
         read_dump(proto, |buf| {
@@ -656,7 +636,6 @@ mod tests {
             (got[1].state, got[1].local, got[1].remote),
             (CLOSE_WAIT, end("2001:db8::1", 22), end("2001:db8::2", 50000))
         );
-        // an IPv4 client of a dual-stack server is an IPv4 address to everyone who reads the list
         assert_eq!((got[2].local, got.len()), (end("192.0.2.1", 80), 3));
 
         for (local, remote) in [(&local6[..], &remote6[..]), (&[192, 0, 2, 1], &[198, 51, 100, 2])] {
@@ -669,7 +648,6 @@ mod tests {
 
     #[test]
     fn an_answer_cut_anywhere_is_an_error_not_a_shorter_list() {
-        // a list that silently lacks connections would be read as "nobody is talking to that address"
         let whole = [
             message(SOCK_DIAG_BY_FAMILY, libc::NLM_F_MULTI, &tcp4()),
             message(SOCK_DIAG_BY_FAMILY, libc::NLM_F_MULTI, &tcp4()),
@@ -683,7 +661,6 @@ mod tests {
         for cut in 0..whole.len() {
             assert!(parse(Proto::Tcp, &[whole[..cut].to_vec()]).is_err(), "cut at {cut}");
         }
-        // longer than the buffer: recv says so by returning the full length
         let long = message(SOCK_DIAG_BY_FAMILY, 0, &vec![0; RECV_BUF]);
         let error = parse(Proto::Tcp, &[long, done()]).unwrap_err().to_string();
         assert!(error.contains("cut short"), "{error}");
@@ -711,7 +688,6 @@ mod tests {
 
     #[test]
     fn an_older_kernels_shorter_tcp_info_leaves_values_out() {
-        // a zero would say nothing was sent, when nothing is known
         let mut b = record(ESTABLISHED, (&[192, 0, 2, 1], 1), (&[198, 51, 100, 2], 2));
         b.extend(attr(INET_DIAG_INFO, &tcp_info()[..104]));
         let got = parse(Proto::Tcp, &[message(SOCK_DIAG_BY_FAMILY, 0, &b), done()]);
@@ -802,11 +778,9 @@ mod tests {
             own,
             dialling,
             sock(3, end("192.0.2.1", 8080), end("198.51.100.2", 5000)),
-            // only the loopback address listens on 41000
             sock(4, end("192.0.2.1", 41000), end("198.51.100.2", 443)),
             sock(5, end("192.0.2.1", 6881), end("198.51.100.2", 443)),
             sock(6, end("192.0.2.1", 8080), end("192.0.2.1", 6881)),
-            // a remote port we happen to listen on ourselves says nothing about the remote
             sock(7, end("192.0.2.1", 8080), end("198.51.100.2", 6881)),
             // an NFS client's reserved port
             sock(8, end("192.0.2.1", 8080), end("198.51.100.2", 800)),
@@ -849,7 +823,6 @@ mod tests {
 
     #[test]
     fn the_cap_keeps_the_total_and_drops_loopback_first() {
-        // the view hides loopback; a busy local database must not push out the connections that leave the machine
         let local = end("127.0.0.1", 5432);
         let mut socks: Vec<Sock> = (1..=MAX_ROWS as u64 + 10).map(|n| sock(n, local, local)).collect();
         let far = sock(1_000_000, end("192.0.2.1", 40000), end("198.51.100.2", 443));
@@ -908,7 +881,6 @@ mod tests {
         let t = client.table(&f.sys(), socks.clone(), 1.0);
         assert_eq!(t.holders_error, None);
         let [a, b, c] = &t.connections[..] else { panic!("{t:?}") };
-        // the parent, not PID 1's copy nor the worker that inherited it
         assert_eq!(
             (a.pid, a.start_ticks, a.comm.as_deref(), a.user.as_deref()),
             (Some(200), Some(500), Some("server"), Some("alice"))
@@ -928,7 +900,6 @@ mod tests {
         };
         assert_eq!(process_unit(&f.sys(), &reused), None, "its pid now belongs to another");
 
-        // a service that stops leaves sockets closing in a cgroup that no longer exists
         std::fs::remove_dir_all(f.path().join("sys/fs/cgroup/system.slice")).unwrap();
         let mut later = socks;
         later[1].cgroup = Some(u64::MAX);
@@ -1002,7 +973,6 @@ mod tests {
 
     #[test]
     fn a_host_without_udp_diag_still_lists_tcp_and_says_what_is_missing() {
-        // one absent module must not hide every connection, nor pass for a host with no UDP
         let only = |works: Proto| {
             dump_all(move |proto, v6, _, _| {
                 if proto != works {

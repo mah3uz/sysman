@@ -1089,7 +1089,6 @@ impl Logs {
         })
     }
 
-    /// Scrolls to `row`; false when the list does not hold it.
     fn reveal(&self, row: u32) -> bool {
         let at = self.entry_rows().find(|(_, r)| *r == row);
         if let Some((i, _)) = at {

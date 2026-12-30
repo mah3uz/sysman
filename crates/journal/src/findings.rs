@@ -15,8 +15,7 @@ const USB_STORM_MIN: usize = 5;
 const SIGNIN_WINDOW_US: u64 = 10 * 60 * SECOND_US;
 const SIGNIN_FAILURES_MIN: usize = 3;
 const SIGNIN_AFTER_US: u64 = 60 * 60 * SECOND_US;
-/// How many sources of failed sign-ins are told apart at once, and how many of their findings are kept. The rest
-/// share one finding: anyone on the internet can add a source.
+/// Anyone on the internet can add a source, so beyond this many the rest share one finding.
 const SIGNIN_SOURCES_MAX: usize = 256;
 const OOM_MERGE_US: u64 = 5 * SECOND_US;
 // systemd-coredump logs a dump seconds after the kernel's line; a large process takes longer.
@@ -79,7 +78,6 @@ const BLOCK_ERROR: &[&str] = &[
 ];
 // Empty optical drives, VM floppies and loop files fail reads routinely.
 const NOISY_DEVICES: &[&str] = &["fd", "sr", "loop"];
-/// Where only root installs programs.
 pub(crate) const SYSTEM_PATHS: &[&str] = &["/usr/", "/bin/", "/nix/store/", "/run/wrappers/"];
 pub(crate) const DISPLAY_MANAGERS: &[&str] = &[
     "gdm",
@@ -121,7 +119,6 @@ pub enum FindingKind {
     ThermalThrottle,
     HardwareError,
     FailedSignIns,
-    /// Signed in from an address that had failed repeatedly within the hour before.
     SignInAfterFailures,
     /// Produced from the package history, never by a journal rule.
     PackageChange,
@@ -503,7 +500,6 @@ struct Hit {
     cursor: Option<String>,
 }
 
-/// Wrong passwords from one address with no gap longer than [`SIGNIN_AFTER_US`].
 #[derive(Default)]
 struct Tries {
     count: usize,
@@ -532,7 +528,6 @@ pub struct Detector {
     failed: HashMap<(String, String), usize>,
     grouped: HashMap<(&'static str, String, String), usize>,
     bursts: HashMap<BurstKey, Burst>,
-    /// By address, for a sign-in that follows.
     tries: HashMap<String, Tries>,
     /// Open OOM findings (index, sources already folded in), so a later line of another source joins the nearest one.
     open_ooms: Vec<(usize, u8)>,
@@ -836,8 +831,7 @@ impl Detector {
         });
     }
 
-    /// One finding per source and account. Names that are no account here share one per source, so a list of guessed
-    /// names is one finding, and none of them reaches a title.
+    /// Guessed names share one finding per source and never reach a title: a stranger chooses them.
     fn signin_failure(&mut self, index: usize, e: &Entry, boot: &str, a: &AuthEvent) {
         let t = e.t_us;
         let times = a.count as usize;
@@ -876,7 +870,6 @@ impl Detector {
         });
     }
 
-    /// Whether a new source must share the finding for the rest. Sources whose window has passed make room.
     fn signin_sources_full(&mut self, key: &BurstKey, t: u64) -> bool {
         let live = |b: &Burst| {
             b.events
@@ -899,8 +892,7 @@ impl Detector {
         kept >= SIGNIN_SOURCES_MAX || tracked(&self.bursts) >= SIGNIN_SOURCES_MAX
     }
 
-    /// When full, the address that failed least, then longest ago, is forgotten: many addresses that fail once must
-    /// not push out one that keeps trying.
+    /// Forgets the address that failed least: many that fail once must not push out one that keeps trying.
     fn count_tries(&mut self, from: &str, index: usize, e: &Entry, times: usize) {
         let t = e.t_us;
         let ended = |tries: &Tries| t.saturating_sub(tries.last_us) > SIGNIN_AFTER_US;
@@ -1208,7 +1200,6 @@ fn unit_of(e: &Entry) -> Option<&str> {
     e.get("UNIT").or_else(|| e.get("USER_UNIT"))
 }
 
-/// Where a sign-in came from, when it came over the network.
 fn source_text(a: &AuthEvent) -> Option<String> {
     match &a.from {
         Some(From::Address(ip)) => Some(ip.to_string()),
@@ -2552,7 +2543,6 @@ mod tests {
             d.push(index, e);
             index += 1;
         };
-        // one address keeps trying while each of the others tries three times
         for i in 0..5000_u32 {
             let t = u64::from(i / 20);
             push(&mut d, &ssh_failed(t, "root", "192.0.2.9"));
@@ -2566,7 +2556,6 @@ mod tests {
         assert!(d.tries.len() <= SIGNIN_SOURCES_MAX);
         assert!(d.bursts.values().all(|b| b.events.len() <= SIGNIN_FAILURES_MIN));
 
-        // hours later the kept findings still fill the list, and new sources go to the shared one
         for i in 0..2000_u32 {
             let address = std::net::Ipv4Addr::from(0xc633_6400 + i % 256);
             push(&mut d, &ssh_failed(9000 + u64::from(i), "root", &address.to_string()));

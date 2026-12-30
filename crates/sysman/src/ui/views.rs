@@ -5,7 +5,6 @@ use gpui::{App, Global, IntoElement, Styled};
 use crate::ui::shell::{self, Tab};
 use crate::ui::widgets::segmented::segmented;
 
-/// What a tab shows: its own screen, or another that shares the tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum View {
     #[default]
@@ -19,7 +18,6 @@ pub enum View {
 }
 
 impl View {
-    /// The views of a tab in the order the switch offers them, its own screen first.
     pub fn of(tab: Tab) -> &'static [View] {
         match tab {
             Tab::Processes => &[Self::Main, Self::Groups],
@@ -46,7 +44,6 @@ impl View {
     }
 }
 
-/// The tab or view of this name, whatever its case; a view that was once a tab is still found by it.
 pub fn named(name: &str) -> Option<(Tab, View)> {
     let same = |label: &str| label.eq_ignore_ascii_case(name);
     let tab = Tab::ALL.iter().find(|t| same(t.label())).map(|&t| (t, View::Main));
@@ -74,7 +71,6 @@ pub fn remember(tab: Tab, view: View, cx: &mut App) {
     cx.default_global::<Shown>().0.insert(tab, view);
 }
 
-/// The switch between a tab's views, for its header; nothing for a tab with one view.
 pub fn switch(tab: Tab, cx: &App) -> Option<impl IntoElement + use<>> {
     let views = View::of(tab);
     (views.len() > 1).then(|| {
@@ -89,7 +85,6 @@ pub fn switch(tab: Tab, cx: &App) -> Option<impl IntoElement + use<>> {
     })
 }
 
-/// The body of a screen that is still to come.
 #[cfg(debug_assertions)]
 pub fn unbuilt(icon: gpui_kit_assets::IconName, name: &'static str, cx: &App) -> impl IntoElement + use<> {
     use gpui::{ParentElement, div};
@@ -123,7 +118,6 @@ mod tests {
 
     #[test]
     fn groups_opens_the_view_it_became() {
-        // the name stays in people's scripts and habits after the tab is gone
         for name in ["Groups", "groups"] {
             assert_eq!(named(name), Some((Tab::Processes, View::Groups)), "{name}");
         }
@@ -142,7 +136,6 @@ mod tests {
 
     #[test]
     fn a_release_offers_no_unbuilt_screen() {
-        // the test for the release profile; a debug build shows every screen so that it can be worked on
         let views: usize = Tab::ALL.iter().map(|&t| View::of(t).len() - 1).sum();
         let expected = if cfg!(debug_assertions) { (11, 4) } else { (10, 2) };
         assert_eq!((Tab::ALL.len(), views), expected);

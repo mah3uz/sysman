@@ -1,5 +1,3 @@
-//! `Manager` over D-Bus.
-
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -199,8 +197,7 @@ fn forward(conn: &Connection, messages: MessageIterator, sink: &(dyn Fn(Signal) 
         let Ok(message) = message else {
             break;
         };
-        // the bus filters by sender, but a signal addressed to us directly skips that; systemd's name changes when
-        // it re-executes
+        // a signal sent to us directly skips the bus's filter, and systemd's name changes when it re-executes
         let sender = message.header().sender().map(|s| s.to_string());
         if sender != systemd {
             systemd = owner();
@@ -233,7 +230,6 @@ fn parse(message: &Message) -> Option<Signal> {
     }
 }
 
-/// systemd's object path for a unit: everything but letters and non-leading digits as `_xx`.
 pub(super) fn unit_path(name: &str) -> String {
     let mut path = format!("{UNIT_PATHS}/");
     for (i, b) in name.bytes().enumerate() {

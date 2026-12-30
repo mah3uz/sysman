@@ -32,8 +32,7 @@ const TIME_STEPS: [i64; 13] = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800,
 ];
 
-/// Where a mark's glyph goes so that it and its count stay whole at the plot's edges, where the newest events
-/// land; `None` when the plot is too narrow to hold them.
+/// `None` when the plot is too narrow to hold a glyph and its count.
 fn glyph_centre(x: Pixels, left: Pixels, right: Pixels, count_w: Pixels) -> Option<Pixels> {
     let (min, max) = (left + GLYPH / 2., right - GLYPH / 2. - count_w);
     (min <= max).then(|| x.clamp(min, max))

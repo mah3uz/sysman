@@ -1,5 +1,4 @@
-//! Sign-ins, administrator rights and account changes, read from the lines of the programs that decide them. Any
-//! local user can log any text, so a line counts only when the fields journald sets itself show who wrote it.
+//! Any local user can log any text, so a line counts only when fields journald sets itself show who wrote it.
 
 use crate::categories::ids;
 use crate::entry::Entry;
@@ -9,7 +8,6 @@ use std::net::IpAddr;
 const LINE_BYTES: usize = 16 * 1024;
 const NAME_CHARS: usize = 256;
 const COMMAND_CHARS: usize = 4096;
-/// `_AUDIT_LOGINUID` of a process nobody signed in to start.
 const NO_LOGIN: u32 = u32::MAX;
 
 const SSHD: &[&str] = &["sshd", "sshd-session", "sshd-auth"];
@@ -32,7 +30,6 @@ const LOCK_SCREENS: &[&str] = &[
     "cinnamon-screensaver-pam-helper",
     "quickshell",
 ];
-/// PAM services, besides the display managers', whose sessions are a person signing in.
 const SIGN_IN_SERVICES: &[&str] = &["login", "remote", "cockpit", "xrdp", "plasmalogin"];
 /// They open a PAM session, often `login`'s, for a unit that asks for one: a program's terminal, not a person.
 const SERVICE_MANAGERS: &[&str] = &["systemd", "systemd-executor"];
@@ -47,16 +44,11 @@ const SUDO_REFUSALS: &[&str] = &[
 pub enum Kind {
     SignedIn,
     SignedOut,
-    /// A wrong password or refused key for an account that may exist.
     Failed,
-    /// The account does not exist. With a `method` it is one try, without one only that the name was asked for.
     UserUnknown,
-    /// Turned away for a reason other than the password.
     Refused,
-    /// Ran something as another user, usually root.
     Elevated,
     ElevationRefused,
-    /// The account is locked for a while after failures.
     Locked,
     AccountAdded,
     AccountChanged,
@@ -70,21 +62,16 @@ pub enum From {
     Address(IpAddr),
     /// A name from reverse DNS, which the owner of the address chooses.
     Host(String),
-    /// Typed on this machine, in any session.
     Local,
 }
 
-/// What one line says. Text has no control characters and a bounded length. logind tells of the same sign-ins again,
-/// as `service` "systemd-logind", and of sessions programs open for themselves: count sign-ins without those.
+/// logind repeats sign-ins and adds programs' own sessions: count those whose `service` is not "systemd-logind".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthEvent {
     pub kind: Kind,
-    /// The account signed in to, acted as or changed. Over the network a stranger chooses this text.
     pub user: Option<String>,
-    /// Who did it, as the line names them.
     pub by: Option<String>,
-    /// Who did it, as journald knows them: the user who signed in, else the one running a set-user-ID program.
-    /// Prefer it to `by`.
+    /// From journald's own fields, so prefer it to `by`.
     pub uid: Option<u32>,
     pub from: Option<From>,
     pub method: Option<String>,
@@ -92,9 +79,7 @@ pub struct AuthEvent {
     pub command: Option<String>,
     pub tty: Option<String>,
     pub group: Option<String>,
-    /// The writer's words for why it refused or what it changed; for polkit the action.
     pub detail: Option<String>,
-    /// How many times it happened; one line can stand for several.
     pub count: u32,
     pub service: String,
     /// False for a lock screen, which runs as its user and which that user's other programs can imitate.
@@ -130,8 +115,6 @@ impl AuthEvent {
     }
 }
 
-/// The sign-in, privilege or account event this entry records, or `None` when it records none or nothing proves who
-/// wrote it.
 pub fn auth_event(e: &Entry) -> Option<AuthEvent> {
     let transport = e.get("_TRANSPORT");
     // `sudo -S -p <text>` prints the caller's own text; these programs log through syslog or the journal instead
@@ -180,8 +163,7 @@ pub fn auth_event(e: &Entry) -> Option<AuthEvent> {
     Some(event)
 }
 
-/// The program's name when it is one only root can install. journald misses `_EXE` of a program that has already
-/// ended, and a process names its own `_COMM`, so that is believed from root alone.
+/// A process names its own `_COMM`, and `_EXE` is missing once it has ended, so `_COMM` is believed from root alone.
 fn program(e: &Entry, root: bool) -> Option<&str> {
     match e.get("_EXE") {
         Some(exe) => SYSTEM_PATHS
@@ -194,8 +176,7 @@ fn program(e: &Entry, root: bool) -> Option<&str> {
     }
 }
 
-/// sshd's lines hold the name a stranger typed, which can itself look like the rest of the line. What follows it is
-/// sshd's own, so names are found from the right-hand end.
+/// A stranger's user name can look like the rest of the line, so names are found from the right-hand end.
 fn sshd(line: &str) -> Option<AuthEvent> {
     let line = line.strip_suffix(" [preauth]").unwrap_or(line);
     if let Some(rest) = line.strip_prefix("Accepted ") {
@@ -247,7 +228,6 @@ fn sshd(line: &str) -> Option<AuthEvent> {
     Some(event)
 }
 
-/// `<method>[/<sub>] for [invalid user ]<user> from <ip> port <n> ssh2[: <key>]`.
 fn attempt(kind: Kind, rest: &str) -> Option<AuthEvent> {
     let (method, rest) = rest.split_once(" for ")?;
     // clients ask with "none" first, and sshd logs every failure of keyboard-interactive as "PAM: … for" too
@@ -287,7 +267,6 @@ fn stranger(kind: Kind, user: &str, unknown: &str) -> AuthEvent {
     event
 }
 
-/// `<user> from <ip> port <n>`, from the right.
 fn user_from(text: &str) -> Option<(&str, Option<From>)> {
     let (rest, port) = text.rsplit_once(" port ")?;
     port.parse::<u16>().ok()?;
@@ -311,7 +290,6 @@ fn origin(host: &str) -> Option<From> {
     }
 }
 
-/// `<by> : [<why not> ; ]TTY=… ; PWD=… ; USER=… ; COMMAND=…`. The caller chooses the folder's name and the command.
 fn sudo(line: &str) -> Option<AuthEvent> {
     let (by, rest) = line.trim_start().split_once(" : ")?;
     let (before, after) = match rest.strip_prefix("USER=") {
@@ -332,7 +310,6 @@ fn sudo(line: &str) -> Option<AuthEvent> {
         None if matches!(command.split(' ').next(), Some("list" | "validate")) => return None,
         None => Kind::Elevated,
         Some(why) if sudo_refusal(why) => Kind::ElevationRefused,
-        // a long command's continuation, or a complaint about the configuration
         Some(_) => return None,
     };
     let mut event = AuthEvent::new(kind, "sudo");
@@ -355,7 +332,6 @@ fn sudo_refusal(why: &str) -> bool {
     after_count.starts_with(" incorrect password attempt") || SUDO_REFUSALS.iter().any(|r| why.starts_with(r))
 }
 
-/// `[FAILED SU ](to <user>) <by> on <tty>`.
 fn su(line: &str, program: &str) -> Option<AuthEvent> {
     let failed = ["FAILED SU ", "FAILED RUNUSER "]
         .iter()
@@ -375,7 +351,6 @@ fn su(line: &str, program: &str) -> Option<AuthEvent> {
     Some(event)
 }
 
-/// `pam_<module>(<service>:<phase>): <text>` as (service, phase, text).
 fn pam_line(line: &str) -> Option<(&str, &str, &str)> {
     let (module, rest) = line.split_once('(')?;
     let (scope, text) = rest.split_once("): ")?;
@@ -434,12 +409,10 @@ fn sign_in_service(service: &str) -> bool {
     person && (SIGN_IN_SERVICES.contains(&base) || DISPLAY_MANAGERS.contains(&base))
 }
 
-/// The account a display manager draws its own sign-in screen as.
 fn greeter(user: &str) -> bool {
     user.contains("greeter") || matches!(user, "gdm" | "sddm" | "lightdm" | "greetd" | "_greetd")
 }
 
-/// `[<n> more ]authentication failure[s]; logname=… uid=… euid=… tty=… ruser=… rhost=…[  user=…]`.
 fn wrong_password(service: &str, text: &str) -> Option<AuthEvent> {
     let (what, about) = text.split_once("; ")?;
     let count = match what {
@@ -478,8 +451,7 @@ fn lock_screen(line: &str, program: &str) -> Option<AuthEvent> {
     Some(event)
 }
 
-/// Only sessions of class `user`: before systemd 256 the line doesn't say, and there a greeter's or a scheduled
-/// job's session would read as a person's.
+/// Before systemd 256 the line has no class, and a greeter's or a scheduled job's session would read as a person's.
 fn logind(e: &Entry, line: &str) -> Option<AuthEvent> {
     if e.get("MESSAGE_ID") != Some(ids::SESSION_NEW) {
         return None;
@@ -494,8 +466,6 @@ fn logind(e: &Entry, line: &str) -> Option<AuthEvent> {
     })
 }
 
-/// `Operator of <scope> FAILED to authenticate to gain authorization for action <id> for <subject> [<command>] (owned
-/// by unix-user:<by>)`; the command is the caller's own text.
 fn polkit(line: &str) -> Option<AuthEvent> {
     let (_, rest) = line
         .strip_prefix("Operator of ")?
@@ -513,7 +483,6 @@ fn polkit(line: &str) -> Option<AuthEvent> {
     Some(event)
 }
 
-/// `Started [<unit> - ][run0] <command>.`
 fn run0(e: &Entry, line: &str) -> Option<AuthEvent> {
     let rest = line.strip_prefix("Started ")?;
     let described = e
@@ -536,7 +505,6 @@ fn account(line: &str, tool: &str) -> Option<AuthEvent> {
         event.detail = name(detail);
         Some(event)
     };
-    // "…'<a>'…" after a prefix, as (a, the rest)
     let quoted = |prefix: &str| line.strip_prefix(prefix)?.split_once('\'');
     let last = |rest: &'_ str, prefix: &str| Some(rest.strip_prefix(prefix)?.strip_suffix('\'')?.to_string());
 
@@ -652,7 +620,6 @@ mod tests {
     const GPASSWD: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/gpasswd")];
     const CHAGE: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/chage")];
 
-    /// Every line that is an event, with the kind it must have.
     const LINES: &[(Writer, &str, Kind)] = &[
         (
             SSH,
@@ -856,10 +823,8 @@ mod tests {
             &[("_UID", "1000"), ("_EXE", "/usr/bin/logger"), ("_TRANSPORT", "syslog")],
             &[("_UID", "1000"), ("_EXE", "/home/alice/bin/sudo"), ("_COMM", "sudo")],
             &[("_UID", "1000"), ("_EXE", "/home/alice/bin/sshd"), ("_COMM", "sshd")],
-            // the real programs, run by a user for their own ends
             &[("_UID", "1000"), ("_EXE", "/usr/bin/sshd")],
             &[("_UID", "1000"), ("_EXE", "/usr/sbin/useradd")],
-            // the program had ended before journald looked, and its name is its own choice
             &[("_UID", "1000"), ("_COMM", "sudo")],
             &[("_UID", "1000"), ("_PID", "1"), ("_COMM", "systemd")],
             &[
@@ -903,7 +868,6 @@ mod tests {
         ] {
             assert_eq!(auth_event(&entry(writer, message)), None, "{message}");
         }
-        // root's script passing a router's log on
         let relay = [("_UID", "0"), ("_EXE", "/usr/bin/logger")];
         for (_, message, _) in LINES {
             assert_eq!(auth_event(&entry(&relay, message)), None, "{message}");
@@ -1241,7 +1205,6 @@ mod tests {
                 for piece in PIECES {
                     check(writer, &format!("{head}{piece}{tail}"));
                     check(writer, &format!("{head}{piece}"));
-                    // the piece in place of what followed it
                     if let Some((_, rest)) = tail.split_once(' ') {
                         check(writer, &format!("{head}{piece}{rest}"));
                     }

@@ -289,7 +289,6 @@ impl ProcessScanner {
     }
 }
 
-/// Account names by uid from `/etc/passwd`, read again only when the file changes.
 #[derive(Default)]
 pub struct Users {
     names: HashMap<u32, String>,

@@ -41,7 +41,6 @@ pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
     }
 }
 
-/// The strip under the title bar, shared by the views of the Logs tab.
 pub(crate) fn bar(cx: &App) -> Div {
     hair_b(
         div()

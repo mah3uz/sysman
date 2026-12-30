@@ -64,7 +64,6 @@ pub fn running(sample: Option<&Sample>) -> bool {
         .is_some_and(|h| h.state == "running")
 }
 
-/// Whether to say the helper is needed: only once the daemon has said it does not run.
 pub fn missing(live: &Live) -> bool {
     !running(live.latest.as_deref()) && !live.awaits("helper", |s| s.helper.is_some())
 }

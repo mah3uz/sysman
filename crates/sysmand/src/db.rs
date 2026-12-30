@@ -1215,7 +1215,6 @@ mod tests {
 
     #[test]
     fn an_older_database_gains_the_new_tables_and_keeps_its_rows() {
-        // an upgrade that lost or refused the old history would cost the user weeks of it
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.db");
         let old = Connection::open(&path).unwrap();

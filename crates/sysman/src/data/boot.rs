@@ -1,5 +1,3 @@
-//! How this boot went, from the system manager's timestamps, and how earlier boots went, from what it logged.
-
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -48,7 +46,6 @@ pub enum PhaseKind {
 pub struct Phase {
     pub kind: PhaseKind,
     pub start_us: i64,
-    /// Absent while the boot is still in this phase.
     pub length_us: Option<u64>,
 }
 
@@ -56,9 +53,7 @@ pub struct Phase {
 pub struct Activation {
     pub name: String,
     pub start_us: i64,
-    /// Until it became active, or gave up; absent while it is still starting.
     pub length_us: Option<u64>,
-    /// The unit it is ordered after whose activation it began directly upon.
     pub waited_for: Option<String>,
 }
 
@@ -74,9 +69,7 @@ pub struct Link {
 pub struct Boot {
     pub phases: Vec<Phase>,
     pub starting: bool,
-    /// Units whose latest activation was part of this boot, by start. One restarted since is not listed.
     pub units: Vec<Activation>,
-    /// From the default target down to what it waited on last; empty while still starting.
     pub chain: Vec<Link>,
 }
 
@@ -90,7 +83,6 @@ impl Boot {
 
 trait System {
     fn manager(&self) -> Result<Props, String>;
-    /// The `Unit` properties of every loaded unit.
     fn units(&self) -> Result<Vec<Props>, String>;
     fn default_target(&self) -> Result<String, String>;
 }
@@ -129,7 +121,6 @@ impl System for Bus {
             .call_method(Some(SYSTEMD), PATH, Some(MANAGER), "ListUnits", &())
             .and_then(|m| m.body().deserialize())
             .map_err(|e| e.to_string())?;
-        // a unit removed since it was listed fails to read, and is skipped
         Ok(rows
             .iter()
             .filter_map(|r| get_all(&self.0, SYSTEMD, r.6.as_str(), UNIT).ok())
@@ -147,7 +138,6 @@ fn take<T: TryFrom<zbus::zvariant::OwnedValue>>(props: &mut Props, key: &str) ->
     props.remove(key).and_then(|v| T::try_from(v).ok())
 }
 
-/// Reads this boot; blocks for one call per loaded unit.
 pub fn read() -> Result<Boot, String> {
     if !std::path::Path::new("/run/systemd/system").is_dir() {
         return Err("This system is not run by systemd.".into());
@@ -293,14 +283,12 @@ fn read_from(system: &dyn System) -> Result<Boot, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
     pub id: String,
-    /// When the boot finished, microseconds since the Unix epoch.
     pub finished_us: u64,
     pub firmware_us: Option<u64>,
     pub loader_us: Option<u64>,
     pub kernel_us: Option<u64>,
     pub initrd_us: Option<u64>,
     pub userspace_us: u64,
-    /// Packages changed since the recorded boot before this one started.
     pub changes: Vec<Change>,
 }
 
@@ -324,7 +312,6 @@ impl Recorded {
     }
 }
 
-/// Every boot the journal recorded as finished, oldest first.
 pub fn read_trend() -> Result<Vec<Recorded>, String> {
     if reader::access() == Access::OwnOnly {
         return Err("Earlier boots are in the system journal, which this user may not read.".into());

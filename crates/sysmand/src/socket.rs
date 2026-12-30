@@ -216,13 +216,11 @@ mod tests {
 
     #[test]
     fn latest_then_subscribe_on_one_connection_answers_both() {
-        // the app asks for both at once; before the first sample it must still be subscribed
         let hub = Arc::new(Hub::default());
         let (_dir, path) = start(&hub);
         let mut s = UnixStream::connect(&path).unwrap();
         writeln!(s, "{{\"cmd\":\"latest\"}}\n{{\"cmd\":\"subscribe\"}}").unwrap();
         let mut lines = BufReader::new(s).lines();
-        // the app skips exactly this answer
         assert_eq!(lines.next().unwrap().unwrap(), r#"{"error":"no sample yet"}"#);
         while hub.state.lock().unwrap().subscribers.is_empty() {
             thread::sleep(Duration::from_millis(5));
@@ -333,7 +331,6 @@ mod tests {
 
     #[test]
     fn connections_find_both_ends_of_a_loopback_pair_with_its_process_and_bytes() {
-        // read from the real kernel, so the request, the layouts and the byte order are checked too
         use schema::connections::{Connection, Direction, Proto, Table};
         for bind in ["127.0.0.1:0", "[::1]:0"] {
             let Ok(server) = std::net::TcpListener::bind(bind) else {
@@ -436,12 +433,10 @@ mod tests {
         let (_dir, path) = start(&hub);
         let unknown = ask(&path, "frobnicate")["error"].as_str().unwrap().to_owned();
         assert!(unknown.contains("unknown command"));
-        // a client learns from this list what a newer daemon can be asked
         assert!(
             unknown.contains("connections") && unknown.contains("activity"),
             "{unknown}"
         );
-        // known but not recorded yet is a different answer from a daemon too old to know them
         assert_eq!(ask(&path, "activity")["error"], "not collected yet");
         assert!(ask(&path, "meta")["error"].is_string());
     }

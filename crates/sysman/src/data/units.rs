@@ -1,6 +1,3 @@
-//! The units of the system and user service managers: listed, read in detail and kept current from their signals by a
-//! background thread per manager, and the actions on them.
-
 mod bus;
 #[cfg(test)]
 mod tests;
@@ -40,8 +37,7 @@ pub enum Details {
     Unreadable(String),
 }
 
-/// How the main process ended: `code` is `CLD_EXITED` (1), `CLD_KILLED` (2) or `CLD_DUMPED` (3), `status` the exit
-/// status or signal number.
+/// `code` is `CLD_EXITED` (1), `CLD_KILLED` (2) or `CLD_DUMPED` (3); `status` the exit status or signal number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exit {
     pub code: i32,
@@ -53,14 +49,12 @@ pub struct Unit {
     pub name: String,
     pub user: bool,
     pub description: String,
-    /// The name's suffix: `service`, `timer`, …
     pub kind: String,
     pub active: String,
     pub sub: String,
     /// Empty for a unit file that is not loaded (`masked` if it is masked).
     pub load: String,
     pub file_state: Option<String>,
-    /// The fields from here on are read for visible and failed units; `details` says whether they were.
     pub preset: Option<String>,
     pub result: Option<String>,
     pub exit: Option<Exit>,
@@ -69,7 +63,6 @@ pub struct Unit {
     pub memory: Option<u64>,
     pub cpu_ns: Option<u64>,
     pub tasks: Option<u64>,
-    /// When it entered its present state, in microseconds since the Unix epoch.
     pub since: Option<u64>,
     pub fragment: Option<String>,
     pub drop_ins: Vec<String>,
@@ -106,7 +99,6 @@ fn kind(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, k)| k)
 }
 
-/// Failed, starting, running, the rest.
 pub fn rank(u: &Unit) -> u8 {
     match (u.active.as_str(), u.sub.as_str()) {
         ("failed", _) => 0,
@@ -122,8 +114,6 @@ pub fn order(a: &Unit, b: &Unit) -> Ordering {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// Every unit of one manager, replacing what was known of it. `files_error` says why unit files could not be
-    /// listed; disabled and masked units that are not loaded are then missing.
     Listed {
         user: bool,
         units: Vec<Unit>,
@@ -146,7 +136,6 @@ pub enum State {
     Unavailable(String),
 }
 
-/// What the receiver of the events knows.
 #[derive(Debug, Default)]
 pub struct Units {
     map: BTreeMap<Id, Unit>,
@@ -186,7 +175,6 @@ impl Units {
     }
 }
 
-/// A row of `ListUnits`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Listed {
     pub name: String,
@@ -198,31 +186,22 @@ pub struct Listed {
 
 #[derive(Debug)]
 pub enum Signal {
-    /// A unit appeared or went, or a job finished.
     Units,
     Files,
     Reloading(bool),
-    Properties {
-        name: String,
-        props: Props,
-    },
-    /// The connection ended.
+    Properties { name: String, props: Props },
     Closed,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadError {
-    /// Unloaded or removed since it was listed.
     Gone,
     Failed(String),
 }
 
-/// One service manager; tests put a fake in place of D-Bus. Dropping it ends its signals.
 pub trait Manager: Send {
-    /// Sends signals to `sink` until it returns false.
     fn watch(&self, sink: Box<dyn Fn(Signal) -> bool + Send + Sync>) -> Result<(), String>;
     fn list_units(&self) -> Result<Vec<Listed>, String>;
-    /// (path, state) of every unit file.
     fn list_unit_files(&self) -> Result<Vec<(String, String)>, String>;
     fn properties(&self, name: &str) -> Result<Props, ReadError>;
     fn holds_session(&self, name: &str) -> Result<bool, String>;
@@ -237,13 +216,11 @@ enum Msg {
     Stop,
 }
 
-/// Keeps both managers' threads running; dropping it stops them.
 pub struct Handle {
     system: Sender<Msg>,
     user: Sender<Msg>,
 }
 
-/// A connection to one manager, for a single read.
 pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
     bus::connect(user)()
 }
@@ -262,7 +239,6 @@ fn subscribe_with(system: Connect, user: Connect) -> (Handle, Receiver<Event>) {
 }
 
 impl Handle {
-    /// The units on screen; their details are read, and read again when their state changes.
     pub fn visible(&self, ids: &[Id]) {
         for (user, inbox) in [(false, &self.system), (true, &self.user)] {
             let names = ids.iter().filter(|i| i.user == user).map(|i| i.name.clone()).collect();
@@ -312,7 +288,6 @@ struct Worker {
     files: HashMap<String, String>,
     files_error: Option<String>,
     visible: BTreeSet<String>,
-    /// Read before, but the unit's state has changed since.
     stale: BTreeSet<String>,
     changed: BTreeSet<String>,
     relist: bool,
@@ -342,7 +317,6 @@ impl Worker {
         }
     }
 
-    /// Returns once stopped or unheard; an error is why the manager can no longer be read.
     fn run(mut self, inbox: &Receiver<Msg>) -> Result<(), String> {
         self.read_files();
         if !self.list(true)? {
@@ -406,7 +380,6 @@ impl Worker {
         relist.into_iter().chain(flush).min()
     }
 
-    /// Visible and failed units whose details are unread or out of date.
     fn due(&self) -> impl Iterator<Item = String> + '_ {
         self.units
             .values()
@@ -458,7 +431,6 @@ impl Worker {
         }
     }
 
-    /// False once nobody listens.
     fn list(&mut self, first: bool) -> Result<bool, String> {
         let listed = self.manager.list_units()?;
         self.relist = false;
@@ -551,8 +523,7 @@ fn template_of(name: &str) -> Option<String> {
     Some(format!("{prefix}@.{kind}"))
 }
 
-/// The loaded units and the unit files that are not loaded, keeping what `old` had read of each. Templates are not
-/// units; their instances take the template's file state.
+/// Templates are not units; their instances take the template's file state.
 fn merge_listed(
     old: &BTreeMap<String, Unit>,
     listed: Vec<Listed>,
@@ -595,8 +566,7 @@ pub(super) fn get<T: TryFrom<OwnedValue>>(props: &Props, key: &str) -> Option<T>
     props.get(key)?.try_clone().ok()?.try_into().ok()
 }
 
-/// Writes the properties that are present into the unit; a signal carries only some of them. systemd's "not set"
-/// (`u64::MAX`, zero, an empty string) clears the value.
+/// systemd's "not set" (`u64::MAX`, zero, an empty string) clears the value.
 fn apply(unit: &mut Unit, props: &Props) {
     let text = |key, into: &mut String| {
         if let Some(v) = get::<String>(props, key) {
@@ -648,7 +618,6 @@ fn apply(unit: &mut Unit, props: &Props) {
             .any(|b| *b != 0)
             .then(|| id.iter().map(|b| format!("{b:02x}")).collect());
     }
-    // the timestamp `systemctl status` shows for the state
     let since = match unit.active.as_str() {
         "active" | "reloading" => "ActiveEnterTimestamp",
         "activating" => "InactiveExitTimestamp",
@@ -691,17 +660,12 @@ impl Verb {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActError {
-    /// Stopping it could end the desktop session, or it is not a kind the app stops.
     Protected,
-    /// Nothing on the desktop can ask for a password; this command does it from a terminal.
-    NoAgent {
-        command: String,
-    },
+    NoAgent { command: String },
     Failed(String),
 }
 
-/// Whether the name alone rules the action out, so it need not be offered. `act` also asks the manager whether the
-/// unit holds the session.
+/// By name alone; `act` also asks the manager whether the unit holds the session.
 pub fn offered(verb: Verb, name: &str) -> bool {
     if matches!(verb, Verb::Start | Verb::Restart) && (!startable_kind(name) || changes_machine_state(name)) {
         return false;
@@ -723,7 +687,6 @@ fn startable_kind(name: &str) -> bool {
     ["service", "socket", "timer", "path", "mount", "automount", "swap"].contains(&kind)
 }
 
-/// Units that power off, restart, suspend or reset the machine when started, or leave the desktop for a console.
 fn changes_machine_state(name: &str) -> bool {
     const STATES: [&str; 11] = [
         "poweroff",

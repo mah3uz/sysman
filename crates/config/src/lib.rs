@@ -94,12 +94,10 @@ impl Default for Alerts {
     }
 }
 
-/// Recording of programs that start and end between two samples.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Activity {
     pub enabled: bool,
-    /// Off keeps the program's name only.
     pub command_lines: bool,
     pub raw_hours: u32,
     pub days: u32,
@@ -118,7 +116,6 @@ impl Default for Activity {
     }
 }
 
-/// Connection history; the live list has no switch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Connections {
@@ -351,7 +348,6 @@ mod tests {
 
     #[test]
     fn recording_is_on_with_bounded_keeping_unless_set() {
-        // an existing config has neither section, and must load and record with the documented limits
         let old = Config::parse("[general]\ninterval = 5").unwrap();
         assert_eq!(
             (old.activity, old.connections),

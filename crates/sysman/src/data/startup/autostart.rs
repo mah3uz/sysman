@@ -1,5 +1,3 @@
-//! Desktop autostart entries, and the two ways an item can be turned off.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -109,8 +107,7 @@ fn on_path(found: &Found, program: &str, path: &[PathBuf]) -> bool {
     }
 }
 
-/// Stops a unit, timer or autostart entry from starting by itself and says what it did. Nothing else can be turned
-/// off here. Blocking, for as long as polkit's dialog is open.
+/// Blocking, for as long as polkit's dialog is open.
 pub fn disable(item: &Item, root: &Path, config_home: &Path) -> Result<String, String> {
     disable_with(item, root, config_home, &act)
 }
@@ -154,7 +151,6 @@ pub(super) fn disable_with(
     }
 }
 
-/// The entry with `Hidden=true` in its main group, every other line kept.
 fn hidden(text: &str) -> String {
     let mut lines: Vec<&str> = text.lines().collect();
     let Some(header) = lines.iter().position(|l| l.trim() == "[Desktop Entry]") else {

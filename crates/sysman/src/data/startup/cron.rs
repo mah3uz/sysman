@@ -1,5 +1,3 @@
-//! Cron and anacron jobs, from the tables `data/cron.rs` reads.
-
 use super::{Found, Kind, hash};
 use crate::data::cron;
 use crate::data::systemd::Runner;

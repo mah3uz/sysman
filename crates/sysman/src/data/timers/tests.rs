@@ -49,7 +49,6 @@ fn props<const N: usize>(values: [(&str, Value<'_>); N]) -> Props {
 }
 
 impl Fake {
-    /// A waiting timer and the service it starts.
     fn timer<const N: usize, const M: usize>(
         &mut self,
         stem: &str,

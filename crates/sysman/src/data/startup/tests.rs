@@ -19,7 +19,6 @@ use crate::data::why::Props;
 
 const HOME: &str = "/home/u";
 
-/// A root with one user, built file by file.
 struct Root(TempDir);
 
 impl Root {
@@ -57,11 +56,9 @@ impl Root {
     }
 }
 
-/// Stands in for `crontab -l` and `rpm -qf`.
 #[derive(Default)]
 struct Fake {
     crontab: &'static str,
-    /// (path, package, digest)
     packaged: Vec<(&'static str, &'static str, String)>,
     broken: bool,
     calls: Mutex<Vec<String>>,
@@ -94,7 +91,6 @@ impl Runner for Fake {
 #[derive(Default)]
 struct Bus {
     files: Vec<(&'static str, &'static str)>,
-    /// name, fragment, drop-ins, triggers
     loaded: Vec<(&'static str, &'static str, Vec<&'static str>, &'static str)>,
 }
 
@@ -211,7 +207,6 @@ fn enabled_units_show_what_they_run_and_a_drop_in_is_its_own_item() {
     assert_eq!(named(&items, "tidy.timer").runs, "tidy.service: /usr/bin/tidy");
     assert_eq!(of(&items, Kind::Unit).len(), 1, "a disabled unit does not start itself");
 
-    // a timer's fingerprint follows the program it ends up running
     let before = named(&items, "tidy.timer").fingerprint.clone();
     root.write("/usr/lib/systemd/system/tidy.service", "[Service]\nExecStart=/tmp/x\n");
     let bus = Bus {
@@ -240,7 +235,6 @@ fn a_linked_unit_and_a_template_are_followed_to_their_files() {
         "[Service]\nExecStart=/usr/bin/tty %I\n",
     );
     root.write("/etc/systemd/system/tty@.service.d/a.conf", "[Service]\nNice=1\n");
-    // the list of another package manager claims the link's name, not what it leads to
     root.write(
         "/var/lib/dpkg/info/base.list",
         "/etc/systemd/system/linked.service\n/usr/lib/systemd/system/tty@.service\n",
@@ -417,7 +411,6 @@ fn shell_preload_udev_and_module_files_are_listed() {
     assert_eq!(of(&items, Kind::Modules)[0].runs, "vfio, loop");
 }
 
-/// A well-formed public key blob of `kind`, made up.
 fn key(kind: &str) -> String {
     let mut blob = (kind.len() as u32).to_be_bytes().to_vec();
     blob.extend(kind.as_bytes());
@@ -464,11 +457,9 @@ fn ssh_keys_are_shown_by_fingerprint_and_the_key_is_never_kept() {
     assert!(first.runs.contains(expected), "{}", first.runs);
     let everything = format!("{:?} {:?}", items.items, items.unreadable);
     assert!(!everything.contains(&blob), "{everything}");
-    // a type that does not match its blob is not a key, and the line is only numbered
     assert!(items.unreadable.iter().any(|u| u.what.ends_with("line 4")));
 }
 
-/// One packaged udev rule, one changed packaged preload list and one unpackaged module list.
 fn packaged_root() -> Root {
     let root = Root::new();
     root.link("/lib", "usr/lib");
@@ -524,7 +515,6 @@ fn pacman_owns_files_and_knows_when_they_changed() {
     );
     check_packaged(&root.load(&plain()));
 
-    // one list that cannot be read leaves the others' answers standing, and nothing else is called unowned
     std::fs::create_dir_all(root.at("/var/lib/pacman/local/bad-1-1/files")).unwrap();
     let items = root.load(&plain());
     assert_eq!(named(&items, "a.rules").owner, package("udev"));
@@ -536,7 +526,6 @@ fn pacman_owns_files_and_knows_when_they_changed() {
 fn dpkg_owns_files_through_diversions_and_a_merged_usr() {
     let root = packaged_root();
     let md5 = |text: &str| hex(&Md5::digest(text));
-    // listed under the old name of the folder, as packages built before the merge are
     root.write("/var/lib/dpkg/info/udev:amd64.list", "/.\n/lib/udev/rules.d/a.rules\n");
     root.write(
         "/var/lib/dpkg/info/udev:amd64.md5sums",
@@ -552,7 +541,6 @@ fn dpkg_owns_files_through_diversions_and_a_merged_usr() {
     );
     check_packaged(&root.load(&plain()));
 
-    // the package's rule was moved aside and another package's put in its place
     root.write("/usr/lib/udev/rules.d/a.rules.distrib", "RUN+=\"/usr/bin/a\"\n");
     root.write("/var/lib/dpkg/info/other.list", "/lib/udev/rules.d/a.rules\n");
     root.write(
@@ -561,7 +549,6 @@ fn dpkg_owns_files_through_diversions_and_a_merged_usr() {
     );
     let items = root.load(&plain());
     assert_eq!(named(&items, "a.rules").owner, package("other"));
-    // a diversion by the admin leaves the path with no package
     root.write("/var/lib/dpkg/diversions", "/lib/udev/rules.d/a.rules\n/x\n:\n");
     assert_eq!(named(&root.load(&plain()), "a.rules").owner, Owner::None);
 }

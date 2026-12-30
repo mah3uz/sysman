@@ -1,6 +1,3 @@
-//! Which package installed each item's file, and whether it has changed since, from pacman's or dpkg's own lists or by
-//! asking rpm. Only the paths asked about are kept; the lists are read line by line.
-
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
@@ -22,17 +19,13 @@ enum Sum {
     Sha256(String),
 }
 
-/// Answers for the paths asked about: the package and the checksum it recorded.
 #[derive(Default)]
 struct Answers {
     owners: HashMap<String, (String, Option<Sum>)>,
-    /// Why a path without an owner may still have one.
     unsure: HashMap<String, String>,
-    /// Why no path without an owner can be called unowned.
     broken: Option<String>,
 }
 
-/// The names a merged `/usr` gives one file, made one.
 struct Merged(Vec<&'static str>);
 
 impl Merged {
@@ -146,7 +139,6 @@ fn differs(root: &Path, path: &Path, sum: &Sum) -> Option<bool> {
     }
 }
 
-/// Calls `each` with every line of `file`, without holding the file in memory.
 fn each_line(file: impl Read, mut each: impl FnMut(&str)) -> io::Result<()> {
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
@@ -182,7 +174,6 @@ fn pacman(root: &Path, wanted: &HashSet<String>, merged: &Merged) -> Answers {
             }
         };
         let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // name-version-release
         let package = folder.rsplitn(3, '-').nth(2).unwrap_or(&folder).to_owned();
         let mut held = Vec::new();
         let mut listing = false;
@@ -216,7 +207,6 @@ fn pacman(root: &Path, wanted: &HashSet<String>, merged: &Merged) -> Answers {
     answers
 }
 
-/// The recorded SHA-256 of each of `held`; a list that cannot be read records none.
 fn mtree(path: &Path, held: &[String], merged: &Merged) -> HashMap<String, Sum> {
     let mut sums = HashMap::new();
     let Ok(file) = fs::File::open(path) else {
@@ -255,7 +245,6 @@ fn unescape(name: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A path as the lists name it, and the package whose copy is or is not the one on disk.
 struct Listed {
     name: String,
     only: Option<String>,
@@ -327,7 +316,6 @@ fn dpkg(root: &Path, wanted: &HashSet<String>, merged: &Merged) -> Answers {
             answers.broken = Some(format!("The files of {package} could not be read: {e}"));
         }
     }
-    // the wanted paths of each owning package
     let mut held: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
     for (path, listed) in &asked {
         let bare = |p: &str| p.split(':').next().unwrap_or(p).to_owned();

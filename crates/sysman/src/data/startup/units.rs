@@ -1,5 +1,3 @@
-//! The enabled units and timers of both service managers, and their drop-ins.
-
 use std::path::{Path, PathBuf};
 
 use super::{Found, Kind, hash};
@@ -7,17 +5,12 @@ use crate::data::units::{self, Manager, get};
 
 const ENABLED: [&str; 2] = ["enabled", "enabled-runtime"];
 
-/// What the session contributes: the service managers and the desktop's environment.
 pub struct Session {
     pub system: Result<Box<dyn Manager>, String>,
     pub user: Result<Box<dyn Manager>, String>,
-    /// `$XDG_CONFIG_HOME`.
     pub config_home: PathBuf,
-    /// `$XDG_CONFIG_DIRS`.
     pub config_dirs: Vec<PathBuf>,
-    /// `$XDG_CURRENT_DESKTOP`.
     pub desktops: Vec<String>,
-    /// `$PATH`.
     pub path: Vec<PathBuf>,
 }
 

@@ -7,12 +7,10 @@ use crate::ui::views;
 
 actions!(sysman, [OpenSettings]);
 
-/// Opens a tab at the view it last showed.
 #[derive(Debug, Clone, PartialEq, Action)]
 #[action(namespace = sysman, no_json)]
 pub struct OpenTab(pub Tab);
 
-/// One key and what it does; `context` limits it to where a matching element has the focus.
 pub struct Binding {
     pub keys: SharedString,
     pub action: Box<dyn Action>,
@@ -20,7 +18,7 @@ pub struct Binding {
     pub context: Option<&'static str>,
 }
 
-/// Every key the app binds. A key that types text needs a context with `!Input`, or it would fire while typing.
+/// A key that types text needs a context with `!Input`, or it would fire while typing.
 pub fn bindings() -> Vec<Binding> {
     let tabs = Tab::ALL.iter().take(9).enumerate().map(|(i, &tab)| Binding {
         keys: format!("ctrl-{}", i + 1).into(),
@@ -79,7 +77,6 @@ mod tests {
 
     #[test]
     fn a_key_does_one_thing_in_its_context() {
-        // of two bindings for one key only the later runs, so the other would be listed and dead
         let mut seen = HashSet::new();
         for b in bindings() {
             let keys: Vec<_> = b

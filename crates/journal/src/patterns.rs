@@ -1,17 +1,10 @@
-//! Groups log lines that say the same thing about different numbers, addresses, paths and names.
-//!
-//! A line is masked in one pass, then compared with the templates that share its source, `MESSAGE_ID`, word count and
-//! first word. Ordinary words must agree, so "connection refused" and "connection reset" stay two templates, and so do
-//! "Failed to start" lines of two units: each is acted on separately. A `MESSAGE_ID` keeps lines apart from other ids
-//! but does not join its own, as one id covers every unit's failure. Only when [`POOL_MIN`] templates differ in the
-//! same single word is that word taken as variable, for the lines that come after.
+//! Ordinary words must agree, so that "connection refused" and "connection reset" stay two templates.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub const MAX_TEMPLATES: usize = 5_000;
-/// How many templates may differ in one word before further values of that word share a template.
 pub const POOL_MIN: usize = 32;
 const MAX_LEAF: usize = 256;
 // Routine lines stop here, so that a chatty week leaves room for the warnings after it.
@@ -38,7 +31,6 @@ const FRAME: char = '\u{6}';
 const MORE: char = '\u{7}';
 
 const QUOTES: &[u8; 3] = b"\"'`";
-/// Below these every name is a user's or a program's own.
 const PRIVATE_ROOTS: &[&str] = &["/home/", "/tmp/"];
 const DATE_WORDS: &[&str] = &[
     "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
@@ -46,26 +38,22 @@ const DATE_WORDS: &[&str] = &[
 ];
 const SIGN_IN_METHODS: &[&str] = &["password", "publickey", "none", "keyboard-interactive/pam"];
 
-/// Stable for the life of its [`Patterns`]; not comparable between two of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TemplateId(u32);
 
 impl TemplateId {
-    /// Lines that arrived after the limits were reached and fit no template.
     pub const EVERYTHING_ELSE: TemplateId = TemplateId(u32::MAX);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part<'a> {
     Text(&'a str),
-    /// Stands for something that varies between the lines.
     Mark(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Fixed,
-    /// Varies in its numbers or ids; its words still have to agree.
     Varies,
     Anything,
 }
@@ -78,15 +66,12 @@ struct Token {
 
 #[derive(Debug)]
 pub struct Template {
-    /// Without the numbers of its instance: every `systemd-coredump@…` is one source.
     pub source: Box<str>,
     pub message_id: Option<Box<str>>,
     pub count: u64,
     pub first_us: u64,
     pub last_us: u64,
-    /// Entries per syslog priority, 0 to 7.
     pub by_priority: [u32; 8],
-    /// The start of the first line added, as it was logged: control characters included.
     pub example: Box<str>,
     text: Box<str>,
     tokens: Box<[Token]>,
@@ -116,7 +101,6 @@ impl Template {
         self.by_priority[usize::from(priority.min(7))] += 1;
     }
 
-    /// Entries of priority warning or worse.
     pub fn warnings(&self) -> u64 {
         self.by_priority[..=WARNING].iter().map(|n| u64::from(*n)).sum()
     }
@@ -168,7 +152,6 @@ impl Template {
         *self.source == *source && self.message_id.as_deref() == message_id
     }
 
-    /// Whether a line of one could have been a line of the other.
     fn overlaps(&self, other: &Template) -> bool {
         self.is_from(&other.source, other.message_id.as_deref())
             && self.tokens.len() == other.tokens.len()
@@ -178,16 +161,12 @@ impl Template {
     }
 }
 
-/// How a line compares with a template of as many tokens.
 struct Fit {
     equal: usize,
-    /// Whether the template must be generalised to take the line.
     widens: bool,
-    /// The only token whose words differ.
     odd: Option<usize>,
 }
 
-/// `None` when the words of two or more tokens differ.
 fn fit(template: &Template, line: &Line) -> Option<Fit> {
     let mut fit = Fit {
         equal: 0,
@@ -225,8 +204,6 @@ fn same_but_ids(a: &str, b: &str) -> bool {
     (a.contains(is_mark) || b.contains(is_mark)) && words(a).eq(words(b))
 }
 
-/// The words of a token that say what it is about: whole words, and the "eth" of `eth0` or "nvme" of `nvme0n1p2`, but
-/// nothing of an id such as `x7kq2p`.
 fn words(token: &str) -> impl Iterator<Item = &str> {
     token
         .split(|c: char| !(c.is_alphanumeric() || c == NUMBER))
@@ -243,7 +220,6 @@ pub struct Patterns {
     templates: Vec<Template>,
     everything_else: Template,
     leaves: HashMap<u64, Vec<u32>>,
-    /// Masked lines met before, so that a repeated one is not compared with its whole leaf again.
     seen: HashMap<u64, u32>,
     /// Leaves with warnings in "everything else": nothing may be called new against them.
     lost: HashSet<u64>,
@@ -265,7 +241,6 @@ impl Default for Patterns {
 }
 
 impl Patterns {
-    /// Counts one entry and says which template it belongs to. The same entries in the same order give the same ids.
     pub fn add(
         &mut self,
         source: &str,
@@ -289,7 +264,6 @@ impl Patterns {
         self.templates.get(id.0 as usize).unwrap_or(&self.everything_else)
     }
 
-    /// In the order they were first added, "everything else" last and only when it holds something.
     pub fn iter(&self) -> impl Iterator<Item = (TemplateId, &Template)> {
         let rest = (self.everything_else.count > 0).then_some((TemplateId::EVERYTHING_ELSE, &self.everything_else));
         self.known().chain(rest)
@@ -380,7 +354,6 @@ impl Patterns {
         TemplateId(i)
     }
 
-    /// Whether warnings like this template's may be among "everything else".
     fn may_have_lost(&self, t: &Template) -> bool {
         self.lost.len() >= MAX_TEMPLATES || self.lost.contains(&t.leaf)
     }
@@ -395,8 +368,7 @@ impl Patterns {
     }
 }
 
-/// The templates with a warning or worse in `now` that `before` does not have at any priority, in the order they were
-/// added. One whose warnings `before` may have counted under "everything else" is left out.
+/// Leaves out one whose earlier warnings may be among "everything else".
 pub fn new_since(now: &Patterns, before: &Patterns) -> Vec<TemplateId> {
     now.known()
         .filter(|(_, t)| t.warnings() > 0 && !before.may_have_lost(t) && before.overlapping(t).next().is_none())
@@ -407,13 +379,11 @@ pub fn new_since(now: &Patterns, before: &Patterns) -> Vec<TemplateId> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rise {
     pub id: TemplateId,
-    /// Warnings and worse in each period.
     pub now: u64,
     pub before: u64,
 }
 
-/// The templates known to both whose warnings and worse, at least [`RISE_MIN`], come at least [`RISE_FACTOR`] times as
-/// often in `now`. The spans are the lengths of the two periods read, not of the entries found in them.
+/// The spans are the lengths of the periods read, not of the entries found in them.
 pub fn more_than_before(now: &Patterns, now_span_us: u64, before: &Patterns, before_span_us: u64) -> Vec<Rise> {
     if now_span_us == 0 || before_span_us == 0 {
         return Vec::new();
@@ -442,7 +412,6 @@ fn hash(value: &impl Hash) -> u64 {
     h.finish()
 }
 
-/// The source with the numbers of its instance masked: "systemd-coredump@18-53273-0", "dbus-:1.3-org.example@0".
 fn source_family(source: &str) -> Cow<'_, str> {
     let Some(at) = source
         .find(['@', ':'])
@@ -469,7 +438,6 @@ fn clip(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// A masked line: its tokens with one space between them.
 #[derive(Debug, Default)]
 struct Line {
     text: String,
@@ -633,7 +601,6 @@ impl Line {
         self.close();
     }
 
-    /// Masks the word that starts at `from` and returns its end.
     fn word(&mut self, s: &str, from: usize) -> usize {
         let end = word_end(s, from);
         let word = &s[from..end];
@@ -666,7 +633,6 @@ impl Line {
         &self.text[start..usize::from(self.tokens[i].end)]
     }
 
-    /// Ends the token being written, if there is one.
     fn close(&mut self) {
         let start = self.start();
         if self.text.len() <= start {
@@ -690,7 +656,6 @@ impl Line {
         self.text.push(' ');
     }
 
-    /// "1min 3.2s", "3.2s" and "Wed Dec 30 19:02:11 2026" are one number each.
     fn join_numbers(&mut self) {
         while let Some(last) = self.tokens.len().checked_sub(1) {
             let token = self.token(last);
@@ -703,14 +668,12 @@ impl Line {
         }
     }
 
-    /// Whether token `i` ends what sshd says before "for <user> from" when it turns a sign-in away. An accepted one keeps
-    /// its user, as who got in matters.
+    /// An accepted sign-in keeps its user, as who got in matters.
     fn is_refusal(&self, i: usize) -> bool {
         self.token(i) == "exceeded"
             || i > 0 && self.token(i - 1) == "Failed" && SIGN_IN_METHODS.contains(&self.token(i))
     }
 
-    /// Called with an address as the open token: masks the user name a stranger tried, which can be anything.
     fn mask_remote_user(&mut self) {
         let mut n = self.tokens.len();
         let from = n > 0 && self.token(n - 1) == "from";
@@ -743,7 +706,6 @@ fn word_end(s: &str, from: usize) -> usize {
         .map_or(s.len(), |n| from + n)
 }
 
-/// The end of the number at `from` with its unit, and of what it is chained to: versions, dates, times, PCI addresses.
 fn number_end(s: &str, from: usize) -> usize {
     number_tail(s, word_end(s, from))
 }
@@ -791,7 +753,6 @@ fn skip_escape(b: &[u8], i: usize) -> usize {
     }
 }
 
-/// An IP address, MAC address or UUID that starts at `i`, and the end of it.
 fn address(b: &[u8], i: usize) -> Option<(usize, char)> {
     let ends = |end: usize| !b.get(end).is_some_and(|c| is_wordy(*c));
     let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
@@ -867,7 +828,6 @@ fn ipv4_end(b: &[u8], i: usize) -> Option<usize> {
     (!more).then_some(at)
 }
 
-/// A line of a kernel call trace, " ? worker_thread+0x1a2/0x3c0 [module]": one trace is dozens of them.
 fn is_stack_frame(line: &str) -> bool {
     let line = clip(line, MAX_LINE);
     let line = line.strip_prefix("? ").unwrap_or(line);
@@ -883,8 +843,6 @@ fn is_stack_frame(line: &str) -> bool {
             .is_some_and(|(name, (offset, size))| !name.is_empty() && hex(offset) && hex(size))
 }
 
-/// The label of a line of a kernel oops that differs each time: the module list, its unlabelled continuation, and the
-/// bytes around the fault.
 fn oops_dump(line: &str) -> Option<&'static str> {
     const MODULES: &str = "Modules linked in:";
     const CODE: &str = "Code:";
@@ -918,7 +876,6 @@ mod tests {
         p.add(source, None, message, ERROR, 1)
     }
 
-    /// Adds the lines and returns the text of each template they made.
     fn templates(source: &str, lines: &[&str]) -> Vec<String> {
         let mut p = Patterns::default();
         for l in lines {
@@ -931,7 +888,6 @@ mod tests {
         templates("app", &[line]).remove(0)
     }
 
-    /// Letters only, so that nothing masks it.
     fn word(mut n: usize) -> String {
         let mut w = String::new();
         for _ in 0..4 {

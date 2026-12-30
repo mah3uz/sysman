@@ -87,7 +87,6 @@ fn phases(boot: &Boot) -> Vec<(PhaseKind, i64, Option<u64>)> {
     boot.phases.iter().map(|p| (p.kind, p.start_us, p.length_us)).collect()
 }
 
-// Protects the bar: firmware and loader are reported backwards from the kernel's start.
 #[test]
 fn phases_follow_each_other_from_power_on() {
     let boot = read_from(&machine()).unwrap();
@@ -105,7 +104,6 @@ fn phases_follow_each_other_from_power_on() {
     assert!(!boot.starting);
 }
 
-// Protects machines without firmware times or an initrd: no phase is shown as zero.
 #[test]
 fn zero_values_leave_their_phase_out() {
     let mut fake = machine();
@@ -118,7 +116,6 @@ fn zero_values_leave_their_phase_out() {
     assert_eq!(kinds, [PhaseKind::Kernel, PhaseKind::Userspace]);
 }
 
-// Protects containers: the host's uptime must not appear as a kernel phase or shift the units.
 #[test]
 fn a_container_has_only_userspace_and_starts_at_zero() {
     let mut fake = machine();
@@ -128,7 +125,6 @@ fn a_container_has_only_userspace_and_starts_at_zero() {
     assert_eq!(boot.units[0].start_us, 100);
 }
 
-// Protects the list: a restart hours later is not boot work, and what is unfinished has no length.
 #[test]
 fn units_are_those_activated_during_boot() {
     let boot = read_from(&machine()).unwrap();
@@ -149,7 +145,6 @@ fn units_are_those_activated_during_boot() {
     assert_eq!(longest.last(), Some(&"slow.service"));
 }
 
-// Protects the chain: it follows whatever each unit was held back by last, not every ordering.
 #[test]
 fn the_critical_chain_follows_the_latest_of_what_each_unit_is_ordered_after() {
     let boot = read_from(&machine()).unwrap();
@@ -165,7 +160,6 @@ fn the_critical_chain_follows_the_latest_of_what_each_unit_is_ordered_after() {
     );
 }
 
-// Protects the view from hanging on units ordered after each other.
 #[test]
 fn a_cycle_ends_the_chain() {
     let mut fake = machine();
@@ -176,7 +170,6 @@ fn a_cycle_ends_the_chain() {
     assert_eq!(names(&read_from(&fake).unwrap().chain), ["multi.target", "a.service"]);
 }
 
-// Protects a boot in progress from being given an end.
 #[test]
 fn a_boot_still_starting_says_so() {
     let mut fake = machine();
@@ -203,7 +196,6 @@ fn entry(t_us: u64, boot: &str, uid: &str, pid: &str, message: &str) -> Entry {
     }
 }
 
-// Protects the trend from any program that logs the same message ID.
 #[test]
 fn a_startup_entry_from_anyone_but_the_system_manager_is_ignored() {
     let entries = [
@@ -218,7 +210,6 @@ fn a_startup_entry_from_anyone_but_the_system_manager_is_ignored() {
     assert_eq!((boots[0].id.as_str(), boots[0].finished_us), ("d", 103 * S));
 }
 
-// Protects the total: the firmware's share is logged only as text.
 #[test]
 fn firmware_and_loader_times_are_read_from_the_message() {
     let message =
@@ -230,7 +221,6 @@ fn firmware_and_loader_times_are_read_from_the_message() {
     assert_eq!(boot.total_us(), 67_872_000);
 }
 
-// Protects the marks on the trend: a change belongs to the first boot that started after it.
 #[test]
 fn package_changes_are_listed_with_the_boot_that_followed_them() {
     let change = |name: &str, end_us| Transaction {
@@ -248,7 +238,6 @@ fn package_changes_are_listed_with_the_boot_that_followed_them() {
         warnings: Vec::new(),
     };
     let mut boots = recorded(&[entry(100 * S, "a", "0", "1", ""), entry(200 * S, "b", "0", "1", "")]);
-    // the boots started at 95 s and 195 s
     add_changes(
         &mut boots,
         &[

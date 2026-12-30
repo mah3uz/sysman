@@ -449,7 +449,6 @@ fn without_a_polkit_agent_the_action_says_what_to_run_and_other_errors_are_syste
 
 #[test]
 fn nothing_that_switches_the_machine_off_can_be_started() {
-    // a list of every unit puts these one click from an ordinary service
     for name in [
         "poweroff.target",
         "graphical.target",

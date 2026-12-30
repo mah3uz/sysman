@@ -1,6 +1,3 @@
-//! Cron and anacron jobs read from their tables: a pure parser over text, the reading of the files under a root, the
-//! times a schedule names, and the starts the journal recorded.
-
 use std::fs;
 use std::io;
 use std::iter;
@@ -46,7 +43,6 @@ const DAY_NAMES: [&str; 7] = [
 ];
 const PERIODS: [&str; 4] = ["hourly", "daily", "weekly", "monthly"];
 
-/// The times a schedule names, one bit per value. Weekdays count from Sunday = 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fields {
     pub minutes: u64,
@@ -84,7 +80,6 @@ impl Fields {
         out
     }
 
-    /// Every run after `after`, in order. Ends when no date matches for years, as with 30 February.
     pub fn runs<'a>(self, tz: &'a TimeZone, after: Timestamp) -> impl Iterator<Item = Timestamp> + 'a {
         let mut date = after.to_zoned(tz.clone()).date().yesterday().ok();
         let mut empty = 0;
@@ -102,7 +97,6 @@ impl Fields {
         days.flatten().filter(move |t| *t > after)
     }
 
-    /// Plain words, or `None` where the original says it better.
     pub fn words(&self) -> Option<String> {
         let time = self.time_words()?;
         let day = self.day_words();
@@ -117,7 +111,6 @@ impl Fields {
         let minutes: Vec<u32> = bits(self.minutes).collect();
         let hours: Vec<u32> = bits(self.hours.into()).collect();
         let every_hour = hours.len() == 24;
-        // the first and last hour, when they are one unbroken stretch short of the whole day
         let span = (!every_hour && hours.len() > 1 && hours.windows(2).all(|w| w[1] == w[0] + 1))
             .then(|| (hours[0], hours[hours.len() - 1]));
         let step = |values: &[u32], size: u32| {
@@ -233,7 +226,6 @@ pub(crate) fn list(items: &[String]) -> String {
     }
 }
 
-/// The instants a wall-clock time stands for: none, one or two.
 fn instants(at: DateTime, tz: &TimeZone, fixed: bool, out: &mut Vec<Timestamp>) {
     match tz.to_ambiguous_timestamp(at).offset() {
         AmbiguousOffset::Unambiguous { offset } => out.extend(offset.to_timestamp(at).ok()),
@@ -246,7 +238,6 @@ fn instants(at: DateTime, tz: &TimeZone, fixed: bool, out: &mut Vec<Timestamp>) 
         AmbiguousOffset::Gap { before, .. } => {
             if fixed
                 && let Ok(late) = before.to_timestamp(at)
-                // a time at the very start of the gap lands on the jump itself
                 && let Ok(past) = late.checked_add(SignedDuration::from_secs(1))
                 && let Some(jump) = tz.preceding(past).next()
             {
@@ -256,7 +247,6 @@ fn instants(at: DateTime, tz: &TimeZone, fixed: bool, out: &mut Vec<Timestamp>) 
     }
 }
 
-/// One field: `*`, a value or a range, each with an optional step, joined by commas.
 fn field(text: &str, min: u32, max: u32, names: &[&str]) -> Result<u64, String> {
     let value = |v: &str| -> Result<u32, String> {
         let named = names.iter().position(|n| n.eq_ignore_ascii_case(v));
@@ -302,7 +292,6 @@ fn field(text: &str, min: u32, max: u32, names: &[&str]) -> Result<u64, String> 
 fn fields(words: [&str; 5]) -> Result<Fields, String> {
     let [minute, hour, day, month, weekday] = words;
     let mut weekdays = field(weekday, 0, 7, &DAYS)?;
-    // 7 is Sunday too
     weekdays = (weekdays | weekdays >> 7) & 0x7f;
     Ok(Fields {
         minutes: field(minute, 0, 59, &[])?,
@@ -330,28 +319,19 @@ fn nickname(word: &str) -> Option<[&'static str; 5]> {
 pub enum When {
     Cron(Fields),
     Reboot,
-    /// An anacron job: every so many days (`None`: each calendar month), this long after anacron starts.
-    Anacron {
-        days: Option<u32>,
-        delay_min: u32,
-    },
-    /// A script in a period folder, run when whatever runs that folder does.
+    Anacron { days: Option<u32>, delay_min: u32 },
     Folder(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub file: PathBuf,
-    /// Zero for a script in a period folder.
     pub line: usize,
     pub user: String,
     pub when: When,
-    /// The schedule as written.
     pub original: String,
     pub command: String,
-    /// What follows an unescaped `%`, fed to the command.
     pub stdin: Option<String>,
-    /// The `CRON_TZ` in force on this line.
     pub zone: Option<String>,
 }
 
@@ -372,8 +352,6 @@ impl Job {
         }
     }
 
-    /// Run times after `after`, in the machine's zone `tz` unless the table names another. Empty for jobs with no fixed
-    /// time, and for a zone that is not known.
     pub fn runs(&self, tz: &TimeZone, after: Timestamp) -> Vec<Zoned> {
         self.runs_until(tz, after, None, 5)
     }
@@ -415,7 +393,6 @@ pub struct Bad {
 pub struct Table {
     pub jobs: Vec<Job>,
     pub bad: Vec<Bad>,
-    /// Files cron does not run, and why.
     pub ignored: Vec<(PathBuf, &'static str)>,
     pub unreadable: Vec<(PathBuf, String)>,
 }
@@ -434,7 +411,6 @@ fn assignment(line: &str) -> Option<(&str, &str)> {
     valid.then(|| (name, value.trim().trim_matches(['"', '\''])))
 }
 
-/// The command up to the first unescaped `%`, and what follows with each further `%` as a new line.
 fn percent(text: &str) -> (String, Option<String>) {
     let mut command = String::new();
     let mut stdin: Option<String> = None;
@@ -457,7 +433,6 @@ fn percent(text: &str) -> (String, Option<String>) {
     (command.trim_end().to_owned(), stdin)
 }
 
-/// The non-blank, non-comment, non-environment lines, with the `CRON_TZ` in force for each.
 fn entries(text: &str) -> impl Iterator<Item = (usize, &str, Option<String>)> {
     let mut zone = None;
     text.lines().enumerate().filter_map(move |(i, line)| {
@@ -475,7 +450,6 @@ fn entries(text: &str) -> impl Iterator<Item = (usize, &str, Option<String>)> {
     })
 }
 
-/// A crontab. System tables (`user` is `None`) name the user on each line.
 pub fn parse(text: &str, file: &Path, user: Option<&str>) -> Table {
     let mut table = Table::default();
     for (number, line, zone) in entries(text) {
@@ -587,8 +561,7 @@ fn ignored_name(name: &str, debian: bool) -> Option<&'static str> {
     }
 }
 
-/// Every table under `root` (`/` outside tests) and, through `crontab -l`, `user`'s own. Paths are given as they are
-/// on the machine. Cron being installed or running is not checked.
+/// Cron being installed or running is not checked.
 pub fn load(root: &Path, user: &str, runner: &dyn Runner) -> Table {
     let debian = root.join("etc/debian_version").exists();
     let mut table = Table::default();
@@ -628,7 +601,6 @@ pub fn load(root: &Path, user: &str, runner: &dyn Runner) -> Table {
         Ok(ran) if ran.ok => table.add(parse(&ran.stdout, own, Some(user))),
         Ok(ran) if ran.stderr.contains("no crontab for") => {}
         Ok(ran) => table.unreadable.push((own.to_owned(), ran.stderr.trim().to_owned())),
-        // no cron installed
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => table.unreadable.push((own.to_owned(), e.to_string())),
     }
@@ -662,7 +634,6 @@ fn read(root: &Path, path: &Path, table: &mut Table) -> Option<String> {
     }
 }
 
-/// The files of a folder that cron would take, by name, with their modes.
 fn files(root: &Path, dir: &str, debian: bool, table: &mut Table) -> Vec<(PathBuf, u32)> {
     let entries = match fs::read_dir(under(root, Path::new(dir))) {
         Ok(entries) => entries,
@@ -698,7 +669,6 @@ fn files(root: &Path, dir: &str, debian: bool, table: &mut Table) -> Vec<(PathBu
 pub struct Started {
     pub t_us: u64,
     pub user: String,
-    /// The command as logged, or the job's name for anacron.
     pub command: String,
 }
 

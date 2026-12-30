@@ -1,5 +1,3 @@
-//! The preload list, udev rules that run programs, modules loaded at boot and the keys that may sign in over SSH.
-
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -67,7 +65,6 @@ fn udev(found: &mut Found) {
     }
 }
 
-/// What a rule's `RUN` keys name, programs and built-ins the rule asks udev to run apart from the latter.
 fn run_values(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
@@ -116,8 +113,7 @@ fn modules(found: &mut Found) {
     }
 }
 
-/// The keys of `authorized_keys`, each as its type, fingerprint, comment and options. The key itself is never kept,
-/// and a line that cannot be read is named by number only, since it may hold one.
+/// A line that cannot be read is named by number only, since it may hold a key.
 fn keys(found: &mut Found, home: &Path) {
     let path = home.join(".ssh/authorized_keys");
     let Some(text) = found.text(&path) else {
@@ -220,7 +216,6 @@ fn decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Base64 without padding, as `ssh-keygen -l` prints a fingerprint.
 fn encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.chunks(3) {

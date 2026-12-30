@@ -26,7 +26,6 @@ pub struct HelperClient {
     latest: Mutex<Option<(Instant, Option<Arc<Reading>>)>>,
     /// Held across the request, so at most one `sockets` is in flight.
     sockets: Mutex<Option<(Instant, SocketsAnswer)>>,
-    /// As `sockets`.
     connections: Mutex<Option<(Instant, SocketsAnswer)>>,
 }
 
@@ -73,7 +72,6 @@ impl HelperClient {
         self.walk(&self.sockets, Request::Sockets, "sockets")
     }
 
-    /// The connected sockets of every process, or why they are not known.
     pub fn connections(&self) -> SocketsAnswer {
         self.walk(&self.connections, Request::Connections, "connections")
     }

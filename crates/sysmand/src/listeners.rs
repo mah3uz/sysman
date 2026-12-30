@@ -8,7 +8,6 @@ use schema::listeners::{Holder, Listeners};
 use crate::helper::{HelperClient, SocketsAnswer};
 use crate::sys::Sys;
 
-/// A process instance holding a socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     pub pid: u32,
@@ -47,8 +46,6 @@ pub fn scan(sys: &Sys) -> Result<Listeners> {
     })
 }
 
-/// Socket inode → the process instances holding it, from the fd links this user can read and from the helper's
-/// `ask`, and why the helper's part is missing when it is.
 pub fn holders(
     sys: &Sys,
     wanted: &HashSet<u64>,

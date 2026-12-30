@@ -1,6 +1,3 @@
-//! Every timer of the system and user managers, with its schedule, its last run and whether it is late, and the runs of
-//! timers and cron jobs that fall in one day.
-
 #[cfg(test)]
 mod tests;
 
@@ -13,7 +10,6 @@ use super::cron::{self, Fields, Started, When, list};
 use super::units::{self, Manager, ReadError, get};
 use super::why::Props;
 
-/// Past its time by this much, on top of the accuracy it allows itself, a waiting timer is late.
 const LATE_AFTER_US: u64 = 60 * 1_000_000;
 const DAY_US: u64 = 24 * 3600 * 1_000_000;
 
@@ -21,7 +17,6 @@ const DAY_US: u64 = 24 * 3600 * 1_000_000;
 pub enum Outcome {
     Running,
     Succeeded,
-    /// systemd's `Result`: `exit-code`, `signal`, `timeout`, …
     Failed(String),
 }
 
@@ -37,9 +32,7 @@ pub struct Run {
 pub struct Schedule {
     pub words: Option<String>,
     pub original: String,
-    /// A calendar schedule that could be read, and its time zone if it names one.
     calendar: Option<(Fields, Option<String>)>,
-    /// The gap of a schedule that repeats from the last run.
     every_us: Option<u64>,
 }
 
@@ -48,7 +41,6 @@ pub struct Timer {
     pub name: String,
     pub user: bool,
     pub description: String,
-    /// The unit it starts.
     pub unit: String,
     pub active: bool,
     pub file_state: String,
@@ -57,10 +49,8 @@ pub struct Timer {
     pub last_us: Option<u64>,
     pub run: Option<Run>,
     pub schedule: Vec<Schedule>,
-    /// The timer or the unit it starts has failed.
     pub failed: bool,
     pub overdue: bool,
-    /// Why some of the above could not be read.
     pub unread: Option<String>,
 }
 
@@ -70,7 +60,6 @@ impl Timer {
     }
 }
 
-/// Failed, overdue, then the soonest next run.
 pub fn order(a: &Timer, b: &Timer) -> Ordering {
     let key = |t: &Timer| (!t.failed, !t.overdue, t.next_us.unwrap_or(u64::MAX));
     (key(a), &a.name, a.user).cmp(&(key(b), &b.name, b.user))
@@ -98,7 +87,6 @@ impl Clock {
 #[derive(Debug, Clone, Default)]
 pub struct Timers {
     pub timers: Vec<Timer>,
-    /// (user manager, why it could not be read)
     pub unavailable: Vec<(bool, String)>,
 }
 
@@ -160,7 +148,6 @@ pub fn read(manager: &dyn Manager, user: bool, clock: Clock) -> Result<Vec<Timer
             unread: files_error.clone(),
             ..Timer::default()
         };
-        // a masked unit has nothing to read
         if !timer.file_state.starts_with("masked")
             && let Some(props) = ask(name, &mut timer.unread)
         {
@@ -252,7 +239,6 @@ fn last_run(props: &Props) -> Option<Run> {
     })
 }
 
-/// A span as systemd writes it (`1h 30min`) or in words.
 fn span(us: u64, words: bool) -> String {
     let mut left = us;
     let mut parts = Vec::new();
@@ -315,8 +301,6 @@ fn on_calendar(key: &str, spec: &str) -> Schedule {
     }
 }
 
-/// `[weekdays] year-month-day hour:minute[:second] [zone]`, or a shorthand. `None` for what `Fields` cannot hold: a
-/// year, days counted from a month's end, seconds other than zero.
 fn calendar(spec: &str) -> Option<(Fields, Option<String>)> {
     let mut words: Vec<&str> = spec.split_whitespace().collect();
     let zone = words
@@ -371,7 +355,6 @@ fn calendar(spec: &str) -> Option<(Fields, Option<String>)> {
     ))
 }
 
-/// `*`, `a`, `a..b`, each with an optional `/step`, joined by commas.
 fn values(text: &str, min: u32, max: u32) -> Option<u64> {
     let mut mask = 0;
     for part in text.split(',') {
@@ -424,12 +407,9 @@ pub struct DayRun {
     pub what: What,
     pub start_us: u64,
     pub took_us: Option<u64>,
-    /// Still to come, by the schedule.
     pub planned: bool,
 }
 
-/// The runs inside the 24 hours from `from_us`: what has happened (a timer's last trigger, cron's starts from the
-/// journal) and what the schedules still name after `now_us`. Later timer runs carry no random delay.
 pub fn day(
     timers: &[Timer],
     jobs: &[cron::Job],
@@ -482,7 +462,6 @@ pub fn day(
                 planned.extend(fields.runs(&zone, stamp(after)).map(micros).take_while(|t| *t < end_us));
             }
             if let (Some(gap), Some(next)) = (schedule.every_us.filter(|g| *g >= LATE_AFTER_US), next) {
-                // from the last start, so the run's own length adds to the gap
                 let gap = gap + took.unwrap_or(0);
                 planned.extend((1..).map(|i| next + i * gap).take_while(|t| *t < end_us));
             }

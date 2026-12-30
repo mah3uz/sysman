@@ -71,7 +71,6 @@ pub enum Tab {
 }
 
 impl Tab {
-    /// In the strip's order.
     pub const ALL: &[Tab] = &[
         Self::Dashboard,
         Self::Processes,
@@ -145,13 +144,11 @@ struct PendingFocus(Option<Focus>);
 
 impl Global for PendingFocus {}
 
-/// Opens a tab's own screen from inside another; the screen mounted there takes `focus` with [`take_focus`].
 pub fn navigate(tab: Tab, focus: Option<Focus>, cx: &mut App) {
     cx.set_global(PendingFocus(focus));
     show(tab, View::Main, cx);
 }
 
-/// Shows a view of a tab, switching to the tab if another is open.
 pub fn show(tab: Tab, view: View, cx: &mut App) {
     if let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) {
         shell.update(cx, |shell, cx| shell.show(tab, view, cx)).ok();
@@ -834,7 +831,6 @@ pub(crate) fn pill(button: Button, t: &Theme) -> Button {
     )
 }
 
-/// The screen for the tab's current view.
 fn mount(tab: Tab, live: &Entity<Live>, feed: &Entity<ProcessFeed>, cx: &mut App) -> AnyView {
     let (live, feed) = (live.clone(), feed.clone());
     match views::current(tab, cx) {

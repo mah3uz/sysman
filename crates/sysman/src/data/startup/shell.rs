@@ -1,5 +1,3 @@
-//! The files a shell runs when it starts.
-
 use std::path::Path;
 
 use super::{Found, Kind};
