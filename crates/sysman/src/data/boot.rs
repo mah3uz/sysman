@@ -263,12 +263,13 @@ fn read_from(system: &dyn System) -> Result<Boot, String> {
                 waited_for: waited_for(t),
                 name,
             });
-            // as `systemd-analyze critical-chain`: of what it is ordered after, the last to become active in the boot
+            let began = if t.activating > 0 { t.activating } else { t.active };
+            // a mount added while a container starts is ordered before targets reached long before it, and held up none
             let times: HashMap<&String, u64> = t
                 .after
                 .iter()
                 .filter_map(|n| Some((n, units.get(n)?.active)))
-                .filter(|&(_, active)| in_boot(active))
+                .filter(|&(_, active)| in_boot(active) && active <= began)
                 .collect();
             let latest = times.values().max().copied();
             next = times
@@ -315,7 +316,7 @@ impl Recorded {
 
 pub fn read_trend() -> Result<Vec<Recorded>, String> {
     if reader::access() == Access::OwnOnly {
-        return Err("Earlier boots are in the system journal, which this user may not read.".into());
+        return Err("Earlier starts are in the system journal, which this user may not read. Join the systemd-journal group and sign in again to see them.".into());
     }
     let entries = startup_entries().map_err(|e| format!("The journal could not be read ({e})."))?;
     let mut boots = recorded(&entries);

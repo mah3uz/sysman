@@ -39,8 +39,8 @@ use crate::screens::network::Network;
 use crate::screens::processes::Processes;
 #[cfg(debug_assertions)]
 use crate::screens::security::Security;
-use crate::screens::services::{Scheduled, Services};
-use crate::ui::actions::{GoBack, GoForward, ShowKeys};
+use crate::screens::services::{Boot, Scheduled, Services};
+use crate::ui::actions::{GoBack, GoForward};
 use crate::ui::context::Link;
 use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
@@ -551,7 +551,9 @@ impl Shell {
         }
         #[cfg(debug_assertions)]
         if std::env::var_os("SYSMAN_DEV_KEYS").is_some() {
-            window.defer(cx, |window, cx| window.dispatch_action(Box::new(ShowKeys), cx));
+            window.defer(cx, |window, cx| {
+                window.dispatch_action(Box::new(crate::ui::actions::ShowKeys), cx)
+            });
         }
         #[cfg(debug_assertions)]
         if let Ok(spec) = std::env::var("SYSMAN_DEV_DRIVE") {
@@ -1002,6 +1004,7 @@ fn mount(
         View::Main | View::DiskMap => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
+        View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
         #[cfg(debug_assertions)]
         View::Security => return Mounted::plain(cx.new(|_| Security)),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),

@@ -1,3 +1,4 @@
+mod boot;
 mod inspector;
 mod list;
 mod scheduled;
@@ -21,6 +22,7 @@ use gpui_component::{Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use schema::listeners::{Holder, Listener};
 
+pub use self::boot::Boot;
 pub use self::scheduled::Scheduled;
 
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
