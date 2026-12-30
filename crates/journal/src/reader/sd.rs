@@ -325,10 +325,13 @@ impl Sd {
                 continue;
             };
             let name = &d[..eq];
-            if only.is_some_and(|l| !l.iter().any(|f| f.as_bytes() == name)) {
-                continue;
-            }
-            let name = String::from_utf8_lossy(name).into_owned();
+            let name = match only {
+                None => String::from_utf8_lossy(name).into_owned(),
+                Some(list) => match list.iter().find(|f| f.as_bytes() == name) {
+                    Some(f) => (*f).to_owned(),
+                    None => continue,
+                },
+            };
             let threshold = self.threshold;
             e.fields
                 .entry(name)

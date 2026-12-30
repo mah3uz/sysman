@@ -7082,6 +7082,7 @@ dependencies = [
  "jiff",
  "libc",
  "md-5",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

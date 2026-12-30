@@ -2,15 +2,18 @@
 //! real journal and package log, so screenshots show realistic content and nothing of the machine they were taken on.
 //! The week is written once per run as a journal file through `systemd-journal-remote`, so the real reader reads it.
 
+use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, ensure};
 use journal::categories::ids;
 
+use super::accounts::User;
 use super::now_us;
+use super::scan::row_hash;
 
 const SECOND: u64 = 1_000_000;
 const MINUTE: u64 = 60 * SECOND;
@@ -41,6 +44,18 @@ pub fn get() -> Option<&'static Demo> {
     .as_ref()
 }
 
+// Stand-ins for the accounts of this machine, whose names must not reach a screenshot.
+pub(super) fn users() -> Vec<User> {
+    let user = |name: &str, uid, gid| User {
+        name: name.into(),
+        uid,
+        gid,
+    };
+    vec![user("root", 0, 0), user("alex", 1000, 1000)]
+}
+
+pub(super) const GROUPS: [(&str, u32, &[&str]); 3] = [("root", 0, &[]), ("wheel", 998, &["alex"]), ("alex", 1000, &[])];
+
 fn build() -> Result<Demo> {
     let dir = std::env::temp_dir().join(format!("sysman-logs-demo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -50,21 +65,26 @@ fn build() -> Result<Demo> {
     let pacman = week.write(now_us());
     std::fs::write(dir.join("pacman.log"), pacman)?;
 
+    write_journal(&journal, &week.export())?;
+    Ok(Demo {
+        dir,
+        journal,
+        boot: BOOTS[3].to_string(),
+    })
+}
+
+pub(super) fn write_journal(path: &Path, export: &[u8]) -> Result<()> {
     let mut child = Command::new("/usr/lib/systemd/systemd-journal-remote")
-        .arg(format!("--output={}", journal.display()))
+        .arg(format!("--output={}", path.display()))
         .arg("-")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .context("starting systemd-journal-remote")?;
-    child.stdin.take().unwrap().write_all(&week.export())?;
+    child.stdin.take().unwrap().write_all(export)?;
     ensure!(child.wait()?.success(), "systemd-journal-remote failed");
-    Ok(Demo {
-        dir,
-        journal,
-        boot: BOOTS[3].to_string(),
-    })
+    Ok(())
 }
 
 #[derive(Default)]
@@ -75,6 +95,7 @@ struct Week {
     pacman: String,
     seed: u64,
     pid: u32,
+    starts_of: HashMap<String, u32>,
 }
 
 impl Week {
@@ -140,7 +161,42 @@ impl Week {
             ("_MACHINE_ID".into(), MACHINE.into()),
         ];
         all.extend(fields.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        all.extend(self.origin(fields));
         self.entries.push((t, self.boot, all));
+    }
+
+    fn origin(&mut self, fields: &[(&str, &str)]) -> Fields {
+        let get = |name: &str| fields.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+        let (Some(uid), Some(comm)) = (get("_UID"), get("_COMM")) else {
+            return vec![];
+        };
+        let exe = match comm {
+            "systemd" => "/usr/lib/systemd/systemd".to_string(),
+            "systemd-coredum" => "/usr/lib/systemd/systemd-coredump".to_string(),
+            "firefox" => "/usr/lib/firefox/firefox".to_string(),
+            c if c.starts_with("systemd-") => format!("/usr/lib/systemd/{c}"),
+            c => format!("/usr/bin/{c}"),
+        };
+        let mut out = vec![("_GID".to_string(), uid.to_string()), ("_EXE".into(), exe)];
+        if uid == "1000" || comm == "sudo" {
+            out.push(("_AUDIT_LOGINUID".into(), "1000".into()));
+            out.push(("_AUDIT_SESSION".into(), "2".into()));
+        }
+        if let Some(unit) = get("UNIT") {
+            if get("MESSAGE").is_some_and(|m| m.starts_with("Started ")) {
+                *self.starts_of.entry(unit.to_string()).or_default() += 1;
+            }
+            out.push(("INVOCATION_ID".into(), self.run(unit)));
+        } else if let Some(unit) = get("_SYSTEMD_USER_UNIT").or_else(|| get("_SYSTEMD_UNIT")) {
+            out.push(("_SYSTEMD_INVOCATION_ID".into(), self.run(unit)));
+        }
+        out
+    }
+
+    fn run(&self, unit: &str) -> String {
+        let nth = self.starts_of.get(unit).copied().unwrap_or(0);
+        let start = format!("{}/{nth}", BOOTS[self.boot]);
+        format!("{:016x}{:016x}", row_hash(unit, &start), row_hash(&start, unit))
     }
 
     fn kernel(&mut self, t: u64, prio: u8, msg: &str) {
@@ -769,6 +825,8 @@ mod tests {
     use journal::Entry;
     use journal::findings::{Detector, FindingKind};
 
+    use super::super::Query;
+    use super::super::index::tests::build;
     use super::*;
 
     #[test]
@@ -796,5 +854,38 @@ mod tests {
             assert_eq!(kinds.iter().filter(|k| **k == kind).count(), 1, "{kind:?} in {kinds:?}");
         }
         assert_eq!(journal::packages::parse_pacman(&pacman).len(), 3);
+    }
+
+    #[test]
+    fn the_demo_week_says_who_logged_what() {
+        let mut week = Week::default();
+        week.write(now_us());
+        let entries: Vec<Entry> = week
+            .entries
+            .iter()
+            .map(|(t, _, fields)| Entry {
+                t_us: *t,
+                fields: fields.iter().cloned().collect(),
+            })
+            .collect();
+        let index = build(&entries);
+        let count = |text: &str| {
+            let q = Query::parse(text, 0, &jiff::tz::TimeZone::UTC);
+            assert!(q.problems.is_empty(), "{text}");
+            index.matching(&q, None).entries
+        };
+        assert!(count("user:1000 app:sudo") > 0, "sudo is the signed-in user's work");
+        assert!(count("exe:firefox") > 0 && count("session:2") > 0);
+        let runs: std::collections::HashSet<_> = (0..index.len() as u32)
+            .filter_map(|r| index.row(r))
+            .map(|r| index.origin(r))
+            .filter(|o| index.name(o.unit) == "syncthing@alex.service")
+            .map(|o| o.run())
+            .collect();
+        assert_eq!(
+            runs.len(),
+            6,
+            "five failed starts and the one that worked are runs of their own"
+        );
     }
 }

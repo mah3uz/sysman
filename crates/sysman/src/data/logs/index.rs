@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
-use journal::categories::{Categories, Category};
+use journal::Entry;
+use journal::categories::{Categories, Category, unit_and_run};
 use journal::findings::{Finding, FindingKind};
 use journal::packages::Transaction;
 use journal::reader::Boot;
 
-use super::query::{BootRef, Query};
+use super::accounts::Accounts;
+use super::query::{BootRef, Conditions, Query, level_name};
 
-/// One journal entry or package transaction, 32 bytes. Rows stay in scan order (journal order), which is time
-/// order except across clock jumps, so time ranges are tested row by row rather than by bisection.
+/// In journal order, which clock jumps make differ from time order, so time ranges are tested row by row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub t_us: u64,
@@ -18,6 +19,8 @@ pub struct Row {
     pub source: u32,
     /// Journal rows: interned syslog identifier. Package rows: index into [`Index::transactions`].
     pub extra: u32,
+    pub origin: u32,
+    pub pid: u32,
     pub categories: Categories,
     /// Index into [`Index::boot_ids`].
     pub boot: u16,
@@ -26,13 +29,89 @@ pub struct Row {
     pub package: bool,
 }
 
-const _: () = assert!(std::mem::size_of::<Row>() <= 32);
+const _: () = assert!(std::mem::size_of::<Row>() <= 40);
+
+const COMM_BYTES: usize = 15;
+// `_AUDIT_SESSION` and `_AUDIT_LOGINUID` hold this for "none", so it must never match.
+const NO_ID: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Origin {
+    uid: u32,
+    gid: u32,
+    login_uid: u32,
+    session: u32,
+    /// Set when another process wrote the entry, as for a core dump.
+    about_pid: u32,
+    pub exe: u32,
+    pub comm: u32,
+    pub unit: u32,
+    run: u128,
+}
+
+impl Origin {
+    pub(super) const NONE: Origin = Origin {
+        uid: NO_ID,
+        gid: NO_ID,
+        login_uid: NO_ID,
+        session: NO_ID,
+        about_pid: 0,
+        exe: 0,
+        comm: 0,
+        unit: 0,
+        run: 0,
+    };
+
+    pub(super) fn read(e: &Entry, mut intern: impl FnMut(&str) -> u32) -> Origin {
+        let id = |field| e.get(field).and_then(|v| v.parse().ok()).unwrap_or(NO_ID);
+        let about = e.get("COREDUMP_PID").or_else(|| e.get("OBJECT_PID"));
+        let (unit, run) = unit_and_run(e);
+        let mut name = |value: Option<&str>| value.map_or(0, &mut intern);
+        Origin {
+            uid: id("_UID"),
+            gid: id("_GID"),
+            login_uid: id("_AUDIT_LOGINUID"),
+            session: id("_AUDIT_SESSION"),
+            about_pid: about.and_then(|p| p.parse().ok()).unwrap_or(0),
+            exe: name(e.get("_EXE")),
+            comm: name(e.get("_COMM")),
+            unit: name(unit),
+            run: run.and_then(|r| u128::from_str_radix(r, 16).ok()).unwrap_or(0),
+        }
+    }
+
+    pub fn uid(&self) -> Option<u32> {
+        (self.uid != NO_ID).then_some(self.uid)
+    }
+
+    pub fn gid(&self) -> Option<u32> {
+        (self.gid != NO_ID).then_some(self.gid)
+    }
+
+    /// Stays the same through `sudo` and `su`.
+    pub fn login_uid(&self) -> Option<u32> {
+        (self.login_uid != NO_ID).then_some(self.login_uid)
+    }
+
+    pub fn session(&self) -> Option<u32> {
+        (self.session != NO_ID).then_some(self.session)
+    }
+
+    pub fn run(&self) -> Option<u128> {
+        (self.run != 0).then_some(self.run)
+    }
+
+    fn is_user(&self, uids: &[u32]) -> bool {
+        uids.contains(&self.uid) || uids.contains(&self.login_uid)
+    }
+}
 
 /// Rows added since the last publish.
 #[derive(Default)]
 pub(super) struct Batch {
     pub rows: Vec<Row>,
-    pub names: Vec<String>,
+    pub names: Vec<Box<str>>,
+    pub origins: Vec<Origin>,
     pub boot_ids: Vec<String>,
     pub transactions: Vec<Transaction>,
 }
@@ -50,8 +129,8 @@ pub(super) struct Coverage {
 #[derive(Default)]
 pub struct Index {
     rows: Vec<Row>,
-    names: Vec<String>,
-    name_ids: HashMap<String, u32>,
+    names: Vec<Box<str>>,
+    origins: Vec<Origin>,
     boot_ids: Vec<String>,
     boots: Vec<Boot>,
     current_boot: String,
@@ -108,6 +187,39 @@ impl Bucket {
     pub fn total(&self) -> u32 {
         self.errors + self.warnings + self.notices + self.info
     }
+
+    fn add(&mut self, priority: u8) {
+        match priority {
+            0..=3 => self.errors += 1,
+            4 => self.warnings += 1,
+            5 => self.notices += 1,
+            _ => self.info += 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Unit,
+    App,
+    Exe,
+    /// Work done through `sudo` counts for both users, as in `user:`.
+    User,
+    Source,
+    /// Exactly that level, where `prio:` also takes the worse ones.
+    Priority,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Count {
+    pub value: String,
+    pub by_priority: Bucket,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Top {
+    pub values: Vec<Count>,
+    pub distinct: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,42 +279,62 @@ impl Skip {
     };
 }
 
+struct Side<'a> {
+    c: &'a Conditions,
+    /// `false` for the query's conditions, which must all hold; `true` for its exclusions, of which any hides.
+    settling: bool,
+    units: Vec<u32>,
+    identifiers: Vec<u32>,
+    boots: Vec<u16>,
+    origins: Option<Vec<bool>>,
+}
+
+impl Side<'_> {
+    fn settles(&self, index: &Index, r: &Row, skip_category: bool) -> bool {
+        let c = self.c;
+        let says = |answer: bool| answer == self.settling;
+        let origin = || index.origin(r);
+        c.max_priority.is_some_and(|p| says(r.priority <= p))
+            || (!skip_category
+                && !c.categories.is_empty()
+                && says(c.categories.iter().any(|c| r.categories.contains(*c))))
+            || (!c.boots.is_empty() && says(self.boots.contains(&r.boot)))
+            || (!c.units.is_empty() && says(self.units.contains(&r.source) || self.units.contains(&origin().unit)))
+            || (!c.sources.is_empty() && says(!r.package && self.identifiers.contains(&r.extra)))
+            || (!c.pids.is_empty() && says(c.pids.contains(&r.pid) || c.pids.contains(&origin().about_pid)))
+            || self.origins.as_ref().is_some_and(|o| o[r.origin as usize])
+    }
+}
+
 struct Plan<'a> {
     q: &'a Query,
     hits: Option<&'a [u32]>,
     skip: Skip,
-    sources: Option<Vec<u32>>,
-    identifiers: Option<Vec<u32>>,
-    boots: Option<Vec<u16>>,
+    only: Option<Side<'a>>,
+    not: Option<Side<'a>>,
 }
 
 impl Plan<'_> {
-    fn test(&self, id: usize, r: &Row) -> bool {
+    fn test(&self, index: &Index, id: usize, r: &Row) -> bool {
         let q = self.q;
-        if q.max_priority.is_some_and(|p| r.priority > p) {
-            return false;
-        }
-        if !self.skip.category && !q.categories.is_empty() && !q.categories.iter().any(|c| r.categories.contains(*c)) {
-            return false;
-        }
-        if !self.skip.time && (q.since_us.is_some_and(|t| r.t_us < t) || q.until_us.is_some_and(|t| r.t_us > t)) {
-            return false;
-        }
-        if self.boots.as_ref().is_some_and(|b| !b.contains(&r.boot))
-            || self.sources.as_ref().is_some_and(|s| !s.contains(&r.source))
-            || self
-                .identifiers
-                .as_ref()
-                .is_some_and(|i| r.package || !i.contains(&r.extra))
+        if !self.skip.time
+            && (q.since.is_some_and(|m| r.t_us < m.us)
+                || q.until.is_some_and(|m| r.t_us > m.us)
+                || q.around.is_some_and(|n| !n.contains(r.t_us)))
         {
             return false;
         }
-        self.hits.is_none_or(|h| h.binary_search(&(id as u32)).is_ok())
+        self.only
+            .as_ref()
+            .is_none_or(|s| !s.settles(index, r, self.skip.category))
+            && self.not.as_ref().is_none_or(|s| !s.settles(index, r, false))
+            && self.hits.is_none_or(|h| h.binary_search(&(id as u32)).is_ok())
     }
 }
 
 impl Index {
-    pub(super) fn append(&mut self, b: Batch) {
+    pub(super) fn append(&mut self, b: Batch) -> bool {
+        let dropped = self.dropped;
         if let Some(cap) = self.cap {
             let full = cap + cap / 4;
             let need = self.rows.len() + b.rows.len();
@@ -212,13 +344,55 @@ impl Index {
                 self.rows.reserve_exact(full - self.rows.len());
             }
         }
-        for n in b.names {
-            self.name_ids.insert(n.clone(), self.names.len() as u32);
-            self.names.push(n);
-        }
+        extend(&mut self.names, b.names);
+        extend(&mut self.origins, b.origins);
         self.boot_ids.extend(b.boot_ids);
         self.transactions.extend(b.transactions);
-        self.rows.extend(b.rows);
+        extend(&mut self.rows, b.rows);
+        self.dropped > dropped
+    }
+
+    // Changes the ids, so a [`Builder`](super::scan::Builder) that goes on must be resumed from this index.
+    pub(super) fn forget_unused(&mut self) {
+        let (mut names, mut origins) = (vec![0; self.names.len()], vec![0; self.origins.len()]);
+        for r in &self.rows {
+            origins[r.origin as usize] = 1;
+            names[r.source as usize] = 1;
+            if !r.package {
+                names[r.extra as usize] = 1;
+            }
+        }
+        keep_used(&mut self.origins, &mut origins);
+        for o in &self.origins {
+            for name in [o.exe, o.comm, o.unit] {
+                names[name as usize] = 1;
+            }
+        }
+        keep_used(&mut self.names, &mut names);
+        for o in &mut self.origins {
+            for name in [&mut o.exe, &mut o.comm, &mut o.unit] {
+                *name = names[*name as usize];
+            }
+        }
+        for r in &mut self.rows {
+            r.origin = origins[r.origin as usize];
+            r.source = names[r.source as usize];
+            if !r.package {
+                r.extra = names[r.extra as usize];
+            }
+        }
+    }
+
+    pub(super) fn names(&self) -> &[Box<str>] {
+        &self.names
+    }
+
+    pub(super) fn origins(&self) -> &[Origin] {
+        &self.origins
+    }
+
+    pub(super) fn boot_ids(&self) -> &[String] {
+        &self.boot_ids
     }
 
     pub(super) fn begin(&mut self, boots: Vec<Boot>, current_boot: String, coverage: Coverage) {
@@ -278,7 +452,11 @@ impl Index {
 
     /// An interned string: a display source (`row.source`) or syslog identifier.
     pub fn name(&self, id: u32) -> &str {
-        self.names.get(id as usize).map_or("", String::as_str)
+        self.names.get(id as usize).map_or("", |n| &**n)
+    }
+
+    pub fn origin(&self, r: &Row) -> &Origin {
+        self.origins.get(r.origin as usize).unwrap_or(&Origin::NONE)
     }
 
     /// The syslog identifier of a journal row; empty for packages.
@@ -313,7 +491,9 @@ impl Index {
     /// Approximate heap bytes held.
     pub fn memory_bytes(&self) -> usize {
         self.rows.capacity() * std::mem::size_of::<Row>()
-            + self.names.iter().map(|n| n.len() + 24 + 48).sum::<usize>()
+            + self.names.capacity() * std::mem::size_of::<Box<str>>()
+            + self.names.iter().map(|n| n.len()).sum::<usize>()
+            + self.origins.capacity() * std::mem::size_of::<Origin>()
             + self.findings.len() * 512
     }
 
@@ -381,28 +561,74 @@ impl Index {
             .collect()
     }
 
-    fn names_to_ids(&self, wanted: &[String], strip_service: bool) -> Vec<u32> {
-        wanted
-            .iter()
-            .filter_map(|n| {
-                let n = if strip_service {
-                    n.strip_suffix(".service").unwrap_or(n)
-                } else {
-                    n
-                };
-                self.name_ids.get(n).copied()
-            })
+    fn names_where(&self, wanted: impl Fn(&str) -> bool) -> Vec<u32> {
+        (0..)
+            .zip(&self.names)
+            .filter(|(_, n)| wanted(n))
+            .map(|(id, _)| id)
             .collect()
     }
 
+    fn side<'a>(&self, c: &'a Conditions, accounts: &Accounts, settling: bool) -> Option<Side<'a>> {
+        if *c == Conditions::default() {
+            return None;
+        }
+        let wanted: Vec<&str> = c.units.iter().map(|u| bare(u)).collect();
+        let named = |values: &[String], f: &dyn Fn(&str) -> bool| match values {
+            [] => vec![],
+            _ => self.names_where(f),
+        };
+        Some(Side {
+            c,
+            settling,
+            units: named(&c.units, &|n| wanted.contains(&bare(n))),
+            identifiers: named(&c.sources, &|n| c.sources.iter().any(|s| s == n)),
+            boots: self.boot_ordinals(&c.boots),
+            origins: self.settling_origins(c, accounts, settling),
+        })
+    }
+
+    fn settling_origins(&self, c: &Conditions, accounts: &Accounts, settling: bool) -> Option<Vec<bool>> {
+        let asked = [&c.users, &c.groups, &c.exes, &c.apps, &c.runs]
+            .iter()
+            .any(|v| !v.is_empty())
+            || !c.sessions.is_empty();
+        if !asked {
+            return None;
+        }
+        let users: Vec<u32> = c.users.iter().filter_map(|u| accounts.uid(u).ok()?).collect();
+        let groups: Vec<u32> = c.groups.iter().filter_map(|g| accounts.gid(g).ok()?).collect();
+        let exes = self.names_where(|n| c.exes.iter().any(|e| is_exe(n, e)));
+        let apps = self.names_where(|n| c.apps.iter().any(|a| is_app(n, a)));
+        let runs: Vec<(u128, usize)> = c
+            .runs
+            .iter()
+            .filter_map(|r| Some((u128::from_str_radix(r, 16).ok()?, 128 - 4 * r.len().min(32))))
+            .collect();
+        let in_groups = |o: &Origin| {
+            let users = [o.uid(), o.login_uid()].into_iter().flatten();
+            o.gid().is_some_and(|g| groups.contains(&g)) || users.into_iter().any(|u| accounts.is_member(u, &groups))
+        };
+        let says = |answer: bool| answer == settling;
+        let settles = |o: &Origin| {
+            (!c.users.is_empty() && says(o.is_user(&users)))
+                || (!c.groups.is_empty() && says(in_groups(o)))
+                || (!c.exes.is_empty() && says(o.exe != 0 && exes.contains(&o.exe)))
+                || (!c.apps.is_empty() && says(o.comm != 0 && apps.contains(&o.comm)))
+                || (!c.sessions.is_empty() && says(o.session().is_some_and(|s| c.sessions.contains(&s))))
+                || (!c.runs.is_empty() && says(o.run().is_some_and(|r| runs.iter().any(|(id, skip)| r >> skip == *id))))
+        };
+        Some(self.origins.iter().map(settles).collect())
+    }
+
     fn plan<'a>(&self, q: &'a Query, hits: Option<&'a [u32]>, skip: Skip) -> Plan<'a> {
+        let accounts = &q.names.accounts;
         Plan {
             q,
             hits,
             skip,
-            sources: (!q.units.is_empty()).then(|| self.names_to_ids(&q.units, true)),
-            identifiers: (!q.sources.is_empty()).then(|| self.names_to_ids(&q.sources, false)),
-            boots: (!q.boots.is_empty()).then(|| self.boot_ordinals(&q.boots)),
+            only: self.side(&q.only, accounts, false),
+            not: self.side(&q.not, accounts, true),
         }
     }
 
@@ -417,18 +643,110 @@ impl Index {
                 ids.sort_unstable();
                 ids.dedup();
                 for id in ids {
-                    if let Some(r) = self.rows.get(id).filter(|r| plan.test(id, r)) {
+                    if let Some(r) = self.rows.get(id).filter(|r| plan.test(self, id, r)) {
                         f(id as u32, r);
                     }
                 }
             }
             None => {
                 for (id, r) in self.rows.iter().enumerate() {
-                    if plan.test(id, r) {
+                    if plan.test(self, id, r) {
                         f(id as u32, r);
                     }
                 }
             }
+        }
+    }
+
+    /// Adding a value's token to the query must leave exactly that many entries.
+    pub fn top(&self, field: Field, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
+        const NONE: u32 = u32::MAX;
+        let mut labels: Vec<String> = vec![];
+        let mut slots: HashMap<&str, u32> = HashMap::new();
+        let mut by_name = vec![NONE; self.names.len()];
+        let mut by_origin = vec![[NONE; 2]; self.origins.len()];
+        let mut slot = |key, label: &str| {
+            *slots.entry(key).or_insert_with(|| {
+                labels.push(label.to_string());
+                labels.len() as u32 - 1
+            })
+        };
+        match field {
+            Field::Priority => labels.extend((0..=7).map(|p| level_name(p).to_string())),
+            Field::Source => {}
+            Field::User => {
+                let mut uids: HashMap<u32, u32> = HashMap::new();
+                let mut slot = |uid: Option<u32>| match uid {
+                    Some(uid) => *uids.entry(uid).or_insert_with(|| {
+                        labels.push(uid.to_string());
+                        labels.len() as u32 - 1
+                    }),
+                    None => NONE,
+                };
+                for (keys, o) in by_origin.iter_mut().zip(&self.origins) {
+                    *keys = [slot(o.uid()), slot(o.login_uid())];
+                }
+            }
+            Field::Unit | Field::App | Field::Exe => {
+                for (keys, o) in by_origin.iter_mut().zip(&self.origins) {
+                    let id = match field {
+                        Field::Unit => o.unit,
+                        Field::App => o.comm,
+                        _ => o.exe,
+                    };
+                    if id != 0 {
+                        let name = self.name(id);
+                        let key = if field == Field::Unit { bare(name) } else { name };
+                        keys[0] = slot(key, name);
+                    }
+                }
+                if field == Field::Unit {
+                    for (key, name) in by_name.iter_mut().zip(&self.names) {
+                        *key = slots.get(bare(name)).copied().unwrap_or(NONE);
+                    }
+                }
+            }
+        }
+        let len = if field == Field::Source {
+            self.names.len()
+        } else {
+            labels.len()
+        };
+        let mut counts = vec![Bucket::default(); len];
+        self.for_each(&self.plan(q, hits, Skip::NONE), |_, r| {
+            let [a, b] = match field {
+                Field::Priority => [u32::from(r.priority), NONE],
+                Field::Source if r.package || self.name(r.extra).is_empty() => [NONE; 2],
+                Field::Source => [r.extra, NONE],
+                Field::Unit => [by_origin[r.origin as usize][0], by_name[r.source as usize]],
+                Field::User | Field::App | Field::Exe => by_origin[r.origin as usize],
+            };
+            if let Some(c) = counts.get_mut(a as usize) {
+                c.add(r.priority);
+            }
+            if let Some(c) = counts.get_mut(b as usize).filter(|_| b != a) {
+                c.add(r.priority);
+            }
+        });
+        let label = |i: usize| match field {
+            Field::Source => self.name(i as u32),
+            _ => labels[i].as_str(),
+        };
+        let mut found: Vec<usize> = (0..len).filter(|&i| counts[i].total() > 0).collect();
+        found.sort_unstable_by(|&a, &b| {
+            let most = counts[b].total().cmp(&counts[a].total());
+            most.then_with(|| label(a).cmp(label(b)))
+        });
+        Top {
+            distinct: found.len(),
+            values: found
+                .into_iter()
+                .take(n)
+                .map(|i| Count {
+                    value: label(i).to_string(),
+                    by_priority: counts[i],
+                })
+                .collect(),
         }
     }
 
@@ -483,13 +801,7 @@ impl Index {
         let mut out = vec![Bucket::default(); buckets];
         self.for_each(&plan, |_, r| {
             if let Some(b) = bucket_of(r.t_us, from_us, to_us, buckets) {
-                let b = &mut out[b];
-                match r.priority {
-                    0..=3 => b.errors += 1,
-                    4 => b.warnings += 1,
-                    5 => b.notices += 1,
-                    _ => b.info += 1,
-                }
+                out[b].add(r.priority);
             }
         });
         out
@@ -548,6 +860,41 @@ pub fn end_note(f: &Finding) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+fn extend<T>(to: &mut Vec<T>, more: Vec<T>) {
+    if to.capacity() - to.len() < more.len() {
+        to.reserve_exact(more.len() + to.len() / 8);
+    }
+    to.extend(more);
+}
+
+// Turns `ids` from whether each item is used into where it went; item 0 means "none" and always stays.
+fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
+    let (mut at, mut kept) = (0, 0);
+    items.retain(|_| {
+        let keep = at == 0 || ids[at] != 0;
+        if keep {
+            ids[at] = kept;
+            kept += 1;
+        }
+        at += 1;
+        keep
+    });
+    items.shrink_to_fit();
+}
+
+fn bare(unit: &str) -> &str {
+    unit.strip_suffix(".service").unwrap_or(unit)
+}
+
+fn is_exe(path: &str, wanted: &str) -> bool {
+    path == wanted || (!wanted.contains('/') && path.rsplit_once('/').is_some_and(|(_, last)| last == wanted))
+}
+
+// The kernel cuts command names to 15 bytes.
+fn is_app(comm: &str, wanted: &str) -> bool {
+    comm == wanted || (wanted.len() > COMM_BYTES && wanted.as_bytes().get(..COMM_BYTES) == Some(comm.as_bytes()))
+}
+
 fn bucket_of(t: u64, from: u64, to: u64, n: usize) -> Option<usize> {
     if n == 0 || t < from || t >= to {
         return None;
@@ -558,6 +905,7 @@ fn bucket_of(t: u64, from: u64, to: u64, n: usize) -> Option<usize> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::data::logs::query::{Moment, Near, Pattern};
     use crate::data::logs::scan::Builder;
     use journal::Entry;
 
@@ -606,6 +954,8 @@ pub(super) mod tests {
             hash: t,
             source: 0,
             extra: 0,
+            origin: 0,
+            pid: 0,
             categories: Categories::default(),
             boot: 0,
             priority: 6,
@@ -658,8 +1008,11 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_row_fits_in_32_bytes() {
-        assert!(std::mem::size_of::<Row>() <= 32);
+    fn a_row_fits_in_40_bytes() {
+        assert!(
+            std::mem::size_of::<Row>() <= 40,
+            "2 M rows are held at once, so each byte is 2 MB"
+        );
     }
 
     #[test]
@@ -782,10 +1135,17 @@ pub(super) mod tests {
     fn time_ranges_and_search_hits_narrow_the_rows() {
         let idx = build(&[kernel(10, 6, "a"), kernel(20, 6, "b"), kernel(30, 6, "c")]);
         let mut query = q("");
-        query.since_us = Some(15);
-        query.until_us = Some(25);
+        query.since = Some(Moment::at(15));
+        query.until = Some(Moment::at(25));
         assert_eq!(rows(&idx.matching(&query, None)), [(1, 1)]);
         assert_eq!(rows(&idx.matching(&q(""), Some(&[0, 2]))), [(0, 1), (2, 1)]);
+        let mut near = q("");
+        near.around = Some(Near {
+            at: Moment::at(20),
+            within_us: 10,
+        });
+        assert_eq!(idx.matching(&near, None).entries, 3, "both ends count");
+        assert_eq!(idx.histogram(&near, None, 0, 40, 1)[0].total(), 3);
     }
 
     #[test]
@@ -837,7 +1197,7 @@ pub(super) mod tests {
             kernel(10, 3, "outside"),
         ]);
         let mut query = q("");
-        query.since_us = Some(8);
+        query.since = Some(Moment::at(8));
         let h = idx.histogram(&query, None, 0, 10, 2);
         assert_eq!(
             h[0],
@@ -886,5 +1246,271 @@ pub(super) mod tests {
             entry(6, 6, "a", "x", &[]),
         ]);
         assert_eq!([0, 1, 2, 3].map(|i| idx.occurrence(i)), [0, 0, 1, 0]);
+    }
+
+    const RUN_A: &str = "11112222aaaaaaaaaaaaaaaaaaaaaaaa";
+    const RUN_B: &str = "11113333aaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn origins() -> Index {
+        let by = |uid, login, session, exe, comm| {
+            [
+                ("_UID", uid),
+                ("_GID", uid),
+                ("_AUDIT_LOGINUID", login),
+                ("_AUDIT_SESSION", session),
+                ("_EXE", exe),
+                ("_COMM", comm),
+            ]
+        };
+        const NONE: &str = "4294967295";
+        let with = |base: &[(&'static str, &'static str)], more: &[(&'static str, &'static str)]| {
+            let all: Vec<(&str, &str)> = base.iter().chain(more).copied().collect();
+            all
+        };
+        let app = with(
+            &by("1000", "1000", "2", "/usr/bin/web-content-server", "web-content-ser"),
+            &[("_PID", "50"), ("_SYSTEMD_USER_UNIT", "web.service")],
+        );
+        let sudo = with(&by("0", "1000", "2", "/usr/bin/sudo", "sudo"), &[("_PID", "51")]);
+        let bob = with(&by("1001", "1001", "3", "/opt/sudo/run", "run"), &[("_PID", "52")]);
+        let sshd = with(
+            &by("0", NONE, NONE, "/usr/bin/sshd", "sshd"),
+            &[
+                ("_PID", "53"),
+                ("_SYSTEMD_UNIT", "sshd.service"),
+                ("_SYSTEMD_INVOCATION_ID", RUN_A),
+            ],
+        );
+        let manager = with(
+            &by("0", NONE, NONE, "/usr/lib/systemd/systemd", "systemd"),
+            &[("_PID", "1"), ("UNIT", "sshd.service"), ("INVOCATION_ID", RUN_B)],
+        );
+        let dump = with(
+            &by("0", NONE, NONE, "/usr/lib/systemd/systemd-coredump", "systemd-coredum"),
+            &[("_PID", "54"), ("COREDUMP_PID", "50")],
+        );
+        build(&[
+            kernel(0, 6, "k"),
+            entry(1, 6, "web", "m", &app),
+            entry(2, 5, "sudo", "m", &sudo),
+            entry(3, 3, "run", "m", &bob),
+            entry(4, 6, "sshd", "m", &sshd),
+            entry(5, 4, "systemd", "m", &manager),
+            Entry {
+                t_us: 6,
+                ..Default::default()
+            },
+            entry(7, 2, "systemd-coredump", "m", &dump),
+        ])
+    }
+
+    fn ids(idx: &Index, query: &Query) -> Vec<u32> {
+        let m = idx.matching(query, None);
+        m.rows.iter().flat_map(|v| v.row..=v.last).collect()
+    }
+
+    #[test]
+    fn each_origin_token_finds_its_rows_and_excluding_it_leaves_every_other_row() {
+        let idx = origins();
+        for (tokens, want) in [
+            ("user:1000", &[1, 2][..]),
+            ("user:0", &[2, 4, 5, 7]),
+            ("user:1000 user:1001", &[1, 2, 3]),
+            ("group:1001", &[3]),
+            ("exe:/usr/bin/sudo", &[2]),
+            ("exe:sudo", &[2]),
+            ("exe:sudo exe:run", &[2, 3]),
+            ("exe:bin/sudo", &[]),
+            ("app:sshd", &[4]),
+            ("app:web-content-server", &[1]),
+            ("app:web-content", &[]),
+            ("session:2", &[1, 2]),
+            ("session:2 session:3", &[1, 2, 3]),
+            ("pid:51", &[2]),
+            ("pid:50", &[1, 7]),
+            ("pid:50 pid:1", &[1, 5, 7]),
+            ("run:11112222", &[4]),
+            ("run:11112222 run:11113333aaaa", &[4, 5]),
+            ("run:00000000", &[]),
+            ("unit:sshd", &[4, 5]),
+            ("unit:sshd.service unit:web", &[1, 4, 5]),
+            ("unit:kernel", &[0]),
+            ("source:sudo source:run", &[2, 3]),
+        ] {
+            let query = q(tokens);
+            assert_eq!(query.problems, [], "{tokens}");
+            assert_eq!(ids(&idx, &query), want, "{tokens}");
+            let not = q(&format!("-{}", tokens.replace(' ', " -")));
+            let rest: Vec<u32> = (0..8).filter(|i| !want.contains(i)).collect();
+            assert_eq!(ids(&idx, &not), rest, "-{tokens} keeps what lacks the field");
+        }
+    }
+
+    #[test]
+    fn different_keys_narrow_each_other_and_every_exclusion_applies() {
+        let idx = origins();
+        assert_eq!(ids(&idx, &q("user:1000 app:sudo")), [2]);
+        assert_eq!(ids(&idx, &q("user:0 -user:1000")), [4, 5, 7], "root's own work");
+        assert_eq!(ids(&idx, &q("-user:0 -exe:run -cat:kernel")), [1, 6]);
+        assert_eq!(ids(&idx, &q("-prio:warning")), [0, 1, 2, 4, 6]);
+        assert_eq!(
+            ids(&idx, &q("-boot:-1")).len(),
+            8,
+            "a boot that is not there excludes nothing"
+        );
+    }
+
+    #[test]
+    fn a_group_is_its_gid_and_the_work_of_its_members() {
+        let idx = origins();
+        let mut query = q("group:wheel");
+        let accounts = Accounts::known(
+            &[("alice", 1000, &[1000, 998]), ("bob", 1001, &[1001]), ("root", 0, &[0])],
+            &[("wheel", 998), ("bob", 1001)],
+        );
+        query.names.accounts = accounts.clone();
+        assert_eq!(ids(&idx, &query), [1, 2], "alice is a listed member, through sudo too");
+        let mut query = q("-group:wheel -group:bob");
+        query.names.accounts = accounts.clone();
+        assert_eq!(ids(&idx, &query), [0, 4, 5, 6, 7]);
+        let mut query = q("user:alice");
+        query.names.accounts = accounts;
+        assert_eq!(ids(&idx, &query), [1, 2]);
+        assert!(ids(&idx, &q("user:no-such-user")).is_empty(), "nobody, not everybody");
+    }
+
+    #[test]
+    fn an_empty_index_answers_every_question() {
+        let idx = Index::default();
+        let query = q("user:1000 -group:5 unit:a app:b -run:01234567 pid:1 source:x");
+        assert_eq!(idx.matching(&query, None), Matches::default());
+        for field in [
+            Field::Unit,
+            Field::App,
+            Field::Exe,
+            Field::User,
+            Field::Source,
+            Field::Priority,
+        ] {
+            assert_eq!(idx.top(field, &q(""), None, 10), Top::default());
+        }
+    }
+
+    #[test]
+    fn entries_of_an_older_system_answer_with_what_they_have() {
+        let idx = build(&[
+            entry(
+                1,
+                6,
+                "sudo",
+                "m",
+                &[
+                    ("_UID", "0"),
+                    ("_PID", "9"),
+                    ("_COMM", "sudo"),
+                    ("_SYSTEMD_UNIT", "session-2.scope"),
+                ],
+            ),
+            entry(
+                2,
+                3,
+                "systemd",
+                "m",
+                &[("_UID", "0"), ("_PID", "1"), ("UNIT", "a.service")],
+            ),
+            entry(
+                3,
+                2,
+                "systemd-coredump",
+                "m",
+                &[
+                    ("MESSAGE_ID", journal::categories::ids::COREDUMP),
+                    ("_SYSTEMD_UNIT", "systemd-coredump@0-9-0.service"),
+                    ("COREDUMP_PID", "77"),
+                    ("COREDUMP_UNIT", "a.service"),
+                ],
+            ),
+        ]);
+        assert_eq!(ids(&idx, &q("unit:a")), [1, 2]);
+        assert_eq!(ids(&idx, &q("pid:77")), [2]);
+        assert_eq!(ids(&idx, &q("user:0")), [0, 1]);
+        for missing in ["session:2", "run:00000000", "user:1000"] {
+            assert!(ids(&idx, &q(missing)).is_empty(), "{missing}");
+            assert_eq!(ids(&idx, &q(&format!("-{missing}"))), [0, 1, 2], "-{missing}");
+        }
+    }
+
+    #[test]
+    fn an_entry_without_fields_is_from_nobody() {
+        let idx = origins();
+        for row in [0, 6] {
+            let o = idx.origin(idx.row(row).unwrap());
+            assert_eq!(*o, Origin::NONE);
+            assert_eq!(
+                (o.uid(), o.gid(), o.login_uid(), o.session(), o.run()),
+                (None, None, None, None, None)
+            );
+        }
+        let sshd = idx.origin(idx.row(4).unwrap());
+        assert_eq!(
+            (sshd.login_uid(), sshd.session()),
+            (None, None),
+            "4294967295 is no session"
+        );
+        assert_eq!(format!("{:032x}", sshd.run().unwrap()), RUN_A);
+        assert_eq!(idx.name(sshd.exe), "/usr/bin/sshd");
+    }
+
+    #[test]
+    fn a_top_value_counts_what_its_token_would_show() {
+        let idx = origins();
+        for within in ["", "-pid:51", "prio:warning"] {
+            for (field, key, distinct) in [
+                (Field::Unit, "unit", 2),
+                (Field::App, "app", 6),
+                (Field::Exe, "exe", 6),
+                (Field::User, "user", 3),
+                (Field::Source, "source", 7),
+            ] {
+                let all = idx.top(field, &q(within), None, 100);
+                assert_eq!(all.distinct, all.values.len());
+                if within.is_empty() {
+                    assert_eq!(all.distinct, distinct, "{field:?}");
+                }
+                for c in &all.values {
+                    let mut query = q(within);
+                    let one = q(&format!("{key}:{}", c.value));
+                    match field {
+                        Field::Unit => query.only.units = one.only.units,
+                        Field::App => query.only.apps = one.only.apps,
+                        Field::Exe => query.only.exes = one.only.exes,
+                        Field::User => query.only.users = one.only.users,
+                        _ => query.only.sources = one.only.sources,
+                    }
+                    let shown = idx.matching(&query, None).entries;
+                    assert_eq!(u64::from(c.by_priority.total()), shown, "{key}:{} {within}", c.value);
+                }
+                let two = idx.top(field, &q(within), None, 2);
+                assert_eq!(two.values[..], all.values[..two.values.len()], "the largest come first");
+                assert_eq!(two.distinct, all.distinct, "what is not listed is still counted");
+            }
+        }
+        let levels = idx.top(Field::Priority, &q(""), None, 8);
+        assert_eq!(
+            (levels.values[0].value.as_str(), levels.values[0].by_priority.total()),
+            ("info", 4)
+        );
+        assert_eq!(levels.distinct, 5);
+        let some = idx.top(Field::User, &q(""), Some(&[1, 3]), 9);
+        assert_eq!(some.distinct, 2, "a search's hits narrow it too");
+    }
+
+    #[test]
+    fn a_field_pattern_or_text_never_decides_from_the_index() {
+        let idx = origins();
+        let mut query = q("anything FIELD=x");
+        query.only.patterns.push(Pattern::new("x", false).unwrap());
+        assert!(query.search().is_some());
+        assert_eq!(idx.matching(&query, Some(&[3])).entries, 1, "the hits alone do");
     }
 }

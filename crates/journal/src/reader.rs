@@ -234,7 +234,7 @@ pub fn access() -> Access {
     Access::Full
 }
 
-fn valid_field(name: &str) -> bool {
+pub fn valid_field(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with(|c: char| c.is_ascii_digit())

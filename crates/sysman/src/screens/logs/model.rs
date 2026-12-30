@@ -9,7 +9,7 @@ use journal::packages::{Action, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::charts::format;
-use crate::data::logs::{BootEnd, BootSummary, Query, Scope, Visible};
+use crate::data::logs::{BootEnd, BootSummary, Moment, Query, Scope, Visible};
 use crate::ui::widgets::range::Range;
 
 pub const SAVED_KEY: &str = "logs.saved";
@@ -82,15 +82,15 @@ impl Controls {
     /// Each control narrows what the text asked for and never widens it.
     pub fn apply(&self, mut q: Query) -> Query {
         if let Some(p) = self.level.max_priority() {
-            q.max_priority = Some(q.max_priority.map_or(p, |m| m.min(p)));
+            q.only.max_priority = Some(q.only.max_priority.map_or(p, |m| m.min(p)));
         }
         if let Some(c) = self.category {
-            q.categories = vec![c];
+            q.only.categories = vec![c];
         }
         q.findings = self.finding.clone();
         if let Some((from, to)) = self.window {
-            q.since_us = Some(q.since_us.map_or(from, |s| s.max(from)));
-            q.until_us = Some(q.until_us.map_or(to, |u| u.min(to)));
+            q.since = q.since.filter(|m| m.us > from).or(Some(Moment::at(from)));
+            q.until = q.until.filter(|m| m.us < to).or(Some(Moment::at(to)));
         }
         q
     }
@@ -475,21 +475,19 @@ mod tests {
 
     #[test]
     fn the_controls_only_ever_narrow_the_typed_query() {
-        let typed = Query {
-            max_priority: Some(3),
-            since_us: Some(100),
-            ..Query::default()
-        };
+        let mut typed = Query::default();
+        typed.only.max_priority = Some(3);
+        typed.since = Some(Moment::at(100));
         let controls = Controls {
             level: Level::Warning,
             window: Some((50, 200)),
             ..Controls::default()
         };
         let q = controls.apply(typed);
-        assert_eq!(q.max_priority, Some(3), "prio:err stays stricter than Warning+");
+        assert_eq!(q.only.max_priority, Some(3), "prio:err stays stricter than Warning+");
         assert_eq!(
-            (q.since_us, q.until_us),
-            (Some(100), Some(200)),
+            (q.since, q.until),
+            (Some(Moment::at(100)), Some(Moment::at(200))),
             "the slice intersects since:"
         );
         let q = Controls {
@@ -497,7 +495,7 @@ mod tests {
             ..Controls::default()
         }
         .apply(Query::default());
-        assert_eq!(q.max_priority, Some(5));
+        assert_eq!(q.only.max_priority, Some(5));
     }
 
     #[test]
