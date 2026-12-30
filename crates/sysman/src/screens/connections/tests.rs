@@ -172,6 +172,12 @@ fn the_same_program_stays_selected_and_searched_for_when_looking_back(cx: &mut T
         assert!(matches!(key, Key::Remote(_, a) if a.to_string() == "192.0.2.1"));
         assert_eq!(rows[0].past.as_ref().unwrap().count, 1);
     });
+    cx.update(|window, cx| s.read(cx).keys.clone().focus(window, cx));
+    cx.simulate_keystrokes("down");
+    s.read_with(cx, |this, _| {
+        let shown = this.inspected.as_ref();
+        assert!(matches!(shown, Some(Inspected::Talking { rows, .. }) if rows[0].past.is_some()));
+    });
 }
 
 #[gpui::test]
@@ -179,7 +185,7 @@ fn a_narrower_time_lists_only_its_own_and_tells_what_was_new_then(cx: &mut TestA
     let (_db, now) = recorded();
     let (s, cx) = look_back(cx, When::Last(Range::H24));
     assert_eq!(remotes(&s, cx), ["192.0.2.1", "192.0.2.7"]);
-    let new = |cx: &VisualTestContext| s.read_with(cx, |this, cx| this.past.read(cx).model.counts.new);
+    let new = |cx: &VisualTestContext| s.read_with(cx, |this, cx| this.past.read(cx).model.counts.sum.new);
     assert_eq!(new(cx), 1, "192.0.2.7 is known from five days ago");
     s.update(cx, |this, cx| this.brushed(Brushed::Slice(0.9, 0.999), cx));
     wait(cx);

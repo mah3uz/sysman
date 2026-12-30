@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -137,6 +138,7 @@ pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Run
 enum Target {
     Page(Tab),
     Helper,
+    Connections,
     NewAlert(String),
 }
 
@@ -152,7 +154,7 @@ pub fn open_helper(cx: &mut App) {
 
 /// Opens Settings at what is recorded of connections and the names of their networks.
 pub fn open_connections(cx: &mut App) {
-    open_at(Some(Target::Page(Tab::Collector)), cx);
+    open_at(Some(Target::Connections), cx);
 }
 
 /// Opens Settings on a new alert rule for `series`, a path such as `/cpu/temp_c`.
@@ -249,6 +251,8 @@ pub struct Settings {
     collector: Toggle,
     form: Entity<CollectorForm>,
     owners: owners::OwnerTable,
+    /// Of the Collector page, whose last groups are about connections.
+    scroll: ScrollHandle,
     /// "Reset layout" was pressed and waits for its confirmation.
     confirm_reset: bool,
 }
@@ -299,6 +303,7 @@ impl Settings {
             collector: Toggle::new(COLLECTOR),
             form,
             owners: Default::default(),
+            scroll: ScrollHandle::new(),
             confirm_reset: false,
         };
         this.check_owners(cx);
@@ -309,6 +314,10 @@ impl Settings {
         match target {
             Target::Page(tab) => self.tab = tab,
             Target::Helper => self.tab = Tab::Advanced,
+            Target::Connections => {
+                self.tab = Tab::Collector;
+                self.scroll.scroll_to_bottom();
+            }
             Target::NewAlert(series) => {
                 self.tab = Tab::Alerts;
                 self.form
@@ -826,7 +835,11 @@ impl Render for Settings {
         let footer = matches!(self.tab, Tab::Collector | Tab::Modules | Tab::Alerts)
             .then(|| self.form.update(cx, |form, cx| form.footer(cx)));
         let toolbar = self.toolbar(cx).into_any_element();
-        let scroll = (self.tab == Tab::Alerts).then(|| self.form.read(cx).scroll.clone());
+        let scroll = match self.tab {
+            Tab::Alerts => Some(self.form.read(cx).scroll.clone()),
+            Tab::Collector => Some(self.scroll.clone()),
+            _ => None,
+        };
         let t = theme(cx);
         div()
             .size_full()

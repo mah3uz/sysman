@@ -58,6 +58,8 @@ use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
 const SIDEBAR: Widths = Widths::new(184., 160., 340.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
+/// A list with less width, in rems, spares the room the names under its chart would take.
+const NARROW: f32 = 28.;
 const PAUSED_POLL: Duration = Duration::from_millis(250);
 const SCOPE: &str = "UDP is listed only where it has one remote address. Containers have a network of their own and \
                      are not in this list.";
@@ -625,11 +627,12 @@ impl Connections {
         let model = &self.current().read(cx).model;
         let back = self.looking_back();
         let (counts, controls) = (&model.counts, &model.controls);
-        let entry = |icon: IconName, label: SharedString, n: usize, on: bool, change: Box<dyn Fn(&mut Controls)>| {
+        let counted = |icon: IconName, label: SharedString, n: String, on: bool, change: Box<dyn Fn(&mut Controls)>| {
             item(format!("connections-{label}"), icon, label, on, cx)
-                .child(item_count(thousands(n as i64), cx))
+                .child(item_count(n, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_controls(&change, cx)))
         };
+        let entry = |icon, label, n: usize, on, change| counted(icon, label, thousands(n as i64), on, change);
         let everything = *controls
             == Controls {
                 within: controls.within,
@@ -674,6 +677,7 @@ impl Connections {
             let change = move |c: &mut Controls| c.phase = (c.phase != Some(p)).then_some(p);
             entry(icon, p.label().into(), n, on, Box::new(change))
         });
+        let none = counts.users.is_empty();
         let users = counts.users.iter().map(|(uid, name, n)| {
             let (uid, on) = (*uid, controls.user == Some(*uid));
             let change = move |c: &mut Controls| c.user = (c.user != Some(uid)).then_some(uid);
@@ -693,23 +697,26 @@ impl Connections {
         let failed = entry(
             IconName::CircleX,
             "Failed".into(),
-            counts.failed,
+            counts.sum.failed as usize,
             controls.failed,
             Box::new(|c| c.failed = !c.failed),
         );
-        let new = entry(
+        let unknown = self.new_unknown();
+        let new = counted(
             IconName::Sparkles,
             "First contact".into(),
-            counts.new,
+            if unknown {
+                "–".into()
+            } else {
+                thousands(counts.sum.new as i64)
+            },
             controls.new,
             Box::new(|c| c.new = !c.new),
         )
         .tooltip(|window, cx| {
             Tooltip::new("Addresses a program connected to for the first time on record").build(window, cx)
         });
-        let unknown = self
-            .new_unknown()
-            .then(|| item_note("The records do not reach back further than this time", cx));
+        let unknown = unknown.then(|| item_note("The records do not reach back further than this time", cx));
         let list = sidebar_list("connections-filters", cx)
             .child(group("Connections", cx))
             .child(all)
@@ -720,7 +727,7 @@ impl Connections {
                 .child(failed)
                 .child(new)
                 .children(unknown)
-                .child(group("User", cx))
+                .when(!none, |d| d.child(group("User", cx)))
                 .children(users);
         }
         list.child(group("State", cx))
@@ -1016,7 +1023,10 @@ impl Render for Connections {
                             .h_full()
                             .child(if back { self.past_header(cx) } else { self.header(cx) })
                             .when(ready, |d| d.children(self.notes(cx)))
-                            .children(self.strip(cx).filter(|_| back))
+                            .children(
+                                back.then(|| self.strip(room >= window.rem_size() * NARROW, cx))
+                                    .flatten(),
+                            )
                             .child(self.body(cx)),
                     )
                     .when(ready, |d| d.child(inspector)),

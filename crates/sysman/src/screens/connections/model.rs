@@ -460,8 +460,6 @@ pub struct Counts {
     pub users: Vec<(u32, String, usize)>,
     pub within: usize,
     pub unnamed: usize,
-    pub failed: usize,
-    pub new: usize,
     pub sum: Sum,
 }
 
@@ -623,13 +621,12 @@ impl Model {
             .filter(|r| self.controls.within || !r.within())
             .collect();
         for r in &counted {
-            counts.all += 1;
-            *counts.directions.entry(r.c.direction).or_default() += 1;
-            *counts.phases.entry(r.phase).or_default() += 1;
-            users.entry(r.c.uid).or_insert_with(|| (r.user(), 0)).1 += 1;
+            let n = r.past.as_ref().map_or(1, |p| p.count as usize);
+            counts.all += n;
+            *counts.directions.entry(r.c.direction).or_default() += n;
+            *counts.phases.entry(r.phase).or_default() += n;
+            users.entry(r.c.uid).or_insert_with(|| (r.user(), 0)).1 += n;
             counts.unnamed += usize::from(r.named != Named::Process);
-            counts.failed += usize::from(r.failed());
-            counts.new += usize::from(r.is_new());
         }
         counts.sum = Sum::of(counted.into_iter());
         counts.users = users.into_iter().map(|(uid, (name, n))| (uid, name, n)).collect();

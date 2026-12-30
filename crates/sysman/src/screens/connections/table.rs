@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
@@ -88,9 +89,9 @@ impl Col {
         Self::Owner,
         Self::Failed,
         Self::First,
-        Self::Direction,
         Self::Received,
         Self::Sent,
+        Self::Direction,
         Self::User,
     ];
 }
@@ -133,7 +134,7 @@ impl table::Col for Col {
             Self::OpenFor => 80.,
             Self::User => 72.,
             Self::Retransmits | Self::Failed => 64.,
-            Self::Owner => 130.,
+            Self::Owner => 190.,
             Self::Connections => 98.,
             Self::First | Self::Last => 104.,
         }
@@ -226,7 +227,12 @@ impl Talking {
         let owned = |c: &Col| *c != Col::Owner || self.model.owners().is_some();
         let named = |cols: &[Col]| cols.iter().copied().filter(owned).collect::<Vec<_>>();
         if self.past {
-            table::fitting(&named(&Col::PAST), &named(&Col::NEEDED), 3, room)
+            let mut cols = table::fitting(&named(&Col::PAST), &named(&Col::NEEDED), 3, room);
+            // one direction alone reads as if the other were nothing
+            if !cols.contains(&Col::Sent) {
+                cols.retain(|c| *c != Col::Received);
+            }
+            cols
         } else {
             let mut all = Col::LIVE.to_vec();
             all.insert(2, Col::Owner);
@@ -282,7 +288,14 @@ impl Talking {
                 .into_any_element();
         }
         let of = match key {
-            Key::Remote(..) if self.past => plural(line.rows.len(), "port", "ports"),
+            Key::Remote(..) if self.past => {
+                let rows = line.rows.iter().map(|&i| &self.model.rows[i].c);
+                match rows.map(|c| c.remote.port).collect::<HashSet<_>>().len() {
+                    1 if self.same(line, |r| r.c.proto).is_none() => "TCP and UDP".into(),
+                    1 => "Both ways".into(),
+                    n => plural(n, "port", "ports"),
+                }
+            }
             _ if self.past => r.c.proto.name().to_uppercase(),
             Key::Remote(..) => plural(line.rows.len(), "connection", "connections"),
             _ => format!("{} from {}", r.c.proto.name().to_uppercase(), r.c.local.port),
@@ -335,7 +348,11 @@ impl Talking {
         };
         beside()
             .child(name(address))
-            .children(about.map(|s| div().flex_shrink_0().text_color(theme(cx).text_tertiary).child(s)))
+            .children(
+                about
+                    .filter(|_| new.is_none())
+                    .map(|s| div().flex_shrink_0().text_color(theme(cx).text_tertiary).child(s)),
+            )
             .children(new)
             .into_any_element()
     }
@@ -654,7 +671,7 @@ impl Listening {
 impl Talking {
     pub fn export(&self) -> Export {
         // a group's connections come again as lines of their own when it is open
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let rows = self.model.lines.iter().flat_map(|l| &l.rows);
         let rows = rows.filter(|&&i| seen.insert(i)).map(|&i| &self.model.rows[i]);
         if self.past {

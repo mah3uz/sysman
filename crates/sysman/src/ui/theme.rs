@@ -207,13 +207,13 @@ fn black(alpha: f32) -> Hsla {
 }
 
 impl Theme {
-    /// Five things told apart by hue and by pattern, then what all the others add up to.
+    /// Five things told apart by hue and by lightness or pattern, then what all the others add up to.
     pub fn series(&self) -> [Background; 6] {
         [
             self.blue.into(),
             self.teal.into(),
             gpui::pattern_slash(self.purple, 2., 2.),
-            self.pink.into(),
+            gpui::checkerboard(self.pink, 3.),
             gpui::checkerboard(self.indigo, 2.),
             self.text_tertiary.opacity(0.35).into(),
         ]

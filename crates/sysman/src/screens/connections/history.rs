@@ -46,9 +46,10 @@ use crate::ui::widgets::toolbar::status_bar;
 
 const TYPED: Duration = Duration::from_millis(250);
 const CHART: f32 = 64.;
-const SCOPE: &str = "Summed by the minute for a day, then by the hour. A connection shorter than a reading may be \
-                     without its program, or missing if it was UDP. UDP has no byte counts, and connections within \
-                     this machine are not recorded.";
+const SHORT: &str = "Very short connections may be missing or without a program.";
+const SCOPE: &str = "Read every 10 seconds and summed: by the minute for a day, then by the hour. A connection shorter \
+                     than that may be without its program, or missing if it was UDP. The kernel counts no bytes for \
+                     UDP. Connections within this machine are not recorded.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum When {
@@ -414,7 +415,8 @@ impl Connections {
             .history
             .chart()
             .map(|c| self.history.window.map_or(c.period.0, |w| w.0));
-        self.history.asked_contacts.is_none() && from.is_some_and(|from| !self.history.contacts.reach(from))
+        let any = self.history.shown.as_ref().is_some_and(|s| s.oldest.is_some());
+        any && self.history.asked_contacts.is_none() && from.is_some_and(|from| !self.history.contacts.reach(from))
     }
 
     pub(super) fn when_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -450,9 +452,10 @@ impl Connections {
         let say = |n: u64, one: &'static str, many: &'static str| {
             tally(thousands(n as i64), if n == 1 { one } else { many }, None, cx)
         };
+        let any = self.history.shown.as_ref().is_some_and(|s| s.oldest.is_some());
         tallies(cx)
             .child(self.when_picker(cx))
-            .when(self.history.shown.is_some(), |d| {
+            .when(any, |d| {
                 d.child(say(known.count, "connection", "connections"))
                     .child(say(known.remotes as u64, "address", "addresses"))
                     .when(known.failed > 0, |d| d.child(say(known.failed, "failed", "failed")))
@@ -466,7 +469,7 @@ impl Connections {
                     .flex_shrink_0()
                     .items_center()
                     .gap(rem_px(12.))
-                    .when(self.history.shown.is_some(), |d| {
+                    .when(any, |d| {
                         d.child(self.moved(
                             Some(bytes(known.rx as f64)),
                             Some(bytes(known.tx as f64)),
@@ -497,7 +500,7 @@ impl Connections {
         name.unwrap_or_else(|| conn_history::program_name(None, None).0).into()
     }
 
-    pub(super) fn strip(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn strip(&self, named: bool, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
         let chart = self.history.chart()?;
         if self.history.shown.as_ref()?.oldest.is_none() {
@@ -581,7 +584,7 @@ impl Connections {
             .child(dots)
             .child(div().flex().flex_row().child(bars))
             .child(timeline::ticks(ticks(us(from), us(to), &TimeZone::system()), cx))
-            .child(
+            .children(named.then(|| {
                 div()
                     .flex()
                     .flex_row()
@@ -601,8 +604,8 @@ impl Connections {
                             .child("First contact")
                     }))
                     .child(div().flex_1())
-                    .child(caption(format!("Each bar is {} of traffic", bar_text(chart.bar_s)), cx).flex_shrink_0()),
-            ),
+                    .child(caption(format!("Each bar is {} of traffic", bar_text(chart.bar_s)), cx).flex_shrink_0())
+            })),
         )
     }
 
@@ -635,7 +638,13 @@ impl Connections {
                 cx,
             )
             .child(div().flex_1())
-            .child(settings_button("connections-off", cx))
+            .child(
+                Button::new("connections-off")
+                    .ghost()
+                    .xsmall()
+                    .label("Settings…")
+                    .on_click(|_, _, cx| settings::open_connections(cx)),
+            )
         });
         let capped = self.history.capped().then(|| {
             let text = format!(
@@ -675,7 +684,12 @@ impl Connections {
             None if !shown.recording.on => {
                 let detail = "Turned on, sysmand records which addresses each program connected to, when, and how much \
                               it sent and received. It stays on this machine.";
-                unavailable("Connection history is off", detail.into()).child(settings_button("connections-off", cx))
+                unavailable("Connection history is off", detail.into()).child(
+                    Button::new("connections-turn-on")
+                        .small()
+                        .label("Turn on in Settings…")
+                        .on_click(|_, _, cx| settings::open_connections(cx)),
+                )
             }
             None => state(
                 State::Nothing,
@@ -726,6 +740,11 @@ impl Connections {
             (None, _) if shown.is_none() => (Tone::Notice, "Reading".to_owned()),
             (None, _) => (Tone::Quiet, "Nothing on record".to_owned()),
         };
+        let by = match self.history.whole.as_ref().map(|w| w.step) {
+            Some(HOUR) => "Summed by the hour. ",
+            Some(_) => "Summed by the minute. ",
+            None => "",
+        };
         status_bar(cx)
             .child(status(tone.colour(t), text).flex_shrink_0())
             .child(div().flex_1())
@@ -734,7 +753,7 @@ impl Connections {
                     .id("connections-past-scope")
                     .min_w_0()
                     .truncate()
-                    .child(SCOPE)
+                    .child(format!("{by}{SHORT}"))
                     .tooltip(|window, cx| Tooltip::new(SCOPE).build(window, cx)),
             )
     }
@@ -747,7 +766,7 @@ impl Connections {
         let kv = |label: &'static str, value: String| fact(label, value, LABEL, cx);
         let word = plural(sum.count as usize, "connection", "connections");
         let of = match (key, first.c.direction) {
-            (Key::App(_), _) => plural(sum.remotes, "address", "addresses"),
+            (Key::App(_), _) if sum.remotes > 1 => plural(sum.remotes, "address", "addresses"),
             (_, Direction::Unknown) => "direction unclear".into(),
             (_, d) => direction_label(d).to_lowercase(),
         };
@@ -782,7 +801,7 @@ impl Connections {
         });
         let rtt = rows.iter().filter_map(|r| r.past.as_ref()?.rtt_min_us).min();
         let single = rows.len() == 1;
-        let one_address = !matches!(key, Key::App(_)) && !past.folded;
+        let one_address = sum.remotes == 1 && !past.folded;
         let facts = facts_card(cx)
             .child(kv("User", first.user()))
             .children(unit)
@@ -804,14 +823,17 @@ impl Connections {
                 rtt.filter(|_| one_address)
                     .map(|us| kv("Round trip", format!("{} at best", round_trip(us)))),
             )
-            .children(sum.first.map(|t| kv("First", moment(t))))
+            .children(
+                sum.first
+                    .map(|t| kv(if sum.last == Some(t) { "When" } else { "First" }, moment(t))),
+            )
             .children(
                 sum.last
                     .filter(|t| sum.first != Some(*t))
                     .map(|t| kv("Last", moment(t))),
             );
         let before = one_address
-            .then(|| self.before_text(first))
+            .then(|| self.before_text(rows.iter().find(|r| r.c.direction == Direction::Out)?))
             .flatten()
             .map(|text| caption(text, cx));
         let nameless = (first.named == Named::Nobody).then(|| {
@@ -834,7 +856,7 @@ impl Connections {
     }
 
     fn before_text(&self, r: &Row) -> Option<String> {
-        if r.c.direction != Direction::Out || r.named == Named::Nobody {
+        if r.named == Named::Nobody {
             return None;
         }
         let since = self.history.contacts.since;
@@ -856,14 +878,6 @@ impl Connections {
             }
         })
     }
-}
-
-fn settings_button(id: &'static str, _: &App) -> Button {
-    Button::new(id)
-        .ghost()
-        .xsmall()
-        .label("Settings…")
-        .on_click(|_, _, cx| settings::open_connections(cx))
 }
 
 struct Tip {
