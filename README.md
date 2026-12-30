@@ -251,14 +251,16 @@ and `crates/schema`.
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'
 processes, per-process network traffic, which of another user's processes
-holds a listening port or a connection, and which process made a connection too
-short to be seen open. The app shows them as "not permitted" rather than as
+holds a listening port or a connection, which process made a connection too
+short to be seen open, and what starts by itself for other users. The app shows them as "not permitted" rather than as
 zero.
 
 The optional privileged helper, `sysman-helper`, reads exactly these and
 nothing else. For connections that is the process, its user, the remote address,
 the port and byte counts, never what was sent; it starts counting them when first
-asked. It is installed as a system service but not enabled; turn it on
+asked. For other users it lists their scheduled jobs, startup programs and
+services, and the fingerprints of the keys that may sign in to their accounts.
+It is installed as a system service but not enabled; turn it on
 in the app's Settings, or:
 
 ```bash
