@@ -195,8 +195,10 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   time. Range picker 5 min / 30 min / 1 hr / 6 hr / 24 hr / 7 day, remembered
   per tab.
 - Under the header, one line that answers "is everything all right?" from
-  `data/now.rs`: failed units, active alerts, crashes and failed sign-ins of
-  the last 24 hours, disks that will be full within 14 days, a restart that is
+  `data/now.rs`: failed units, active alerts, memory pressure that is at
+  Warning or worse now or was within 15 minutes, programs killed for lack of
+  memory (one kill counted once, whoever reported it), crashes and failed
+  sign-ins of the last 24 hours, disks that will be full within 14 days, a restart that is
   needed, a clock that is not synchronised. Each leads to the screen that
   explains it; with more than one, "All 6" lists them. With none, "Nothing
   needs attention", with a green mark only when everything could be read.
@@ -425,8 +427,9 @@ Nothing here runs in the daemon or per tick.
 ### 6.9 Insights
 "What's happening" lists the same items as the Dashboard's line, and says
 under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
-sustained high CPU process, memory growth (from `proc_rollup_1m` slope), OOM
-kills (`oom_kills_total` rising), thermal throttling (GPU throttle reasons).
+sustained high CPU process, memory growth (from `proc_rollup_1m` slope),
+thermal throttling (GPU throttle reasons). Memory pressure and out-of-memory
+kills are judged only by that list.
 Pressure events chart (last 2 h). Top consumers by average or peak over
 1h/6h/24h/7d from `proc_rollup_1m`, grouped by command.
 

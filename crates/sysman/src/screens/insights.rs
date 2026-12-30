@@ -20,14 +20,13 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::insights::{
-    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, OOM_WINDOW_S, PRESSURE_WINDOW_S, ProcHistory, Target,
-    band_label, short_duration,
+    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, PRESSURE_WINDOW_S, ProcHistory, Target, band_label,
+    short_duration,
 };
 use crate::data::live::Live;
 use crate::data::now::{Now, Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
-use crate::data::source::{Combine, Source};
 use crate::screens::processes::Icons;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
@@ -273,16 +272,8 @@ fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
 /// Recent stored history the rules read; re-read every `RELOAD_S`.
 struct Recent {
     swap: Vec<(f64, f64)>,
-    oom: Vec<(f64, f64)>,
     pressure: Vec<Bucket>,
     procs: Vec<ProcHistory>,
-}
-
-fn pressure_source() -> Source {
-    Source::new(
-        vec!["/pressure/memory/some/avg10".into(), "/memory/swap_in_pages_ps".into()],
-        Combine::Pressure,
-    )
 }
 
 fn load_recent(now: f64) -> Result<Recent> {
@@ -297,8 +288,7 @@ fn load_recent(now: f64) -> Result<Recent> {
     };
     Ok(Recent {
         swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
-        oom: points("/memory/oom_kills_total", OOM_WINDOW_S as i64 + 600, 140, |b| b.max)?,
-        pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
+        pressure: insights::pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
         procs: proc_histories(history.conn(), to - insights::GROWTH_WINDOW_S as i64)?,
     })
 }
@@ -531,7 +521,9 @@ impl Insights {
         let from = to - PRESSURE_WINDOW_S as i64;
         self.width_s = bucket_width(from, to + 1, PRESSURE_BUCKETS);
         let stored = self.recent.as_ref().map_or(&[][..], |r| r.pressure.as_slice());
-        self.pressure = pressure_source().top_up(stored, live, from, self.width_s).into();
+        self.pressure = insights::pressure_source()
+            .top_up(stored, live, from, self.width_s)
+            .into();
         self.span = (from as f64, now);
         self.version += 1;
         self.events = insights::pressure_events(&self.pressure, self.width_s as f64);
@@ -556,14 +548,12 @@ impl Insights {
         let mut all = Vec::new();
         if let Some(r) = &self.recent {
             self.board = insights::growth(&r.procs, now);
-            all.extend(insights::oom(&r.oom, now));
             all.extend(insights::swap(&r.swap, ram, now));
             all.extend(insights::growth_insight(&self.board, ram));
             let running: Option<HashSet<(u32, u64)>> =
                 (self.feed.read(cx).table()).map(|t| t.rows.iter().map(|p| (p.pid, p.start_time)).collect());
             all.extend(insights::busy_cpu(&r.procs, now, running.as_ref()));
         }
-        all.extend(insights::pressure_insight(&self.events, now));
         all.extend(insights::gpu_throttle(&gpus, now));
         self.callouts = insights::headline(all, CALLOUTS);
     }
@@ -574,8 +564,6 @@ fn kind_icon(kind: Kind) -> IconName {
         Kind::Swap => IconName::HardDrive,
         Kind::Cpu => IconName::Gauge,
         Kind::Growth => IconName::TrendingUp,
-        Kind::Pressure => IconName::Activity,
-        Kind::Oom => IconName::Skull,
         Kind::GpuThrottle => IconName::Thermometer,
     }
 }
@@ -637,7 +625,7 @@ impl Insights {
         let (tone, detail) = if self.recent.is_some() {
             (
                 tone,
-                "Swap, CPU, memory growth, pressure, OOM kills and GPU throttling look normal over recent history.",
+                "Swap, CPU, memory growth and GPU throttling look normal over recent history.",
             )
         } else {
             (

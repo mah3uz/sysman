@@ -14,6 +14,7 @@ fn quiet() -> Inputs {
             active: Vec::new(),
             recording: true,
         }),
+        pressure: Ok(pressure(&[(0., 0.)])),
         journal: Ok(journal(Vec::new())),
         disks: disks(volume(5., |_| 10. * GB)),
         restart: Ok(None),
@@ -22,6 +23,17 @@ fn quiet() -> Inputs {
             synced: true,
         }),
     }
+}
+
+/// `(seconds before now, index)`.
+fn pressure(readings: &[(f64, f64)]) -> Vec<Bucket> {
+    let bucket = |&(ago, v): &(f64, f64)| Bucket {
+        t: (NOW - ago) as i64,
+        min: v,
+        avg: v,
+        max: v,
+    };
+    readings.iter().map(bucket).collect()
 }
 
 fn journal(entries: Vec<Entry>) -> JournalRead {
@@ -64,7 +76,7 @@ fn texts(now: &Now) -> Vec<&str> {
 fn a_quiet_machine_has_no_items_and_every_subject_read() {
     let now = assess(quiet());
     assert_eq!(now.items, []);
-    assert_eq!(now.checked.len(), 8);
+    assert_eq!(now.checked.len(), 10);
     assert!(now.checked.iter().all(|c| c.unread.is_none()), "{:?}", now.checked);
 }
 
@@ -93,7 +105,10 @@ fn every_item_leads_to_a_place_with_a_filter_that_place_understands() {
         target,
     };
     let times = Target::Times { from_us: 1, to_us: 9 };
+    let (tab, _) = item(Kind::MemoryPressure, Target::None).screen();
+    assert_eq!(tab, Tab::Processes, "which program holds the memory");
     for (item, query, at_us) in [
+        (item(Kind::MemoryKills, times.clone()), KILL_QUERY, Some(9)),
         (item(Kind::Crashes, times.clone()), "cat:crashes", Some(9)),
         (item(Kind::FailedSignIns, times), "cat:signins", Some(9)),
         (item(Kind::Restart, Target::None), "cat:packages", None),
@@ -125,6 +140,8 @@ fn every_kind_has_an_icon_the_app_carries() {
     for kind in [
         Kind::FailedUnit,
         Kind::Alert,
+        Kind::MemoryPressure,
+        Kind::MemoryKills,
         Kind::Crashes,
         Kind::FailedSignIns,
         Kind::DiskFilling,
@@ -142,6 +159,7 @@ fn a_source_that_cannot_be_read_is_never_reported_as_fine() {
         system_units: Err("no bus".into()),
         user_units: Err("no user bus".into()),
         alerts: Err("no history".into()),
+        pressure: Err("no history".into()),
         journal: Err("no journal".into()),
         disks: Err("no history".into()),
         restart: Err("in a container".into()),
@@ -399,6 +417,90 @@ fn only_entries_that_can_be_counted_are_kept() {
         ..quiet()
     });
     assert_eq!(texts(&now), ["1 crash in the last 24 hours: tool"]);
+}
+
+#[test]
+fn one_kill_reported_by_the_kernel_and_systemd_is_counted_once() {
+    let kernel = entry(
+        1_000_000,
+        &[
+            ("_TRANSPORT", "kernel"),
+            ("MESSAGE", "Out of memory: Killed process 7 (tool) total-vm:1kB"),
+        ],
+    );
+    let unit = entry(
+        2_000_000,
+        &[
+            ("MESSAGE_ID", ids::UNIT_OOM),
+            ("_PID", "1"),
+            ("_UID", "0"),
+            ("UNIT", "tool.service"),
+            (
+                "MESSAGE",
+                "tool.service: A process of this unit has been killed by the OOM killer.",
+            ),
+        ],
+    );
+    assert!(relevant(&kernel) && relevant(&unit), "or the day's read drops them");
+    let now = assess(Inputs {
+        journal: Ok(journal(vec![kernel, unit])),
+        ..quiet()
+    });
+    assert_eq!(
+        texts(&now),
+        ["A program was killed for lack of memory in the last 24 hours: tool"]
+    );
+    assert_eq!(now.items[0].severity, Severity::Warning);
+    let lines = [
+        "Out of memory: Killed process 7 (tool) total-vm:1kB",
+        "Memory cgroup out of memory: Killed process 7 (tool)",
+        "oom-kill:constraint=CONSTRAINT_NONE,task=tool,pid=7",
+        "tool.service: A process of this unit has been killed by the OOM killer.",
+        "Killed /user.slice/app.scope due to memory pressure for /user.slice being 60.00%",
+    ];
+    let filter = logs::Query::parse(KILL_QUERY, 0, &jiff::tz::TimeZone::UTC);
+    assert_eq!(filter.problems, []);
+    let pattern = regex::RegexBuilder::new(&KILL_QUERY[1..KILL_QUERY.len() - 2])
+        .case_insensitive(true)
+        .build()
+        .unwrap();
+    for line in lines {
+        assert!(pattern.is_match(line), "Logs would not show {line}");
+    }
+}
+
+#[test]
+fn only_pressure_that_is_recent_counts_as_now() {
+    let at = |readings: &[(f64, f64)]| {
+        assess(Inputs {
+            pressure: Ok(pressure(readings)),
+            ..quiet()
+        })
+    };
+    let hour_old = at(&[(3600., 90.), (10., 0.)]);
+    assert_eq!(
+        hour_old.items,
+        [],
+        "a spike an hour ago is not what needs attention now"
+    );
+    assert_eq!(unread(&hour_old, Subject::Pressure), None);
+    assert_eq!(texts(&at(&[(10., 33.)])), [] as [&str; 0]);
+    let lately = at(&[(600., 80.), (10., 0.)]);
+    assert_eq!(texts(&lately), ["Memory pressure reached Critical 9m ago"]);
+    assert_eq!(lately.items[0].severity, Severity::Critical);
+    assert_eq!(texts(&at(&[(5., 40.)])), ["Memory pressure reached Warning just now"]);
+}
+
+#[test]
+fn a_kernel_or_collector_that_records_no_pressure_is_not_called_fine() {
+    for readings in [&[][..], &[(800., 0.)]] {
+        let now = assess(Inputs {
+            pressure: Ok(pressure(readings)),
+            ..quiet()
+        });
+        assert!(unread(&now, Subject::Pressure).is_some(), "{readings:?}");
+        assert_ne!(now.verdict(), Verdict::Fine);
+    }
 }
 
 #[test]

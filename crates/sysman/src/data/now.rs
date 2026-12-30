@@ -15,9 +15,10 @@ use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
 
 use super::events::{self, Event, Kind as EventKind};
-use super::history::{History, db_path};
-use super::insights::Severity;
+use super::history::{Bucket, History, bucket_width, db_path};
+use super::insights::{self, Severity};
 use super::logs;
+use super::pressure::Band;
 use super::units::{self, Listed};
 use super::why::{bus_within, get_all};
 use crate::ui::context::{self, Link};
@@ -39,6 +40,10 @@ const FORECAST_MIN_S: f64 = 3. * DAY_S;
 const FORECAST_MAX_DAYS: f64 = 14.;
 const FORECAST_STALE_S: f64 = 3600.;
 const BUCKET_S: f64 = 900.;
+const PRESSURE_RECENT_S: i64 = 900;
+const PRESSURE_BUCKETS: u32 = 90;
+// The kernel's two wordings, the summary line, the managers' report and systemd-oomd's.
+const KILL_QUERY: &str = "/out of memory.*kill|oom-kill:|killed by the oom killer|^killed .* due to memory/i";
 // Two equal jumps fit a line with R² near 0.9, hence the jump rule beside the fit.
 const FIT_R2: f64 = 0.8;
 const JUMP_WINDOW_S: f64 = 6. * 3600.;
@@ -54,6 +59,8 @@ const TIME_SERVICES: &str = "unit:systemd-timesyncd unit:chronyd unit:chrony uni
 pub enum Kind {
     FailedUnit,
     Alert,
+    MemoryPressure,
+    MemoryKills,
     Crashes,
     FailedSignIns,
     DiskFilling,
@@ -66,6 +73,8 @@ impl Kind {
         match self {
             Self::FailedUnit => IconName::CircleX,
             Self::Alert => IconName::Bell,
+            Self::MemoryPressure => IconName::Activity,
+            Self::MemoryKills => IconName::MemoryStick,
             Self::Crashes => IconName::Skull,
             Self::FailedSignIns => IconName::Lock,
             Self::DiskFilling => IconName::HardDrive,
@@ -111,8 +120,10 @@ impl Item {
             }
             Target::Alert(event) => event.screen(),
             Target::Mount(mount) => (Tab::Disk, context::Subject::Mount(mount.clone()).into()),
+            Target::Times { to_us, .. } if self.kind == Kind::MemoryKills => logs(KILL_QUERY.into(), Some(*to_us)),
             Target::Times { to_us, .. } if self.kind == Kind::Crashes => logs(of(Category::Crashes), Some(*to_us)),
             Target::Times { to_us, .. } => logs(of(Category::SignIns), Some(*to_us)),
+            Target::None if self.kind == Kind::MemoryPressure => (Tab::Processes, Link::default()),
             Target::None if self.kind == Kind::Clock => logs(TIME_SERVICES.into(), None),
             Target::None => logs(of(Category::Packages), None),
         }
@@ -124,6 +135,8 @@ pub enum Subject {
     SystemUnits,
     UserUnits,
     Alerts,
+    Pressure,
+    Kills,
     Crashes,
     SignIns,
     Disks,
@@ -137,6 +150,8 @@ impl Subject {
             Self::SystemUnits => "system services",
             Self::UserUnits => "your own services",
             Self::Alerts => "alerts",
+            Self::Pressure => "memory pressure",
+            Self::Kills => "programs killed for lack of memory in the last 24 hours",
             Self::Crashes => "crashes in the last 24 hours",
             Self::SignIns => "failed sign-ins in the last 24 hours",
             Self::Disks => "disks filling up",
@@ -205,6 +220,7 @@ pub struct Inputs {
     pub system_units: Result<Vec<Listed>, String>,
     pub user_units: Result<Vec<Listed>, String>,
     pub alerts: Result<Alerts, String>,
+    pub pressure: Result<Vec<Bucket>, String>,
     pub journal: Result<JournalRead, String>,
     pub disks: Result<Disks, String>,
     pub restart: Result<Option<Vec<String>>, String>,
@@ -216,6 +232,7 @@ pub fn assess(inputs: Inputs) -> Now {
     units_items(&mut out, Subject::SystemUnits, inputs.system_units);
     units_items(&mut out, Subject::UserUnits, inputs.user_units);
     alert_items(&mut out, inputs.alerts);
+    pressure_items(&mut out, inputs.pressure, inputs.now);
     journal_items(&mut out, inputs.journal);
     disk_items(&mut out, inputs.disks, inputs.now);
     let restart = inputs.restart.map(|needed| {
@@ -292,6 +309,16 @@ fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(TEXT_CHARS).collect()
 }
 
+fn names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in all.map(clean) {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn listed(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(NAMES).map(|n| clean(n)).collect();
     let more = if names.len() > NAMES { " and others" } else { "" };
@@ -335,10 +362,44 @@ fn alert_items(out: &mut Now, alerts: Result<Alerts, String>) {
     out.check(Subject::Alerts, unread);
 }
 
+fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64) {
+    let unread = pressure.and_then(|buckets| {
+        let width = bucket_width(now as i64 - PRESSURE_RECENT_S, now as i64 + 1, PRESSURE_BUCKETS) as f64;
+        let spells: Vec<_> = insights::pressure_events(&buckets, width)
+            .into_iter()
+            .filter(|e| e.end >= now - PRESSURE_RECENT_S as f64)
+            .collect();
+        if let Some(latest) = spells.last() {
+            let (severity, band) = if spells.iter().any(|e| e.band == Band::Critical) {
+                (Severity::Critical, Band::Critical)
+            } else {
+                (Severity::Warning, Band::Warning)
+            };
+            let ago = now - latest.end;
+            let when = if ago < 60. {
+                "just now".into()
+            } else {
+                format!("{} ago", insights::short_duration(ago))
+            };
+            let band = insights::band_label(band);
+            let text = format!("Memory pressure reached {band} {when}");
+            out.item(Kind::MemoryPressure, severity, text, Target::None);
+        }
+        let recent = buckets
+            .last()
+            .is_some_and(|b| b.t as f64 >= now - RECORDING_STALE_S as f64);
+        recent.then_some(()).ok_or_else(|| {
+            "No reading in the last 5 minutes: sysmand is not recording, or the kernel does not report it".into()
+        })
+    });
+    out.check(Subject::Pressure, unread.err());
+}
+
 fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
     let read = match journal {
         Ok(read) => read,
         Err(e) => {
+            out.check(Subject::Kills, Some(e.clone()));
             out.check(Subject::Crashes, Some(e.clone()));
             out.check(Subject::SignIns, Some(e));
             return;
@@ -354,19 +415,39 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
             (first, last) = (first.min(e.t_us), last.max(e.t_us));
         }
     }
-    let crashes: Vec<_> = detector
-        .finish(None)
-        .into_iter()
-        .filter(|f| f.kind == FindingKind::Crash)
-        .collect();
+    let findings = detector.finish(None);
+    // The detector has already folded the kernel's, systemd's and systemd-oomd's reports of one kill into one.
+    let kills: Vec<_> = findings.iter().filter(|f| f.kind == FindingKind::OomKill).collect();
+    if let (Some(from), Some(to)) = (kills.first(), kills.iter().map(|f| f.last_us).max()) {
+        let names = names(kills.iter().map(|f| {
+            let name = f.data.get("comm").or_else(|| f.data.get("unit"));
+            name.map_or("a process", String::as_str)
+        }));
+        let count = match kills.len() {
+            1 if !read.cut => "A program was".into(),
+            1 => "At least 1 program was".into(),
+            n => format!("{at_least}{n} programs were"),
+        };
+        out.item(
+            Kind::MemoryKills,
+            Severity::Warning,
+            format!(
+                "{count} killed for lack of memory in the last 24 hours: {}",
+                listed(&names)
+            ),
+            Target::Times {
+                from_us: from.first_us,
+                to_us: to,
+            },
+        );
+    }
+    let crashes: Vec<_> = findings.iter().filter(|f| f.kind == FindingKind::Crash).collect();
     if let (Some(from), Some(to)) = (crashes.first(), crashes.iter().map(|f| f.last_us).max()) {
-        let mut names: Vec<String> = Vec::new();
-        for f in &crashes {
-            let name = clean(f.data.get("comm").map_or("a process", String::as_str));
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        let names = names(
+            crashes
+                .iter()
+                .map(|f| f.data.get("comm").map_or("a process", String::as_str)),
+        );
         let count = match crashes.len() {
             1 => format!("{at_least}1 crash"),
             n => format!("{at_least}{n} crashes"),
@@ -404,6 +485,7 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
         None
     };
     let no_dumps = (!read.crash_reports).then_some("Without systemd-coredump only crashes the kernel logs are seen");
+    out.check(Subject::Kills, partial.map(Into::into));
     out.check(Subject::Crashes, partial.or(no_dumps).map(Into::into));
     out.check(Subject::SignIns, partial.map(Into::into));
 }
@@ -627,6 +709,10 @@ pub fn load() -> Now {
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|h| load_alerts(h, now as i64).map_err(failed)),
+        pressure: history
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|_| load_pressure(&path, now as i64).map_err(failed)),
         journal: load_journal(),
         disks: history
             .as_ref()
@@ -640,6 +726,12 @@ pub fn load() -> Now {
 fn points(h: &History, path: &str, from: i64, to: i64, buckets: u32) -> anyhow::Result<Vec<(f64, f64)>> {
     let series = h.series(path, from, to, buckets)?;
     Ok(series.iter().map(|b| (b.t as f64, b.avg)).collect())
+}
+
+fn load_pressure(path: &Path, now: i64) -> anyhow::Result<Vec<Bucket>> {
+    // Joined, so the newest seconds are there before the database has them.
+    let history = History::joined(path)?;
+    insights::pressure_source().query(&history, now - PRESSURE_RECENT_S, now + 1, PRESSURE_BUCKETS)
 }
 
 fn load_alerts(h: &History, now: i64) -> anyhow::Result<Alerts> {
@@ -682,10 +774,16 @@ pub(super) fn load_disks(h: &History, now: i64) -> Result<Disks, String> {
 }
 
 fn relevant(e: &Entry) -> bool {
-    e.get("MESSAGE_ID") == Some(ids::COREDUMP)
-        || (e.get("_TRANSPORT") == Some("kernel")
-            && (e.message().contains(": segfault at ") || e.message().starts_with("traps: ")))
-        || auth_event(e).is_some_and(|a| a.trusted && a.wrong_password())
+    matches!(
+        e.get("MESSAGE_ID"),
+        Some(ids::COREDUMP | ids::UNIT_OOM | ids::OOMD_KILL)
+    ) || (e.get("_TRANSPORT") == Some("kernel") && {
+        let m = e.message();
+        m.contains(": segfault at ")
+            || m.starts_with("traps: ")
+            || m.contains("ut of memory")
+            || m.starts_with("oom-kill:")
+    }) || auth_event(e).is_some_and(|a| a.trusted && a.wrong_password())
 }
 
 fn load_journal() -> Result<JournalRead, String> {
@@ -699,6 +797,8 @@ fn load_journal() -> Result<JournalRead, String> {
         // PAM, sshd and sudo log under the auth and authpriv facilities
         journal.set_filter(&Filter::default().any([
             ("MESSAGE_ID", ids::COREDUMP),
+            ("MESSAGE_ID", ids::UNIT_OOM),
+            ("MESSAGE_ID", ids::OOMD_KILL),
             ("_TRANSPORT", "kernel"),
             ("SYSLOG_FACILITY", "4"),
             ("SYSLOG_FACILITY", "10"),
