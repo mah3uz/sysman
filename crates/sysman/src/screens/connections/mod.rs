@@ -41,7 +41,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, status};
-use crate::ui::widgets::rows::{ListKey, list_key, step};
+use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -104,17 +104,8 @@ impl<R: Rows> Held<R> {
     }
 
     fn step(&mut self, by: isize, cx: &mut App) {
-        let rows = self.read(cx);
-        let count = rows.count();
-        let from = rows
-            .selected()
-            .and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
-        let Some(to) = step(from, count, by, |_| true) else {
-            return;
-        };
-        self.with(cx, |rows| rows.select(rows.key(to)));
         if let Some(state) = &self.state {
-            state.update(cx, |state, cx| state.scroll_to_row(to, cx));
+            grid::step(state, by, cx);
         }
     }
 }
@@ -976,6 +967,9 @@ impl Render for Connections {
                 }
                 match list_key(e) {
                     Some(ListKey::Close) if this.inspected.is_some() => this.deselect(cx),
+                    Some(ListKey::Open) if this.keys.is_focused(window) && this.inspected.is_some() && this.folded => {
+                        this.toggle_inspector(cx)
+                    }
                     Some(ListKey::Step(by)) => match this.show {
                         Show::Talking => this.talking.step(by, cx),
                         Show::Listening => this.listening.step(by, cx),

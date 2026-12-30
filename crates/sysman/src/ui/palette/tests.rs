@@ -109,14 +109,11 @@ fn choose(text: &str, cx: &mut VisualTestContext) {
 fn every_action_is_reachable_from_the_palette() {
     let commands = commands();
     let all = everything();
-    let others = commands
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.action.as_any().is::<Find>());
-    for (i, command) in others {
+    let others = commands.iter().filter(|c| !c.action.as_any().is::<Find>());
+    for command in others {
         let open = command.action.as_any().downcast_ref::<OpenTab>();
         let reached = all.iter().any(|e| match (&e.go, open) {
-            (Go::Run(at), None) => *at == i,
+            (Go::Run(at), None) => commands[*at].action.partial_eq(command.action.as_ref()),
             (Go::Screen(tab, View::Main), Some(OpenTab(wanted))) => tab == wanted && e.keys == command.keys,
             _ => false,
         });
@@ -171,6 +168,12 @@ fn a_few_letters_put_what_was_meant_first(cx: &mut TestAppContext) {
         let found = search(&palette, typed, cx);
         assert_eq!(found.first().map(String::as_str), Some(wanted), "{typed}: {found:?}");
     }
+    let found = search(&palette, "sett", cx);
+    assert_eq!(found[0], "Settings");
+    assert!(
+        !found.contains(&"Text size".to_owned()),
+        "a setting is not named by being in Settings"
+    );
     assert!(!search(&palette, "blue", cx).contains(&"sys-devices-blue.device".to_owned()));
 }
 

@@ -16,6 +16,7 @@ pub mod panel;
 pub mod permission;
 pub mod popover;
 pub mod range;
+pub mod ring;
 pub mod rows;
 pub mod save;
 pub mod segmented;

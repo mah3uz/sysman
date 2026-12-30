@@ -2,6 +2,7 @@ use gpui::{Action, App, KeyBinding, NavigationDirection, SharedString, Window, a
 use gpui_component::WindowExt;
 
 use crate::ui::context::Link;
+use crate::ui::keys_sheet;
 use crate::ui::settings;
 use crate::ui::shell::{self, Tab};
 use crate::ui::views;
@@ -13,6 +14,9 @@ actions!(
         GoBack,
         GoForward,
         Find,
+        Search,
+        ShowKeys,
+        GoToTime,
         ToggleDetails,
         ToggleHierarchy,
         CopyRow,
@@ -46,6 +50,13 @@ impl Binding {
         }
     }
 
+    fn unless_typing(self) -> Self {
+        Self {
+            context: Some("!Input"),
+            ..self
+        }
+    }
+
     fn on_screen(self) -> Self {
         Self {
             on_screen: true,
@@ -62,9 +73,13 @@ pub fn commands() -> Vec<Binding> {
         .map(|(i, &tab)| Binding::new(format!("ctrl-{}", i + 1), OpenTab(tab), tab.label()));
     tabs.chain([
         Binding::new("ctrl-k", Find, "Find anything"),
+        Binding::new("?", ShowKeys, "Keyboard shortcuts").unless_typing(),
+        Binding::new("/", Search, "Go to the search field").unless_typing(),
+        Binding::new("ctrl-f", Search, "Go to the search field"),
         Binding::new("ctrl-,", OpenSettings, "Settings"),
         Binding::new("alt-left", GoBack, "Back"),
         Binding::new("alt-right", GoForward, "Forward"),
+        Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
         Binding::new("", ToggleDetails, "Show or hide the details").on_screen(),
         Binding::new("", CopyRow, "Copy the selected row").on_screen(),
         Binding::new("", ToggleHierarchy, "Show processes as a tree").on_screen(),
@@ -89,6 +104,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::load(&b.keys, b.action, context, false, None, &gpui::DummyKeyboardMapper).expect("valid keys")
     }));
     cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
+    cx.on_action(|_: &Search, cx| unless_dialog(cx, shell::search));
+    cx.on_action(|_: &ShowKeys, cx| unless_dialog(cx, keys_sheet::open));
     cx.on_action(|_: &OpenSettings, cx| unless_dialog(cx, |_, cx| settings::open(cx)));
     cx.on_action(|_: &GoBack, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Back, cx)));
     cx.on_action(|_: &GoForward, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Forward, cx)));

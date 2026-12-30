@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
@@ -33,6 +33,7 @@ use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_pa
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
+use crate::ui::actions::GoToTime;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::Keep;
 use crate::ui::settings;
@@ -267,6 +268,7 @@ pub struct Explorer {
     top_loading: bool,
     drag: Option<Drag>,
     goto_open: bool,
+    keys: FocusHandle,
     goto: Option<goto::Goto>,
     /// The first recorded reading, the earliest time the picker offers.
     oldest: Option<f64>,
@@ -278,6 +280,10 @@ pub struct Explorer {
 
 impl Keep for Explorer {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, _: &App) -> Kept {
         Kept {
@@ -339,6 +345,7 @@ impl Explorer {
             top_loading: false,
             drag: None,
             goto_open: false,
+            keys: cx.focus_handle(),
             goto: None,
             oldest: None,
             #[cfg(debug_assertions)]
@@ -2079,6 +2086,13 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .bg(t.window)
+            .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &GoToTime, window, cx| {
+                this.open_goto(window, cx);
+                if let Some(goto) = &this.goto {
+                    goto.input.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }))
             .child(toolbar)
             .child(
                 div()

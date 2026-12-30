@@ -96,8 +96,9 @@ impl Entry {
         }
     }
 
-    fn also(mut self, words: &str) -> Self {
-        self.beside = Text::new(&format!("{} {words}", self.detail));
+    /// Instead of the detail, which may say where a thing is and not what it is.
+    fn found_by(mut self, words: &str) -> Self {
+        self.beside = Text::new(words);
         self
     }
 }
@@ -106,7 +107,8 @@ impl Entry {
 pub fn own(commands: &[Binding], can: impl Fn(&Binding) -> bool, prefs: &Prefs) -> Vec<Entry> {
     let mut out = screens(commands);
     let runs = commands.iter().enumerate().filter(|(_, c)| can(c));
-    let runs = runs.filter(|(_, c)| tab(c).is_none() && !c.action.as_any().is::<Find>());
+    let again = |i: usize, c: &Binding| commands[..i].iter().any(|b| b.action.partial_eq(c.action.as_ref()));
+    let runs = runs.filter(|(i, c)| tab(c).is_none() && !c.action.as_any().is::<Find>() && !again(*i, c));
     out.extend(runs.map(|(i, c)| {
         let kind = if c.on_screen { Kind::Here } else { Kind::Action };
         Entry {
@@ -122,7 +124,7 @@ pub fn own(commands: &[Binding], can: impl Fn(&Binding) -> bool, prefs: &Prefs) 
             &format!("Settings, {page}"),
             Go::Setting(i),
         )
-        .also(also)
+        .found_by(&format!("{page} {also}"))
     }));
     out.extend(saved_filters(prefs));
     out
@@ -187,13 +189,15 @@ pub fn hardware(live: &Live) -> Vec<Entry> {
     let drawn = CHARTS.iter().filter(|c| c.available(&known));
     out.extend(drawn.map(|c| {
         let go = Go::Link(Tab::Explorer, View::Main, Subject::Series(c.id.into()));
+        let group = c.group.title();
         Entry::new(
             Kind::Metric,
             IconName::ChartLine,
             c.title,
-            &format!("Explorer, {}", c.group.title()),
+            &format!("Explorer, {group}"),
             go,
         )
+        .found_by(group)
     }));
     out
 }
@@ -231,13 +235,14 @@ fn adapters(sample: &Sample) -> Vec<Entry> {
     all.filter(|(name, _)| net::counted(name))
         .map(|(name, i)| {
             let kind = net::Kind::of(name, i.signal_dbm.is_some());
-            let also = if kind == net::Kind::Wifi {
+            let words = if kind == net::Kind::Wifi {
                 "wifi wireless wlan"
             } else {
                 "network card lan"
             };
             let go = Go::Link(Tab::Network, View::Main, Subject::Device(name.clone()));
-            Entry::new(Kind::Adapter, IconName::EthernetPort, name, kind.label(), go).also(also)
+            Entry::new(Kind::Adapter, IconName::EthernetPort, name, kind.label(), go)
+                .found_by(&format!("{} {words}", kind.label()))
         })
         .collect()
 }

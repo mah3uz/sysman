@@ -61,23 +61,49 @@ pub fn cell(text: impl Into<SharedString>, width: f32, cx: &App) -> Div {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKey {
     Step(isize),
+    Open,
+    Copy,
     Close,
 }
 
+const PAGE: isize = 20;
+
+pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
+    ("up", ListKey::Step(-1), "Row above"),
+    ("down", ListKey::Step(1), "Row below"),
+    ("pageup", ListKey::Step(-PAGE), "A page up"),
+    ("pagedown", ListKey::Step(PAGE), "A page down"),
+    ("home", ListKey::Step(isize::MIN), "First row"),
+    ("end", ListKey::Step(isize::MAX), "Last row"),
+    ("enter", ListKey::Open, "Open the details"),
+    ("ctrl-c", ListKey::Copy, "Copy the row"),
+    ("escape", ListKey::Close, "Back to the list, then unselect"),
+];
+
 pub fn list_key(e: &KeyDownEvent) -> Option<ListKey> {
-    match e.keystroke.key.as_str() {
-        "up" => Some(ListKey::Step(-1)),
-        "down" => Some(ListKey::Step(1)),
-        "escape" => Some(ListKey::Close),
-        _ => None,
-    }
+    let pressed = |keys: &str| match keys.strip_prefix("ctrl-") {
+        Some(key) => e.keystroke.modifiers.control && key == e.keystroke.key,
+        None => keys == e.keystroke.key,
+    };
+    LIST_KEYS
+        .iter()
+        .find(|(keys, ..)| pressed(keys))
+        .map(|(_, key, _)| *key)
 }
 
 pub fn step(from: Option<usize>, count: usize, by: isize, selectable: impl Fn(usize) -> bool) -> Option<usize> {
-    let next = if by < 0 {
-        (0..from.unwrap_or(count).min(count)).rev().find(|&i| selectable(i))
-    } else {
-        (from.map_or(0, |at| at + 1)..count).find(|&i| selectable(i))
+    let rows = by.unsigned_abs();
+    let next = match by {
+        isize::MIN => (0..count).find(|&i| selectable(i)),
+        isize::MAX => (0..count).rev().find(|&i| selectable(i)),
+        _ if by < 0 => {
+            let above = (0..from.unwrap_or(count).min(count)).rev();
+            above.filter(|&i| selectable(i)).take(rows).last()
+        }
+        _ => {
+            let below = from.map_or(0, |at| at + 1)..count;
+            below.filter(|&i| selectable(i)).take(rows).last()
+        }
     };
     next.or(from)
 }
@@ -111,6 +137,29 @@ mod tests {
         assert_eq!(step(None, 5, 1, |_| true), Some(0));
         assert_eq!(step(None, 0, 1, |_| true), None);
         assert_eq!(step(None, 3, -1, |_| false), None);
+    }
+
+    #[test]
+    fn a_page_goes_as_far_as_there_are_rows_and_home_and_end_go_all_the_way() {
+        let entry = |i: usize| i != 0 && i != 5;
+        assert_eq!(
+            step(Some(1), 50, 5, entry),
+            Some(7),
+            "what cannot be selected is not counted"
+        );
+        assert_eq!(
+            step(Some(48), 50, 20, entry),
+            Some(49),
+            "a short page still ends on the last row"
+        );
+        assert_eq!(step(Some(3), 50, -20, entry), Some(1));
+        assert_eq!(step(Some(30), 50, isize::MIN, entry), Some(1));
+        assert_eq!(step(None, 50, isize::MAX, entry), Some(49));
+        assert_eq!(
+            step(None, 50, isize::MIN, entry),
+            Some(1),
+            "Home is the top with nothing selected too"
+        );
     }
 
     struct Long(UniformListScrollHandle, Rc<Cell<(usize, usize)>>);

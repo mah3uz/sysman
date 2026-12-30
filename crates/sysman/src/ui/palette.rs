@@ -178,8 +178,7 @@ impl Palette {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    /// The entries after `from` that match, the best first. With nothing typed: what was chosen before, then what
-    /// can be done and opened here.
+    /// The entries after `from` that match, the best first; with nothing typed, those chosen before come first.
     fn ranked(&self, from: usize) -> Vec<usize> {
         let query = self.query.as_str();
         let mut found: Vec<_> = (from..self.entries.len())

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Global, Hsla,
+    Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Global, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
@@ -58,6 +58,7 @@ use crate::ui::widgets::inspector::{
 use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
+use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
@@ -1801,6 +1802,17 @@ impl Processes {
         self.sync_selection(cx);
     }
 
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(table) = &self.table {
+            table::step(table, by, cx);
+        }
+    }
+
     fn copy_row(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = &self.inspected {
             let row = format!("{}\t{}\t{}", p.comm, p.pid, p.cmdline);
@@ -2219,6 +2231,7 @@ impl Processes {
         let this = cx.entity().downgrade();
         let search = self.search.as_ref().map(|search| {
             div()
+                .relative()
                 .w(rem_px(380.))
                 .min_w(rem_px(160.))
                 .h(CONTROL_HEIGHT)
@@ -2235,6 +2248,7 @@ impl Processes {
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
                 )
+                .child(field_ring(search, rem_px(8.)))
         });
         let button = |id: &'static str| pill(Button::new(id).ghost().small(), t).font_weight(t.weight_medium);
         toolbar(cx)
@@ -2705,11 +2719,19 @@ impl Render for Processes {
                         cx.listener(|this, _: &KillProcess, window, cx| this.ask_to_end(Signal::Kill, window, cx)),
                     )
             })
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                if list_key(e) == Some(ListKey::Close) && this.inspected.is_some() {
-                    this.deselect(cx);
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                let selected = this.inspected.is_some();
+                // a button in the screen has Enter for itself
+                let on_list = this.keys.is_focused(window);
+                match list_key(e) {
+                    Some(ListKey::Close) if selected => this.deselect(cx),
+                    _ if this.typing(window, cx) => return,
+                    Some(ListKey::Step(by)) => this.step(by, cx),
+                    Some(ListKey::Open) if on_list && selected && !this.inspector_open() => this.toggle_inspector(cx),
+                    Some(ListKey::Copy) if on_list && selected => this.copy_row(cx),
+                    _ => return,
                 }
+                cx.stop_propagation();
             }))
             .child(
                 div()
@@ -2760,7 +2782,7 @@ mod tests {
 
     use super::*;
     use crate::ui::shell::{Shell, settle, test_window};
-    use crate::ui::widgets::table::{toggle_sort, widths};
+    use crate::ui::widgets::table::{Rows, toggle_sort, widths};
 
     #[test]
     fn a_small_process_on_a_large_machine_still_shows_its_memory_share() {
@@ -3451,6 +3473,53 @@ mod tests {
         assert_eq!(on_screen(&shell, cx), left);
         assert_eq!(left.0.wanted.unwrap().instance, Some((2, 1002)));
         store(|p| p.retain(|k| k != SORT_KEY));
+    }
+
+    #[gpui::test]
+    fn the_list_is_worked_without_the_mouse(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, (1..=60).map(|pid| proc(pid, 0, "fire", 1)).collect(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        let screen = shell.read_with(cx, |s, _| s.screen::<Processes>().unwrap());
+        let row = |cx: &mut VisualTestContext| {
+            screen.read_with(cx, |this, cx| {
+                let rows = &this.table.as_ref().unwrap().read(cx).delegate().rows;
+                let selected = rows.selected().unwrap();
+                (0..rows.count())
+                    .position(|i| rows.key(i).as_ref() == Some(&selected))
+                    .unwrap()
+            })
+        };
+        for (keys, at) in [
+            ("down", 0),
+            ("down", 1),
+            ("up", 0),
+            ("end", 59),
+            ("pageup", 39),
+            ("home", 0),
+            ("pagedown", 20),
+        ] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            assert_eq!(row(cx), at, "{keys}");
+        }
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        assert!(copied.starts_with("fire\t"), "{copied}");
+        screen.update(cx, |this, cx| {
+            if this.inspector_open() {
+                this.toggle_inspector(cx);
+            }
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        screen.read_with(cx, |this, _| assert!(this.inspector_open()));
+        cx.simulate_keystrokes("/ home down");
+        settle(cx);
+        assert_eq!(row(cx), 20, "these belong to the field while it has the keys");
+        cx.simulate_keystrokes("escape escape");
+        settle(cx);
+        screen.read_with(cx, |this, _| assert!(this.inspected.is_none()));
     }
 
     #[gpui::test]

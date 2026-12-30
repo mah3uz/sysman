@@ -10,6 +10,7 @@ use gpui_component::{Icon, Sizable, Size};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::rows;
 
 const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
@@ -110,6 +111,21 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
         }
         state
     })
+}
+
+/// Moves the selection as `rows::step` does and keeps it in sight.
+pub fn step<R: Rows>(state: &Entity<State<R>>, by: isize, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        let rows = &mut state.delegate_mut().rows;
+        let count = rows.count();
+        let from = rows.selected();
+        let from = from.and_then(|key| (0..count).find(|&i| rows.key(i).as_ref() == Some(&key)));
+        if let Some(to) = rows::step(from, count, by, |_| true) {
+            rows.select(rows.key(to));
+            state.scroll_to_row(to, cx);
+            cx.notify();
+        }
+    });
 }
 
 pub fn fit<R: Rows>(state: &Entity<State<R>>, cols: Vec<R::Col>, room: Pixels, window: &Window, cx: &mut App) {
