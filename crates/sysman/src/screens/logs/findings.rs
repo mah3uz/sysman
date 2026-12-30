@@ -58,8 +58,14 @@ impl Logs {
             .clamp(1., 4.) as usize;
         let filtered = !self.parsed.is_empty() || self.controls.window.is_some();
         let outside = if stale { 0 } else { self.view.outside };
-        let tight = filtered || self.charts.open && short(window);
-        let fits = cols * if tight { ROWS_FILTERED } else { ROWS };
+        let short = self.charts.open && short(window);
+        let rows = match () {
+            // the lanes are the tallest of what opens, and would leave the list no room
+            _ if short && self.lanes_open() => 0,
+            _ if short || filtered => ROWS_FILTERED,
+            _ => ROWS,
+        };
+        let fits = cols * rows;
         let shown = if self.findings_all {
             cards.len()
         } else {
@@ -161,7 +167,7 @@ impl Logs {
                         .child(div().text_size(t.small_caption).child(" ")),
                 )
         };
-        let grid = (!collapsed && (first || !cards.is_empty())).then(|| {
+        let grid = (!collapsed && (first && rows > 0 || shown > 0)).then(|| {
             div()
                 .grid()
                 .grid_cols(cols as u16)

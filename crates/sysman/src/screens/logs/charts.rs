@@ -44,7 +44,7 @@ const TOP: usize = 10;
 /// One height for every chart, so changing between them moves nothing.
 const BODY: f32 = 128.;
 /// One line: what does not fit wraps out of sight whole.
-const NOTE: f32 = 18.;
+pub(super) const NOTE: f32 = 18.;
 const COLUMN: f32 = 340.;
 const DAY_US: u64 = 86_400 * 1_000_000;
 const DAYS: u64 = 3;

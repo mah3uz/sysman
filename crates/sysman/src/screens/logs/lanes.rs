@@ -7,6 +7,7 @@ use gpui::{
 use journal::categories::Category;
 
 use super::Logs;
+use super::charts::{NOTE, short};
 use super::list::{priority_label, priority_tone};
 use super::model::{self, thousands};
 use super::sources::category_icon;
@@ -269,14 +270,19 @@ impl Logs {
             temperature(COOLEST, 0),
             temperature(COOLEST + WARMTH, 0)
         );
+        // in a small window the way back from a slice needs the room more
+        let explained = !(short(window) && self.controls.window.is_some());
         let legend = div()
             .min_w_0()
+            .h(rem_px(NOTE))
+            .line_height(rem_px(NOTE))
             .overflow_hidden()
             .whitespace_nowrap()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(rem_px(12.))
+            .gap_x(rem_px(12.))
             .text_size(t.small_caption)
             .text_color(t.text_secondary)
             .child(legend::item(legend::band(t.blue.opacity(0.3)), "CPU 0–100%"))
@@ -334,7 +340,7 @@ impl Logs {
                     .items_center()
                     .gap(rem_px(10.))
                     .child(self.trail("Drag across to zoom in · click a mark for its entries", cx))
-                    .child(legend),
+                    .children(explained.then_some(legend)),
                 cx,
             ),
         )
