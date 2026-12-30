@@ -15,13 +15,16 @@ use std::sync::Arc;
 use anyhow::Result;
 use journal::reader::{self, Access, Backend, Journal};
 
-pub use accounts::user_name;
+pub use accounts::{group_name, user_name};
 pub use fetch::{Around, Fetcher};
 pub use index::{
     BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, Row, Top, Visible,
-    end_note,
+    end_note, same_value,
 };
-pub use query::{BootRef, Conditions, Moment, Near, Pattern, Problem, Query, SearchSpec, without_times};
+pub use query::{
+    BootRef, Conditions, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
+    without_times, written,
+};
 #[cfg(test)]
 pub use scan::fake;
 pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, now_us};

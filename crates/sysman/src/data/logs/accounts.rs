@@ -56,12 +56,16 @@ impl Accounts {
 
     // Asked from the user's side: a directory server may leave the members out of a group's own record.
     pub fn is_member(&self, uid: u32, gids: &[u32]) -> bool {
+        self.member_of(uid).iter().any(|g| gids.contains(g))
+    }
+
+    pub fn member_of(&self, uid: u32) -> Vec<u32> {
         let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let member_of = memo.member_of.entry(uid).or_insert_with(|| match user_by_id(uid) {
+        let found = memo.member_of.entry(uid).or_insert_with(|| match user_by_id(uid) {
             Ok(Some(user)) => groups_of(&user),
             _ => vec![],
         });
-        member_of.iter().any(|g| gids.contains(g))
+        found.clone()
     }
 
     #[cfg(test)]
@@ -86,6 +90,22 @@ impl Accounts {
 
 pub fn user_name(uid: u32) -> Option<String> {
     user_by_id(uid).ok().flatten().map(|u| u.name)
+}
+
+pub fn group_name(gid: u32) -> Option<String> {
+    #[cfg(debug_assertions)]
+    if super::demo::get().is_some() {
+        let known = super::demo::GROUPS.iter().find(|(_, id, _)| *id == gid);
+        return known.map(|(name, ..)| name.to_string());
+    }
+    record(
+        // SAFETY: the pointers are `record`'s own live buffers.
+        |r, buf, len, out| unsafe { libc::getgrgid_r(gid, r, buf, len, out) },
+        // SAFETY: a returned record's name is a NUL-terminated string in the buffer `record` holds.
+        |g: &libc::group| unsafe { CStr::from_ptr(g.gr_name) }.to_string_lossy().into_owned(),
+    )
+    .ok()
+    .flatten()
 }
 
 // The highest id means "none", so it names nobody.

@@ -7,7 +7,7 @@ use journal::packages::Transaction;
 use journal::reader::Boot;
 
 use super::accounts::Accounts;
-use super::query::{BootRef, Conditions, Query, level_name};
+use super::query::{BootRef, Conditions, Part, Query, level_name};
 
 /// In journal order, which clock jumps make differ from time order, so time ranges are tested row by row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +188,13 @@ impl Bucket {
         self.errors + self.warnings + self.notices + self.info
     }
 
+    fn merge(&mut self, more: &Bucket) {
+        self.errors += more.errors;
+        self.warnings += more.warnings;
+        self.notices += more.notices;
+        self.info += more.info;
+    }
+
     fn add(&mut self, priority: u8) {
         match priority {
             0..=3 => self.errors += 1,
@@ -198,13 +205,15 @@ impl Bucket {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     Unit,
     App,
     Exe,
     /// Work done through `sudo` counts for both users, as in `user:`.
     User,
+    /// Counts for every group its user is in, as in `group:`.
+    Group,
     Source,
     /// Exactly that level, where `prio:` also takes the worse ones.
     Priority,
@@ -667,6 +676,9 @@ impl Index {
     /// Adding a value's token to the query must leave exactly that many entries.
     pub fn top(&self, field: Field, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
         const NONE: u32 = u32::MAX;
+        if field == Field::Group {
+            return self.top_groups(q, hits, n);
+        }
         let mut labels: Vec<String> = vec![];
         let mut slots: HashMap<&str, u32> = HashMap::new();
         let mut by_name = vec![NONE; self.names.len()];
@@ -693,6 +705,7 @@ impl Index {
                     *keys = [slot(o.uid()), slot(o.login_uid())];
                 }
             }
+            Field::Group => {}
             Field::Unit | Field::App | Field::Exe => {
                 for (keys, o) in by_origin.iter_mut().zip(&self.origins) {
                     let id = match field {
@@ -725,7 +738,7 @@ impl Index {
                 Field::Source if r.package || self.name(r.extra).is_empty() => [NONE; 2],
                 Field::Source => [r.extra, NONE],
                 Field::Unit => [by_origin[r.origin as usize][0], by_name[r.source as usize]],
-                Field::User | Field::App | Field::Exe => by_origin[r.origin as usize],
+                Field::User | Field::Group | Field::App | Field::Exe => by_origin[r.origin as usize],
             };
             if let Some(c) = counts.get_mut(a as usize) {
                 c.add(r.priority);
@@ -738,22 +751,34 @@ impl Index {
             Field::Source => self.name(i as u32),
             _ => labels[i].as_str(),
         };
-        let mut found: Vec<usize> = (0..len).filter(|&i| counts[i].total() > 0).collect();
-        found.sort_unstable_by(|&a, &b| {
-            let most = counts[b].total().cmp(&counts[a].total());
-            most.then_with(|| label(a).cmp(label(b)))
+        largest(&counts, label, n)
+    }
+
+    fn top_groups(&self, q: &Query, hits: Option<&[u32]>, n: usize) -> Top {
+        let mut by_origin = vec![Bucket::default(); self.origins.len()];
+        self.for_each(&self.plan(q, hits, Skip::NONE), |_, r| {
+            by_origin[r.origin as usize].add(r.priority);
         });
-        Top {
-            distinct: found.len(),
-            values: found
-                .into_iter()
-                .take(n)
-                .map(|i| Count {
-                    value: label(i).to_string(),
-                    by_priority: counts[i],
-                })
-                .collect(),
+        let accounts = &q.names.accounts;
+        let mut by_group: HashMap<u32, Bucket> = HashMap::new();
+        for (o, seen) in self.origins.iter().zip(&by_origin).filter(|(_, b)| b.total() > 0) {
+            let users = [o.uid(), o.login_uid()].into_iter().flatten();
+            let mut groups: Vec<u32> = users.flat_map(|u| accounts.member_of(u)).chain(o.gid()).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            for g in groups {
+                by_group.entry(g).or_default().merge(seen);
+            }
         }
+        let (labels, counts): (Vec<String>, Vec<Bucket>) = by_group.iter().map(|(g, b)| (g.to_string(), *b)).unzip();
+        largest(&counts, |i| labels[i].as_str(), n)
+    }
+
+    /// Which findings have an entry the query shows.
+    pub fn findings_shown(&self, q: &Query, hits: Option<&[u32]>) -> Vec<bool> {
+        let plan = self.plan(q, hits, Skip::NONE);
+        let shown = |&id: &usize| self.rows.get(id).is_some_and(|r| plan.test(self, id, r));
+        self.findings.iter().map(|f| f.entries.iter().any(shown)).collect()
     }
 
     /// The rows a query shows. `hits` are the ascending row ids from a finished or running [`Search`], required
@@ -886,6 +911,33 @@ fn keep_used<T>(items: &mut Vec<T>, ids: &mut [u32]) {
         keep
     });
     items.shrink_to_fit();
+}
+
+fn largest<'a>(counts: &[Bucket], label: impl Fn(usize) -> &'a str, n: usize) -> Top {
+    let mut found: Vec<usize> = (0..counts.len()).filter(|&i| counts[i].total() > 0).collect();
+    found.sort_unstable_by(|&a, &b| {
+        let most = counts[b].total().cmp(&counts[a].total());
+        most.then_with(|| label(a).cmp(label(b)))
+    });
+    let value = |i: usize| Count {
+        value: label(i).to_string(),
+        by_priority: counts[i],
+    };
+    Top {
+        distinct: found.len(),
+        values: found.into_iter().take(n).map(value).collect(),
+    }
+}
+
+/// Whether two values of one key ask for the same thing.
+pub fn same_value(part: &Part, a: &str, b: &str) -> bool {
+    match part {
+        Part::Key("unit") => bare(a) == bare(b),
+        Part::Key("app") => is_app(a, b) || is_app(b, a),
+        Part::Key("exe") => is_exe(a, b) || is_exe(b, a),
+        Part::Key(_) => a.eq_ignore_ascii_case(b),
+        _ => a == b,
+    }
 }
 
 fn bare(unit: &str) -> &str {

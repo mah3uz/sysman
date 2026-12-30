@@ -1,17 +1,22 @@
+use std::ops::Range;
+
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder,
+    AnyElement, App, ContentMask, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::Backspace;
 use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::{FindingKind, Severity};
 use journal::reader::{Access, Backend};
 
 use super::{Logs, model};
+use crate::data::logs::Problem;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
+use crate::ui::widgets::chip::{chip, remove_button};
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{banner, command};
@@ -19,6 +24,7 @@ use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button
 use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 const STATUS_HEIGHT: f32 = 26.;
+const PROBLEMS_SHOWN: usize = 3;
 const JOIN_GROUP: &str = "sudo usermod -aG systemd-journal $USER";
 
 pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
@@ -52,16 +58,15 @@ impl Logs {
         toolbar(cx)
             .child(views.unwrap_or_else(title))
             .child(sidebar_button(&self.left, cx))
-            .child(search_field(self.input.as_ref(), self.finding_chip(cx), cx))
+            .child(self.search(cx))
             .child(segmented(
                 "logs-level",
                 model::Level::ALL,
-                &self.controls.level,
+                &self.level(),
                 {
                     let this = cx.entity().downgrade();
                     move |level, _, cx| {
-                        this.update(cx, |this, cx| this.set_controls(|c| c.level = level, cx))
-                            .ok();
+                        this.update(cx, |this, cx| this.set_level(level, cx)).ok();
                     }
                 },
                 cx,
@@ -96,42 +101,74 @@ impl Logs {
             )
     }
 
+    fn search(&self, cx: &Context<Self>) -> Div {
+        let mut chips: Vec<AnyElement> = self.finding_chip(cx).into_iter().collect();
+        chips.extend(self.chips(cx));
+        let clear = (!chips.is_empty()).then(|| {
+            remove_button("logs-clear", "Clear the search and every filter", cx)
+                .mr(rem_px(6.))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)))
+                .into_any_element()
+        });
+        search_field(self.input.as_ref(), chips, clear, cx)
+            .on_action(cx.listener(|this, _: &Backspace, window, cx| this.edit_last_chip(window, cx)))
+            .child(self.underlines(cx))
+    }
+
+    /// Under the parts of the field that filter nothing.
+    fn underlines(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shift = self.text.len() - self.draft.len();
+        let inside = |p: &Problem| Some(p.at.start.checked_sub(shift)?..p.at.end.checked_sub(shift)?);
+        let ranges: Vec<Range<usize>> = self.problems().filter_map(inside).collect();
+        let (input, colour) = (self.input.clone(), Tone::Bad.colour(theme(cx)));
+        let paint = move |_, _, window: &mut Window, cx: &mut App| {
+            let Some(input) = &input else { return };
+            let input = input.read(cx);
+            let style = UnderlineStyle {
+                thickness: px(1.),
+                color: Some(colour),
+                wavy: true,
+            };
+            let mask = ContentMask {
+                bounds: input.input_bounds(),
+                ..Default::default()
+            };
+            window.with_content_mask(Some(mask), |window| {
+                for b in ranges.iter().filter_map(|r| input.range_to_bounds(r)) {
+                    let at = point(b.left(), b.bottom() - px(3.));
+                    window.paint_underline(at, b.size.width, &style);
+                }
+            });
+        };
+        canvas(|_, _, _| {}, paint).absolute().size_0()
+    }
+
+    /// What of the text cannot be used, except a value that is still to be typed.
+    fn problems(&self) -> impl Iterator<Item = &Problem> {
+        let typing = |p: &Problem| p.at.end == self.text.len() && p.text.ends_with([':', '=']);
+        self.parsed.problems.iter().filter(move |p| !typing(p))
+    }
+
     fn finding_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         self.shown_card().map(|card| {
             let colour = severity_colour(card.severity, t);
-            div()
-                .id("logs-finding-chip")
-                .flex_shrink_0()
-                .max_w(rem_px(220.))
+            let content = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(rem_px(4.))
-                .h(rem_px(20.))
-                .pl(rem_px(6.))
-                .pr(rem_px(3.))
-                .rounded(rem_px(5.))
-                .bg(colour.opacity(0.14))
-                .text_size(t.small_caption)
                 .child(dot(colour, 6.))
-                .child(div().min_w_0().truncate().child(card.title.clone()))
-                .child(
-                    div()
-                        .id("logs-finding-clear")
-                        .flex_shrink_0()
-                        .p(rem_px(2.))
-                        .rounded(rem_px(3.))
-                        .text_color(t.text_secondary)
-                        .hover(|d| d.bg(colour.opacity(0.2)).text_color(t.text))
-                        .cursor_pointer()
-                        .child(Icon::new(IconName::X).xsmall())
-                        .tooltip(|window, cx| {
-                            gpui_component::tooltip::Tooltip::new("Show every entry again").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.set_finding(None, cx))),
-                )
-                .into_any_element()
+                .child(div().min_w_0().truncate().child(card.title.clone()));
+            chip(
+                "logs-finding-chip",
+                colour.opacity(0.14),
+                content,
+                "Show every entry again",
+                cx.listener(|this, _, _, cx| this.set_finding(None, cx)),
+                cx,
+            )
+            .into_any_element()
         })
     }
 
@@ -142,11 +179,9 @@ impl Logs {
             let at = model::clock(us, "%-d %b %Y %H:%M:%S", &self.tz);
             format!("The journal starts at {at}, after this range begins")
         });
-        let notes: Vec<SharedString> = self
-            .view
-            .problem
-            .clone()
-            .into_iter()
+        let problems = self.problems().chain(&self.view.unknown).take(PROBLEMS_SHOWN);
+        let notes: Vec<SharedString> = problems
+            .map(|p| p.why.clone().into())
             .chain(
                 self.parsed
                     .time_notes()

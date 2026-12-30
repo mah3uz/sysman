@@ -58,11 +58,14 @@ impl Logs {
                 format!("logs-cat-{label}"),
                 icon,
                 label,
-                self.controls.category == c,
+                match c {
+                    None => self.parsed.only.categories.is_empty(),
+                    Some(c) => self.parsed.only.categories.contains(&c),
+                },
                 cx,
             )
             .child(item_count(thousands(n), cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_controls(|ctl| ctl.category = c, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.set_category(c, cx)));
             div()
                 .flex()
                 .flex_col()
@@ -281,7 +284,7 @@ impl Logs {
                 item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx)
                     .group("logs-saved")
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.use_filter(chosen.clone(), window, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.edit(chosen.clone(), cx)))
                     .child(
                         div()
                             .id(("logs-saved-delete", i))

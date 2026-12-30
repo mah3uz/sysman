@@ -400,13 +400,75 @@ impl Query {
 
 /// `input` with its time tokens taken out and the rest as typed.
 pub fn without_times(input: &str) -> String {
-    let timed = |w: &Word| {
-        let plain = &w.text[..w.quoted.unwrap_or(w.text.len())];
-        let key = plain.split_once(':').map(|(k, _)| k.to_ascii_lowercase());
-        w.regex.is_none() && matches!(key.as_deref(), Some("since" | "until" | "around"))
+    let timed = |t: &Token| matches!(t.part, Part::Key("since" | "until" | "around"));
+    let rest = tokens(input).into_iter().filter(|t| !timed(t));
+    rest.map(|t| &input[t.at]).collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Part {
+    Key(&'static str),
+    Field(String),
+    Text,
+    Pattern,
+}
+
+/// One word of the query text, whether or not its value can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub at: Range<usize>,
+    pub not: bool,
+    pub part: Part,
+    /// Without its quotes; a pattern keeps its slashes.
+    pub value: String,
+    pub quoted: bool,
+}
+
+pub fn tokens(input: &str) -> Vec<Token> {
+    let token = |w: Word| {
+        let (part, value) = match w.regex {
+            Some(_) => (
+                Part::Pattern,
+                input[w.at.start + usize::from(w.not)..w.at.end].to_string(),
+            ),
+            None => {
+                let plain = &w.text[..w.quoted.unwrap_or(w.text.len())];
+                match plain.find([':', '=']) {
+                    Some(cut) => {
+                        let (name, value) = (&plain[..cut], w.text[cut + 1..].to_string());
+                        let key = KEYS.into_iter().find(|k| k.eq_ignore_ascii_case(name));
+                        match key.filter(|_| plain.as_bytes()[cut] == b':') {
+                            Some(key) => (Part::Key(key), value),
+                            None if plain.as_bytes()[cut] == b'=' && valid_field(name) => {
+                                (Part::Field(name.to_string()), value)
+                            }
+                            None => (Part::Text, w.text.clone()),
+                        }
+                    }
+                    None => (Part::Text, w.text.clone()),
+                }
+            }
+        };
+        Token {
+            at: w.at,
+            not: w.not,
+            part,
+            value,
+            quoted: w.quoted.is_some(),
+        }
     };
-    let words = split(input).into_iter().filter(|w| !timed(w));
-    words.map(|w| &input[w.at]).collect::<Vec<_>>().join(" ")
+    split(input).into_iter().map(token).collect()
+}
+
+/// The text `tokens` reads back as this one.
+pub fn written(not: bool, part: &Part, value: &str) -> String {
+    let not = if not { "-" } else { "" };
+    match part {
+        Part::Key(key) => format!("{not}{key}:{}", quoted(value)),
+        Part::Field(field) => format!("{not}{field}={}", quoted(value)),
+        Part::Text => format!("{not}{}", in_quotes(value)),
+        Part::Pattern => format!("{not}{value}"),
+    }
 }
 
 const KEYS: [&str; 15] = [
@@ -535,7 +597,7 @@ fn in_quotes(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub(super) fn level_name(priority: u8) -> &'static str {
+pub fn level_name(priority: u8) -> &'static str {
     LEVELS[usize::from(priority.min(7))]
 }
 
@@ -627,6 +689,42 @@ mod tests {
             assert!(p[0].matches("the disk full") && !p[0].matches("Disk Full"));
             assert!(p[1].matches("an ERROR"));
         }
+    }
+
+    #[test]
+    fn a_token_written_from_a_click_is_read_back_as_the_same_condition() {
+        let field = Part::Field("_CMDLINE".into());
+        for (part, value) in [
+            (Part::Key("unit"), r"app-a\x2db.scope"),
+            (Part::Key("app"), r#"Web "Content""#),
+            (field, "a b=c"),
+            (Part::Text, "usr:x -y"),
+            (Part::Pattern, "/a b/i"),
+        ] {
+            for not in [false, true] {
+                let text = format!("word {}", written(not, &part, value));
+                let last = tokens(&text).pop().unwrap();
+                assert_eq!(
+                    (last.not, &last.part, last.value.as_str()),
+                    (not, &part, value),
+                    "{text}"
+                );
+                assert_eq!(last.at, 5..text.len());
+                assert_eq!(parse(&text).problems, [], "{text}");
+            }
+        }
+        let loose = tokens("UNIT:a http://b:80 usr:x /c d/ \"unit:e\"");
+        let parts: Vec<&Part> = loose.iter().map(|t| &t.part).collect();
+        assert_eq!(
+            parts,
+            [
+                &Part::Key("unit"),
+                &Part::Text,
+                &Part::Text,
+                &Part::Pattern,
+                &Part::Text
+            ]
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod app_icon;
 pub mod card;
+pub mod chip;
 pub mod confirm;
 pub mod detail_sheet;
 pub mod hint;

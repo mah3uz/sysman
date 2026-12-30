@@ -191,14 +191,14 @@ impl Logs {
             }))
             .when_some(self.picker.as_ref(), |d, p| d.track_focus(&p.from.focus_handle(cx)))
             .trigger(segment("logs-custom", "Custom…", active))
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 me.upgrade()
-                    .map(|e| e.update(cx, |this, cx| this.picker_panel(cx)))
+                    .map(|e| e.update(cx, |this, cx| this.picker_panel(window, cx)))
                     .unwrap_or_else(|| div().into_any_element())
             })
     }
 
-    fn picker_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn picker_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = &self.picker else {
             return div().into_any_element();
         };
@@ -215,7 +215,13 @@ impl Logs {
                         .text_color(t.text_secondary)
                         .child(label),
                 )
-                .child(Input::new(input).small())
+                .child(
+                    Input::new(input)
+                        .small()
+                        .when(!input.read(cx).focus_handle(cx).is_focused(window), |i| {
+                            i.border_color(t.control_border)
+                        }),
+                )
         };
         let mode = {
             let this = this.clone();

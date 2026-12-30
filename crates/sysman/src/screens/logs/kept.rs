@@ -215,7 +215,7 @@ mod tests {
             logs.set_span(Span::Last(Range::M30), cx);
             logs.text = "source:even".into();
             logs.apply_text(cx);
-            logs.set_controls(|c| c.level = Level::All, cx);
+            logs.set_level(Level::All, cx);
             logs.set_follow(false, cx);
         });
         settle(cx);

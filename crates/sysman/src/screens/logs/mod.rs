@@ -1,4 +1,5 @@
 pub(crate) mod actions;
+mod chips;
 mod findings;
 mod inspector;
 mod kept;
@@ -9,6 +10,8 @@ mod picker;
 mod recorded;
 mod sources;
 mod strip;
+#[cfg(test)]
+mod testing;
 pub(crate) mod toolbar;
 
 use std::collections::{HashMap, HashSet};
@@ -27,8 +30,8 @@ use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
 use crate::data::logs::{
-    self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, Query, Scan, ScanState, Search,
-    Status, now_us, without_times,
+    self as data, Around, BootEnd, BootSummary, Bucket, CategoryCounts, Fetcher, Lane, Problem, Query, Scan, ScanState,
+    Search, Status, now_us, without_times,
 };
 use crate::data::prefs::prefs;
 use crate::ui::context::Link;
@@ -97,7 +100,8 @@ struct View {
     singles: Vec<Card>,
     tallies: Vec<(FindingKind, usize, usize)>,
     packages: Option<&'static str>,
-    problem: Option<SharedString>,
+    /// Accounts the query names that this computer does not know.
+    unknown: Vec<Problem>,
     /// Where the journal starts, when that is after the range does.
     starts_us: Option<u64>,
     /// Computed after the scan's first pass, so the findings and boot ends are in.
@@ -127,6 +131,9 @@ struct Dev {
     /// `backtrace` opens the selected crash's sheet; `restart` shows the restart confirmation, never running it;
     /// `nopolkit` shows what a restart without a polkit agent says.
     action: Option<String>,
+    typed: Option<String>,
+    /// `right,x,y`, `left,x,y`, `alt,x,y`, `move,x,y` or `key,down`, separated by `;`.
+    events: Option<String>,
 }
 
 /// A scan started while an older one's results are on screen; they stay until this one has enough to replace them.
@@ -169,7 +176,10 @@ pub struct Logs {
     picker_open: bool,
     /// Where a [`Span::Last`] scope starts, fixed when its scan began.
     from_us: u64,
+    /// The whole query as text: [`Logs::chips`], then [`Logs::draft`].
     text: String,
+    chips: String,
+    draft: String,
     parsed: Query,
     controls: Controls,
     query: Query,
@@ -264,7 +274,9 @@ impl Logs {
         let fresh = kept.is_none();
         let kept = kept.unwrap_or_default().at(link);
         let tz = TimeZone::system();
-        let parsed = Query::parse(&kept.text, now, &tz);
+        let (chips, draft) = chips::parted(&kept.text, &tz);
+        let text = chips::joined(&chips, &draft);
+        let parsed = Query::parse(&text, now, &tz);
         let before = match kept.span {
             Span::Exact { .. } => Span::ThisBoot,
             ref s => s.clone(),
@@ -292,7 +304,9 @@ impl Logs {
             picker: None,
             picker_open: false,
             from_us,
-            text: kept.text,
+            text,
+            chips,
+            draft,
             parsed,
             controls,
             query: Query::default(),
@@ -360,7 +374,8 @@ impl Logs {
     /// `_FINDING` (the nth card, once the scan ends), `_SELECT` (`error`, or rows back from the newest),
     /// `_ACCESS=own` (read as if only the user's own journal were readable), `_COREDUMP=missing`, `_JOURNAL=none`,
     /// `_PACKAGES=dnf` (the "can't tell" notes), `_CAP` (a lower row cap), `_PICKER` (see [`Dev::picker`]), `_AT` (open at the entry this many seconds
-    /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]) and `_SWITCH`
+    /// ago), `_HOVER` (hover the busiest mark of this lane), `_ACTION` (see [`Dev::action`]), `_TYPED` (typed into the
+    /// field, which keeps the focus), `_EVENTS` (see [`Dev::events`], sent once the scan ends) and `_SWITCH`
     /// (`7day@6`: change to that range after so many seconds).
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
@@ -396,6 +411,8 @@ impl Logs {
         self.dev.hover = var("HOVER").and_then(|l| l.parse().ok());
         self.dev.action = var("ACTION");
         self.dev.picker = var("PICKER");
+        self.dev.typed = var("TYPED");
+        self.dev.events = var("EVENTS");
         if let Some(ago) = var("AT").and_then(|s| s.parse::<u64>().ok()) {
             self.open_at(now_us().saturating_sub(ago * 1_000_000), cx);
         }
@@ -462,6 +479,19 @@ impl Logs {
             self.open_picker(window, cx);
             self.type_in_picker(&typed, window, cx);
         }
+        if self.view.key.settled
+            && let Some(typed) = self.dev.typed.take()
+            && let Some(input) = self.input.clone()
+        {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+            self.set_draft(typed.clone(), window, cx);
+            self.typed(typed, window, cx);
+        }
+        if self.view.key.settled
+            && let Some(events) = self.dev.events.take()
+        {
+            dev_events(events, window, cx);
+        }
         let Some(i) = self.inspected.as_ref().filter(|i| Some(i.row) == self.selected) else {
             return;
         };
@@ -482,30 +512,34 @@ impl Logs {
 
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.input.is_none() {
-            let text = self.text.clone();
+            let text = self.draft.clone();
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Search, or filter by unit: prio: boot: cat:")
+                    .placeholder("Search, or type app: unit: user:")
                     .default_value(text)
             });
-            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    this.text = input.read(cx).value().to_string();
-                    this.debounce(cx);
-                }
-                InputEvent::PressEnter { .. } => {
-                    this.text = input.read(cx).value().to_string();
-                    this.apply_text(cx);
-                }
-                _ => {}
-            })
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let value = input.read(cx).value().to_string();
+                        this.typed(value, window, cx);
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.finish(true, window, cx);
+                        this.apply_text(cx);
+                    }
+                    InputEvent::Focus => {}
+                },
+            )
             .detach();
             self.input = Some(input);
         }
         if std::mem::take(&mut self.fill_input)
             && let Some(input) = &self.input
         {
-            let text = self.text.clone();
+            let text = self.draft.clone();
             input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         self.ensure_picker(window, cx);
@@ -551,6 +585,7 @@ impl Logs {
 
     fn apply_text(&mut self, cx: &mut Context<Self>) {
         self.typed += 1;
+        self.adopt_text();
         let parsed = Query::parse(&self.text, now_us(), &self.tz);
         if parsed == self.parsed && parsed.time_notes() == self.parsed.time_notes() {
             return;
@@ -576,9 +611,7 @@ impl Logs {
     /// Puts `times` in the query in place of any it had.
     fn use_times(&mut self, times: &str, notes: Vec<String>, cx: &mut Context<Self>) {
         let rest = without_times(&self.text);
-        self.text = format!("{rest} {times}").trim_start().to_string();
-        self.fill_input = true;
-        self.apply_text(cx);
+        self.edit(chips::joined(&rest, times), cx);
         self.picked = notes;
         cx.notify();
     }
@@ -792,10 +825,10 @@ impl Logs {
         // picking a range takes the place of the query's times
         if !self.times.is_empty() {
             self.text = without_times(&self.text);
+            self.adopt_text();
             self.parsed = Query::parse(&self.text, now_us(), &self.tz);
             self.times.clear();
             self.picked.clear();
-            self.fill_input = true;
         } else if span == self.span {
             return;
         }
@@ -1230,20 +1263,63 @@ impl Logs {
         );
     }
 
-    fn use_filter(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = &self.input {
-            input.update(cx, |s, cx| s.set_value(query.clone(), window, cx));
-        }
-        self.text = query;
-        self.apply_text(cx);
-    }
-
     fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
         [&self.input, &self.naming]
             .into_iter()
             .flatten()
             .any(|i| i.read(cx).focus_handle(cx).contains_focused(window, cx))
     }
+}
+
+#[cfg(debug_assertions)]
+fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
+    use gpui::{Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+    let send = async move |_: gpui::WeakEntity<Logs>, cx: &mut gpui::AsyncWindowContext| {
+        for event in events.split(';') {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let parts: Vec<&str> = event.split(',').collect();
+            let at = |i: usize| parts.get(i).and_then(|n| n.parse().ok()).map_or(px(0.), px);
+            let (position, button) = match parts[0] {
+                "key" => {
+                    if let Some(key) = parts.get(1).and_then(|k| Keystroke::parse(k).ok()) {
+                        cx.update(|window, cx| window.dispatch_keystroke(key, cx)).ok();
+                    }
+                    continue;
+                }
+                "right" => (point(at(1), at(2)), Some(MouseButton::Right)),
+                "left" | "alt" => (point(at(1), at(2)), Some(MouseButton::Left)),
+                _ => (point(at(1), at(2)), None),
+            };
+            let modifiers = Modifiers {
+                alt: parts[0] == "alt",
+                ..Default::default()
+            };
+            let mut inputs = vec![PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                modifiers,
+                pressed_button: None,
+            })];
+            if let Some(button) = button {
+                inputs.push(PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }));
+                inputs.push(PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }));
+            }
+            for input in inputs {
+                cx.update(|window, cx| window.dispatch_event(input, cx)).ok();
+            }
+        }
+    };
+    cx.spawn_in(window, send).detach();
 }
 
 /// The query's results over the index. Hits are copied out first: holding the search's lock while waiting on
@@ -1298,11 +1374,6 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         Manager::Dpkg => "dpkg.log",
         Manager::Apt => "apt history",
     });
-    let problem = q
-        .problems
-        .first()
-        .cloned()
-        .or_else(|| q.unknown_names().into_iter().next());
     View {
         key,
         items: Arc::new(items),
@@ -1316,7 +1387,7 @@ fn compute(scan: &Scan, search: Option<&Search>, q: &Query, span: &Span, from_us
         cards,
         singles,
         packages,
-        problem: problem.map(|p| p.why.into()),
+        unknown: q.unknown_names(),
         starts_us,
         scanned,
     }

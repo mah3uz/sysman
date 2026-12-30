@@ -183,16 +183,10 @@ impl Logs {
                 self.set_controls(|c| c.window = Some((at(a), at(b))), cx);
             }
             Brushed::DoubleClick => {
-                let lanes = self.lanes_open;
-                self.set_controls(
-                    |c| {
-                        c.window = None;
-                        if lanes {
-                            c.category = None;
-                        }
-                    },
-                    cx,
-                );
+                self.set_controls(|c| c.window = None, cx);
+                if self.lanes_open {
+                    self.set_category(None, cx);
+                }
             }
             _ => {
                 if self.lanes_open

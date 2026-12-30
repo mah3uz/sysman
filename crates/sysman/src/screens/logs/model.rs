@@ -77,6 +77,8 @@ pub enum Level {
     Notice,
     Warning,
     Errors,
+    /// A level only the text can ask for, such as `prio:crit`.
+    Typed,
 }
 
 impl Level {
@@ -87,21 +89,29 @@ impl Level {
         (Level::Errors, "Errors"),
     ];
 
-    fn max_priority(self) -> Option<u8> {
+    pub fn of(max_priority: Option<u8>) -> Level {
+        match max_priority {
+            None | Some(7..) => Level::All,
+            Some(5) => Level::Notice,
+            Some(4) => Level::Warning,
+            Some(3) => Level::Errors,
+            Some(_) => Level::Typed,
+        }
+    }
+
+    pub fn key(self) -> Option<&'static str> {
         match self {
-            Level::All => None,
-            Level::Notice => Some(5),
-            Level::Warning => Some(4),
-            Level::Errors => Some(3),
+            Level::All | Level::Typed => None,
+            Level::Notice => Some("notice"),
+            Level::Warning => Some("warning"),
+            Level::Errors => Some("err"),
         }
     }
 }
 
-/// The controls around the search field, layered over what the field's text parsed to.
+/// What narrows the list beside the field's text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Controls {
-    pub level: Level,
-    pub category: Option<Category>,
     /// The findings of the card the list is narrowed to.
     pub finding: Option<Vec<usize>>,
     /// The strip's dragged-out slice.
@@ -111,12 +121,6 @@ pub struct Controls {
 impl Controls {
     /// Each control narrows what the text asked for and never widens it.
     pub fn apply(&self, mut q: Query) -> Query {
-        if let Some(p) = self.level.max_priority() {
-            q.only.max_priority = Some(q.only.max_priority.map_or(p, |m| m.min(p)));
-        }
-        if let Some(c) = self.category {
-            q.only.categories = vec![c];
-        }
         q.findings = self.finding.clone();
         if let Some((from, to)) = self.window {
             q.since = q.since.filter(|m| m.us > from).or(Some(Moment::at(from)));
@@ -509,26 +513,17 @@ mod tests {
     #[test]
     fn the_controls_only_ever_narrow_the_typed_query() {
         let mut typed = Query::default();
-        typed.only.max_priority = Some(3);
         typed.since = Some(Moment::at(100));
         let controls = Controls {
-            level: Level::Warning,
             window: Some((50, 200)),
             ..Controls::default()
         };
         let q = controls.apply(typed);
-        assert_eq!(q.only.max_priority, Some(3), "prio:err stays stricter than Warning+");
         assert_eq!(
             (q.since, q.until),
             (Some(Moment::at(100)), Some(Moment::at(200))),
             "the slice intersects since:"
         );
-        let q = Controls {
-            level: Level::Notice,
-            ..Controls::default()
-        }
-        .apply(Query::default());
-        assert_eq!(q.only.max_priority, Some(5));
     }
 
     #[test]

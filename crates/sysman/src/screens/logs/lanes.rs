@@ -100,13 +100,8 @@ impl Logs {
             return;
         };
         let window = self.bucket_span(b);
-        self.set_controls(
-            |c| {
-                c.window = Some(window);
-                c.category = Some(category);
-            },
-            cx,
-        );
+        self.set_controls(|c| c.window = Some(window), cx);
+        self.set_category(Some(category), cx);
     }
 
     /// The strip opened out: a lane per category with its marks, what sysman recorded behind them and the boots as
