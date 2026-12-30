@@ -80,7 +80,11 @@ fn pick_around(at: &str, within_s: u64, now: u64, tz: &TimeZone) -> Result<Picke
     let within = time::span_text(within_s * 1_000_000);
     Ok(Picked {
         times: format!("around:{}~{within}", time::write(&moment.at, tz)),
-        reads_as: format!("{} ± {}", shown(moment.at.us, tz), model::span(within_s * 1_000_000)),
+        reads_as: format!(
+            "{}, {} either side",
+            shown(moment.at.us, tz),
+            model::span(within_s * 1_000_000)
+        ),
         notes: moment.note.into_iter().collect(),
     })
 }

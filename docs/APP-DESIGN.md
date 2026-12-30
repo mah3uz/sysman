@@ -136,6 +136,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read |
 | Keys of a list | `rows::list_key` and `rows::step`: Up and Down move the selection, Escape clears it |
 | Details of the selected row | `inspector::inspector` holding `sections`: `title`, `state_line`, `facts_card` of `fact` and `copyable`, `section` for each topic, `actions` and the `outcome` of the last one |
+| A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |

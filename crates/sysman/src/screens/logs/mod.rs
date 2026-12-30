@@ -293,7 +293,7 @@ impl Logs {
             picker_open: false,
             from_us,
             text: kept.text,
-            parsed: Query::default(),
+            parsed,
             controls,
             query: Query::default(),
             view: View::default(),
@@ -344,7 +344,6 @@ impl Logs {
         if fresh {
             this.dev_setup(cx);
         }
-        this.parsed = parsed;
         this.refilter(cx);
         if let Some(t_us) = kept.at_us {
             this.open_at(t_us, cx);

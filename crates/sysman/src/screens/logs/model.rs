@@ -426,7 +426,10 @@ pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
         return vec![];
     }
     let len = to - from;
-    let step = STEPS.into_iter().find(|s| len / s <= 7).unwrap_or(STEPS[11]);
+    let step = STEPS
+        .into_iter()
+        .find(|s| len / s <= 7)
+        .unwrap_or_else(|| (len / 7).div_ceil(1440 * MIN) * 1440 * MIN);
     let days = step >= 1440 * MIN;
     // round times are counted in local time, so a day tick sits on midnight rather than on UTC's
     let offset = Timestamp::from_microsecond(from as i64)
@@ -795,6 +798,11 @@ mod tests {
             ["15:00", "16:00", "17:00", "18:00", "19:00", "20:00"]
         );
         assert!(ticks.iter().all(|(f, _)| (0. ..1.).contains(f)));
+        let months = super::ticks(from, from + 90 * 86_400_000_000, &tz);
+        assert!(
+            months.len() <= 8,
+            "a chosen range of months must not print labels over each other: {months:?}"
+        );
     }
 
     #[test]
