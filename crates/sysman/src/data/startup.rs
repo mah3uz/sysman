@@ -101,6 +101,20 @@ pub fn load(root: &Path, home: &Path, uid: u32, runner: &dyn Runner, session: &S
     out
 }
 
+/// What `/etc/ld.so.preload` names, each with the package its library belongs to.
+pub fn preloaded(root: &Path, runner: &dyn Runner) -> Items {
+    let mut found = Found::new(root, 0);
+    other::preload(&mut found);
+    let mut out = found.out;
+    for item in &mut out.items {
+        item.path = PathBuf::from(&item.name);
+    }
+    if !out.items.is_empty() {
+        owners::fill(root, runner, &mut out);
+    }
+    out
+}
+
 pub type Set = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

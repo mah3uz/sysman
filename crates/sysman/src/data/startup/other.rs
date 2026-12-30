@@ -17,7 +17,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
         .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
 }
 
-fn preload(found: &mut Found) {
+pub(super) fn preload(found: &mut Found) {
     let path = Path::new("/etc/ld.so.preload");
     let Some(text) = found.text(path) else {
         return;

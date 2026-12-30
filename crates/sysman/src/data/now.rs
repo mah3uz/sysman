@@ -593,12 +593,15 @@ fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
     out.check(Subject::Disks, unread);
 }
 
+pub(super) fn in_container(root: &Path) -> bool {
+    ["run/systemd/container", "run/.containerenv", ".dockerenv"]
+        .iter()
+        .any(|p| root.join(p).exists())
+}
+
 pub fn restart_needed(root: &Path) -> Result<Option<Vec<String>>, String> {
     let exists = |p: &str| root.join(p).exists();
-    if ["run/systemd/container", "run/.containerenv", ".dockerenv"]
-        .into_iter()
-        .any(exists)
-    {
+    if in_container(root) {
         return Err("Not checked in a container".into());
     }
     if exists("run/reboot-required") {
@@ -669,7 +672,7 @@ pub(super) fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     s.replace("\\040", " ")
         .replace("\\011", "\t")
         .replace("\\012", "\n")
