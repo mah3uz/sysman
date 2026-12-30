@@ -7150,8 +7150,10 @@ dependencies = [
 name = "sysman-schema"
 version = "0.3.0"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

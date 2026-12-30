@@ -385,8 +385,8 @@ every 10 s. An older app does not ask, and sees history up to a minute late.
 
 Some data needs root or a capability: SMART (raw drive commands), CPU package
 power (RAPL `energy_uj` is root-only since the PLATYPUS side channel,
-CVE-2020-8694), other users' `/proc/<pid>/io` and `/proc/<pid>/fd`, and
-per-process network traffic (Linux keeps no such counter; eBPF does).
+CVE-2020-8694), other users' `/proc/<pid>/io`, `/proc/<pid>/fd` and what else
+their processes have open, and per-process network traffic (Linux keeps no such counter; eBPF does).
 `sysmand` stays unprivileged; a separate, optional `sysman-helper` reads only
 these and nothing else.
 
@@ -413,7 +413,7 @@ these and nothing else.
   group and no `CAP_CHOWN` is needed. Only administrators, who could
   read this data as root anyway. Each connection gets at most one answer per
   second (later requests wait), at most 8 connections are served at once, and
-  a request line is at most 256 bytes.
+  a request line is at most 32 KiB, which the longest folder name needs.
 - **Protocol.** Line-delimited JSON, one request per line:
   `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`
   and, while flows are counted, `flows` → works) and `errors` (feature
@@ -465,11 +465,48 @@ these and nothing else.
   unchanged and the whole value otherwise, which also covers a restart of the
   helper. Counting stops after two minutes without a `flows` request and the
   next one starts it afresh, `evicted` from zero too, so a reader that wants
-  every flow asks more often than that. When no program works the answer is an error. The types are
-  `schema::helper::{Request, Status, Reading, Sockets, Flows}`. Rates are
+  every flow asks more often than that. When no program works the answer is an error;
+  `{"cmd":"open","pid":812,"start_ticks":2250}`,
+  `{"cmd":"users","of":{…}}` and `{"cmd":"deleted"}` → what `lsof` and `fuser`
+  tell, see "Open files" below. The types are
+  `schema::helper::{Request, Status, Reading, Sockets, Flows}` and
+  `schema::open_files`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
+- **Open files.** `schema::open_files` reads `/proc/<pid>/{fd,fdinfo,cwd,root,exe,maps}`
+  for the helper and for the app alike; the app reads its own user's processes
+  with it and asks the helper for the others.
+  - `open` lists one process instance, `users` the processes using a target,
+    `deleted` the files with no name left that still take space, each inode once,
+    the largest first, those in memory marked and `memfd` left out. An entry has
+    the use (read, write, both, `O_PATH` handle, working folder, root, program
+    file, mapped), kind, descriptor, path as the process sees it, device, inode,
+    size and space taken, whether it is deleted, and the mount.
+  - A target is numbers, never a path to look up: `{"file":{"dev":[0,57],"ino":9}}`,
+    `{"device":{"block":false,"numbers":[[81,0]],"filesystems":[]}}`, or
+    `{"below":{"mount":30,"fs":[0,30],"path":"/home/a"}}`. That path is counted from the top
+    of the filesystem and only compared with others, which finds a folder through
+    bind mounts and in containers too. The app turns the user's path into these
+    as the user, so the helper opens and stats nothing a client names, tells
+    nobody whether a file exists, and is not misled by its own `/tmp` and empty
+    `/home`.
+  - The answer names files of every user, never their contents, to the same
+    readers as `connections`: the administrators, who can run `lsof` as root.
+    Any program running as such a user can ask as well, without a password.
+  - At most 10,000 entries and about 4 MB; beyond that the processes with the
+    most lose theirs first and `total` says how many there were. At most 5
+    seconds, after which `unreached` says how many processes are left. `unread`
+    counts those that may not be read, `unchecked` the files that could not be
+    identified, `hidden` that `hidepid` hides processes.
+  - A `stat` through `/proc/<pid>/fd` can wait for ever for a dead server, so only
+    files on filesystems known to be local get one, by the `mnt_id` in `fdinfo`
+    and every namespace's `mountinfo`, and always with `AT_STATX_DONT_SYNC`.
+    The rest are matched by path. A walk that gets stuck all the same blocks
+    only later requests of this kind, which then say so.
+  - Not seen: files held only by the kernel (swap, loop devices, NFS exports,
+    files registered with `io_uring` whose descriptor is closed) and files
+    of threads that do not share their process's table.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
   never stops the others.
   - RAPL from `/sys/class/powercap`, read on each request.

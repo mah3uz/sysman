@@ -4,6 +4,9 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::connections::{Direction, Proto};
+use crate::open_files::Query;
+
+pub const SOCKET: &str = "/run/sysman-helper/helper.sock";
 
 /// Whether the privileged helper is reachable, as seen by sysmand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,7 +23,7 @@ pub struct Helper {
 }
 
 /// A request to `sysman-helper`, one JSON object per line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
     Status,
@@ -29,6 +32,9 @@ pub enum Request {
     Connections,
     Flows,
     Startup,
+    Open { pid: u32, start_ticks: u64 },
+    Users { of: Query },
+    Deleted,
 }
 
 /// The helper's answer to `status`.

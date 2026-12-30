@@ -30,7 +30,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let mut socket = PathBuf::from("/run/sysman-helper/helper.sock");
+    let mut socket = PathBuf::from(schema::helper::SOCKET);
     let mut group = "wheel".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -67,6 +67,7 @@ fn run() -> Result<()> {
         net: net::Net::load().map_err(|e| format!("{e:#}")),
         flows: OnDemand::new(server::FLOWS_IDLE),
         smart: Arc::default(),
+        open_files: Default::default(),
         root: root.clone(),
     };
     smart::spawn(root, sources.smart.clone()).context("starting the SMART thread")?;
