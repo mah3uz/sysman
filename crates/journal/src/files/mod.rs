@@ -10,7 +10,7 @@ pub mod records;
 mod stamp;
 mod text;
 
-pub use find::{Found, Listing, Options, Part, Places, Source, Why, sources};
+pub use find::{Found, Listing, Options, Part, Places, Source, Why, one, sources};
 pub use log::{FileLog, Newer, Page};
 pub use read::{Chunk, Follow, Line, News, Reader, Restart};
 pub use records::{Clock, Record};

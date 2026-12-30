@@ -4,6 +4,7 @@ pub mod accounts;
 #[cfg(debug_assertions)]
 mod demo;
 mod fetch;
+pub mod files;
 mod index;
 mod journalctl;
 mod query;
@@ -25,7 +26,7 @@ pub use index::{
 };
 pub use journalctl::{Command, journalctl};
 pub use query::{
-    BootRef, Conditions, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
+    BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
     without_times, written,
 };
 #[cfg(test)]
@@ -144,7 +145,7 @@ impl Logs {
     /// A reader for whole entries over the current scan's index.
     pub fn fetcher(&self) -> Result<Fetcher> {
         match &self.scan {
-            Some(scan) => Fetcher::new(scan.clone()),
+            Some(scan) => Ok(Fetcher::new(scan.clone())),
             None => anyhow::bail!("no scan has been started"),
         }
     }

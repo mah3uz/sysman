@@ -14,6 +14,7 @@ const TEXT_PER_CALL: usize = 8 << 20;
 const SCAN_PER_CALL: u64 = 32 << 20;
 const FOLLOW_PER_CALL: usize = 4 << 20;
 const HEAD: usize = 1024;
+const NEAR_ENOUGH: u64 = 1 << 20;
 const LAST_LINE_SEARCH: u64 = 1 << 20;
 const STILL_WRITING: Duration = Duration::from_secs(2);
 const IDLE_POLLS: u32 = 2;
@@ -74,7 +75,7 @@ impl Back {
 
 impl Reader {
     pub fn open(part: &Part, live: bool) -> io::Result<Reader> {
-        let (mut bytes, len) = match part.packing {
+        let (bytes, len) = match part.packing {
             Packing::None => {
                 let file = open_to_read(&part.path)?;
                 let len = file.metadata()?.len();
@@ -100,16 +101,43 @@ impl Reader {
             line: Back::default(),
             start: end == 0,
             end,
-            bytes: Bytes::None,
+            bytes,
         };
+        r.go_to(end)?;
+        Ok(r)
+    }
+
+    fn go_to(&mut self, end: u64) -> io::Result<()> {
+        (self.block_at, self.end, self.start) = (end, end, end == 0);
+        self.block.clear();
+        self.line = Back::default();
         if end > 0 {
-            (r.block_at, r.block) = bytes.before(end)?;
-            if r.block.last() == Some(&b'\n') {
-                r.block.pop();
+            (self.block_at, self.block) = self.bytes.before(end)?;
+            if self.block.last() == Some(&b'\n') {
+                self.block.pop();
             }
         }
-        r.bytes = bytes;
-        Ok(r)
+        Ok(())
+    }
+
+    /// Passes over most of the lines at the end of a plain file that `is_later`, which gives `None` for one without
+    /// a time.
+    pub fn pass_over(&mut self, is_later: impl Fn(&str) -> Option<bool>) -> io::Result<()> {
+        let Bytes::Plain(file) = &self.bytes else { return Ok(()) };
+        let (mut low, mut high) = (0, self.end);
+        while high - low > NEAR_ENOUGH {
+            let middle = low + (high - low) / 2;
+            let mut lines = Vec::new();
+            Forward::new(middle).feed(&read_at(file, middle, BLOCK)?, &mut lines);
+            // the first is what is left of a line
+            let timed = lines.iter().skip(1).find_map(|l| Some((l.at, is_later(&l.text)?)));
+            match timed {
+                Some((at, true)) => high = at,
+                Some((at, false)) => low = at,
+                None => break,
+            }
+        }
+        self.go_to(high)
     }
 
     /// Fewer than `max`, even none, means a call reached its limit of bytes, not the start of the file.
@@ -207,7 +235,6 @@ fn head(file: &File, len: u64) -> io::Result<Vec<u8>> {
 }
 
 enum Bytes {
-    None,
     Plain(File),
     Packed(Packed),
 }
@@ -216,7 +243,6 @@ impl Bytes {
     fn before(&mut self, end: u64) -> io::Result<(u64, Vec<u8>)> {
         let from = end.saturating_sub(BLOCK as u64);
         let block = match self {
-            Bytes::None => Vec::new(),
             Bytes::Plain(file) => read_at(file, from, (end - from) as usize)?,
             Bytes::Packed(p) => return p.before(end),
         };
@@ -225,7 +251,6 @@ impl Bytes {
 
     fn first(&mut self) -> io::Result<Vec<u8>> {
         match self {
-            Bytes::None => Ok(Vec::new()),
             Bytes::Plain(file) => read_at(file, 0, BLOCK),
             Bytes::Packed(p) => {
                 let mut out = Vec::new();

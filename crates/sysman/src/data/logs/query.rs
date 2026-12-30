@@ -98,7 +98,11 @@ pub struct Conditions {
     pub fields: Vec<(String, String)>,
     pub text: Vec<String>,
     pub patterns: Vec<Pattern>,
+    /// Log files to read in place of the journal, or beside it when [`JOURNAL`] is one of them.
+    pub files: Vec<String>,
 }
+
+pub const JOURNAL: &str = "journal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
@@ -254,12 +258,21 @@ impl Query {
         if w.not && matches!(key.as_str(), "since" | "until" | "around") {
             return Err("A time cannot be excluded.".into());
         }
+        if w.not && key == "file" {
+            return Err("A log file is read only when it is asked for, so there is nothing to hide.".into());
+        }
         let text = || value.to_string();
         match key.as_str() {
             "unit" => c.units.push(text()),
             "source" => c.sources.push(text()),
             "exe" => c.exes.push(text()),
             "app" => c.apps.push(text()),
+            "file" if value == JOURNAL || value.starts_with('/') || value.starts_with("~/") => c.files.push(text()),
+            "file" => {
+                return Err(format!(
+                    "“{value}” is not where a file is. Use its whole path, as in file:/var/log/boot.log."
+                ));
+            }
             "user" => {
                 c.users.push(text());
                 self.names.asked.push((w.at, Account::User(text())));
@@ -475,15 +488,16 @@ pub fn written(not: bool, part: &Part, value: &str) -> String {
     }
 }
 
-const KEYS: [&str; 15] = [
-    "unit", "source", "cat", "prio", "boot", "user", "group", "exe", "app", "pid", "session", "run", "since", "until",
-    "around",
+const KEYS: [&str; 16] = [
+    "file", "unit", "source", "cat", "prio", "boot", "user", "group", "exe", "app", "pid", "session", "run", "since",
+    "until", "around",
 ];
 
 impl Conditions {
     fn write(&self, not: &str, out: &mut Vec<String>) {
         let mut put = |key: &str, value: &str| out.push(format!("{not}{key}:{}", quoted(value)));
         let mut each = |key: &str, values: &[String]| values.iter().for_each(|v| put(key, v));
+        each("file", &self.files);
         each("unit", &self.units);
         each("source", &self.sources);
         each("app", &self.apps);

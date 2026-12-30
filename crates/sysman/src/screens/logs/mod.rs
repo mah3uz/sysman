@@ -1547,7 +1547,7 @@ fn with_fetcher<T>(
 ) -> anyhow::Result<T> {
     let mut slot = fetcher.lock().unwrap_or_else(PoisonError::into_inner);
     if slot.is_none() {
-        *slot = Some(Fetcher::new(scan)?);
+        *slot = Some(Fetcher::new(scan));
     }
     Ok(f(slot.as_mut().expect("set above")))
 }
