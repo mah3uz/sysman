@@ -405,7 +405,7 @@ impl Logs {
         let note = |text: &str| item_note(text.to_string(), cx).into_any_element();
         if n == 0 {
             out.push(note(
-                "None found in /var/log, in your home folder's usual places or open in a program.",
+                "None found: not in /var/log, not in the usual places of your home folder, and none open in a program.",
             ));
         }
         if listing.cut_short {
