@@ -12,9 +12,9 @@ your machine is doing, and a native app that shows it live and as history.
   Unix socket.
 - **`sysman`** is a GPUI desktop app that reads that data.
 
-No root is needed for either. The app has ten tabs: Dashboard, Processes
-(with Groups), Logs, Network, Disk (with a Disk Map), Explorer, Insights, GPU,
-Energy and Hardware.
+No root is needed for either. The app has eleven tabs: Dashboard, Processes
+(with Groups), Services, Logs, Network, Disk (with a Disk Map), Explorer,
+Insights, GPU, Energy and Hardware.
 
 ## Hardware support
 

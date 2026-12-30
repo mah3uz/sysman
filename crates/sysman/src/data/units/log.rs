@@ -54,8 +54,7 @@ pub enum LogError {
     Failed(String),
 }
 
-/// `failed_run` asks for the last lines of that run, whatever their priority: what a program prints as it dies is
-/// seldom marked as an error.
+/// `failed_run` asks for that run's last lines of any priority, as few programs mark why they die as an error.
 pub fn read(id: &Id, failed_run: Option<&str>) -> Result<Log, LogError> {
     if cfg!(test) {
         return Err(LogError::Failed("not read in tests".into()));

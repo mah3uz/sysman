@@ -52,8 +52,7 @@ fn usage_in(history: &History, id: &Id, uid: u32, from: i64, to: i64) -> Result<
     })
 }
 
-/// Whether the control group is the unit's or inside it. A user's units sit under `user@<uid>.service`, and may share
-/// a name with a system unit.
+/// A user's units sit under `user@<uid>.service`, and may share a name with a system unit.
 pub fn holds(path: &str, id: &Id, uid: u32) -> bool {
     let manager = format!("user@{uid}.service");
     let mut parts = path.split('/');

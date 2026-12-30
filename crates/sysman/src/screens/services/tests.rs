@@ -193,7 +193,7 @@ fn only_actions_the_state_allows_are_offered() {
     assert!(sensible(&masked, None).is_empty());
 }
 
-fn open<'a>(units: Vec<Unit>, link: Link, cx: &'a mut TestAppContext) -> (Entity<Services>, &'a mut VisualTestContext) {
+fn open(units: Vec<Unit>, link: Link, cx: &mut TestAppContext) -> (Entity<Services>, &mut VisualTestContext) {
     let (shell, cx) = test_window(cx);
     cx.update(|_, cx| navigate(Tab::Services, View::Main, link, cx));
     settle(cx);

@@ -99,6 +99,9 @@ struct Action {
     result: Option<Result<(), ActError>>,
 }
 
+/// What was read for a range, until the second it ended at. `None` from a collector that records no failures.
+type Recorded = (Range, i64, Result<Option<Vec<Failures>>, String>);
+
 pub struct Services {
     handle: Handle,
     events: Receiver<Event>,
@@ -117,7 +120,7 @@ pub struct Services {
     version: u64,
     charts: [Rc<RefCell<ChartState>>; 2],
     range: Range,
-    failures: Option<(Range, i64, Result<Option<Vec<Failures>>, String>)>,
+    failures: Option<Recorded>,
     /// The selection has yet to be scrolled to.
     reveal: bool,
     stale: bool,
