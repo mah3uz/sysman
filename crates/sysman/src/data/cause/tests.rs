@@ -312,6 +312,27 @@ fn the_whole_computer_can_be_asked_about_in_words() {
 }
 
 #[test]
+fn a_service_that_failed_long_before_is_not_what_just_happened() {
+    let mut asked = fixture("what_is_wrong_with_this_computer_when_a_service_began_to_fail_today");
+    let started = asked.unit.iter().filter_map(|u| u.since_us).max().unwrap();
+    let began = asked
+        .change
+        .iter_mut()
+        .find(|c| c.name == "night-copy.service")
+        .unwrap();
+    began.at_us = started - 5 * 86_400_000_000;
+    let world = on(asked);
+    let answer = find_with(
+        Arc::new(world),
+        &Areas::built_in(),
+        &Start::Moment(started),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert!(answer.causes.is_empty(), "it fails at every start: {answer:#?}");
+}
+
+#[test]
 fn no_service_or_program_is_blamed_for_a_computer_that_went_off() {
     for words in [
         "why did the computer turn off by itself",

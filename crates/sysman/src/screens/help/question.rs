@@ -138,6 +138,11 @@ pub struct Said {
     pub detail: String,
 }
 
+/// A few folders are closed to everyone but root on every computer, which says little about this answer.
+pub fn matters(answer: &Answer, unread: &Unread) -> bool {
+    unread.source != Source::Changes || !answer.read.contains(&unread.source)
+}
+
 /// The whole answer in a sentence or two, when it is not a cause.
 pub fn said(answer: &Answer) -> Said {
     let say = |icon, tone, title: &str, detail: &str| Said {
@@ -149,8 +154,9 @@ pub fn said(answer: &Answer) -> Said {
     if !answer.reading.is_empty() {
         return say(IconName::Search, Tone::Quiet, "Nothing unusual so far", "");
     }
+    let whole = !answer.unread.iter().any(|u| matters(answer, u));
     match &answer.outcome {
-        Outcome::Found | Outcome::NothingUnusual if answer.unread.is_empty() => say(
+        Outcome::Found | Outcome::NothingUnusual if whole => say(
             IconName::CircleCheck,
             Tone::Good,
             if answer.about.is_empty() {

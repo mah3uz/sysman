@@ -402,7 +402,8 @@ fn beside(answer: &Answer, cx: &App) -> Option<Div> {
     let about = bullets("What sysman sees", &answer.about, cx);
     let elsewhere = (!answer.outside.is_empty() && answer.reading.is_empty())
         .then(|| outside("If it is not that: outside the computer", &answer.outside, cx));
-    let unread = question::unread(&answer.unread);
+    let unread = answer.unread.iter().filter(|u| question::matters(answer, u));
+    let unread = question::unread(&unread.cloned().collect::<Vec<_>>());
     let unread = bullets("What could not be read", &unread, cx).filter(|_| answer.reading.is_empty());
     let parts: Vec<Div> = [about, elsewhere, unread].into_iter().flatten().collect();
     (!parts.is_empty()).then(|| frame(cx).children(parts))

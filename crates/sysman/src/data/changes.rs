@@ -177,6 +177,7 @@ impl Change {
             Kind::DeviceLost => "was disconnected",
             Kind::LinkSpeed => "changed its link speed",
             Kind::LinkLost => "lost its link",
+            Kind::Event(EventKind::UncleanEnd) => return "The computer went off without shutting down".into(),
             Kind::Event(_) => return self.name.clone(),
         };
         format!("{} {what}{versions}", self.name)

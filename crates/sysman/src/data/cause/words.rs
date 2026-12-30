@@ -333,7 +333,17 @@ pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
         symptoms: symptoms(text),
         ..Asked::default()
     };
-    let words = tokens(text);
+    // a name given in full means that one alone, not all that share a part of it
+    let mut rest = String::new();
+    for part in text.split_whitespace() {
+        let full = part.trim_matches(|c: char| !c.is_alphanumeric() && c != '@');
+        let is = |n: &Node| n.label.eq_ignore_ascii_case(full) && matches!(n.body, Body::Unit(_));
+        match world.nodes.iter().position(|n| is(n) && answers_to_a_name(n)) {
+            Some(i) => asked.things.push(i),
+            None => rest = rest + " " + part,
+        }
+    }
+    let words = tokens(&rest);
     let mut names: Vec<&String> = Vec::new();
     for word in &words {
         let w = word.as_str();

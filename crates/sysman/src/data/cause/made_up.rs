@@ -50,9 +50,9 @@ pub struct FixtureMeasure {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixtureChange {
-    at_us: u64,
+    pub at_us: u64,
     kind: String,
-    name: String,
+    pub name: String,
     before: Option<String>,
     after: Option<String>,
     role: Option<String>,

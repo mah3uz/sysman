@@ -314,10 +314,15 @@ impl Scope<'_> {
             return None;
         };
         // one that also failed on the days before is how this computer usually is, not what went wrong
-        let new = self
+        let began = self
             .changes()
-            .any(|c| c.kind == ChangeKind::BeganFailing && Self::touches(c, &self.world.nodes[i]));
-        if self.broad && self.moment.is_none() && !new {
+            .filter(|c| c.kind == ChangeKind::BeganFailing && Self::touches(c, &self.world.nodes[i]))
+            .map(|c| c.when.to_us)
+            .max();
+        if self.moment.is_some() && !direct && began.is_some_and(|t| !self.near_moment(t)) {
+            return None;
+        }
+        if self.broad && self.moment.is_none() && !began.is_some_and(|t| self.is_since_yesterday(t)) {
             weight = Weight::Middle;
         }
         let mut sign = self.sign(i, weight, u.since_us, says);
