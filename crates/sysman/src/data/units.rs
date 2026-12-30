@@ -1,6 +1,11 @@
+pub mod about;
 mod bus;
 #[cfg(test)]
+pub mod fake;
+pub mod log;
+#[cfg(test)]
 mod tests;
+pub mod usage;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -10,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use zbus::zvariant::OwnedValue;
 
-use super::systemd::{Runner, System};
+use super::systemd::Runner;
 use super::why::Props;
 use crate::screens::logs::actions::restartable_unit;
 use crate::screens::processes::unit_args;
@@ -226,6 +231,9 @@ pub fn connect(user: bool) -> Result<Box<dyn Manager>, String> {
 }
 
 pub fn subscribe() -> (Handle, Receiver<Event>) {
+    #[cfg(test)]
+    return fake::subscribe();
+    #[cfg(not(test))]
     subscribe_with(bus::connect(false), bus::connect(true))
 }
 
@@ -709,7 +717,10 @@ fn changes_machine_state(name: &str) -> bool {
 
 /// Blocking, for as long as polkit's dialog is open; call it off the UI thread.
 pub fn act(verb: Verb, id: &Id) -> Result<(), ActError> {
-    act_with(&System, bus::connect(id.user), verb, id)
+    #[cfg(test)]
+    return fake::act(verb, id);
+    #[cfg(not(test))]
+    act_with(&super::systemd::System, bus::connect(id.user), verb, id)
 }
 
 fn act_with(runner: &dyn Runner, connect: Connect, verb: Verb, id: &Id) -> Result<(), ActError> {

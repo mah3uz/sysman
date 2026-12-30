@@ -8,7 +8,7 @@ use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::{Message, Type};
 use zbus::zvariant::OwnedObjectPath;
 
-use super::{Connect, Listed, Manager, ReadError, Signal, kind, which};
+use super::{Connect, Listed, Manager, ReadError, Signal, get, kind, which};
 use crate::data::why::{Props, binds_to, bus_within, get_all, holds_session};
 
 /// Longer than a single property read needs: listing unit files reads the disk.
@@ -34,6 +34,11 @@ pub(super) fn connect(user: bool) -> Connect {
             .map_err(|_| format!("The {} bus did not answer.", which(!user)))??;
         Ok(Box::new(Bus { conn, user }) as Box<dyn Manager>)
     })
+}
+
+pub(super) fn finished_starting(user: bool) -> Result<Option<u64>, String> {
+    let props = get_all(&bus_within(!user, TIMEOUT)?, SYSTEMD, PATH, MANAGER)?;
+    Ok(get::<u64>(&props, "FinishTimestamp").filter(|t| *t != 0))
 }
 
 struct Bus {

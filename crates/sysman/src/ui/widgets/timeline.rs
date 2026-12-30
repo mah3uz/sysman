@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, Styled, Window, canvas, div, fill, point,
+    MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point,
     prelude::FluentBuilder, px, relative, size,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -159,6 +160,49 @@ pub fn bars<const N: usize>(
                     .bg(theme(cx).hairline),
             )
         })
+}
+
+pub struct Span {
+    /// Fractions of the width; equal for a moment.
+    pub from: f32,
+    pub to: f32,
+    pub colour: Hsla,
+    pub tip: SharedString,
+}
+
+/// What lasted from one moment to another, on one track.
+pub fn spans(id: &str, spans: impl IntoIterator<Item = Span>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(ElementId::Name(id.to_owned().into()))
+        .relative()
+        .w_full()
+        .h(rem_px(LANE - 5.))
+        .rounded(px(2.))
+        .overflow_hidden()
+        .bg(t.wash.opacity(0.03))
+        .children(spans.into_iter().enumerate().map(|(i, span)| {
+            let Span { from, to, colour, tip } = span;
+            div()
+                .id(ElementId::NamedInteger(id.to_owned().into(), i as u64))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                // a mark at the very end would otherwise be drawn past the edge
+                .map(|d| {
+                    if to - from <= 0. && from > 0.5 {
+                        d.right(relative(1. - from))
+                    } else {
+                        d.left(relative(from))
+                    }
+                })
+                .w(relative((to - from).max(0.)))
+                .min_w(px(MARK_MIN))
+                .rounded(px(1.))
+                .bg(colour)
+                .hover(|d| d.bg(t.text))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        }))
 }
 
 pub fn slice((from, to): (f32, f32)) -> Div {

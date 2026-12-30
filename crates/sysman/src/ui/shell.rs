@@ -37,7 +37,6 @@ use crate::screens::network::Network;
 use crate::screens::processes::Processes;
 #[cfg(debug_assertions)]
 use crate::screens::security::Security;
-#[cfg(debug_assertions)]
 use crate::screens::services::Services;
 use crate::ui::actions::{GoBack, GoForward};
 use crate::ui::context::Link;
@@ -62,7 +61,6 @@ const DRAIN_EVERY: Duration = Duration::from_millis(250);
 pub enum Tab {
     Dashboard,
     Processes,
-    #[cfg(debug_assertions)]
     Services,
     Logs,
     Network,
@@ -78,7 +76,6 @@ impl Tab {
     pub const ALL: &[Tab] = &[
         Self::Dashboard,
         Self::Processes,
-        #[cfg(debug_assertions)]
         Self::Services,
         Self::Logs,
         Self::Network,
@@ -94,7 +91,6 @@ impl Tab {
         match self {
             Self::Dashboard => "Dashboard",
             Self::Processes => "Processes",
-            #[cfg(debug_assertions)]
             Self::Services => "Services",
             Self::Logs => "Logs",
             Self::Network => "Network",
@@ -111,7 +107,6 @@ impl Tab {
         match self {
             Self::Dashboard => IconName::Gauge,
             Self::Processes => IconName::List,
-            #[cfg(debug_assertions)]
             Self::Services => IconName::Layers,
             Self::Logs => IconName::FileText,
             Self::Network => IconName::Network,
@@ -926,8 +921,7 @@ fn mount(
         Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, cx))),
         Tab::Disk => Mounted::plain(cx.new(|cx| Disk::new(live, feed, link, cx))),
         Tab::Energy => Mounted::plain(cx.new(|cx| Energy::new(live, cx))),
-        #[cfg(debug_assertions)]
-        Tab::Services => Mounted::plain(cx.new(|_| Services)),
+        Tab::Services => keeping(kept, cx, |kept, cx| Services::new(kept, link, cx)),
         Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
         Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
         Tab::Insights => Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),

@@ -3,7 +3,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
@@ -24,7 +23,7 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use schema::Sample;
 use schema::cpu::CpuMeta;
-use schema::listeners::{Holder, Listener, Listeners, Protocol};
+use schema::listeners::{Holder, Listener, Listeners};
 use schema::processes::Process;
 use serde::{Deserialize, Serialize};
 
@@ -53,8 +52,9 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
-    Outcome, action, actions, copyable, fact, facts_card, inspector, outcome, section, sections, title,
+    Outcome, action, actions, chart, copyable, fact, facts_card, inspector, outcome, section, sections, title,
 };
+use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
 use crate::ui::widgets::rows::{ListKey, list_key};
@@ -424,37 +424,18 @@ struct Listening {
     answer: Option<Result<Listeners, String>>,
 }
 
-fn ask_listeners() -> Result<Listeners, String> {
+pub(crate) fn ask_listeners() -> Result<Listeners, String> {
     let path = socket_path().ok_or("XDG_RUNTIME_DIR is not set")?;
     listeners(&path).map_err(|e| format!("{e:#}"))
 }
 
-/// Who can reach a socket, by its bound address. A bound UDP socket is often a client's (DNS, QUIC), so it is not
-/// called a service.
-fn reach(protocol: Protocol, address: IpAddr) -> &'static str {
-    if address.to_canonical().is_loopback() {
-        "this machine only"
-    } else if is_tcp(protocol) {
-        "reachable from the network"
-    } else {
-        "can receive from the network"
-    }
-}
-
-fn is_tcp(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Tcp | Protocol::Tcp6)
-}
-
-/// The sockets this instance holds, by port; sockets that read the same (one per interface, or IPv4 in both
-/// tables) are listed once.
 fn held_by(l: &Listeners, selected: Key) -> Vec<&Listener> {
     let mut held: Vec<&Listener> = l
         .listeners
         .iter()
         .filter(|s| s.holders.iter().any(|h| (h.pid, h.start_time) == selected))
         .collect();
-    held.sort_by_key(|s| (s.port, !is_tcp(s.protocol), s.address));
-    held.dedup_by_key(|s| (s.port, is_tcp(s.protocol), s.address));
+    in_order(&mut held);
     held
 }
 
@@ -691,7 +672,7 @@ pub fn cpu_time(seconds: f64) -> String {
 }
 
 /// The time of day for a process started in the last day, else the date.
-fn started(start: u64, now: f64) -> String {
+pub(crate) fn started(start: u64, now: f64) -> String {
     if now - (start as f64) < 86_400. {
         clock(start as f64, "%H:%M:%S")
     } else {
@@ -1254,7 +1235,7 @@ fn field_value(p: &Process, field: ProcField) -> Option<f64> {
     }
 }
 
-fn wall_clock() -> f64 {
+pub(crate) fn wall_clock() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0., |d| d.as_secs_f64())
@@ -2296,41 +2277,6 @@ impl Processes {
             )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn chart_section(
-        &self,
-        icon: IconName,
-        title: &str,
-        chart: TrendChart,
-        legend: Option<AnyElement>,
-        note: &str,
-        cx: &App,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(6.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(7.))
-                    .child(Icon::new(icon).small().text_color(t.text_secondary))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child(title.to_owned()),
-                    )
-                    .child(div().flex_1())
-                    .children(legend),
-            )
-            .child(chart)
-            .child(caption(note.to_owned(), cx))
-    }
-
     fn chart(&self, i: usize) -> TrendChart {
         let gap = (self.proc_width_s as f64 * 1.5).max(RECORD_INTERVAL_S * 2.5);
         TrendChart::new(
@@ -2482,7 +2428,6 @@ impl Processes {
         let Some(Ok(answer)) = &l.answer else {
             return None;
         };
-        let t = theme(cx);
         let section = section(IconName::Radio, "Listening on", cx);
         let held = held_by(answer, l.key);
         if held.is_empty() {
@@ -2494,40 +2439,7 @@ impl Processes {
                 cx,
             )));
         }
-        let rows = held.into_iter().enumerate().map(|(i, s)| {
-            let protocol = if is_tcp(s.protocol) { "TCP" } else { "UDP" };
-            let address = SharedString::from(SocketAddr::new(s.address, s.port).to_string());
-            div()
-                .id(("listening", i))
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(rem_px(8.))
-                .text_size(t.caption)
-                .child(
-                    div()
-                        .w(rem_px(30.))
-                        .flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(protocol),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(t.mono.clone())
-                        .child(address.clone()),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .child(reach(s.protocol, s.address)),
-                )
-                .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx))
-        });
-        Some(section.child(facts_card(cx).children(rows)))
+        Some(section.child(sockets(held, cx)))
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2653,7 +2565,7 @@ impl Processes {
             ))
         })
         .child(
-            self.chart_section(
+            chart(
                 IconName::MemoryStick,
                 "Memory (RSS)",
                 self.chart(0)
@@ -2666,7 +2578,7 @@ impl Processes {
             ),
         )
         .child(
-            self.chart_section(
+            chart(
                 IconName::Cpu,
                 "CPU",
                 self.chart(1)
@@ -2679,7 +2591,7 @@ impl Processes {
             ),
         )
         .child(
-            self.chart_section(
+            chart(
                 IconName::FileText,
                 "File descriptors",
                 self.chart(2)
@@ -2692,7 +2604,7 @@ impl Processes {
             ),
         )
         .child(
-            self.chart_section(
+            chart(
                 IconName::HardDrive,
                 "Disk I/O",
                 self.chart(3)
@@ -2824,6 +2736,8 @@ impl Render for Processes {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
+
+    use schema::listeners::Protocol;
 
     use super::*;
     use crate::ui::shell::{Shell, settle, test_window};
@@ -3169,20 +3083,6 @@ mod tests {
                 })
                 .collect(),
         }
-    }
-
-    #[test]
-    fn loopback_stays_on_this_machine_and_udp_is_never_called_a_service() {
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        for local in ["127.0.0.1", "127.0.0.53", "::1", "::ffff:127.0.0.1"] {
-            assert_eq!(reach(Protocol::Tcp6, ip(local)), "this machine only", "{local}");
-            assert_eq!(reach(Protocol::Udp6, ip(local)), "this machine only", "{local}");
-        }
-        for open in ["0.0.0.0", "::", "192.168.1.5", "::ffff:192.168.1.5", "fe80::1"] {
-            assert_eq!(reach(Protocol::Tcp, ip(open)), "reachable from the network", "{open}");
-        }
-        // a DNS or QUIC client's ephemeral socket is bound like a server's: say only what the address allows
-        assert_eq!(reach(Protocol::Udp, ip("0.0.0.0")), "can receive from the network");
     }
 
     #[test]
