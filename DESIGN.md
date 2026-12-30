@@ -407,7 +407,9 @@ its tables to `old_*` at once and creates the new ones; readings are then packed
 a few groups at a time, oldest first, with the same rest between steps.
 `converting` marks how far each table is, and readers use the old rows from
 there on, so charts are whole all the while and a kill costs one step. A
-finished table is emptied 20,000 rows at a time. Then one `VACUUM` rewrites the
+finished table is emptied 20,000 rows at a time. Which rows there are is asked of
+the table and never of `procs`: a clock set back leaves readings outside their
+process's `first_t` and `last_t`. Then one `VACUUM` rewrites the
 database, which also turns on incremental vacuum, so that space can later be
 given back. It waits while less than 256 MB is free (for the `VACUUM`, twice the
 packed size more), says so once, and tries again every ten minutes. New readings

@@ -416,6 +416,26 @@ fn an_old_history_reads_the_same_before_during_and_after_its_conversion_wherever
     });
 }
 
+/// The clock was hours ahead at the start and was then set right, or went back later.
+#[test]
+fn readings_outside_the_times_of_their_process_are_converted_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reference, mut conn, at) = converting(dir.path());
+    conn.execute(
+        "UPDATE procs SET first_t = ?1, last_t = ?1 WHERE id % 2 = 0",
+        [at + 5 * 3600],
+    )
+    .unwrap();
+    conn.execute("UPDATE procs SET last_t = first_t - 86400 WHERE id % 2 = 1", [])
+        .unwrap();
+    assert_same(&reference, &conn, "before");
+    aside(&mut conn);
+    while convert_step(&mut conn, |_| 0).unwrap() {
+        assert_same(&reference, &conn, "on the way");
+    }
+    assert_same(&reference, &conn, "after");
+}
+
 #[test]
 fn readings_that_arrive_while_an_old_history_is_converted_join_it() {
     let dir = tempfile::tempdir().unwrap();

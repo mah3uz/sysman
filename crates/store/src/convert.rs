@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::pack::{Age, put};
-use crate::read::{Ids, Plain, kept_name, plain_bounds, plain_ids, plain_rows};
+use crate::read::{Plain, kept_name, plain_ids, plain_next, plain_rows};
 use crate::{GROUP, KINDS, Kind, Readings, VERSION, block_key, check_version, group, split_key};
 
 /// Smallest first, so that what each table gives back is there for the next.
@@ -15,7 +15,6 @@ const ORDER: [Kind; 5] = [
 ];
 const GROUPS_A_STEP: usize = 4;
 const CLEARED_A_STEP: i64 = 20_000;
-const LOOKS_A_STEP: usize = 64;
 
 pub fn set_aside(tx: &Transaction) -> Result<()> {
     check_version(tx)?;
@@ -84,38 +83,34 @@ pub fn convert_step(conn: &mut Connection, keep: impl Fn(Kind) -> i64) -> Result
 fn pack_some(tx: &Transaction, kind: Kind, next: i64, keep: i64) -> Result<i64> {
     let table = kept_name(kind);
     let plain = Plain { table, next };
-    let Some((first, last)) = plain_bounds(tx, kind, &plain, Ids::All)? else {
-        return Ok(i64::MAX);
-    };
-    let oldest = block_key(kind.slot(first.max(keep)), 0);
-    let (mut slot, mut from) = split_key(next.max(oldest));
     let span = kind.shape().span;
-    for _ in 0..LOOKS_A_STEP {
-        if slot > kind.slot(last) {
+    let (mut slot, mut from) = split_key(next.max(block_key(kind.slot(keep), 0)));
+    // one group more than is used, so that those used are whole
+    let limit = (GROUPS_A_STEP as i64 + 1) * GROUP;
+    let some =
+        |slot: i64, from: i64| plain_ids(tx, kind, &plain, from * GROUP, (slot * span, (slot + 1) * span), limit);
+    let mut ids = some(slot, from)?;
+    if ids.is_empty() {
+        // the rest of this span, or years without a reading, in one go
+        let after = if from == 0 { slot } else { slot + 1 };
+        let Some(t) = plain_next(tx, kind, &plain, after * span)? else {
             return Ok(i64::MAX);
-        }
-        let (a, b) = (slot * span, (slot + 1) * span);
-        // one group more than is used, so that those used are whole
-        let limit = (GROUPS_A_STEP as i64 + 1) * GROUP;
-        let ids = plain_ids(tx, kind, from * GROUP, a, b, limit)?;
-        let mut groups: Vec<i64> = ids.iter().map(|id| group(*id)).collect();
-        groups.dedup();
-        groups.truncate(GROUPS_A_STEP);
-        let Some(done) = groups.last() else {
-            (slot, from) = (slot + 1, 0);
-            continue;
         };
-        let mut rows = Readings::new(kind);
-        for id in ids.iter().filter(|id| group(**id) <= *done) {
-            plain_rows(tx, kind, &plain, *id, a, b, &mut rows)?;
-        }
-        from = done + 1;
-        if !rows.is_empty() {
-            put(tx, rows, Age::Older)?;
-            break;
-        }
+        (slot, from) = (kind.slot(t), 0);
+        ids = some(slot, from)?;
     }
-    Ok(block_key(slot, from))
+    let mut groups: Vec<i64> = ids.iter().map(|id| group(*id)).collect();
+    groups.dedup();
+    groups.truncate(GROUPS_A_STEP);
+    let Some(done) = groups.last() else {
+        return Ok(block_key(slot, from));
+    };
+    let mut rows = Readings::new(kind);
+    for id in ids.iter().filter(|id| group(**id) <= *done) {
+        plain_rows(tx, kind, &plain, *id, slot * span, (slot + 1) * span, &mut rows)?;
+    }
+    put(tx, rows, Age::Older)?;
+    Ok(block_key(slot, done + 1))
 }
 
 fn clear_some(tx: &Transaction, kind: Kind) -> Result<()> {

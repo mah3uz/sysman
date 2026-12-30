@@ -135,43 +135,64 @@ pub(crate) fn plain_rows(
     Ok(())
 }
 
-pub(crate) fn plain_ids(conn: &Connection, kind: Kind, first: i64, from: i64, to: i64, limit: i64) -> Result<Vec<i64>> {
-    let ids = match kind {
-        Kind::ProcPoints | Kind::ProcMinute => conn
-            .prepare_cached(
-                "SELECT id FROM procs WHERE id >= ?1 AND last_t >= ?2 AND first_t < ?3 ORDER BY id LIMIT ?4",
-            )?
-            // a minute is named by its start, which can be before its process's
-            .query_map(params![first, from, to.saturating_add(60), limit], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?,
-        _ => conn
-            .prepare_cached("SELECT id FROM series WHERE id >= ?1 ORDER BY id LIMIT ?2")?
-            .query_map([first, limit], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?,
-    };
+/// Ids come from the names and times from the rows: a process's `first_t` and `last_t` are wrong once a clock was set back.
+fn names(kind: Kind) -> &'static str {
+    match kind {
+        Kind::ProcPoints | Kind::ProcMinute => "procs",
+        _ => "series",
+    }
+}
+
+pub(crate) fn plain_ids(
+    conn: &Connection,
+    kind: Kind,
+    plain: &Plain,
+    first: i64,
+    (from, to): (i64, i64),
+    limit: i64,
+) -> Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT id FROM {} AS n WHERE id >= ?1
+         AND EXISTS (SELECT 1 FROM {} WHERE {} = n.id AND t >= ?2 AND t < ?3) ORDER BY id LIMIT ?4",
+        names(kind),
+        plain.table,
+        kind.shape().key
+    );
+    let ids = conn
+        .prepare_cached(&sql)?
+        .query_map([first, from, to, limit], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(ids)
 }
 
-pub(crate) fn plain_bounds(conn: &Connection, kind: Kind, plain: &Plain, ids: Ids) -> Result<Option<(i64, i64)>> {
-    let all: Vec<i64>;
-    let ids = match ids {
-        Ids::All if matches!(kind, Kind::ProcPoints | Kind::ProcMinute) => {
-            let (first, last): (Option<i64>, Option<i64>) =
-                conn.query_row("SELECT min(first_t) - 60, max(last_t) FROM procs", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
-            return Ok(first.zip(last));
-        }
-        Ids::All => {
-            all = plain_ids(conn, kind, i64::MIN, i64::MIN, i64::MAX, i64::MAX)?;
-            &all
-        }
-        _ => ids.listed(),
-    };
-    let sql = |end: &str| format!("SELECT {end}(t) FROM {} WHERE {} = ?1", plain.table, kind.shape().key);
+/// The first time at or after `from`.
+pub(crate) fn plain_next(conn: &Connection, kind: Kind, plain: &Plain, from: i64) -> Result<Option<i64>> {
+    let sql = format!(
+        "SELECT min((SELECT min(t) FROM {} WHERE {} = n.id AND t >= ?1)) FROM {} AS n",
+        plain.table,
+        kind.shape().key,
+        names(kind)
+    );
+    Ok(conn.prepare_cached(&sql)?.query_row([from], |r| r.get(0))?)
+}
+
+fn plain_bounds(conn: &Connection, kind: Kind, plain: &Plain, ids: Ids) -> Result<Option<(i64, i64)>> {
+    let (table, key) = (&plain.table, kind.shape().key);
+    if matches!(ids, Ids::All) {
+        let sql = format!(
+            "SELECT min((SELECT min(t) FROM {table} WHERE {key} = n.id)),
+               max((SELECT max(t) FROM {table} WHERE {key} = n.id)) FROM {} AS n",
+            names(kind)
+        );
+        let (first, last): (Option<i64>, Option<i64>) = conn
+            .prepare_cached(&sql)?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        return Ok(first.zip(last));
+    }
+    let sql = |end: &str| format!("SELECT {end}(t) FROM {table} WHERE {key} = ?1");
     let (mut first, mut last) = (conn.prepare_cached(&sql("min"))?, conn.prepare_cached(&sql("max"))?);
     let mut bounds: Option<(i64, i64)> = None;
-    for id in ids {
+    for id in ids.listed() {
         let first: Option<i64> = first.query_row([id], |r| r.get(0))?;
         let last: Option<i64> = last.query_row([id], |r| r.get(0))?;
         if let Some((a, b)) = first.zip(last) {
@@ -363,7 +384,7 @@ impl Reader {
                 let all: Vec<i64>;
                 let ids = match ids {
                     Ids::All => {
-                        all = plain_ids(conn, kind, i64::MIN, a, b, i64::MAX)?;
+                        all = plain_ids(conn, kind, plain, i64::MIN, (a, b), i64::MAX)?;
                         &all
                     }
                     _ => ids.listed(),

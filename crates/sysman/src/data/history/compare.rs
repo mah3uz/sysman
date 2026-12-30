@@ -369,9 +369,6 @@ fn every_query_answers_as_it_did_on_single_rows_while_a_history_is_converted_and
     tx.execute("UPDATE procs SET last_t = first_t WHERE id % 3 != 0", [])
         .unwrap();
     store::set_alive(&tx, &alive).unwrap();
-    // rows put aside are found by when their process was last seen, which was exact at the update
-    tx.execute("UPDATE procs SET last_t = ?1 WHERE id % 3 != 0", [update])
-        .unwrap();
     tx.commit().unwrap();
     // the minutes since the update make quarters, which single rows had at once
     before
