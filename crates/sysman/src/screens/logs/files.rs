@@ -85,6 +85,21 @@ fn named(path: &Path) -> String {
     name(&path.to_string_lossy())
 }
 
+/// With its folder, as many logs go by the same few names.
+fn within(path: &Path) -> String {
+    match path.parent().and_then(Path::file_name) {
+        Some(folder) => format!("{}/{}", folder.to_string_lossy(), named(path)),
+        None => named(path),
+    }
+}
+
+fn reason(why: Why) -> &'static str {
+    match why {
+        Why::Denied => "needs administrator rights",
+        why => why.text(),
+    }
+}
+
 /// The query with this file asked for, or no longer. Without any file only the journal is left, which needs no saying.
 fn toggled(text: &str, path: &Path) -> String {
     let values = |text: &str| -> Vec<String> {
@@ -125,10 +140,7 @@ impl<'a> Program<'a> {
     fn label(&self, of: &Source) -> String {
         let name = named(&of.path);
         let twice = self.files.iter().filter(|s| named(&s.path) == name).count() > 1;
-        match of.path.parent().and_then(Path::file_name).filter(|_| twice) {
-            Some(folder) => format!("{}/{name}", folder.to_string_lossy()),
-            None => name,
-        }
+        if twice { within(&of.path) } else { name }
     }
 }
 
@@ -364,10 +376,19 @@ impl Logs {
         }
         for p in &programs {
             let key = p.name.to_lowercase();
-            out.extend(match &p.files[..] {
-                [one] => vec![self.file(p.name.to_string(), one, false, chosen, cx)],
-                _ => self.folded(&key, p.name.to_string(), p, chosen, cx),
-            });
+            match &p.files[..] {
+                [one] => out.push(
+                    self.file(p.name.to_string(), one, false, chosen, None, cx)
+                        .into_any_element(),
+                ),
+                _ => {
+                    out.push(
+                        self.folded(&key, p.name.to_string(), p, chosen, None, cx)
+                            .into_any_element(),
+                    );
+                    out.extend(self.unfolded(&key, p, chosen, cx));
+                }
+            }
         }
         if n > PROGRAMS {
             let text = match self.files.all {
@@ -392,14 +413,14 @@ impl Logs {
         }
         let denied = denied(listing);
         if !denied.is_empty() {
-            out.push(note(RIGHTS).into_any_element());
+            out.push(item_note(RIGHTS, cx).pl(rem_px(8.)).pt(rem_px(4.)).into_any_element());
         }
         for path in denied {
             let folder = listing.closed.iter().any(|c| c == path);
             let label = if folder {
                 format!("{}/", named(path))
             } else {
-                named(path)
+                within(path)
             };
             let shown = path.display().to_string();
             let row = item(
@@ -421,16 +442,13 @@ impl Logs {
         out
     }
 
-    fn file(&self, label: String, s: &Source, nested: bool, chosen: &[PathBuf], cx: &Context<Self>) -> AnyElement {
-        self.file_row(label, s, nested, chosen, cx).into_any_element()
-    }
-
-    fn file_row(
+    fn file(
         &self,
         label: String,
         s: &Source,
         nested: bool,
         chosen: &[PathBuf],
+        end: Option<Stateful<Div>>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let shown = s.path.display().to_string();
@@ -440,29 +458,26 @@ impl Logs {
             true => value_item(id, label, selected, false, cx),
             false => item(id, IconName::FileText, label, selected, cx),
         };
+        let size = bytes(s.total() as f64);
         let what = match (s.closed, s.parts.len()) {
-            (Some(why), _) => why.text().to_string(),
-            (None, 0 | 1) => bytes(s.total() as f64),
-            (None, n) => format!("{} in {n} parts", bytes(s.total() as f64)),
+            (Some(why), _) => reason(why).to_string(),
+            (None, 0 | 1) => size.clone(),
+            (None, n) => format!("{size} in {n} files"),
         };
         let path = s.path.clone();
-        row.child(item_count(bytes(s.total() as f64), cx))
+        row.children(end)
+            .children(s.closed.is_none().then(|| item_count(size, cx)))
             .tooltip(tip(format!("{shown} · {what}")))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(&path, cx)))
     }
 
-    fn folded(&self, key: &str, label: String, p: &Program, chosen: &[PathBuf], cx: &Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![self.folder_row(key, label, p, chosen, cx).into_any_element()];
-        out.extend(self.unfolded(key, p, chosen, cx));
-        out
-    }
-
-    fn folder_row(
+    fn folded(
         &self,
         key: &str,
         label: String,
         p: &Program,
         chosen: &[PathBuf],
+        end: Option<Stateful<Div>>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let open = self.files.unfolded.contains(key);
@@ -474,6 +489,7 @@ impl Logs {
         };
         let unfold = key.to_string();
         item(format!("logs-files-{key}"), icon, label, inside && !open, cx)
+            .children(end)
             .child(item_count(bytes(p.size() as f64), cx))
             .tooltip(tip(format!("{} files", thousands(p.files.len() as u64))))
             .on_click(cx.listener(move |this, _, _, cx| this.unfold(&unfold, cx)))
@@ -487,7 +503,9 @@ impl Logs {
         let most = if whole { usize::MAX } else { FILES };
         let shown = |(i, s): &(usize, &&Source)| *i < most || chosen.contains(&s.path);
         let files = p.files.iter().enumerate().filter(shown);
-        let mut out: Vec<AnyElement> = files.map(|(_, s)| self.file(p.label(s), s, true, chosen, cx)).collect();
+        let mut out: Vec<AnyElement> = files
+            .map(|(_, s)| self.file(p.label(s), s, true, chosen, None, cx).into_any_element())
+            .collect();
         if p.files.len() > out.len() {
             let left = format!("Show {} more", p.files.len() - out.len());
             let key = key.to_string();
@@ -513,42 +531,41 @@ impl Logs {
         let inside: Vec<&Source> = listing.sources.iter().filter(|s| s.path.starts_with(path)).collect();
         let mut note = None;
         let mut below = vec![];
+        let gone = path.to_path_buf();
+        let take_off = remove(
+            ("logs-files-remove", i),
+            "logs-files-added",
+            "Take it off this list",
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.remove_added(&gone, cx);
+        }));
         let row = match &inside[..] {
             [one] if one.path == path => {
-                note = one.closed.map(Why::text);
-                self.file_row(named(path), one, false, chosen, cx)
+                note = one.closed.map(reason);
+                self.file(named(path), one, false, chosen, Some(take_off), cx)
             }
             [] => {
                 note = (!self.files.looking).then_some("no log files found here");
-                item(format!("logs-files-{key}"), IconName::Folder, named(path), false, cx).cursor_default()
+                item(format!("logs-files-{key}"), IconName::Folder, within(path), false, cx)
+                    .cursor_default()
+                    .child(take_off)
             }
             _ => {
                 let p = Program::of("", inside);
                 below = self.unfolded(&key, &p, chosen, cx);
-                self.folder_row(&key, format!("{}/", named(path)), &p, chosen, cx)
+                self.folded(&key, format!("{}/", within(path)), &p, chosen, Some(take_off), cx)
             }
         };
-        let (gone, menu, this) = (path.to_path_buf(), path.to_path_buf(), cx.entity().downgrade());
-        let row = row
-            .group("logs-files-added")
-            .child(
-                remove(
-                    ("logs-files-remove", i),
-                    "logs-files-added",
-                    "Take it off this list",
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.remove_added(&gone, cx);
-                })),
-            )
-            .context_menu(move |m, _, _| {
-                let (this, path) = (this.clone(), menu.clone());
-                m.item(PopupMenuItem::new("Take off this list").on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.remove_added(&path, cx)).ok();
-                }))
-            });
+        let (menu, this) = (path.to_path_buf(), cx.entity().downgrade());
+        let row = row.group("logs-files-added").context_menu(move |m, _, _| {
+            let (this, path) = (this.clone(), menu.clone());
+            m.item(PopupMenuItem::new("Take off this list").on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.remove_added(&path, cx)).ok();
+            }))
+        });
         let mut out = vec![row.into_any_element()];
         out.extend(note.map(|n| item_note(n, cx).into_any_element()));
         out.append(&mut below);
@@ -564,7 +581,7 @@ impl Logs {
         let note = |r: &FileRead| {
             let name = named(&r.path);
             Some(match (r.closed, &r.error, r.newest_us) {
-                (Some(Why::Denied), ..) => format!("{name} needs administrator rights, so it is not in the list."),
+                (Some(Why::Denied), ..) => format!("{name} {}.", reason(Why::Denied)),
                 (Some(why), ..) => format!("{name} is {}.", why.text()),
                 (_, Some(e), _) => format!("{name} could not be read to its end: {e}"),
                 (_, _, None) => format!("{name} is empty."),

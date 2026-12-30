@@ -10,7 +10,7 @@ use journal::categories::{source, unit_and_run};
 use super::list::priority_tone;
 use super::runs::unit_shown;
 use super::{Inspected, Logs, model, with_fetcher};
-use crate::data::logs::time::Stamp;
+use crate::data::logs::time::{Offset, Stamp};
 use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Row, Side, Stop, entry_hash};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::section;
@@ -63,11 +63,18 @@ impl Drop for Near {
     }
 }
 
+/// An entry without a boot has only the clock to measure from, which is said once for all its lines.
+fn offset(of: Stamp, to: Stamp) -> String {
+    let offset = of.to(to);
+    let by_clock = offset.by_clock && of.boot.is_some();
+    Offset { by_clock, ..offset }.signed()
+}
+
 fn line(e: &Entry, of: Stamp, unit: Option<&str>) -> Line {
     let stamp = Stamp::of(e);
     Line {
         stamp,
-        offset: of.to(stamp).signed(),
+        offset: offset(of, stamp),
         hash: entry_hash(e),
         priority: e.priority(),
         source: source(e).to_string().into(),
@@ -109,7 +116,7 @@ fn beside<'a>(
         };
         Some(Line {
             stamp,
-            offset: of.to(stamp).signed(),
+            offset: offset(of, stamp),
             hash: r.hash,
             priority: r.priority,
             source: "packages".into(),
@@ -152,7 +159,7 @@ fn lines(around: Around, row: usize, reach: Reach, unit: Option<&str>, index: &I
 impl Lines {
     fn by_clock(&self) -> bool {
         let mut all = self.before.iter().chain(&self.after);
-        all.any(|l| self.of.to(l.stamp).by_clock)
+        self.of.boot.is_some() && all.any(|l| self.of.to(l.stamp).by_clock)
     }
 
     fn notes(&self, reach: Reach, own_only: bool) -> Vec<String> {
@@ -174,6 +181,9 @@ impl Lines {
             out.push(format!(
                 "There was more in this time: only the nearest are shown, {NEAR_MAX} at most each side."
             ));
+        }
+        if self.of.boot.is_none() {
+            out.push("Measured by the computer's clock.".into());
         }
         if self.by_clock() {
             out.push(
