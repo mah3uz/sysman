@@ -38,7 +38,13 @@ impl Message {
 fn hidden(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+        | '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Looks like a space or like nothing, but is not the space that parts the words of a command.
+fn blank(c: char) -> bool {
+    c != ' ' && c.is_whitespace() || matches!(c, '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
 }
 
 /// Text to read: what cannot be seen is left out, and every kind of line end becomes one.
@@ -66,7 +72,7 @@ pub(super) fn revealed(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\n' | '\t' => out.push(c),
-            c if c.is_control() || hidden(c) || matches!(c, '\u{2028}' | '\u{2029}') => out.extend(c.escape_unicode()),
+            c if c.is_control() || hidden(c) || blank(c) => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
     }
@@ -149,6 +155,14 @@ mod tests {
     #[test]
     fn a_command_with_unseen_characters_is_not_shown_as_a_harmless_one() {
         assert_eq!(revealed("ls \u{202e}x\u{7}"), "ls \\u{202e}x\\u{7}");
+        for unseen in [
+            '\u{a0}', '\u{34f}', '\u{115f}', '\u{1160}', '\u{2003}', '\u{2028}', '\u{202f}', '\u{2800}', '\u{3000}', '\u{3164}',
+            '\u{ffa0}',
+        ] {
+            let shown = revealed(&format!("ls{unseen}"));
+            assert_eq!(shown, format!("ls{}", unseen.escape_unicode()));
+        }
+        assert_eq!(revealed("echo 'über 한글' \t\n"), "echo 'über 한글' \t\n", "what can be read stays");
         assert_eq!(plain("a\u{1b}[31mred\u{1b}[0m\u{200b}b"), "aredb");
     }
 }

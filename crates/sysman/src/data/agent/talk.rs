@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -10,11 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
-use super::find::{Launch, SETTINGS};
-use super::keep::{self, Job, Kept, Word};
+use super::find::{Launch, SETTINGS, TEMPORARY, environment};
+use super::group::Group;
+use super::keep::{self, Job, KEEPER_TAKES, Kept, Word};
 use super::limit::{self, Held, Power};
 use super::message::{Message, last_words, plain};
-use super::step::{Fields, Kind, Step};
+use super::step::{Fields, Kind, Step, begins};
 use super::tree::{self, Use};
 use crate::data::router::{self, Way};
 
@@ -27,10 +29,12 @@ const LINE_BYTES: u64 = 8 << 20;
 const TURN_BYTES: usize = 128 << 20;
 const TURN_KEPT_BYTES: usize = 16 << 20;
 const STRAY_LINES: usize = 50;
-const LINES_AHEAD: usize = 32;
+const LINES_AHEAD: usize = 8;
 const ASKS: usize = 32;
 const LAST_WORDS_BYTES: usize = 4096;
 const LAST_WORDS_TAKE: Duration = Duration::from_secs(1);
+const KILL_TAKES: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Patience {
@@ -57,6 +61,7 @@ pub enum Trouble {
         signal: Option<i32>,
         said: String,
     },
+    /// The user signs in with the agent's own program in a terminal; from here it may not reach a browser.
     NeedsLogin(String),
     /// It reports a failure while this computer has no way out to a network.
     NoNetwork(String),
@@ -78,6 +83,7 @@ pub enum Stop {
     Refused,
 }
 
+/// A question about exactly this step: if the agent changes it before the answer, the question is refused and closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     pub id: u64,
@@ -98,12 +104,17 @@ pub enum Event {
     Ask(Ask),
     /// This question is no longer open. Without an answer from the user it was not allowed.
     Closed(u64),
-    /// It asked only for a lasting permission, which is never given, so it was refused.
+    /// It offered no single way to allow this just once, so it was refused.
     RefusedForGood(Step),
     TurnOver(Stop),
     TurnFailed(Trouble),
-    /// Nothing that it started runs any more. With `None` the user ended it.
-    Ended(Option<Trouble>),
+    /// The last event.
+    Ended {
+        /// `None` when the user ended it.
+        trouble: Option<Trouble>,
+        /// Nothing that it started runs any more. When false, something may.
+        gone: bool,
+    },
 }
 
 enum Order {
@@ -115,8 +126,7 @@ enum Order {
 
 enum In {
     Order(Order),
-    Line(Value, usize),
-    Stray,
+    Line(Vec<u8>),
     TooLong,
     Word(Word),
     Gone,
@@ -143,7 +153,7 @@ impl Talk {
         let failed = |e: io::Error| Trouble::NotStarted(e.to_string());
         let held = limit::held();
         let place = Place::make(state, launch.settings.as_ref()).map_err(failed)?;
-        let kept = keep::start(&job(launch, &place, &held)).map_err(|e| {
+        let kept = keep::start(&job(launch, &place)).map_err(|e| {
             place.clear();
             failed(e)
         })?;
@@ -188,6 +198,7 @@ impl Talk {
             message: None,
             received: 0,
             retained: 0,
+            stored: 0,
             stray: 0,
         };
         thread::spawn(move || session.run((child, control), &place, &inbox, &credits, &said));
@@ -229,10 +240,11 @@ impl Drop for Talk {
     }
 }
 
-/// The folder of one talk. The agent writes only in `work`, so it cannot change the settings beside it.
+/// The folder of one talk. The agent writes only in `work` and `temporary`, not in the settings beside them.
 struct Place {
     folder: PathBuf,
     work: PathBuf,
+    temporary: PathBuf,
     settings: Option<PathBuf>,
 }
 
@@ -241,14 +253,23 @@ impl Place {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let folder = state.join(format!("{}-{}", now.as_nanos(), std::process::id()));
         let work = folder.join("work");
-        fs::create_dir_all(&work)?;
+        let temporary = folder.join("tmp");
+        let private = |new: &Path| fs::DirBuilder::new().recursive(true).mode(0o700).create(new);
+        for new in [&folder, &work, &temporary] {
+            private(new)?;
+        }
         let settings = settings
             .map(|(name, text)| {
                 let file = folder.join(name);
                 fs::write(&file, text).map(|()| file)
             })
             .transpose()?;
-        Ok(Self { folder, work, settings })
+        Ok(Self {
+            folder,
+            work,
+            temporary,
+            settings,
+        })
     }
 
     /// Keeps what the agent wrote there for the user.
@@ -256,13 +277,13 @@ impl Place {
         if let Some(file) = &self.settings {
             fs::remove_file(file).ok();
         }
+        fs::remove_dir_all(&self.temporary).ok();
         fs::remove_dir(&self.work).ok();
         fs::remove_dir(&self.folder).ok();
     }
 }
 
-fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
-    let hold = held.stops(Power::WriteFiles);
+fn job(launch: &Launch, place: &Place) -> Job {
     // Held, an agent could not make them itself.
     for folder in launch
         .own
@@ -272,24 +293,24 @@ fn job(launch: &Launch, place: &Place, held: &Held) -> Job {
         fs::create_dir_all(folder).ok();
     }
     let settings = place.settings.as_deref().unwrap_or(Path::new("")).to_string_lossy();
-    let temporary = [
-        std::env::temp_dir(),
-        "/tmp".into(),
-        "/var/tmp".into(),
-        "/dev/shm".into(),
-    ];
-    let mut writable = limit::narrow(
-        launch.own.iter().cloned().chain(temporary),
-        &std::env::home_dir().unwrap_or_default(),
+    let temporary = place.temporary.to_string_lossy();
+    let mut env = environment(std::env::vars_os(), &launch.passes);
+    env.extend(["TMPDIR", "TMP", "TEMP"].map(|name| (name.to_owned(), temporary.clone().into_owned())));
+    env.extend(
+        launch
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), value.replace(TEMPORARY, &temporary))),
     );
-    writable.push(place.work.clone());
+    let mut writable = limit::narrow(launch.own.iter().cloned(), &std::env::home_dir().unwrap_or_default());
+    writable.extend([place.work.clone(), place.temporary.clone()]);
     Job {
         program: launch.program.clone(),
         args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
-        env: launch.env.clone(),
+        env,
         folder: place.work.clone(),
         writable,
-        hold,
+        hold: limit::helps(),
     }
 }
 
@@ -308,10 +329,7 @@ fn read_lines(stdout: File, tx: &Sender<In>, credit: &SyncSender<()>) {
         } else if line.trim_ascii().is_empty() {
             continue;
         } else {
-            match serde_json::from_slice::<Value>(&line) {
-                Ok(value) if value.is_object() => In::Line(value, line.len()),
-                _ => In::Stray,
-            }
+            In::Line(std::mem::take(&mut line))
         };
         if credit.send(()).is_err() || tx.send(message).is_err() || !whole {
             return;
@@ -351,6 +369,7 @@ enum Phase {
 struct Asked {
     id: u64,
     reply_to: Value,
+    step: Step,
     allow: String,
     refuse: Option<String>,
 }
@@ -377,7 +396,42 @@ struct Session {
     /// Bytes since the last message to it, all of them and those passed on.
     received: usize,
     retained: usize,
+    /// Bytes kept of steps, whenever they came.
+    stored: usize,
     stray: usize,
+}
+
+/// What the keeper said.
+#[derive(Default)]
+struct Told {
+    over: Option<(Option<i32>, Option<i32>)>,
+    group: Option<PathBuf>,
+    gone: bool,
+    all: bool,
+}
+
+impl Told {
+    fn hear(&mut self, word: Word) {
+        match word {
+            Word::Up(group) => self.group = group,
+            Word::Over(code, signal) => self.over = Some((code, signal)),
+            Word::Done(gone) => self.gone = gone,
+            Word::NotStarted(_) => {}
+        }
+    }
+}
+
+/// A keeper that was stopped from outside would never end by itself.
+fn let_go(keeper: &mut Child) {
+    let start = Instant::now();
+    while start.elapsed() < KEEPER_TAKES {
+        if !matches!(keeper.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(TICK);
+    }
+    keeper.kill().ok();
+    keeper.wait().ok();
 }
 
 type Going = Result<(), Trouble>;
@@ -391,32 +445,50 @@ impl Session {
         credits: &Receiver<()>,
         said: &Receiver<Vec<u8>>,
     ) {
-        let mut over = None;
-        let ended = self.talk(inbox, credits, &mut over);
-        let Self { out, events, .. } = self;
+        let mut told = Told::default();
+        let ended = self.talk(inbox, credits, &mut told);
+        let Self { out, events, held, .. } = self;
         drop((out, control));
-        keeper.wait().ok();
+        let_go(&mut keeper);
+        while !told.all {
+            match inbox.recv_timeout(LAST_WORDS_TAKE) {
+                Ok(In::Word(word)) => told.hear(word),
+                Ok(In::Gone) => told.all = true,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        if let Some(folder) = told.group.filter(|_| !told.gone) {
+            let ended = Group::open(&folder).is_ok_and(|group| group.end(KILL_TAKES));
+            // An agent that can write anywhere, or ask others to, could have left its group.
+            told.gone = ended && held.stops(Power::WriteFiles);
+        }
         place.clear();
-        let trouble = match (ended, over) {
-            (Ok(()), _) => None,
-            (Err(Trouble::Crashed { .. }), over) => {
-                let (code, signal) = over.unwrap_or_default();
+        let trouble = match ended {
+            Ok(()) => None,
+            Err(Trouble::Crashed { .. }) => {
+                let (code, signal) = told.over.unwrap_or_default();
                 Some(Trouble::Crashed {
                     code,
                     signal,
                     said: last_words(&said.recv_timeout(LAST_WORDS_TAKE).unwrap_or_default()),
                 })
             }
-            (Err(trouble), _) => Some(trouble),
+            Err(trouble) => Some(trouble),
         };
-        events.send(Event::Ended(trouble)).ok();
+        events
+            .send(Event::Ended {
+                trouble,
+                gone: told.gone,
+            })
+            .ok();
     }
 
     fn talk(
         &mut self,
         inbox: &Receiver<In>,
         credits: &Receiver<()>,
-        over: &mut Option<(Option<i32>, Option<i32>)>,
+        told: &mut Told,
     ) -> Going {
         self.request(
             "initialize",
@@ -435,29 +507,28 @@ impl Session {
             match message {
                 Ok(In::Order(Order::End)) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Ok(In::Order(order)) => self.order(order),
-                Ok(In::Line(line, bytes)) => {
+                Ok(In::Line(line)) => {
                     credits.recv().ok();
-                    self.received += bytes;
+                    self.received += line.len();
                     if self.received > TURN_BYTES {
                         return Err(Trouble::TooMuch);
                     }
-                    self.line(&line)?;
-                    if self.retained > TURN_KEPT_BYTES {
-                        return Err(Trouble::TooMuch);
+                    match serde_json::from_slice::<Value>(&line) {
+                        Ok(line) if line.is_object() => self.line(&line)?,
+                        _ => self.stray += 1,
                     }
-                }
-                Ok(In::Stray) => {
-                    credits.recv().ok();
-                    self.stray += 1;
                     if self.stray > STRAY_LINES {
                         return Err(Trouble::Garbled);
                     }
+                    if self.retained + self.stored > TURN_KEPT_BYTES {
+                        return Err(Trouble::TooMuch);
+                    }
                 }
                 Ok(In::TooLong) => return Err(Trouble::TooMuch),
-                Ok(In::Word(Word::Up)) => {}
                 Ok(In::Word(Word::NotStarted(why))) => return Err(Trouble::NotStarted(why)),
-                Ok(In::Word(Word::Over(code, signal))) => *over = Some((code, signal)),
+                Ok(In::Word(word)) => told.hear(word),
                 Ok(In::Gone) => {
+                    told.all = true;
                     return Err(Trouble::Crashed {
                         code: None,
                         signal: None,
@@ -538,6 +609,7 @@ impl Session {
         self.phase = Phase::Working;
         (self.received, self.retained, self.stray) = (0, 0, 0);
         self.steps.retain(|_, fields| !fields.finished());
+        self.stored = self.steps.values().map(Fields::bytes).sum();
         self.paragraph += 1;
         self.message = None;
         self.request(
@@ -579,7 +651,7 @@ impl Session {
             (Some("session/request_permission"), Some(id)) => self.permission(id, params),
             (Some(_), Some(id)) => self.refuse(id, NO_SUCH_METHOD, "Method not found"),
             (Some("session/update"), None) => return self.update(params),
-            (Some("$/cancel_request"), None) => self.withdrawn(params),
+            (Some("$/cancel_request"), None) => _ = self.withdrawn(&params["requestId"]),
             (Some(_), None) => {}
             (None, Some(id)) if self.waiting.is_some() && id.as_u64() == self.waiting => {
                 self.waiting = None;
@@ -679,7 +751,7 @@ impl Session {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                if let Some(step) = self.step(update) {
+                if let Some(step) = self.step(update, false) {
                     self.paragraph += 1;
                     self.message = None;
                     self.tell(Event::Step(step));
@@ -688,8 +760,10 @@ impl Session {
             "current_mode_update" => return self.stays(update["currentModeId"].as_str()),
             "config_option_update" => {
                 let options = update["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
-                let mode = options.iter().find(|o| o["id"] == "mode" && o["category"] == "mode");
-                return self.stays(mode.and_then(|o| o["currentValue"].as_str()));
+                let mode = options.iter().filter(|o| o["id"] == "mode" || o["category"] == "mode");
+                for option in mode {
+                    self.stays(Some(option["currentValue"].as_str().unwrap_or_default()))?;
+                }
             }
             _ => {}
         }
@@ -705,12 +779,28 @@ impl Session {
         }
     }
 
-    fn step(&mut self, update: &Value) -> Option<Step> {
+    fn step(&mut self, update: &Value, asks: bool) -> Option<Step> {
         let id = update["toolCallId"].as_str()?;
+        self.stored -= self.steps.get(id).map_or(0, Fields::bytes);
         let fields = self.steps.entry(id.to_owned()).or_default();
+        if begins(fields, update, asks) {
+            *fields = Fields::default();
+        }
         fields.update(update);
         let step = fields.step(id);
+        self.stored += fields.bytes();
         self.retained += step.bytes();
+        let changes_mode = fields.changes_mode();
+        while let Some(at) = self
+            .asks
+            .iter()
+            .position(|a| a.step.id == id && (changes_mode || !a.step.asks_the_same(&step)))
+        {
+            let ask = self.asks.remove(at);
+            self.outcome(&ask.reply_to, ask.refuse);
+            self.tell(Event::Closed(ask.id));
+            self.heard();
+        }
         Some(step)
     }
 
@@ -719,24 +809,34 @@ impl Session {
             return self.refuse(reply_to, WRONG_PARAMETERS, "Unknown session");
         }
         let working = matches!(self.phase, Phase::Working | Phase::Idle);
+        // An answer names only the request, so with two of one id a yes to one would be a yes to both.
+        if self.withdrawn(reply_to) {
+            return self.outcome(reply_to, None);
+        }
         let step = self
-            .step(&params["toolCall"])
+            .step(&params["toolCall"], true)
             .filter(|_| working && self.asks.len() < ASKS);
         let Some(mut step) = step else {
             return self.outcome(reply_to, None);
         };
+        let asked = step.clone();
         if step.kind == Kind::Run && step.command.is_none() && step.input.is_none() {
             step.command = Some(step.title.clone());
         }
         let options = params["options"].as_array().map_or(&[][..], Vec::as_slice);
-        let once = |kind: &str| {
-            let id = options.iter().find(|o| o["kind"] == kind)?["optionId"].as_str()?;
+        let id_of = |option: &Value| {
+            let id = option["optionId"].as_str()?;
             let same = options.iter().filter(|o| o["optionId"] == id).count();
             (same == 1).then(|| id.to_owned())
         };
-        let refuse = once("reject_once");
+        let refuse = options.iter().find(|o| o["kind"] == "reject_once").and_then(id_of);
+        let once: Vec<_> = options.iter().filter(|o| o["kind"] == "allow_once").collect();
+        let allow = match once[..] {
+            [only] => id_of(only),
+            _ => None,
+        };
         let changes_mode = self.steps.get(&step.id).is_some_and(Fields::changes_mode);
-        let Some(allow) = once("allow_once").filter(|_| !changes_mode) else {
+        let Some(allow) = allow.filter(|_| !changes_mode) else {
             self.outcome(reply_to, refuse);
             return self.tell(Event::RefusedForGood(step));
         };
@@ -745,6 +845,7 @@ impl Session {
         self.asks.push(Asked {
             id,
             reply_to: reply_to.clone(),
+            step: asked,
             allow,
             refuse,
         });
@@ -752,13 +853,15 @@ impl Session {
         self.heard();
     }
 
-    fn withdrawn(&mut self, params: &Value) {
-        if let Some(at) = self.asks.iter().position(|a| a.reply_to == params["requestId"]) {
-            let ask = self.asks.remove(at);
-            self.outcome(&ask.reply_to, None);
-            self.tell(Event::Closed(ask.id));
-            self.heard();
-        }
+    fn withdrawn(&mut self, request: &Value) -> bool {
+        let Some(at) = self.asks.iter().position(|a| a.reply_to == *request) else {
+            return false;
+        };
+        let ask = self.asks.remove(at);
+        self.outcome(&ask.reply_to, None);
+        self.tell(Event::Closed(ask.id));
+        self.heard();
+        true
     }
 }
 

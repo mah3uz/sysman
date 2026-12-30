@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,6 +49,47 @@ const SYSTEM: &[&str] = &[
 ];
 
 pub(super) const SETTINGS: &str = "{settings}";
+pub(super) const TEMPORARY: &str = "{temporary}";
+
+/// All that an agent learns of the environment besides its own names: other variables hold keys or make it ask less.
+const PASSED: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// For agents that let their user choose among many.
+const PROVIDERS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "MISTRAL_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "XAI_API_KEY",
+];
 
 struct Known {
     name: &'static str,
@@ -56,6 +97,8 @@ struct Known {
     adapter: Option<&'static str>,
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
+    /// Names of its own for an account or a model, passed on from sysman's environment.
+    keys: &'static [&'static [&'static str]],
     /// Its asking mode counts on somebody else to hold it.
     needs_hold: bool,
     modes: &'static [&'static str],
@@ -72,6 +115,7 @@ const PLAIN: Known = Known {
     adapter: None,
     args: &[],
     env: &[],
+    keys: &[],
     needs_hold: false,
     modes: &[],
     settings: None,
@@ -85,7 +129,13 @@ static KNOWN: &[Known] = &[
         name: "Claude",
         program: "claude",
         adapter: Some("claude-agent-acp"),
-        env: &[("DISABLE_AUTOUPDATER", "1")],
+        env: &[("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CODE_TMPDIR", TEMPORARY)],
+        keys: &[&[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ]],
         modes: &["default"],
         meta: Some(claude),
         own: &[
@@ -101,6 +151,7 @@ static KNOWN: &[Known] = &[
         program: "codex",
         adapter: Some("codex-acp"),
         env: &[("CODEX_ACP_EXTERNAL_SANDBOX", "true")],
+        keys: &[&["OPENAI_API_KEY", "CODEX_API_KEY"]],
         needs_hold: true,
         modes: &["external-sandbox"],
         own: &[("CODEX_HOME", ".codex", "")],
@@ -112,6 +163,14 @@ static KNOWN: &[Known] = &[
         args: &["--acp", "--approval-mode", "default", "--admin-policy", SETTINGS],
         modes: &["default"],
         settings: Some(("policy.toml", GEMINI)),
+        keys: &[&[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_CLOUD_PROJECT",
+            "GOOGLE_CLOUD_LOCATION",
+            "GOOGLE_GENAI_USE_VERTEXAI",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ]],
         own: &[("GEMINI_CLI_HOME", "", ".gemini")],
         ..PLAIN
     },
@@ -120,6 +179,7 @@ static KNOWN: &[Known] = &[
         program: "opencode",
         args: &["acp"],
         settings: Some(("opencode.json", OPENCODE)),
+        keys: &[PROVIDERS, &["OPENCODE_API_KEY"]],
         oldest: 2,
         own: &[
             ("XDG_CONFIG_HOME", ".config", "opencode"),
@@ -134,6 +194,7 @@ static KNOWN: &[Known] = &[
         program: "goose",
         args: &["acp"],
         env: &[("GOOSE_MODE", "approve")],
+        keys: &[PROVIDERS, &["GOOSE_PROVIDER", "GOOSE_MODEL"]],
         modes: &["approve"],
         own: &[
             ("XDG_CONFIG_HOME", ".config", "goose"),
@@ -185,6 +246,7 @@ const OPENCODE: &str = r#"{
 pub struct Agent {
     pub name: &'static str,
     pub program: PathBuf,
+    /// Only of those whose version decides whether they can be hosted; the others are not run to learn it.
     pub version: Option<String>,
     pub hosting: Hosting,
 }
@@ -206,13 +268,14 @@ pub struct Launch {
     pub(super) program: PathBuf,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
+    pub(super) passes: Vec<String>,
     pub(super) modes: Vec<String>,
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
     pub(super) own: Vec<PathBuf>,
 }
 
-/// Asks each program found for its version, which can take seconds.
+/// Runs a program only where its version decides, which can take seconds.
 pub fn find() -> Vec<Agent> {
     let home = env::home_dir().unwrap_or_default();
     search(
@@ -239,11 +302,69 @@ fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
         .chain(versions)
         .chain(SYSTEM.iter().map(PathBuf::from))
     {
-        if folder.is_absolute() && !folder.ends_with("shims") && !all.contains(&folder) && folder.is_dir() {
+        if folder.is_absolute()
+            && !folder.ends_with("shims")
+            && !all.contains(&folder)
+            && folder.is_dir()
+            && trusted(&folder, true)
+        {
             all.push(folder);
         }
     }
     all
+}
+
+/// Whether only this user and root can change what lies there.
+fn trusted(path: &Path, is_folder: bool) -> bool {
+    const STICKY: u32 = 0o1000;
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    // SAFETY: takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    path.ancestors().enumerate().all(|(above, place)| {
+        place.metadata().is_ok_and(|m| {
+            // Where the sticky bit is set, others can add files but not replace this one.
+            let kept = m.mode() & STICKY != 0 && (above > 0 || !is_folder);
+            let by_group = m.mode() & 0o020 != 0 && shared(m.gid(), me);
+            [0, me].contains(&m.uid()) && (kept || m.mode() & 0o002 == 0 && !by_group)
+        })
+    })
+}
+
+/// Many systems give each user a group of their own and let it write; that is nobody else.
+fn shared(group: u32, me: u32) -> bool {
+    let read = |file| std::fs::read_to_string(file).unwrap_or_default();
+    has_others(group, me, &read("/etc/passwd"), &read("/etc/group"))
+}
+
+fn has_others(group: u32, me: u32, users: &str, groups: &str) -> bool {
+    let fields = |line: &str| line.split(':').map(str::to_owned).collect::<Vec<_>>();
+    let number = |fields: &[String], at: usize| fields.get(at).and_then(|n| n.parse::<u32>().ok());
+    let harmless = |user: Option<u32>| user == Some(me) || user == Some(0);
+    let users: Vec<_> = users.lines().map(fields).collect();
+    let Some(found) = groups.lines().map(fields).find(|g| number(g, 2) == Some(group)) else {
+        return true;
+    };
+    let named = found.get(3).map(String::as_str).unwrap_or_default();
+    let known = |name: &str| users.iter().find(|u| u[0] == name).and_then(|u| number(u, 2));
+    named.split(',').filter(|name| !name.is_empty()).any(|name| !harmless(known(name)))
+        || users
+            .iter()
+            .any(|u| number(u, 3) == Some(group) && !harmless(number(u, 2)))
+}
+
+/// The part of `all` that an agent is given: a short list and the names in `passes`.
+pub(super) fn environment(
+    all: impl IntoIterator<Item = (OsString, OsString)>,
+    passes: &[String],
+) -> BTreeMap<String, String> {
+    all.into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| {
+            PASSED.contains(&name.as_str()) || name.starts_with("LC_") || passes.contains(name)
+        })
+        .collect()
 }
 
 fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
@@ -251,13 +372,16 @@ fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
         folders.iter().map(|dir| dir.join(name)).find(|file| {
             file.metadata()
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                && trusted(file, false)
         })
     };
     let hosted = KNOWN.iter().filter_map(|known| {
         let own = place(known.program);
         let speaks = known.adapter.map_or_else(|| own.clone(), &place);
         let program = own.or_else(|| speaks.clone())?;
-        let version = version(&program, folders, VERSION_TAKES);
+        let version = (known.oldest > 0)
+            .then(|| version(&program, folders, VERSION_TAKES))
+            .flatten();
         let hosting = match (speaks, known.adapter) {
             (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
             (Some(_), _) if major(version.as_deref()) < known.oldest => Err(Missing::Newer(known.oldest)),
@@ -275,7 +399,7 @@ fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
         let program = place(program)?;
         Some(Agent {
             name,
-            version: version(&program, folders, VERSION_TAKES),
+            version: None,
             program,
             hosting: Err(Missing::NotTried),
         })
@@ -292,6 +416,13 @@ fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
         program,
         args: known.args.iter().map(|&a| a.to_owned()).collect(),
         env,
+        passes: known
+            .keys
+            .concat()
+            .into_iter()
+            .chain(known.own.iter().map(|own| own.0))
+            .map(str::to_owned)
+            .collect(),
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
         settings: known.settings.map(|(name, text)| (name.to_owned(), text.to_owned())),
         meta: known.meta.map(|make| make()),
@@ -322,6 +453,8 @@ fn major(version: Option<&str>) -> u32 {
 fn version(program: &Path, folders: &[PathBuf], takes: Duration) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
+        .env_clear()
+        .envs(environment(env::vars_os(), &[]))
         .env("PATH", path_for(program, folders))
         .current_dir("/")
         .stdin(Stdio::null())
@@ -368,13 +501,13 @@ mod tests {
     fn only_an_agent_that_can_be_made_to_ask_is_offered_as_hosted() {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
-        program(&bin, "claude", "echo '2.1.358 (Claude Code)'");
+        program(&bin, "claude", "touch \"$0.ran\"");
         program(&bin, "opencode", "echo 1.19.6");
-        program(&bin, "copilot", "echo 1.0.129.");
+        program(&bin, "copilot", "touch \"$0.ran\"");
         let find = || search(std::slice::from_ref(&bin), &limit::held());
         let found = find();
         let of = |name: &str| found.iter().find(|a| a.name == name).unwrap();
-        assert_eq!(of("Claude").version.as_deref(), Some("2.1.358"));
+        assert_eq!(of("OpenCode").version.as_deref(), Some("1.19.6"));
         assert_eq!(of("Claude").hosting, Err(Missing::Adapter("claude-agent-acp")));
         assert_eq!(
             of("OpenCode").hosting,
@@ -387,8 +520,13 @@ mod tests {
             "what is not there is not listed"
         );
 
-        program(&bin, "claude-agent-acp", "echo 0.120.1");
+        program(&bin, "claude-agent-acp", "touch \"$0.ran\"");
         let found = find();
+        let ran = fs::read_dir(&bin)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some());
+        assert_eq!(ran.count(), 0, "a program is not run just to be listed");
         let claude = &found.iter().find(|a| a.name == "Claude").unwrap();
         let launch = claude.hosting.as_ref().unwrap();
         assert_eq!(launch.program, bin.join("claude-agent-acp"));
@@ -405,7 +543,8 @@ mod tests {
             Err(Missing::Hold),
             "its asking mode has no sandbox of its own"
         );
-        assert!(hosting(1).is_ok());
+        assert_eq!(hosting(8), Err(Missing::Hold), "a request to another program gets round it");
+        assert!(hosting(9).is_ok());
     }
 
     #[test]
@@ -423,6 +562,55 @@ mod tests {
         let folders = folders(&path.unwrap(), home.path());
         assert_eq!(folders[..2], [home.path().join("real"), home.path().join(".local/bin")]);
         assert!(folders.iter().all(|f| f.is_absolute() && !f.ends_with("shims")));
+    }
+
+    #[test]
+    fn a_program_that_somebody_else_could_replace_is_not_used() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        program(&bin, "copilot", "");
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        let listed = || {
+            let path = OsString::from(&bin);
+            search(&folders(&path, home.path())[..1], &limit::held())
+                .iter()
+                .any(|a| a.program.starts_with(&bin))
+        };
+        assert!(listed());
+        mode(&bin.join("copilot"), 0o757);
+        assert!(!listed(), "others may write to the file");
+        mode(&bin.join("copilot"), 0o755);
+        mode(&bin, 0o1777);
+        assert!(!listed(), "others may add programs beside it");
+        mode(&bin, 0o755);
+        mode(home.path(), 0o777);
+        assert!(!listed(), "others may put another folder in its place");
+        mode(home.path(), 0o755);
+        assert!(listed());
+    }
+
+    #[test]
+    fn a_group_of_ones_own_is_nobody_else() {
+        let users = "root:x:0:0::/root:/bin/sh\nme:x:1000:1000::/home/me:/bin/sh\nyou:x:1001:100::/home/you:/bin/sh\n";
+        let groups = "root:x:0:\nme:x:1000:\nusers:x:100:\nstaff:x:50:me\nteam:x:51:me,you\n";
+        let others = |group| has_others(group, 1000, users, groups);
+        assert!(!others(1000) && !others(50) && !others(0));
+        assert!(others(100), "another user has it as the first group");
+        assert!(others(51), "another user is listed");
+        assert!(others(7), "nothing is known about it");
+    }
+
+    #[test]
+    fn an_agent_is_given_its_own_key_and_none_of_the_others() {
+        let names = [
+            "HOME", "LC_TIME", "PATH", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR",
+            "GOOSE_MODE", "NODE_OPTIONS", "LD_PRELOAD", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY",
+            "DISPLAY", "SSH_AUTH_SOCK", "TMUX",
+        ];
+        let all = names.map(|name| (name.into(), "x".into()));
+        let claude = launch(&KNOWN[0], "/usr/bin/claude-agent-acp".into(), &[]);
+        let passed: Vec<_> = environment(all, &claude.passes).into_keys().collect();
+        assert_eq!(passed, ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", "LC_TIME"]);
     }
 
     #[test]

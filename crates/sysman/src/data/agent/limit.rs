@@ -19,7 +19,12 @@ const MAKE_BLOCK: u64 = 1 << 11;
 const MAKE_SYM: u64 = 1 << 12;
 const REFER: u64 = 1 << 13;
 const TRUNCATE: u64 = 1 << 14;
+const RESOLVE_UNIX: u64 = 1 << 16;
+const SCOPE_ABSTRACT_SOCKET: u64 = 1 << 0;
 const SCOPE_SIGNAL: u64 = 1 << 1;
+
+/// The first with which requests to other programs are held. Below it one of those can be asked to do anything.
+const WHOLE: i64 = 9;
 
 const DEVICES: [&str; 6] = [
     "/dev/null",
@@ -30,15 +35,26 @@ const DEVICES: [&str; 6] = [
     "/dev/pts",
 ];
 
+/// The state of services, and names where only the resolver knows them. Both ask who may change something.
+const SOCKETS: [&str; 2] = [
+    "/run/dbus/system_bus_socket",
+    "/run/systemd/resolve/io.systemd.Resolve",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
     WriteFiles,
     /// Cutting off what is in a file, which older kernels count apart from writing.
     EmptyFiles,
     SignalPrograms,
+    /// Over their sockets: the user's own services, a terminal multiplexer, Docker. Those can run anything, unlimited.
+    AskPrograms,
+    /// Over the system bus. Each service decides by its own rules what this user may do.
+    AskSystem,
     ChangeModes,
-    /// Restarting a service, changing a setting over the bus and the like.
-    AskServices,
+    ReadFiles,
+    /// Programs on this computer that listen there included.
+    UseNetwork,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,21 +65,21 @@ pub struct Held {
 
 impl Held {
     pub(super) fn under(abi: i64) -> Self {
-        let since = |power| match power {
-            Power::WriteFiles => Some(1),
-            Power::EmptyFiles => Some(3),
-            Power::SignalPrograms => Some(6),
-            Power::ChangeModes | Power::AskServices => None,
-        };
-        let (stopped, open) = [
+        let mut stopped = vec![
             Power::WriteFiles,
             Power::EmptyFiles,
             Power::SignalPrograms,
+            Power::AskPrograms,
+        ];
+        let mut open = vec![
+            Power::AskSystem,
             Power::ChangeModes,
-            Power::AskServices,
-        ]
-        .into_iter()
-        .partition(|&power| since(power).is_some_and(|first| abi >= first));
+            Power::ReadFiles,
+            Power::UseNetwork,
+        ];
+        if abi < WHOLE {
+            open.splice(..0, stopped.drain(..));
+        }
         Self { stopped, open }
     }
 
@@ -74,6 +90,11 @@ impl Held {
 
 pub fn held() -> Held {
     Held::under(abi())
+}
+
+/// An older kernel still refuses what an agent does directly, which is worth having although [`Held`] can't count on it.
+pub(super) fn helps() -> bool {
+    abi() >= 1
 }
 
 #[repr(C)]
@@ -114,6 +135,7 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
     }
     let file = WRITE_FILE | if abi >= 3 { TRUNCATE } else { 0 };
     let refer = if abi >= 2 { REFER } else { 0 };
+    let ask = if abi >= WHOLE { RESOLVE_UNIX } else { 0 };
     let all = file
         | refer
         | REMOVE_DIR
@@ -126,9 +148,13 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
         | MAKE_BLOCK
         | MAKE_SYM;
     let attributes = Ruleset {
-        fs: all,
+        fs: all | ask,
         net: 0,
-        scoped: if abi >= 6 { SCOPE_SIGNAL } else { 0 },
+        scoped: if abi >= 6 {
+            SCOPE_SIGNAL | SCOPE_ABSTRACT_SOCKET
+        } else {
+            0
+        },
     };
     // SAFETY: the pointer and size describe `attributes`; fields a kernel does not know are zero for it.
     let fd = unsafe {
@@ -150,6 +176,11 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
         };
         let access = if place.metadata()?.is_dir() { all } else { file };
         allow(&rules, &place, access)?;
+    }
+    for socket in SOCKETS.iter().filter(|_| ask != 0) {
+        if let Ok(place) = OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(socket) {
+            allow(&rules, &place, ask)?;
+        }
     }
     Ok(Some(rules))
 }
@@ -176,15 +207,25 @@ fn allow(rules: &OwnedFd, place: &File, access: u64) -> io::Result<()> {
     }
 }
 
-/// Only system calls, so it may run between fork and exec.
+/// The kernel takes it only after [`no_more_rights`]. Only system calls, so both may run between fork and exec.
 pub(super) fn restrict(rules: &OwnedFd) -> io::Result<()> {
+    // SAFETY: takes an open rule set and no memory.
+    if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// From here on `sudo` and the like give nothing, whether the rest is held or not.
+pub(super) fn no_more_rights() -> io::Result<()> {
     let (one, none): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    // SAFETY: neither call touches memory; the second takes an open rule set.
-    let done = unsafe {
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, one, none, none, none) == 0
-            && libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0) == 0
-    };
-    if done { Ok(()) } else { Err(io::Error::last_os_error()) }
+    // SAFETY: only changes this process.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, one, none, none, none) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Folders whose opening would open the whole home are left out, however an environment variable came to name them.
@@ -201,24 +242,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_older_kernel_is_not_said_to_hold_what_it_cannot() {
-        assert!(Held::under(0).stopped.is_empty(), "no Landlock, nothing held");
-        assert_eq!(Held::under(1).stopped, [Power::WriteFiles]);
-        assert!(!Held::under(2).stops(Power::EmptyFiles), "Debian 12 has ABI 2");
-        assert!(Held::under(3).stops(Power::EmptyFiles));
-        assert!(Held::under(6).stops(Power::SignalPrograms));
-        for abi in 0..=20 {
+    fn nothing_is_said_to_be_held_where_another_program_can_be_asked_to_do_it() {
+        for abi in 0..WHOLE {
             assert!(
-                Held::under(abi).open.contains(&Power::AskServices),
-                "a request to a running service is never held, and the screen must be able to say so"
+                Held::under(abi).stopped.is_empty(),
+                "ABI {abi}: a request to the user's own services writes anywhere"
             );
+        }
+        let whole = Held::under(WHOLE);
+        assert!(whole.stops(Power::WriteFiles) && whole.stops(Power::AskPrograms));
+        for power in [
+            Power::AskSystem,
+            Power::ChangeModes,
+            Power::ReadFiles,
+            Power::UseNetwork,
+        ] {
+            assert!(Held::under(20).open.contains(&power), "{power:?} is never held");
         }
     }
 
     #[test]
     fn a_rule_set_can_be_built_for_every_older_kernel() {
         let newest = abi();
-        for abi in 1..=newest.min(6) {
+        for abi in 1..=newest.min(WHOLE) {
             assert!(build(abi, &[std::env::temp_dir()]).unwrap().is_some(), "ABI {abi}");
         }
         assert!(build(0, &[]).unwrap().is_none());

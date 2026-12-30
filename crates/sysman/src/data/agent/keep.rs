@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::group::Group;
 use super::{limit, tree};
 
 pub const ARGUMENT: &str = "--agent-keeper";
@@ -17,11 +18,17 @@ const FIRST_FD: RawFd = 3;
 const GENTLY: Duration = Duration::from_secs(2);
 const AT_MOST: Duration = Duration::from_secs(5);
 const SWEEP_MILLIS: i32 = 5000;
+const TICK: Duration = Duration::from_millis(20);
+/// Reaped in one go; an agent that forks without end must not keep the keeper from anything else.
+const AT_ONCE: usize = 1000;
+/// Longer than the keeper needs to end all.
+pub(super) const KEEPER_TAKES: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Job {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// All of it; nothing is inherited.
     pub env: BTreeMap<String, String>,
     pub folder: PathBuf,
     pub writable: Vec<PathBuf>,
@@ -31,9 +38,12 @@ pub(super) struct Job {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Word {
-    Up,
+    /// With the control group that the agent runs in, if it has one.
+    Up(Option<PathBuf>),
     NotStarted(String),
     Over(Option<i32>, Option<i32>),
+    /// The last one. True when nothing that the agent started is left.
+    Done(bool),
 }
 
 pub(super) struct Kept {
@@ -120,20 +130,38 @@ pub fn run() -> ! {
         libc::setsid();
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1 as libc::c_ulong, 0, 0, 0);
     }
-    let started = read_job(&mut control).and_then(|job| launch(&job, stdin, stdout, stderr));
-    let child = match started {
-        Ok(child) => child,
+    let started = close_on_exec()
+        .and_then(|()| read_job(&mut control))
+        .and_then(|job| launch(&job, stdin, stdout, stderr));
+    let (child, group) = match started {
+        Ok(started) => started,
         Err(e) => {
             tell(&mut words, &Word::NotStarted(e.to_string()));
+            tell(&mut words, &Word::Done(true));
             std::process::exit(1);
         }
     };
-    tell(&mut words, &Word::Up);
+    tell(&mut words, &Word::Up(group.as_ref().map(|g| g.folder().to_owned())));
     if let Some(status) = watch(child.id() as i32, &control) {
         tell(&mut words, &Word::Over(status.code(), status.signal()));
     }
-    end_all();
+    let gone = end_all(group.as_ref());
+    drop(group);
+    tell(&mut words, &Word::Done(gone));
     std::process::exit(0);
+}
+
+/// Whatever sysman or a library in it left open is not for the agent, which could write through it.
+fn close_on_exec() -> io::Result<()> {
+    for entry in fs::read_dir("/proc/self/fd")? {
+        if let Some(fd) = entry?.file_name().to_str().and_then(|n| n.parse::<RawFd>().ok())
+            && fd >= FIRST_FD
+        {
+            // SAFETY: only sets a flag, and fails on the descriptor that listed them if that is closed by now.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    }
+    Ok(())
 }
 
 fn taken() -> Option<[File; 5]> {
@@ -165,16 +193,22 @@ fn read_job(control: &mut File) -> io::Result<Job> {
     Err(io::ErrorKind::UnexpectedEof.into())
 }
 
-fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<Child> {
+fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Child, Option<Group>)> {
     let rules = if job.hold {
         Some(limit::ruleset(&job.writable)?.ok_or_else(|| io::Error::other("the kernel does not hold it"))?)
     } else {
         None
     };
+    #[cfg(test)]
+    let group = (!job.env.contains_key(super::tests::NO_GROUP)).then(Group::make).flatten();
+    #[cfg(not(test))]
+    let group = Group::make();
+    let entrance = group.as_ref().and_then(|g| g.entrance().ok());
     let keeper = std::process::id() as libc::pid_t;
     let mut command = Command::new(&job.program);
     command
         .args(&job.args)
+        .env_clear()
         .envs(&job.env)
         .current_dir(&job.folder)
         .stdin(stdin)
@@ -187,10 +221,16 @@ fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<Chil
             if libc::getppid() != keeper {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
+            if let Some(entrance) = &entrance {
+                libc::write(entrance.as_raw_fd(), c"0".as_ptr().cast(), 1);
+            }
+            limit::no_more_rights()?;
             rules.as_ref().map_or(Ok(()), limit::restrict)
         });
     }
-    command.spawn()
+    let child = command.spawn()?;
+    // Some systems let a user make a group but not move a process into it.
+    Ok((child, group.filter(|g| !g.empty())))
 }
 
 /// `None` when sysman closed the control pipe or died, which reads the same.
@@ -202,21 +242,18 @@ fn watch(child: i32, control: &File) -> Option<ExitStatus> {
         events: libc::POLLIN,
         revents: 0,
     });
+    let mut more = false;
     loop {
         // SAFETY: the pointer and count describe `fds`.
-        unsafe { libc::poll(fds.as_mut_ptr(), 2, SWEEP_MILLIS) };
-        let mut over = None;
-        while let Some((pid, status)) = reap() {
-            if pid == child {
-                over = Some(status);
-            }
-        }
-        if over.is_some() {
-            return over;
+        unsafe { libc::poll(fds.as_mut_ptr(), 2, if more { 0 } else { SWEEP_MILLIS }) };
+        let reaped: Vec<_> = std::iter::from_fn(reap).take(AT_ONCE).collect();
+        if let Some(&(_, status)) = reaped.iter().find(|(pid, _)| *pid == child) {
+            return Some(status);
         }
         if fds[0].revents != 0 {
             return None;
         }
+        more = reaped.len() == AT_ONCE;
     }
 }
 
@@ -240,8 +277,8 @@ fn childless() -> bool {
     asked == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
 }
 
-/// Orphans come to this process, so ending only its own children reaches all, and none of those numbers can be reused.
-fn end_all() {
+/// Orphans come to this process, so its own children are all there are. False when one that forks fast got away.
+fn end_all(group: Option<&Group>) -> bool {
     let start = Instant::now();
     let mut asked = HashSet::new();
     let own = std::process::id() as i32;
@@ -253,7 +290,13 @@ fn end_all() {
                 unsafe { libc::kill(pid, if gently { libc::SIGTERM } else { libc::SIGKILL }) };
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
-        while reap().is_some() {}
+        if let Some(group) = group.filter(|_| !gently) {
+            group.kill();
+        }
+        if std::iter::from_fn(reap).take(AT_ONCE).count() < AT_ONCE {
+            std::thread::sleep(TICK);
+            std::iter::from_fn(reap).take(AT_ONCE).for_each(drop);
+        }
     }
+    childless()
 }
