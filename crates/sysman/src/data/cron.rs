@@ -54,6 +54,8 @@ pub struct Fields {
     pub either_day: bool,
     /// Neither minute nor hour began with `*`: a time the clock skips runs after the jump, a repeated one runs once.
     pub fixed: bool,
+    /// cronie picks one minute in this range each time it loads the table; `minutes` holds only the first.
+    pub random_minute: Option<(u8, u8)>,
 }
 
 impl Fields {
@@ -118,6 +120,14 @@ impl Fields {
             let even = n > 1 && size.is_multiple_of(n) && values.len() as u32 == size / n && values[0] < n;
             (even && values.windows(2).all(|w| w[1] - w[0] == n)).then_some((n, values[0]))
         };
+        if let Some((from, to)) = self.random_minute {
+            let within = |h: u32| format!("from {h:02}:{from:02} to {h:02}:{to:02}");
+            if every_hour {
+                return Some(format!("every hour at a random minute from :{from:02} to :{to:02}"));
+            }
+            let at: Vec<String> = hours.iter().map(|h| within(*h)).collect();
+            return (at.len() <= 6).then(|| format!("at a random minute {}", list(&at)));
+        }
         let often = if minutes.len() == 60 {
             Some("every minute".to_owned())
         } else {
@@ -289,12 +299,31 @@ fn field(text: &str, min: u32, max: u32, names: &[&str]) -> Result<u64, String> 
     Ok(mask)
 }
 
+fn random_range(text: &str, min: u8, max: u8) -> Result<Option<(u8, u8)>, String> {
+    let Some((from, to)) = text.split_once('~') else {
+        return Ok(None);
+    };
+    let bound = |v: &str, open: u8| match v {
+        "" => Some(open),
+        v => v.parse().ok().filter(|n| (min..=max).contains(n)),
+    };
+    match (bound(from, min), bound(to, max)) {
+        (Some(from), Some(to)) if from <= to => Ok(Some((from, to))),
+        _ => Err(format!("\"{text}\" is not a range between {min} and {max}")),
+    }
+}
+
 fn fields(words: [&str; 5]) -> Result<Fields, String> {
     let [minute, hour, day, month, weekday] = words;
+    let random_minute = random_range(minute, 0, 59)?;
     let mut weekdays = field(weekday, 0, 7, &DAYS)?;
     weekdays = (weekdays | weekdays >> 7) & 0x7f;
     Ok(Fields {
-        minutes: field(minute, 0, 59, &[])?,
+        minutes: match random_minute {
+            Some((from, _)) => 1 << from,
+            None => field(minute, 0, 59, &[])?,
+        },
+        random_minute,
         hours: field(hour, 0, 23, &[])? as u32,
         days: field(day, 1, 31, &[])? as u32,
         months: field(month, 1, 12, &MONTHS)? as u16,
@@ -747,6 +776,30 @@ mod tests {
         assert_eq!(set("0 0 * * 7").weekdays, set("0 0 * * sun").weekdays);
         assert_eq!(set("0 0 * * 5-7").weekdays, 0b110_0001);
         assert_eq!(set("@Daily"), set("0 0 * * *"));
+    }
+
+    #[test]
+    fn cronies_random_range_is_a_job_that_says_the_minute_is_random() {
+        assert_eq!(
+            cron("0~59 3 * * *").words().as_deref(),
+            Some("every day at a random minute from 03:00 to 03:59")
+        );
+        assert_eq!(
+            cron("~ * * * *").words().as_deref(),
+            Some("every hour at a random minute from :00 to :59")
+        );
+        assert_eq!(
+            next("10~20 3 * * *", "UTC", "2027-01-01T00:00:00Z", 2),
+            ["01-01 03:10+00:00", "01-02 03:10+00:00"],
+            "one run an hour, not one for every minute it might fall on"
+        );
+        let bad = parse(
+            "30~10 3 * * * root true\n0~60 3 * * * root true\n",
+            "/etc/crontab".as_ref(),
+            None,
+        )
+        .bad;
+        assert_eq!(bad.len(), 2);
     }
 
     #[test]

@@ -224,7 +224,10 @@ fn an_instances_own_file_state_is_kept_over_its_templates() {
     let fake = Fake::default();
     fake.set(|m| {
         m.units = vec![row("serial-getty@ttyS0.service", "active", "running")];
-        m.files = vec![("/usr/lib/systemd/system/serial-getty@.service".into(), "indirect".into())];
+        m.files = vec![(
+            "/usr/lib/systemd/system/serial-getty@.service".into(),
+            "indirect".into(),
+        )];
         m.props.insert(
             "serial-getty@ttyS0.service".into(),
             Ok(props([("UnitFileState", "enabled-runtime".into())])),

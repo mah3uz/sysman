@@ -1157,7 +1157,10 @@ mod tests {
         let shell = read(CHSH, "changed user 'erin' shell to '/bin/bash'");
         assert_eq!(shell.user.as_deref(), Some("erin"));
         assert_eq!(shell.detail.as_deref(), Some("shell to '/bin/bash'"));
-        assert_eq!(read(UNIX_UPDATE, "password changed for erin").user.as_deref(), Some("erin"));
+        assert_eq!(
+            read(UNIX_UPDATE, "password changed for erin").user.as_deref(),
+            Some("erin")
+        );
     }
 
     #[test]

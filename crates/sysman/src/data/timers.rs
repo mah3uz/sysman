@@ -350,6 +350,7 @@ fn calendar(spec: &str) -> Option<(Fields, Option<String>)> {
             weekdays: weekdays.map_or(Some(0x7f), weekday_set)?,
             either_day: false,
             fixed: !minute.starts_with('*') && !hour.starts_with('*'),
+            random_minute: None,
         },
         zone,
     ))

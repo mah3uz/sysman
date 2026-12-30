@@ -42,6 +42,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
     Package(String),
+    Generator(Option<String>),
     None,
     Unknown(String),
 }

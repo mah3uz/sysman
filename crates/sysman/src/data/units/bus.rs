@@ -170,7 +170,6 @@ impl Manager for Bus {
     }
 }
 
-/// The interface holding what is particular to a kind of unit, such as its `Result`.
 fn interface(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "service" => "Service",

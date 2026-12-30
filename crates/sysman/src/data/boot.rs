@@ -16,7 +16,8 @@ const PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const UNIT: &str = "org.freedesktop.systemd1.Unit";
 /// A unit that began this soon after one it is ordered after was held back by it.
-const DIRECTLY_US: u64 = 50_000;
+// a slow machine's manager was seen taking 53 ms to start what a finished unit had freed
+const DIRECTLY_US: u64 = 100_000;
 const STARTUP_FINISHED: &str = "b07a249cd024414a82dd00cd181378ff";
 const CONTAINERS: &[&str] = &[
     "systemd-nspawn",
