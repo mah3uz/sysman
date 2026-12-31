@@ -76,6 +76,8 @@
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Quiet alerts:** `sysmand` can keep one alert or a whole rule quiet, for today or for good. It is still recorded, and what becomes critical still speaks up unless you said never.
 - **More from the keyboard:** Tab leaves tables, Logs has keys for following, errors, findings and filtering by app (`x` now hides the app; `m` marks a line), Ctrl+K acts on the selected service, process or search, and `?` lists only what works on the open screen.
+- **Ctrl+K finds more:** ports and process numbers, log sources, folders, and the addresses your programs talk to.
+- **`sysman mark`** keeps the moment something happened, with your words if you like, without opening a window. Put it on a keyboard shortcut, or press Ctrl+M in sysman. The moment shows on the charts and in Ask.
 - **Why a service failed:** Help shows its own last words from the log, what they mean where sysman knows, what changed since it last worked, and what to try. Ask about a line of the log, and it explains it or says that it does not know.
 - **Storage, in Settings:** what the recorded history takes, how far back it goes and how long it is kept. Delete all of it, what is older than some days, or a time chosen there or in Explorer; nothing of it stays in the files.
 - **Narrow windows:** side panels make room for the list or chart and come back by themselves when there is space again.

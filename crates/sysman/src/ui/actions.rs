@@ -1,6 +1,8 @@
 use gpui::{Action, App, KeyBinding, NavigationDirection, SharedString, Window, actions};
 use gpui_component::WindowExt;
+use gpui_component::notification::Notification;
 
+use crate::data::marks;
 use crate::ui::context::Link;
 use crate::ui::keys_sheet;
 use crate::ui::settings;
@@ -17,6 +19,7 @@ actions!(
         Find,
         Search,
         ShowKeys,
+        MarkMoment,
         GoToTime,
         ToggleDetails,
         ToggleHierarchy,
@@ -111,6 +114,7 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("/", Search, "Go to the search field").unless_typing(),
         Binding::new("ctrl-f", Search, "Go to the search field"),
         Binding::new("ctrl-,", OpenSettings, "Settings"),
+        Binding::new("ctrl-m", MarkMoment, "Mark this moment"),
         Binding::new("alt-left", GoBack, "Back"),
         Binding::new("alt-right", GoForward, "Forward"),
         Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
@@ -198,6 +202,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
     cx.on_action(|_: &Search, cx| unless_dialog(cx, shell::search));
     cx.on_action(|_: &ShowKeys, cx| unless_dialog(cx, keys_sheet::open));
+    cx.on_action(|_: &MarkMoment, cx| unless_dialog(cx, mark_now));
     cx.on_action(|_: &OpenSettings, cx| unless_dialog(cx, |_, cx| settings::open(cx)));
     cx.on_action(|_: &GoBack, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Back, cx)));
     cx.on_action(|_: &GoForward, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Forward, cx)));
@@ -206,6 +211,16 @@ pub fn install(cx: &mut App) {
             shell::navigate(tab, views::current(tab, cx), Link::default(), cx)
         })
     });
+}
+
+fn mark_now(window: &mut Window, cx: &mut App) {
+    let now = jiff::Timestamp::now().as_second();
+    let said = match marks::add(&marks::path(), now, "") {
+        Ok(mark) => Notification::success(format!("Marked {}.", marks::clock(mark.t, "%H:%M:%S"))),
+        Err(e) => Notification::warning(format!("Could not keep the mark: {e}")),
+    };
+    window.push_notification(said, cx);
+    window.refresh();
 }
 
 /// What lies behind a modal dialog cannot be clicked, so a key must not change it either.
@@ -262,6 +277,18 @@ mod tests {
                 b.keys
             );
         }
+    }
+
+    // the moment is gone by the time a screen is found, so the key works from any of them
+    #[gpui::test]
+    fn ctrl_m_marks_the_moment_wherever_one_is(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marks.json");
+        marks::INSTEAD.set(path.clone());
+        let (_shell, cx) = test_window(cx);
+        cx.simulate_keystrokes("ctrl-m");
+        settle(cx);
+        assert_eq!(marks::read(&path).len(), 1);
     }
 
     #[test]

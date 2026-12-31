@@ -110,6 +110,10 @@ impl Client {
         self.request(path.ok_or(Problem::NoDaemon)?, "connections")
     }
 
+    pub fn listeners(&mut self, path: Option<&Path>) -> Result<Listeners, Problem> {
+        self.request(path.ok_or(Problem::NoDaemon)?, "listeners")
+    }
+
     fn request<T: DeserializeOwned>(&mut self, path: &Path, cmd: &str) -> Result<T, Problem> {
         let line = match self.exchange(cmd) {
             Some(line) => line,

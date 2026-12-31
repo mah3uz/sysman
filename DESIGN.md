@@ -11,6 +11,7 @@ GPUI app (`sysman`) that shows them live and as history.
 | History | SQLite, plus a small crash log whose last samples are forced to disk. |
 | Live data | The daemon serves it over a Unix socket. |
 | Paths | XDG directories. |
+| Marks | `sysman mark` writes the app's own `marks.json` under a file lock, so it needs no running program and the socket has no request that reads or deletes one. |
 | DB model | Numeric series with rollups; list-shaped data as JSON snapshots. |
 | Processes | Every process recorded every 10 s (48 h raw, 7 days of 1-minute rollups); top N in the crash log; the full table also on the socket. Each instance's parent pid and cgroup path are recorded once, when it is first seen, so the app can say why a process ran after it has exited. |
 | Crash log | A ring file of compressed samples, a day or two of them; `sysmand --log` prints it as JSON Lines. |

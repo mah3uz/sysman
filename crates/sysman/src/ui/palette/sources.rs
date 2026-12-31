@@ -1,8 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::path::PathBuf;
 
 use gpui::SharedString;
 use gpui_kit_assets::IconName;
 use schema::Sample;
+use schema::connections::Table;
+use schema::listeners::{Listeners, Protocol};
 use schema::processes::Process;
 use schema::startup::clean;
 use schema::storage::StorageMeta;
@@ -10,10 +14,11 @@ use serde::Deserialize;
 
 use super::rank::Text;
 use crate::data::live::{Live, socket_path};
+use crate::data::logs::{Part, open_journal, written};
 use crate::data::prefs::Prefs;
 use crate::data::units::{self, Unit};
 use crate::data::why::unescape;
-use crate::data::{net, process};
+use crate::data::{connections, net, process};
 use crate::screens::dashboard::whole_disk;
 use crate::screens::explorer::catalog::CHARTS;
 use crate::ui::actions::{Binding, Find, OpenTab};
@@ -23,11 +28,14 @@ use crate::ui::shell::Tab;
 use crate::ui::views::View;
 
 /// In the order equal matches are listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// An action of the open screen.
     Here,
     Screen,
+    Path,
+    Port,
+    Pid,
     Action,
     Setting,
     Service,
@@ -35,9 +43,22 @@ pub enum Kind {
     User,
     Disk,
     Adapter,
+    Remote,
     Metric,
     Filter,
     Unit,
+    LogSource,
+}
+
+/// The most of a kind that is listed, where a machine has hundreds.
+pub const FEW: usize = 5;
+/// More than any machine's journal usefully names; beyond it typing would slow.
+const LOG_SOURCES: usize = 1500;
+
+impl Kind {
+    pub fn handful(self) -> bool {
+        matches!(self, Self::Port | Self::Pid | Self::Remote | Self::LogSource)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +82,8 @@ pub struct Entry {
     pub detail: SharedString,
     pub keys: SharedString,
     pub go: Go,
+    /// The port or PID it is, found by typing it whole.
+    pub(super) number: Option<u32>,
     pub(super) text: Text,
     pub(super) beside: Text,
 }
@@ -79,6 +102,11 @@ impl Entry {
             Kind::Metric => "Metric",
             Kind::Filter => "Saved filter",
             Kind::Unit => "Unit",
+            Kind::Path => "Folder",
+            Kind::Port => "Port",
+            Kind::Pid => "Process",
+            Kind::Remote => "Address",
+            Kind::LogSource => "Log source",
         };
         // names come from other programs
         let (name, detail) = (clean(name), clean(detail));
@@ -93,6 +121,7 @@ impl Entry {
             detail: detail.into(),
             keys: SharedString::default(),
             go,
+            number: None,
         }
     }
 
@@ -256,22 +285,129 @@ fn adapters(sample: &Sample) -> Vec<Entry> {
         .collect()
 }
 
+/// A path as typed, offered to the two screens that take a folder.
+pub fn paths(typed: &str, home: Option<PathBuf>) -> Vec<Entry> {
+    let folder = match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            home.map(|home| home.join(rest.trim_start_matches('/')))
+        }
+        Some(_) => None,
+        None => typed.starts_with('/').then(|| PathBuf::from(typed)),
+    };
+    let Some(folder) = folder else {
+        return Vec::new();
+    };
+    let go = |view| Go::Link(Tab::Disk, view, Subject::Folder(folder.clone()));
+    let entry = |name: String, view| Entry::new(Kind::Path, IconName::Folder, &name, "Disk", go(view));
+    vec![
+        entry(format!("Find files in {typed}"), View::Find),
+        entry(format!("Show {typed} in Disk Map"), View::DiskMap),
+    ]
+}
+
+pub fn ports(listeners: &Listeners) -> Vec<Entry> {
+    let mut open: BTreeMap<u16, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
+    for l in &listeners.listeners {
+        let (protocols, programs) = open.entry(l.port).or_default();
+        protocols.insert(match l.protocol {
+            Protocol::Tcp | Protocol::Tcp6 => "TCP",
+            Protocol::Udp | Protocol::Udp6 => "UDP",
+        });
+        programs.extend(l.holders.iter().map(|h| h.comm.as_str()));
+    }
+    open.into_iter()
+        .map(|(port, (protocols, programs))| {
+            let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
+            let protocols = protocols.into_iter().collect::<Vec<_>>().join(" and ");
+            let by = if programs.is_empty() {
+                "a program that could not be read"
+            } else {
+                &programs
+            };
+            let go = Go::Link(Tab::Network, View::Connections, Subject::Port(port));
+            let detail = format!("Listening, {protocols} · {by}");
+            let entry = Entry::new(Kind::Port, IconName::Radio, &format!("Port {port}"), &detail, go);
+            Entry {
+                number: Some(port.into()),
+                ..entry.found_by(&programs)
+            }
+        })
+        .collect()
+}
+
+pub fn remotes(table: &Table) -> Vec<Entry> {
+    let mut talking: BTreeMap<IpAddr, (usize, BTreeSet<&str>)> = BTreeMap::new();
+    for c in &table.connections {
+        if c.remote.addr.is_unspecified() || c.remote.port == 0 {
+            continue;
+        }
+        let (n, programs) = talking.entry(c.remote.addr.to_canonical()).or_default();
+        *n += 1;
+        programs.extend(c.comm.as_deref());
+    }
+    talking
+        .into_iter()
+        .map(|(address, (n, programs))| {
+            let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
+            let count = if n == 1 {
+                "1 connection".into()
+            } else {
+                format!("{n} connections")
+            };
+            let parts = [count, programs];
+            let detail: Vec<&str> = parts.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
+            let go = Go::Link(Tab::Network, View::Connections, Subject::Remote(address));
+            Entry::new(
+                Kind::Remote,
+                IconName::Globe,
+                &address.to_string(),
+                &detail.join(" · "),
+                go,
+            )
+            .found_by("")
+        })
+        .collect()
+}
+
+/// `units` and `programs` as the journal names them.
+pub fn log_sources(units: &[String], programs: &[String]) -> Vec<Entry> {
+    // a scope is a session or one launch of an app, and there are thousands
+    let units = units.iter().filter(|u| !u.ends_with(".scope")).map(|u| ("unit", u));
+    let programs = programs.iter().map(|p| ("app", p));
+    units
+        .chain(programs)
+        .take(LOG_SOURCES)
+        .map(|(key, name)| {
+            let query = written(false, &Part::Key(key), name);
+            let go = Go::Link(Tab::Logs, View::Main, Subject::LogQuery(query));
+            let detail = format!("Its lines in Logs, {key}:");
+            let mut entry = Entry::new(Kind::LogSource, IconName::FileText, name, &detail, go).found_by("");
+            entry.id = format!("log-{key}:{name}");
+            entry
+        })
+        .collect()
+}
+
 /// What another program is asked for, each on its own so that a slow one keeps nothing else back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Processes,
     System,
     User,
+    Network,
+    Journal,
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Self::Processes, Self::System, Self::User];
+    pub const ALL: [Source; 5] = [Self::Processes, Self::System, Self::User, Self::Network, Self::Journal];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Processes => "processes and users",
             Self::System => "services",
             Self::User => "your own services",
+            Self::Network => "ports and connections",
+            Self::Journal => "log sources",
         }
     }
 
@@ -294,8 +430,29 @@ impl Source {
                 let table = process::table(&path).map_err(|e| format!("{e:#}"))?;
                 Ok(processes(&table.rows)
                     .into_iter()
+                    .chain(pids(&table.rows))
                     .chain(users(&table.rows, owner))
                     .collect())
+            }
+            Self::Network => {
+                let path = socket_path();
+                let mut client = connections::Client::default();
+                let why = |p| match p {
+                    connections::Problem::NoDaemon => "the collector is not running".to_owned(),
+                    connections::Problem::TooOld => "the collector is too old".to_owned(),
+                    connections::Problem::Failed(e) => e,
+                };
+                let table = client.table(path.as_deref()).map_err(why)?;
+                let listeners = client.listeners(path.as_deref()).map_err(why)?;
+                Ok(ports(&listeners).into_iter().chain(remotes(&table)).collect())
+            }
+            Self::Journal => {
+                let mut journal = open_journal().map_err(|e| format!("{e:#}"))?;
+                let mut unique = |field| journal.unique(field).map_err(|e| format!("{e:#}"));
+                let (mut units, mut programs) = (unique("_SYSTEMD_UNIT")?, unique("_COMM")?);
+                units.sort_unstable();
+                programs.sort_unstable();
+                Ok(log_sources(&units, &programs))
             }
         }
     }
@@ -379,6 +536,31 @@ pub fn processes(table: &[Process]) -> Vec<Entry> {
                 &detail,
                 Go::Link(Tab::Processes, View::Main, subject),
             )
+        })
+        .collect()
+}
+
+/// Each process by its number, for who types one.
+pub fn pids(table: &[Process]) -> Vec<Entry> {
+    table
+        .iter()
+        .map(|p| {
+            let subject = Subject::Process {
+                comm: p.comm.clone(),
+                instance: Some((p.pid, p.start_time)),
+            };
+            let go = Go::Link(Tab::Processes, View::Main, subject);
+            let name = format!("PID {} · {}", p.pid, p.comm);
+            let mut entry = Entry::new(
+                Kind::Pid,
+                IconName::AppWindow,
+                &name,
+                p.user.as_deref().unwrap_or_default(),
+                go,
+            );
+            entry.id = format!("pid:{}:{}", p.pid, p.start_time);
+            entry.number = Some(p.pid);
+            entry
         })
         .collect()
 }

@@ -38,6 +38,20 @@ fn process(pid: u32, comm: &str, user: &str) -> Process {
     .unwrap()
 }
 
+fn listener(port: u16, protocol: &str, comm: &str, pid: u32) -> serde_json::Value {
+    serde_json::json!({
+        "protocol": protocol, "address": "0.0.0.0", "port": port, "uid": 0, "inode": port,
+        "holders": [{ "pid": pid, "start_time": 1, "comm": comm }],
+    })
+}
+
+fn connection(remote: &str, port: u16, comm: &str) -> serde_json::Value {
+    serde_json::json!({
+        "proto": "tcp", "state": "established", "direction": "out", "local": { "addr": "10.0.0.2", "port": 50000 },
+        "remote": { "addr": remote, "port": port }, "uid": 1000, "comm": comm, "cookie": port, "since": 1,
+    })
+}
+
 fn service(name: &str, description: &str, user: bool) -> Unit {
     Unit {
         kind: name.rsplit_once('.').unwrap().1.into(),
@@ -53,6 +67,7 @@ fn machine() -> Vec<(Source, Answer)> {
         process(11, "firefox", "ann"),
         process(12, "bluetoothd", "root"),
         process(13, "node", "ann"),
+        process(80, "postgres", "ann"),
     ];
     let units = [
         service("bluetooth.service", "Bluetooth service", false),
@@ -62,7 +77,25 @@ fn machine() -> Vec<(Source, Answer)> {
     ];
     let mut processes = sources::processes(&table);
     processes.extend(sources::users(&table, |pid| Some(if pid == 12 { 0 } else { 1000 })));
+    processes.extend(sources::pids(&table));
+    let listeners = serde_json::from_value(serde_json::json!({ "listeners": [
+        listener(8080, "tcp", "node", 13),
+        listener(5432, "tcp", "postgres", 80),
+        listener(5432, "tcp6", "postgres", 80),
+        listener(80, "tcp", "nginx", 14),
+    ]}))
+    .unwrap();
+    let talking = serde_json::from_value(serde_json::json!({ "t": 1.0, "total": 2, "connections": [
+        connection("192.168.1.20", 443, "firefox"),
+        connection("192.168.1.20", 22, "ssh"),
+    ]}))
+    .unwrap();
+    let mut network = sources::ports(&listeners);
+    network.extend(sources::remotes(&talking));
+    let logged = sources::log_sources(&["cups.service".into(), "session-1.scope".into()], &["pipewire".into()]);
     vec![
+        (Source::Network, Ok(network)),
+        (Source::Journal, Ok(logged)),
         (Source::Processes, Ok(processes)),
         (Source::System, Ok(sources::units(&units))),
         (Source::User, Err("no session bus".into())),
@@ -398,4 +431,128 @@ fn a_search_is_run_and_copied_from_the_palette(cx: &mut TestAppContext) {
         assert!(window.is_action_available(&ChooseFindFolder, cx));
         assert!(!window.is_action_available(&StopFind, cx));
     });
+}
+
+fn found(text: &str, cx: &mut VisualTestContext) -> Vec<(&'static str, String, Go)> {
+    let palette = palette(everything(), cx);
+    search(&palette, text, cx);
+    palette.read_with(cx, |this, _| {
+        let entry = |&i: &usize| &this.entries[i];
+        let row = |e: &Entry| (e.word, e.name.to_string(), e.go.clone());
+        this.found.iter().map(entry).map(row).collect()
+    })
+}
+
+fn link(tab: Tab, view: View, subject: Subject) -> Go {
+    Go::Link(tab, view, subject)
+}
+
+// someone holding a number from an error message means that port or that process, not any number containing it
+#[gpui::test]
+fn a_number_finds_the_port_and_the_process_that_are_it(cx: &mut TestAppContext) {
+    let (_shell, cx) = test_window(cx);
+    let port = |n| link(Tab::Network, View::Connections, Subject::Port(n));
+    let names = |found: &[(&str, String, Go)]| found.iter().map(|f| f.1.clone()).collect::<Vec<_>>();
+
+    let both = found("80", cx);
+    assert_eq!(names(&both), ["Port 80", "PID 80 · postgres"]);
+    assert_eq!(both[0].2, port(80));
+    let process = Subject::Process {
+        comm: "postgres".into(),
+        instance: Some((80, 1080)),
+    };
+    assert_eq!(both[1].2, link(Tab::Processes, View::Main, process));
+
+    assert_eq!(names(&found(":80", cx)), ["Port 80"], ":80 is a port and never PID 80");
+    assert_eq!(found(":8080", cx)[0].2, port(8080));
+    assert!(found(":99999", cx).is_empty() && found("4242", cx).is_empty());
+}
+
+// a server is remembered by its program's name long before by its port
+#[gpui::test]
+fn a_program_an_address_and_a_log_source_each_lead_to_their_screen(cx: &mut TestAppContext) {
+    let (_shell, cx) = test_window(cx);
+    let postgres = found("postgres", cx);
+    let words: Vec<_> = postgres.iter().map(|f| (f.0, f.1.as_str())).collect();
+    assert_eq!(words, [("Process", "postgres"), ("Port", "Port 5432")]);
+
+    let remote = found("192.168", cx);
+    let address = Subject::Remote("192.168.1.20".parse().unwrap());
+    assert_eq!(remote[0].2, link(Tab::Network, View::Connections, address));
+    assert!(
+        found("20", cx).iter().all(|f| f.0 != "Address"),
+        "a number is no address"
+    );
+
+    let cups = found("cups.service", cx);
+    let query = Subject::LogQuery("unit:cups.service".into());
+    assert_eq!(cups[0].2, link(Tab::Logs, View::Main, query));
+    assert_eq!(found("pipewire", cx)[0].0, "Log source");
+    assert!(found("session-1", cx).is_empty(), "a session scope is no source");
+}
+
+// a path pasted from a terminal keeps its capitals, or it names another folder
+#[gpui::test]
+fn a_path_is_offered_to_the_screens_that_take_a_folder(cx: &mut TestAppContext) {
+    let (_shell, cx) = test_window(cx);
+    let folder = |view| link(Tab::Disk, view, Subject::Folder("/var/Log".into()));
+    let gone = found("/var/Log", cx);
+    assert_eq!(gone[0].2, folder(View::Find));
+    assert_eq!(gone[1].2, folder(View::DiskMap));
+    let home = sources::paths("~/Projects", Some("/home/ann".into()));
+    let to = Subject::Folder("/home/ann/Projects".into());
+    assert_eq!(home[0].go, link(Tab::Disk, View::Find, to));
+    assert!(sources::paths("~ann/x", Some("/home/ann".into())).is_empty());
+    assert!(sources::paths("var/log", None).is_empty());
+}
+
+#[gpui::test]
+fn a_busy_machine_lists_a_handful_of_each_kind_and_nothing_found_stays_calm(cx: &mut TestAppContext) {
+    let (_shell, cx) = test_window(cx);
+    let many: Vec<String> = (0..40).map(|n| format!("worker{n}")).collect();
+    let palette = palette(sources::log_sources(&[], &many), cx);
+    cx.run_until_parked();
+    assert_eq!(search(&palette, "worker", cx).len(), sources::FEW);
+    assert_eq!(search(&palette, "nothing-has-this", cx), Vec::<String>::new());
+    assert!(palette.read_with(cx, |this, _| this.offers_logs()));
+}
+
+// ranking runs on the UI thread on every key, so a slow one is felt as lag while typing
+#[gpui::test]
+fn typing_stays_quick_with_a_busy_machine_listed(cx: &mut TestAppContext) {
+    let (_shell, cx) = test_window(cx);
+    let table: Vec<Process> = (0..700)
+        .map(|n| process(n + 100, &format!("program-{n}"), "ann"))
+        .collect();
+    let units: Vec<Unit> = (0..600)
+        .map(|n| service(&format!("unit-{n}.service"), "Some daemon", false))
+        .collect();
+    let open: Vec<_> = (0..300)
+        .map(|n| listener(1000 + n, "tcp", "server", u32::from(n)))
+        .collect();
+    let open = serde_json::from_value(serde_json::json!({ "listeners": open })).unwrap();
+    let logged: Vec<String> = (0..1500).map(|n| format!("unit-{n}.service")).collect();
+    let mut entries = everything();
+    entries.extend(sources::processes(&table));
+    entries.extend(sources::pids(&table));
+    entries.extend(sources::units(&units));
+    entries.extend(sources::ports(&open));
+    entries.extend(sources::log_sources(&logged, &[]));
+    let palette = palette(entries, cx);
+    let mut worst = std::time::Duration::ZERO;
+    for query in ["s", "un", "server", "1100", "daemon unit"] {
+        let quickest = palette.update(cx, |this, _| {
+            this.query = query.into();
+            let timed = |_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(this.ranked(0));
+                start.elapsed()
+            };
+            (0..7).map(timed).min().unwrap()
+        });
+        eprintln!("palette {query:?}: {quickest:?}");
+        worst = worst.max(quickest);
+    }
+    let limit = if cfg!(debug_assertions) { 25 } else { 5 };
+    assert!(worst.as_millis() < limit, "{worst:?}");
 }

@@ -659,6 +659,9 @@ mod tests {
             r#"{"ask":{"unit":{"name":"a","user":false,"restart":true}}}"#,
             r#"{"ask":{"question":"x","answer":"yes"}}"#,
             r#"{"open":"settings"}"#,
+            r#"{"mark":{"words":"x"}}"#,
+            r#"{"marks":"list"}"#,
+            r#"{"unmark":1}"#,
         ] {
             send(format!("{{\"request\":{request},\"token\":null}}\n").as_bytes());
         }

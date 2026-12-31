@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
+use crate::data::marks;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::theme::Theme;
@@ -33,6 +34,8 @@ pub enum Kind {
     Shutdown,
     Suspend,
     Resume,
+    /// Kept by `sysman mark`, never in the history.
+    Mark,
 }
 
 impl Kind {
@@ -76,6 +79,7 @@ impl Kind {
             Self::LinkDrop => IconName::Unplug,
             Self::Boot => IconName::Play,
             Self::Shutdown | Self::Suspend | Self::Resume => IconName::Pause,
+            Self::Mark => IconName::Bookmark,
         }
     }
 
@@ -88,7 +92,7 @@ impl Kind {
             | Self::RestartLoop
             | Self::UnitFailed
             | Self::LinkDrop => t.orange,
-            Self::Port | Self::Account | Self::Packages => t.blue,
+            Self::Port | Self::Account | Self::Packages | Self::Mark => t.blue,
             _ => t.text_secondary,
         }
     }
@@ -152,6 +156,23 @@ pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event
         "SELECT t, kind, summary, data FROM events WHERE t >= ?1 AND t < ?2 ORDER BY t, kind",
         params![from, to],
     )
+}
+
+/// Adds the user's own marks of `[from, to)` to what a chart draws.
+pub fn with_marks(events: &mut Vec<Event>, from: i64, to: i64) {
+    let marks = marks::read(&marks::path()).into_iter();
+    events.extend(marks.filter(|m| (from..to).contains(&m.t)).map(|m| Event {
+        t: m.t,
+        kind: Kind::Mark,
+        summary: if m.words.is_empty() {
+            "Marked".into()
+        } else {
+            format!("Marked: {}", m.words).into()
+        },
+        alert: None,
+        port: None,
+    }));
+    events.sort_by_key(|e| e.t);
 }
 
 /// The data of each account or key change in `[from, to)`, with its time.
@@ -456,5 +477,33 @@ mod tests {
             )),
             "Ended without shutdown"
         );
+    }
+
+    // a chart shows what was marked where the user can set it beside the readings, and only in its own span
+    #[test]
+    fn marks_of_the_span_join_the_events_in_order_of_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marks.json");
+        marks::INSTEAD.set(path.clone());
+        for (t, words) in [(50, "froze"), (5, ""), (500, "later")] {
+            marks::add(&path, t, words).unwrap();
+        }
+        let suspend = Event {
+            t: 20,
+            kind: Kind::Suspend,
+            summary: "".into(),
+            alert: None,
+            port: None,
+        };
+        let mut events = vec![suspend];
+        with_marks(&mut events, 0, 100);
+        let got: Vec<_> = events.iter().map(|e| (e.t, e.kind, &e.summary[..])).collect();
+        let want = [
+            (5, Kind::Mark, "Marked"),
+            (20, Kind::Suspend, ""),
+            (50, Kind::Mark, "Marked: froze"),
+        ];
+        assert_eq!(got, want);
+        assert!(!Kind::Mark.notable(), "a mark is no fault to list beside the crashes");
     }
 }
