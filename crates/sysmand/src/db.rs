@@ -3483,7 +3483,7 @@ mod tests {
             on_disk(&mut db, 1000 << 30, free);
             match i {
                 // killed with readings held, in each way of recording and just after a change
-                100 | 263 | 500 | 790 | 1009 | 1015 | 1200 | 1500 => {
+                100 | 263 | 360 | 500 | 790 | 1009 | 1015 | 1200 | 1500 => {
                     std::mem::forget(db);
                     let log = logged(&dir, &samples, "");
                     db = open(&dir);
