@@ -9,7 +9,7 @@
 - **`sysmanctl`:** names that programs and files chose are in quotation marks, so they can't pass for its own words; a log
   source that is only the program's own word has `"program_checked": false` in JSON, and `logs` no longer gives `cursor`.
   `file:` reads any log sysman knows, in `/var/log`, your home folder, `/run/user` or a place you added on the Logs page,
-  and refuses files that are no logs.
+  and refuses files that are no logs. `sysmanctl logs --files` lists those logs, without what is in them.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.

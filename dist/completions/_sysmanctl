@@ -11,7 +11,7 @@ local -a table=(
     boot       'how the last start went'  '--compare --json --limit --help'
     why        'why it runs, or what is wrong' '--json --limit --help'
     changes    'what changed, newest first'   '--since --json --limit --help'
-    logs       'search the system log'        '--similar --json --limit --help'
+    logs       'search the system log'        '--similar --files --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'
     case       'problems and what helped'     '--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
     agent      'teach your AI agents this computer' '--for --replace --help'

@@ -52,6 +52,7 @@ pub struct Options {
     /// The query of `logs`, or the time of `moment`.
     pub words: Vec<String>,
     pub similar: bool,
+    pub files: bool,
     pub by: crate::processes::By,
     pub failed: bool,
     pub all: bool,

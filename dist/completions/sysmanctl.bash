@@ -9,7 +9,7 @@ _sysmanctl() {
         [boot]='--compare --json --limit --help'
         [why]='--json --limit --help'
         [changes]='--since --json --limit --help'
-        [logs]='--similar --json --limit --help'
+        [logs]='--similar --files --json --limit --help'
         [moment]='--json --limit --help'
         [case]='--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
         [agent]='--for --replace --help'
