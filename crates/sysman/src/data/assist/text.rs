@@ -106,7 +106,14 @@ impl Tail {
 fn ends_in_key(bytes: &[u8], before: bool) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let end = text.rfind("-----END ");
-    open_key(&text[end.unwrap_or(0)..]).is_some() || before && end.is_none()
+    let rest = &text[end.unwrap_or(0)..];
+    let title = |(at, _)| {
+        rest[at..]
+            .lines()
+            .next()
+            .is_some_and(|line: &str| line.contains("PRIVATE KEY"))
+    };
+    rest.match_indices("-----BEGIN ").any(title) || before && end.is_none()
 }
 
 /// The start of a text up to the end of a line or a word, since half a secret may not look like one.

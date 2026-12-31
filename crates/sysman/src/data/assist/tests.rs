@@ -292,7 +292,9 @@ fn no_card_is_made_of_a_question_that_was_withdrawn() {
     withdrawn.add(1);
     let (asks, asked) = mpsc::channel();
     let (tx, made) = mpsc::channel();
-    [1, 2].map(|id| asks.send(ask(id)).unwrap());
+    for id in [1, 2] {
+        asks.send(ask(id)).unwrap();
+    }
     drop(asks);
     desk::make_cards(&asked, &tx, &ground, &withdrawn);
     drop(tx);
