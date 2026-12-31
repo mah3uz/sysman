@@ -13,7 +13,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::attach::{self, Attachment};
 use super::words::Notice;
-use crate::why::{bus_within, get_all, take};
+use crate::why::{bus_within, take};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -84,7 +84,12 @@ pub struct DesktopPortal;
 
 impl Portal for DesktopPortal {
     fn is_there(&self) -> bool {
-        bus_within(false, ANSWER_TAKES).is_ok_and(|bus| get_all(&bus, PORTAL, PATH, SCREENSHOT).is_ok())
+        // unlike a reading, this may start it
+        let properties = Some("org.freedesktop.DBus.Properties");
+        bus_within(false, ANSWER_TAKES).is_ok_and(|bus| {
+            bus.call_method(Some(PORTAL), PATH, properties, "GetAll", &(SCREENSHOT,))
+                .is_ok()
+        })
     }
 
     fn screenshot(&self) -> Result<Option<String>, String> {

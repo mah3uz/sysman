@@ -7189,6 +7189,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-io",
  "base64 0.22.1",
  "flate2",
  "grep-matcher",

@@ -450,6 +450,34 @@ fn an_unsynchronised_clock_counts_only_with_a_time_service_on() {
 }
 
 #[test]
+fn the_clock_is_judged_as_the_time_service_would_without_starting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("50-own.list"), "# a comment\n\nown-time.service\n").unwrap();
+    let services = time_services(&[dir.path(), &dir.path().join("none")]);
+    let unit = |name: &str, active: &str| Listed {
+        name: name.into(),
+        active: active.into(),
+        ..Listed::default()
+    };
+    let ntp = |name, active| clock(CLOCK_ADRIFT_US, &Ok(vec![unit(name, active)]), &services).unwrap();
+    let on = Clock {
+        ntp: true,
+        synced: false,
+    };
+    assert_eq!(ntp("own-time.service", "active"), on);
+    assert_eq!(ntp("chronyd.service", "activating"), on);
+    for (name, active) in [("chronyd.service", "inactive"), ("web.service", "active")] {
+        assert!(!ntp(name, active).ntp, "{name}");
+    }
+    let no_bus = Err("no bus".to_owned());
+    assert_eq!(clock(CLOCK_ADRIFT_US, &no_bus, &services), Err("no bus".into()));
+    assert!(
+        clock(1_000, &no_bus, &services).unwrap().synced,
+        "the kernel says so by itself"
+    );
+}
+
+#[test]
 fn a_flooded_server_gets_one_calm_line() {
     let tries = (0..5000).map(|i| sshd(i, "Failed password for invalid user x from 10.0.0.1 port 5 ssh2"));
     let now = assess(Inputs {
