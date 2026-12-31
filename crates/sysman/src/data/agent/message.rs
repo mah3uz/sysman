@@ -207,7 +207,7 @@ fn masked_by(text: &str, hide: fn(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut key = String::new();
     for line in text.split_inclusive('\n') {
-        if !key.is_empty() || (line.contains("-----BEGIN ") && line.contains("PRIVATE KEY")) {
+        if !key.is_empty() || redact::begins_key(line) {
             key.push_str(line);
             if line.contains("-----END ") {
                 out.push_str(&hide(&std::mem::take(&mut key)));
@@ -267,6 +267,14 @@ mod tests {
         let sent = quoted("a\n-----BEGIN PRIVATE KEY-----\nAAAA\nBBBB\n-----END PRIVATE KEY-----\nafter");
         assert!(!sent.contains("AAAA") && !sent.contains("BBBB"), "{sent}");
         assert!(sent.contains("| after"));
+        let title = "OpenVPN Static key V1";
+        let sent = quoted(&format!(
+            "<tls-crypt>\n-----BEGIN {title}-----\n0a1b2c\n3d4e5f\n-----END {title}-----\n</tls-crypt>"
+        ));
+        assert!(!sent.contains("0a1b2c") && !sent.contains("3d4e5f"), "{sent}");
+        assert!(sent.contains("| </tls-crypt>"));
+        let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----";
+        assert!(quoted(certificate).contains("| QUJD"), "everybody may know it");
     }
 
     #[test]

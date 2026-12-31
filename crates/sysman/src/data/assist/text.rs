@@ -55,7 +55,7 @@ fn open_key(text: &str) -> Option<usize> {
     for line in text.split_inclusive('\n') {
         if line.contains("-----END ") && line.ends_with('\n') {
             key = None;
-        } else if key.is_none() && line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
+        } else if key.is_none() && redact::begins_key(line) {
             key = Some(at);
         }
         at += line.len();
@@ -107,13 +107,7 @@ fn ends_in_key(bytes: &[u8], before: bool) -> bool {
     let text = String::from_utf8_lossy(bytes);
     let end = text.rfind("-----END ");
     let rest = &text[end.unwrap_or(0)..];
-    let title = |(at, _)| {
-        rest[at..]
-            .lines()
-            .next()
-            .is_some_and(|line: &str| line.contains("PRIVATE KEY"))
-    };
-    rest.match_indices("-----BEGIN ").any(title) || before && end.is_none()
+    redact::begins_key(rest) || before && end.is_none()
 }
 
 /// The start of a text up to the end of a line or a word, since half a secret may not look like one.
