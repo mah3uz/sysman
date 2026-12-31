@@ -537,7 +537,12 @@ fn text(data: &Data) -> String {
             let _ = writeln!(out, "   {}", common::see(&see.command));
         }
         for can in &c.a_person_can {
-            let _ = writeln!(out, "   a person can {}", said(can));
+            let lead = if can.starts_with("run: ") {
+                "a person can"
+            } else {
+                "to try:"
+            };
+            let _ = writeln!(out, "   {lead} {}", said(can));
         }
     }
     if !data.looked_at.is_empty() {
@@ -744,6 +749,17 @@ mod tests {
             report.text
         );
         assert!(!report.text.contains("Started by"), "{}", report.text);
+    }
+
+    #[test]
+    fn advice_without_a_command_is_a_sentence_of_its_own() {
+        ask_about(&[case!("no_sound_since_an_update_replaced_the_running_kernel")]);
+        let text = shown("no sound", Format::Text);
+        assert!(
+            text.contains("\n   to try: Save your work and restart the computer."),
+            "{text}"
+        );
+        assert!(!text.contains("a person can Save"), "{text}");
     }
 
     #[test]
