@@ -13,6 +13,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Global, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
@@ -64,7 +65,7 @@ use crate::ui::views::{self, View};
 use crate::ui::widgets;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::button;
-use crate::ui::widgets::card::card;
+use crate::ui::widgets::card::{card, card_name};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hint::helper_hint;
@@ -78,8 +79,9 @@ use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_p
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
+use crate::ui::widgets::ring;
 use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
-use crate::ui::widgets::text::caption;
+use crate::ui::widgets::text::{body_said, caption, caption_said, said};
 use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 
 const BUCKETS: u32 = 120;
@@ -1085,6 +1087,27 @@ impl table::Rows for ProcessRows {
         if sort.0 != Col::Change {
             store(|p| save_sort(p, sort));
         }
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let (Some(line), Some(p)) = (self.model.lines.get(row), self.model.process(row)) else {
+            return String::new();
+        };
+        let (memory, cpu) = (bytes(p.rss_bytes as f64), p.cpu_pct);
+        let mut said = format!("{}, {memory} of memory, {cpu:.0} percent of the processor", p.comm);
+        if let Some(mark) = marks_of(&self.marks, p.pid).first().filter(|_| !self.past) {
+            said = format!("{said}, {}", mark.kind.word());
+        }
+        if self.model.hierarchy && line.children {
+            let open = !self.model.collapsed.contains(&key(p));
+            said.push_str(if open { ", branch open" } else { ", branch closed" });
+        }
+        if let Some(Change::New) = self.model.changes.get(&key(p)) {
+            said.push_str(", new");
+        } else if let Some(&Change::By(d)) = self.model.changes.get(&key(p)) {
+            said = format!("{said}, changed {}", change_text(self.by, d));
+        }
+        said
     }
 
     fn cell(&self, row_ix: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {
@@ -2490,6 +2513,18 @@ impl Processes {
         let cpu_color = cpu_colour(total.unwrap_or(0.), t);
         let cards = room - t.page_padding * 2.;
         let whole = !layout::short(window) || layout::one_row(4, cards, window);
+        let cpu_value = total.map_or("–".into(), |v| format!("{v:.0}%"));
+        let cpu_name = card_name("CPU usage", &cpu_value, &self.spark(Card::Cpu, cpu_color), |v| {
+            Unit::Percent.format(v)
+        });
+        let load_value = load.map_or("–".into(), |l| format!("{:.2}", l[0]));
+        let load_name = card_name("Load average", &load_value, &self.spark(Card::Load, t.orange), |v| {
+            format!("{v:.2}")
+        });
+        let temp_value = temp.map_or("–".into(), |v| Unit::Celsius.format(v));
+        let temp_name = card_name("CPU temperature", &temp_value, &self.spark(Card::Temp, t.orange), |v| {
+            Unit::Celsius.format(v)
+        });
         div()
             .flex()
             .flex_col()
@@ -2515,9 +2550,11 @@ impl Processes {
                 layout::cards(4, cards, window)
                     .child(
                         card("card-cpu", "CPU usage", cpu_color, cx)
+                            .role(Role::Button)
+                            .aria_label(cpu_name)
                             .on_click(self.expand(Card::Cpu))
                             .child(value_row(
-                                total.map_or("–".into(), |v| format!("{v:.0}%")),
+                                cpu_value,
                                 now(split),
                                 cx,
                             ))
@@ -2528,15 +2565,19 @@ impl Processes {
                     )
                     .child(
                         card("card-cores", "Cores", t.blue, cx)
+                            .role(Role::Button)
+                            .aria_label("Cores")
                             .on_click(self.expand(Card::Cpu))
                             .child(core_bars(bars, px(58.), cx))
                             .child(core_legend),
                     )
                     .children(whole.then(|| {
                         card("card-load", "Load average", t.orange, cx)
+                            .role(Role::Button)
+                            .aria_label(load_name)
                             .on_click(self.expand(Card::Load))
                             .child(value_row(
-                                load.map_or("–".into(), |l| format!("{:.2}", l[0])),
+                                load_value,
                                 now(load.map(|l| format!("5 min {:.2} · 15 min {:.2}", l[1], l[2]))),
                                 cx,
                             ))
@@ -2547,9 +2588,11 @@ impl Processes {
                     }))
                     .children(whole.then(|| {
                         card("card-temp", "CPU temperature", t.orange, cx)
+                            .role(Role::Button)
+                            .aria_label(temp_name)
                             .on_click(self.expand(Card::Temp))
                             .child(value_row(
-                                temp.map_or("–".into(), |v| Unit::Celsius.format(v)),
+                                temp_value,
                                 now(None),
                                 cx,
                             ))
@@ -2560,7 +2603,7 @@ impl Processes {
                     })),
             )
             .child(
-                caption(count.map_or(String::new(), |c| format!("{c} processes")), cx)
+                caption_said(count.map_or(String::new(), |c| format!("{c} processes")), cx)
                     .font_features(t.numbers.clone())
                     .when_some(self.error.clone(), |d, e| {
                         d.child(div().text_color(t.ink(t.orange)).child(e))
@@ -2688,7 +2731,7 @@ impl Processes {
                 .text_color(t.text_secondary)
                 .font_features(t.numbers.clone())
                 .when(i > 0, |d| d.child(div().flex_shrink_0().pr(rem_px(5.)).child("└")))
-                .child(div().min_w_0().truncate().child(full.clone()))
+                .child(div().min_w_0().truncate().child(said(full.clone())))
                 .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         });
         let ending = why.if_you_end.clone().filter(|_| running).map(|line| {
@@ -2696,8 +2739,8 @@ impl Processes {
                 .flex()
                 .flex_col()
                 .gap(rem_px(2.))
-                .child(caption("If you end it", cx))
-                .child(div().text_size(t.caption).child(line))
+                .child(caption_said("If you end it", cx))
+                .child(div().text_size(t.caption).child(said(line)))
         });
         let notes: Vec<String> = if e.complete {
             why.notes.iter().map(|n| sentence_case(n)).collect()
@@ -2755,8 +2798,8 @@ impl Processes {
                 .flex_col()
                 .gap(rem_px(6.))
                 .child(
-                    div()
-                        .id("why-evidence")
+                    ring::press(div().id("why-evidence"), "How sysman knows", t.blue)
+                        .aria_expanded(open)
                         .flex()
                         .flex_row()
                         .items_center()
@@ -2785,11 +2828,11 @@ impl Processes {
         });
         Some(
             section
-                .child(div().text_size(t.panel_title).child(why.sentence.clone()))
-                .children(why.facts.iter().map(|f| caption(f.clone(), cx)))
+                .child(body_said(why.sentence.clone(), cx))
+                .children(why.facts.iter().map(|f| caption_said(f.clone(), cx)))
                 .child(div().flex().flex_col().gap(rem_px(2.)).children(chain))
                 .children(ending)
-                .children(notes.into_iter().map(|n| caption(n, cx)))
+                .children(notes.into_iter().map(|n| caption_said(n, cx)))
                 .children(buttons)
                 .children(answer)
                 .children(container)
@@ -2958,13 +3001,13 @@ impl Processes {
                 .children((running && self.calm.read(cx).aimed()).then(|| self.calm.clone()))
         })
         .when(past, |d| {
-            d.children(status.map(|s| caption(s, cx).text_color(t.ink(t.orange))))
+            d.children(status.map(|s| caption_said(s, cx).text_color(t.ink(t.orange))))
         })
         .children(details)
         .when(!past, |d| {
             d.children(self.listening_section(p, cx))
                 .child(self.files.clone())
-                .children(status.map(|s| caption(s, cx).text_color(t.ink(t.orange))))
+                .children(status.map(|s| caption_said(s, cx).text_color(t.ink(t.orange))))
         })
         .child(div().flex().child(range_picker(Scope::Process)))
         .children(not_kept(Scope::Process, cx))
@@ -2974,7 +3017,7 @@ impl Processes {
             } else {
                 format!("{runs} earlier runs")
             };
-            d.child(caption(
+            d.child(caption_said(
                 format!("Dashed lines: {runs} of the same command in this range, summed."),
                 cx,
             ))
@@ -3172,9 +3215,9 @@ impl Render for Processes {
                             .border_b_1()
                             .border_color(t.hairline);
                         match &search.line {
-                            None => strip.child(caption(format!("Looking up port {}…", search.port), cx)),
+                            None => strip.child(caption_said(format!("Looking up port {}…", search.port), cx)),
                             Some((line, true)) => strip.child(helper_hint("port-enable", line.clone(), cx)),
-                            Some((line, false)) => strip.child(caption(line.clone(), cx)),
+                            Some((line, false)) => strip.child(caption_said(line.clone(), cx)),
                         }
                     }))
                     .children(bar)

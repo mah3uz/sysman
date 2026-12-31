@@ -24,11 +24,7 @@ pub fn metric_card(
 ) -> Observed<Stateful<Div>> {
     let t = theme(cx);
     let value = value.into();
-    let range = spark.range().map(|(low, high)| (unit.format(low), unit.format(high)));
-    let name = match range {
-        Some((low, high)) => format!("{label}: {value}, lowest {low}, highest {high}"),
-        None => format!("{label}: {value}"),
-    };
+    let name = card_name(label, &value, &spark, |v| unit.format(v));
     card(id, label, color, cx)
         .role(Role::Button)
         .aria_label(name)
@@ -40,6 +36,14 @@ pub fn metric_card(
                 .child(value),
         )
         .child(spark)
+}
+
+/// What a card with a chart says: the value now, then the lowest and highest the chart shows.
+pub fn card_name(label: &str, value: &str, spark: &Sparkline, say: impl Fn(f64) -> String) -> String {
+    match spark.range() {
+        Some((low, high)) => format!("{label}: {value}, lowest {}, highest {}", say(low), say(high)),
+        None => format!("{label}: {value}"),
+    }
 }
 
 /// The card frame and its dotted caption row; callers add the body.

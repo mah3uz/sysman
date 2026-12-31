@@ -21,7 +21,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button;
 use crate::ui::widgets::range::{Period, Scope, go_live, now_s, process_days};
 use crate::ui::widgets::state::{State, reading, state};
-use crate::ui::widgets::text::{caption, said};
+use crate::ui::widgets::text::{caption_said, said};
 
 pub const OFF: &str = "This is the past: that PID may belong to another program now. Go back to live to act.";
 pub const NOT_RECORDED: &str = "not recorded in the history";
@@ -396,10 +396,10 @@ impl Processes {
                 .children(note.map(|note| {
                     div()
                         .id("past-note")
-                        .child(caption(note, cx))
+                        .child(caption_said(note, cx))
                         .tooltip(move |window, cx| Tooltip::new(more.clone()).build(window, cx))
                 }))
-                .children(nothing.map(|n| caption(n, cx)))
+                .children(nothing.map(|n| caption_said(n, cx)))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -690,4 +690,34 @@ mod tests {
         settle(cx);
         assert_eq!(at(cx, &_shell), None);
     }
+
+    #[gpui::test]
+    fn each_row_is_one_sentence_and_its_menu_opens_by_key(cx: &mut TestAppContext) {
+        use crate::ui::widgets::{met, nameless};
+
+        let (_shell, screen, cx) = open(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        select(&screen, (40, (T + 800) as u64), cx);
+        cx.update(|_, cx| screen.update(cx, |this, cx| this.toggle_inspector(cx)));
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        // read cell by cell, a row of twenty figures says nothing about which program they are
+        let row = screen.read_with(cx, |this, cx| {
+            let rows = this.rows(cx);
+            let at = crate::ui::widgets::table::selected_row(rows).expect("selected");
+            rows.name(at, cx)
+        });
+        assert!(row.starts_with("editor, "), "{row}");
+        assert!(row.contains(" of memory, ") && row.ends_with(" percent of the processor"), "{row}");
+
+        let list = screen.read_with(cx, |this, _| this.keys.clone());
+        cx.update(|window, cx| list.focus(window, cx));
+        settle(cx);
+        cx.simulate_keystrokes("shift-f10");
+        settle(cx);
+        let focused = cx.update(|window, cx| window.focused(cx));
+        assert!(focused.is_some_and(|f| f != list), "the row's menu has the keys");
+    }
 }
+

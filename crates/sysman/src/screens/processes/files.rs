@@ -21,7 +21,7 @@ use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions, section};
 use crate::ui::widgets::open_files::{Opened, files, limits, look_again};
 use crate::ui::widgets::state;
-use crate::ui::widgets::text::{caption, footnote};
+use crate::ui::widgets::text::{caption_said, footnote_said};
 use crate::ui::widgets::toolbar::search_field;
 
 const FIRST: usize = 12;
@@ -214,7 +214,7 @@ impl OpenFiles {
                     ))
                     .child(again);
             }
-            Err(why) => return body.child(footnote(format!("{why}."), cx)).child(again),
+            Err(why) => return body.child(footnote_said(format!("{why}."), cx)).child(again),
         };
         let filter = self.filter_text(cx);
         let groups: Vec<AnyElement> = Group::ALL
@@ -222,8 +222,8 @@ impl OpenFiles {
             .filter_map(|group| self.group(group, listed, &filter, cx))
             .collect();
         let none = groups.is_empty().then(|| match filter.is_empty() {
-            true => footnote("It has nothing open.", cx),
-            false => footnote("Nothing it has open matches the filter.", cx),
+            true => footnote_said("It has nothing open.", cx),
+            false => footnote_said("Nothing it has open matches the filter.", cx),
         });
         let missed = &listed.found.answer.missed;
         let cut = listed.found.answer.total.map(|total| {
@@ -236,7 +236,7 @@ impl OpenFiles {
                     .map(|p| p.entries.len() as u64)
                     .sum(),
             );
-            caption(format!("{} more are not listed.", thousands(left as i64)), cx)
+            caption_said(format!("{} more are not listed.", thousands(left as i64)), cx)
         });
         body.children(self.filter.as_ref().map(|input| {
             div()
@@ -268,7 +268,7 @@ impl OpenFiles {
         if !open {
             return Some(part.into_any_element());
         }
-        let note = group.note().map(|note| caption(note, cx).px(rem_px(8.)));
+        let note = group.note().map(|note| caption_said(note, cx).px(rem_px(8.)));
         let list = group.named().then(|| {
             let count = self.counts.get(&group).copied().unwrap_or(FIRST);
             let more = self.on(

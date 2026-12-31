@@ -12,10 +12,11 @@ use gpui_kit_assets::IconName;
 use super::Key;
 use crate::data::calm::{self, Group, Kind, Live, Mark};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::button;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::inspector::{action, actions, section};
-use crate::ui::widgets::mark::{Tone, badge, status};
-use crate::ui::widgets::text::{caption, footnote};
+use crate::ui::widgets::mark::{Tone, badge, status_said};
+use crate::ui::widgets::text::{caption_said, footnote_said};
 
 pub const PAUSE: &str = "Pause…";
 pub const SLOW: &str = "Give it less of the processor";
@@ -24,7 +25,7 @@ const NOT_SLOWED: &str = "It can't be given less.";
 const NEITHER: &str = "It can't be paused or slowed.";
 
 impl Kind {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Self::Paused => "Paused",
             Self::Slowed => "Slowed",
@@ -307,7 +308,7 @@ pub fn strip(calm: &Entity<Calm>, cx: &App) -> Option<Div> {
             .items_center()
             .gap(rem_px(8.))
             .text_size(t.caption)
-            .child(status(mark.kind.colour(t), mark.kind.says(&mark.name)))
+            .child(status_said(mark.kind.colour(t), mark.kind.says(&mark.name)))
             .child(this.back(format!("calm-strip-{i}").into(), mark, calm))
     });
     (!this.marks.is_empty()).then(|| div().flex().flex_row().flex_wrap().gap_x(rem_px(16.)).children(lines))
@@ -323,11 +324,10 @@ pub fn cell(row: usize, mark: &Mark, calm: &Entity<Calm>, cx: &App) -> Div {
         .gap(rem_px(2.))
         .child(badge(mark.kind.word(), mark.kind.colour(theme(cx)), cx))
         .child(
-            Button::new(("calm-back", row))
+            button::named(Button::new(("calm-back", row)), mark.kind.back())
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(mark.kind.back_icon()))
-                .tooltip(mark.kind.back())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     this.update(cx, |c, cx| c.undo(&of, window, cx));
@@ -347,17 +347,17 @@ impl Render for Calm {
                 .flex_col()
                 .gap(rem_px(2.))
                 .text_size(theme(cx).caption)
-                .child(status(
+                .child(status_said(
                     mark.kind.colour(theme(cx)),
                     format!("{}.", mark.kind.says(&mark.name)),
                 ))
-                .child(caption(mark.lasts(), cx))
+                .child(caption_said(mark.lasts(), cx))
                 .child(actions().child(self.back(format!("calm-back-{i}").into(), mark, &this)))
         });
         let body = body.children(states);
         let group = match &self.group {
             None => return body,
-            Some(Err(why)) => return body.child(footnote(format!("{NEITHER} {why}"), cx)),
+            Some(Err(why)) => return body.child(footnote_said(format!("{NEITHER} {why}"), cx)),
             Some(Ok(group)) => group,
         };
         let on = |kind| marks.iter().any(|m| m.kind == kind);
@@ -381,10 +381,10 @@ impl Render for Calm {
         });
         let offers = pause.is_some() || slow.is_some();
         body.when(offers, |d| {
-            d.child(caption(format!("For {}.", group.reach()), cx))
+            d.child(caption_said(format!("For {}.", group.reach()), cx))
                 .child(actions().children(pause).children(slow))
         })
-        .children(why.into_iter().map(|w| footnote(w, cx)))
+        .children(why.into_iter().map(|w| footnote_said(w, cx)))
     }
 }
 
