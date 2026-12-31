@@ -409,6 +409,14 @@ pub struct Shell {
     frames: Option<(Instant, u32)>,
 }
 
+fn view_for(link: &Link, view: View) -> View {
+    match link.subject {
+        Some(Subject::SignIns | Subject::Accounts) => View::Security,
+        Some(Subject::Port(_)) => View::Connections,
+        _ => view,
+    }
+}
+
 impl Shell {
     pub fn new(open: Option<(Tab, Link)>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
@@ -428,7 +436,7 @@ impl Shell {
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
         let (tab, link) = open.unzip();
-        let place = tab.map(|tab| (tab, View::Main));
+        let place = tab.map(|tab| (tab, link.as_ref().map_or(View::Main, |l| view_for(l, View::Main))));
         #[cfg(debug_assertions)]
         let place = place.or_else(|| {
             std::env::var("SYSMAN_DEV_TAB")
@@ -719,10 +727,7 @@ impl Shell {
 
     fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
         // the lines that lead here are shared by screens that open a tab's main view
-        let view = match link.subject {
-            Some(Subject::SignIns | Subject::Accounts) => View::Security,
-            _ => view,
-        };
+        let view = view_for(link, view);
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
             return;
         }

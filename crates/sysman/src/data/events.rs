@@ -24,6 +24,8 @@ pub enum Kind {
     AccountRisk,
     RestartLoop,
     UnitFailed,
+    /// A program opened a port that the network can reach.
+    Port,
     Account,
     Packages,
     /// Read from the journal and the adapters' counters for the Network screen, never stored.
@@ -46,6 +48,7 @@ impl Kind {
             "packages" => Self::Packages,
             "account" if data["severity"] == "warning" => Self::AccountRisk,
             "account" => Self::Account,
+            "port" => Self::Port,
             "boot" => Self::Boot,
             "boot_end" if data["clean"].as_bool() == Some(false) => Self::UncleanEnd,
             "boot_end" => Self::Shutdown,
@@ -69,6 +72,7 @@ impl Kind {
             Self::RestartLoop => IconName::RefreshCw,
             Self::UnitFailed => IconName::CircleX,
             Self::Packages => IconName::Blocks,
+            Self::Port => IconName::Radio,
             Self::Account | Self::AccountRisk => IconName::UserCog,
             Self::LinkDrop => IconName::Unplug,
             Self::Boot => IconName::Play,
@@ -85,7 +89,7 @@ impl Kind {
             | Self::RestartLoop
             | Self::UnitFailed
             | Self::LinkDrop => t.orange,
-            Self::Account | Self::Packages => t.blue,
+            Self::Port | Self::Account | Self::Packages => t.blue,
             _ => t.text_secondary,
         }
     }
@@ -97,6 +101,8 @@ pub struct Event {
     pub kind: Kind,
     pub summary: SharedString,
     pub alert: Option<Alert>,
+    /// The port a `Port` event is about.
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +129,9 @@ impl Event {
     pub fn screen(&self) -> (Tab, Link) {
         if matches!(self.kind, Kind::Account | Kind::AccountRisk) {
             return (Tab::Logs, Link::about(Subject::Accounts, self.t_us()));
+        }
+        if let Some(port) = self.port {
+            return (Tab::Network, Subject::Port(port).into());
         }
         let charted = |chart: &str| {
             let subject = Subject::Series(chart.into());
@@ -208,6 +217,10 @@ fn query(history: &History, sql: &str, params: impl Params) -> Result<Option<Vec
                 kind,
                 summary: summary.into(),
                 alert,
+                port: data["port"]
+                    .as_u64()
+                    .filter(|_| kind == Kind::Port)
+                    .and_then(|p| p.try_into().ok()),
             });
         }
     }
@@ -293,6 +306,7 @@ mod tests {
             kind,
             summary: SharedString::default(),
             alert: None,
+            port: None,
         };
         let events = [
             e(1, Kind::Packages),
@@ -375,6 +389,20 @@ mod tests {
             let (tab, link) = row.screen();
             assert_eq!((tab, link.subject), (Tab::Logs, Some(Subject::Accounts)));
         }
+    }
+
+    #[test]
+    fn an_opened_port_is_listed_and_leads_to_that_port_where_it_listens() {
+        let (_dir, h) = history(&format!(
+            r#"{}INSERT INTO events VALUES
+                (5, 'port', 'tcp:8080:x', NULL, 'web opened TCP port 8080 to the network', '{{"port":8080}}')"#,
+            schema::db::SCHEMA
+        ));
+        let events = between(&h, 0, 10).unwrap().unwrap();
+        let rows = worst(&events, &[], 2);
+        assert_eq!(titles(&rows), ["web opened TCP port 8080 to the network"]);
+        let (tab, link) = rows[0].screen();
+        assert_eq!((tab, link.subject), (Tab::Network, Some(Subject::Port(8080))));
     }
 
     #[test]

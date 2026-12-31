@@ -193,6 +193,7 @@ mod tests {
             kind: crate::data::events::Kind::Alert,
             summary: "/ is almost full".into(),
             alert: None,
+            port: None,
         };
         let watch = cx.update(shared);
         watch.update(cx, |watch, cx| watch.ask(EVERY, cx));

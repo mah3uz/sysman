@@ -44,6 +44,15 @@ pub enum Screen {
     Processes,
     Logs,
     Explorer,
+    Port(u16),
+}
+
+impl Screen {
+    /// What follows `--open` for one port in Connections, as `port:8080`.
+    pub fn port(name: &str) -> Option<Self> {
+        let port = name.strip_prefix("port:")?.parse().ok()?;
+        (port != 0).then_some(Self::Port(port))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +72,7 @@ impl Request {
             Self::Open(Screen::Processes) => (Tab::Processes, None),
             Self::Open(Screen::Logs) => (Tab::Logs, None),
             Self::Open(Screen::Explorer) => (Tab::Explorer, None),
+            Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
             Self::Ask(About::Nothing) => (Tab::Help, None),
             Self::Ask(About::Question(Text(text))) => (Tab::Help, Some(Subject::Question(text))),
             Self::Ask(About::Unit { name, user }) => (Tab::Help, Some(Subject::Unit { name: name.0, user })),
@@ -327,6 +337,16 @@ mod tests {
         assert_eq!(text("\u{1b}[31mred\u{1b}[0m\ta\u{0}b\r\nnext\u{7}"), "red\tab\nnext");
         assert_eq!(text("rm \u{202e}fdp.txt\u{2066}\u{200b}"), "rm fdp.txt");
         assert_eq!(Text::of(" \u{1b}[0m\n \u{200b}"), None);
+    }
+
+    #[test]
+    fn a_port_from_a_notification_leads_to_connections_and_nothing_else_is_a_port() {
+        let open = Screen::port("port:8080").unwrap();
+        let (tab, link) = Request::Open(open).destination().unwrap();
+        assert_eq!((tab, link.subject), (Tab::Network, Some(Subject::Port(8080))));
+        for bad in ["port:", "port:0", "port:65536", "port:x", "8080", "disk"] {
+            assert_eq!(Screen::port(bad), None, "{bad}");
+        }
     }
 
     #[test]
