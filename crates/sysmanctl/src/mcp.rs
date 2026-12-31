@@ -450,6 +450,10 @@ fn split(command: &str) -> Vec<String> {
     let mut chars = command.chars();
     while let Some(c) = chars.next() {
         match c {
+            '$' if !quoted && chars.clone().next() == Some('\'') => {
+                chars.next();
+                unescape(&mut chars, &mut word);
+            }
             '\'' => quoted = !quoted,
             '\\' if !quoted => word.extend(chars.next()),
             ' ' if !quoted => words.push(std::mem::take(&mut word)),
@@ -458,6 +462,32 @@ fn split(command: &str) -> Vec<String> {
     }
     words.push(word);
     words
+}
+
+/// The rest of a word written as `$'…'`, up to its closing quote.
+fn unescape(chars: &mut std::str::Chars, word: &mut String) {
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\'' => return,
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some(code @ ('x' | 'u' | 'U')) => {
+                    let digits = match code {
+                        'x' => 2,
+                        'u' => 4,
+                        _ => 8,
+                    };
+                    let hex: String = chars.by_ref().take(digits).collect();
+                    let code = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32);
+                    code.unwrap_or(char::REPLACEMENT_CHARACTER)
+                }
+                Some(c) => c,
+                None => return,
+            },
+            c => c,
+        };
+        word.push(c);
+    }
 }
 
 /// A command of this program as the call of a tool that asks the same.

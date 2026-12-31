@@ -426,3 +426,11 @@ fn a_command_an_answer_names_becomes_the_call_that_asks_the_same() {
     // the same limit again would be asked for without end
     assert!(!worded("sysmanctl logs --limit 5000").contains("sysman_logs"));
 }
+
+#[test]
+fn a_name_that_a_command_spells_with_escapes_is_asked_as_it_was_typed() {
+    let typed = "it's\\ a\ttab\nline\u{1b}\u{202e}\u{e0041}";
+    let command = format!("sysmanctl files {}", crate::common::word(typed));
+    assert!(command.contains("$'"), "{command}");
+    assert_eq!(split(&command), ["sysmanctl", "files", typed]);
+}
