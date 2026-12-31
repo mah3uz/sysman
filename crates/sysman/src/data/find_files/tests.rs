@@ -64,6 +64,8 @@ fn hidden_and_git_ignored_files_are_found() {
     query.name = "SECRET".into();
     let (hits, _) = search(&query);
     assert_eq!(names(root, &hits), [".hidden/secret.log", "secret.log"]);
+    query.hidden = false;
+    assert_eq!(names(root, &search(&query).0), ["secret.log"], "nor what is below a hidden folder");
 }
 
 #[test]
@@ -279,6 +281,10 @@ fn the_find_line_returns_the_same_files_odd_names_included() {
             ..all.clone()
         },
         Query {
+            hidden: false,
+            ..named(".log")
+        },
+        Query {
             kind: Some(EntryKind::Folder),
             owner: Some(unsafe { libc::getuid() } + 1),
             ..all.clone()
@@ -291,7 +297,7 @@ fn the_find_line_returns_the_same_files_odd_names_included() {
         let line = query.command_with(&table(&mountinfo));
         assert_eq!(walked, found_by_line(&line), "{line}");
         assert!(!line.contains('\n'), "{line}");
-        if query.name == ".log" {
+        if query.name == ".log" && query.hidden {
             assert_eq!(walked.len(), 14, "nothing from the share, everything else");
         }
     }

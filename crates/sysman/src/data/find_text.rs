@@ -42,6 +42,8 @@ pub struct Query {
     pub case_sensitive: bool,
     /// Part of a file name, or a glob when it holds `*`, `?` or `[`; case is ignored.
     pub name: String,
+    /// Names that start with a dot, and all that is below such a folder.
+    pub hidden: bool,
     pub cross: Cross,
     pub max_file_size: u64,
     pub per_file: usize,
@@ -134,6 +136,7 @@ impl Query {
             regex: false,
             case_sensitive: false,
             name: String::new(),
+            hidden: true,
             cross: Cross::None,
             max_file_size: MAX_FILE_SIZE,
             per_file: PER_FILE,
@@ -183,6 +186,9 @@ impl Query {
             None => "--glob",
         };
         words.push(format!("{flag} '!*.{{{}}}'", UNREAD.join(",")));
+        if !self.hidden {
+            words.push(format!("{flag} '!.*'"));
+        }
         for skip in &skipped {
             let below = skip.path.strip_prefix(&start).unwrap_or(&skip.path);
             let mut glob = OsString::from("!/");
@@ -526,7 +532,8 @@ pub fn start(query: Query) -> Result<Search, String> {
 
 fn start_with(query: Query, setup: Setup) -> Result<Search, String> {
     let matcher = query.matcher()?;
-    let (tx, events) = mpsc::sync_channel(16);
+    // room enough that a reader who looks now and then does not hold up the search
+    let (tx, events) = mpsc::sync_channel(128);
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     thread::Builder::new()
@@ -588,7 +595,7 @@ fn run(mut query: Query, setup: &Setup, matcher: RegexMatcher, cancel: &Arc<Atom
 
 fn walk(shared: &Shared, skipped: &[Skipped], cancel: &Arc<AtomicBool>) {
     let pattern = find_files::pattern(&shared.query.name).map(|p| CString::new(p.into_vec()).unwrap_or_default());
-    let walker = find_files::walker(&shared.query.start, skipped, cancel);
+    let walker = find_files::walker_of(&shared.query.start, shared.query.hidden, skipped, cancel);
     let visitor = || {
         let pattern = &pattern;
         Box::new(move |entry: Result<DirEntry, ignore::Error>| {
