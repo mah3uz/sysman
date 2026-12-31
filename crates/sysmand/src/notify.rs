@@ -1467,7 +1467,18 @@ mod tests {
                 replaces: 0,
                 title: "disk_space title".into(),
                 body: "a &lt; b &amp; c".into(),
-                actions: ["default", "Show", "show", "Show"].map(String::from).to_vec(),
+                actions: [
+                    "default",
+                    "Show",
+                    "ask",
+                    "Ask",
+                    "show",
+                    "Show",
+                    "mute",
+                    "Don't tell me again"
+                ]
+                .map(String::from)
+                .to_vec(),
                 desktop_entry: "sysman".into(),
                 urgency: 1,
             }
@@ -2177,7 +2188,7 @@ mod tests {
         assert_eq!(server.next().title, "Firefox crashed", "another program of that name");
         emit(&server.conn, None, "ActionInvoked", shown.id, "show");
         let argv = rig.launched.recv_timeout(SOON).unwrap();
-        assert_eq!(argv[argv.len() - 2..], ["--open", "logs"]);
+        assert_eq!(argv[argv.len() - 2..], ["--open", &format!("logs:{}", first.t)]);
         drop(rig);
 
         // the journal is read again from a little before
@@ -2466,5 +2477,191 @@ mod tests {
         let mut titles = [server.next().title, server.next().title];
         titles.sort();
         assert_eq!(titles, [WENT_OFF, "Web crashed"]);
+    }
+
+    fn buttons(shown: &Shown) -> Vec<&str> {
+        shown.actions.iter().step_by(2).map(String::as_str).collect()
+    }
+
+    fn named(kind: &str, key: &str, data: Value) -> Event {
+        Event {
+            kind: kind.into(),
+            data,
+            ..kill(key, 0, key)
+        }
+    }
+
+    const ALL: [&str; 4] = ["default", "ask", "show", "mute"];
+
+    #[test]
+    fn each_notification_offers_only_what_can_be_done_with_it() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let _systemd = systemd(&bus, "", &[]);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        assert_eq!(buttons(&server.next()), ALL);
+        rig.handle.kill(&named("oom", "k", json!({"comm": "chrome"})));
+        assert_eq!(buttons(&server.next()), ALL);
+        rig.handle.kill(&named("oom", "nameless", json!({})));
+        assert_eq!(
+            buttons(&server.next()),
+            ["default", "ask", "show"],
+            "silencing it would silence every kill"
+        );
+        rig.handle
+            .port(&named("port", "tcp:80:/usr/bin/web", json!({"port": 80})));
+        assert_eq!(buttons(&server.next()), ALL);
+        rig.handle
+            .port(&named("port", &"x".repeat(ASKED_KEY_MAX + 1), json!({"port": 81})));
+        assert_eq!(
+            buttons(&server.next()),
+            ["default", "show", "mute"],
+            "the app would refuse to be asked about it"
+        );
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        assert_eq!(buttons(&server.next()), ALL);
+        rig.handle.went_off(&off(1_799_000_000));
+        assert_eq!(buttons(&server.next()), ALL);
+        assert_eq!(rig.handle.test(), Ok(()));
+        assert_eq!(server.next().actions, Vec::<String>::new());
+        drop((server, rig, _systemd, bus));
+
+        let bus = PrivateBus::start().unwrap();
+        let plain = Server::start(&bus, &["body"], 0);
+        let rig = Rig::start(&bus);
+        rig.handle.kill(&named("oom", "k", json!({"comm": "chrome"})));
+        assert_eq!(plain.next().actions, Vec::<String>::new());
+    }
+
+    #[test]
+    fn ask_and_show_pass_what_finds_the_event_and_nothing_of_the_notification() {
+        // a key holds a path that anyone on the computer could have named
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let _systemd = systemd(&bus, "", &[]);
+        let rig = Rig::start(&bus);
+        let argv = |args: &[&str]| {
+            let mut v = ["systemd-run", "--user", "--collect", "--quiet"]
+                .map(String::from)
+                .to_vec();
+            v.push("--setenv=XDG_ACTIVATION_TOKEN=tok".into());
+            v.extend(["--", rig.bin.to_str().unwrap()].map(String::from));
+            v.extend(args.iter().map(|a| a.to_string()));
+            v
+        };
+        let click = |action: &str| {
+            let id = server.next().id;
+            emit(&server.conn, None, "ActivationToken", id, "tok");
+            emit(&server.conn, None, "ActionInvoked", id, action);
+            rig.launched.recv_timeout(SOON).unwrap()
+        };
+        let odd = "-x $HOME ${PATH} 'a\"; reboot %h é";
+        let escaped = "-x $$HOME $${PATH} 'a\"; reboot %h é";
+
+        rig.handle.feed().send(fired("disk_space"));
+        assert_eq!(click("ask"), argv(&["ask", "--event", "alert", "disk_space:/:1000"]));
+        rig.handle.kill(&named("oom", odd, json!({"comm": odd})));
+        assert_eq!(click("ask"), argv(&["ask", "--event", "oom", escaped]));
+        rig.handle.port(&named("port", odd, json!({"port": 80})));
+        assert_eq!(click("ask"), argv(&["ask", "--event", "port", escaped]));
+
+        let mut web = crash("Web $HOME", "/usr/bin/web $HOME", 0);
+        web.key = odd.into();
+        rig.handle.crash(&web);
+        assert_eq!(click("ask"), argv(&["ask", "--event", "crash", escaped]));
+        let mut editor = crash("Editor", "/usr/bin/editor", 30);
+        editor.t -= 60;
+        rig.handle.crash(&editor);
+        let at = editor.data["last_us"].as_i64().unwrap() / 1_000_000;
+        assert_eq!(
+            click("show"),
+            argv(&["--open", &format!("logs:{at}")]),
+            "the last crash"
+        );
+
+        rig.handle.went_off(&off(1_799_000_000));
+        assert_eq!(click("ask"), argv(&["ask", "--event", "boot_end", "before"]));
+        rig.handle.went_off(&off(1_799_000_100));
+        assert_eq!(click("default"), argv(&["--open", "logs:1799000100"]));
+    }
+
+    #[test]
+    fn a_button_acts_once_and_only_for_the_server_that_showed_it() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let watcher = MessageIterator::from(server.conn.clone());
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        let id = server.next().id;
+        let target = client_of(watcher);
+        let stranger = bus.connect();
+        for action in ["ask", "mute", "undo"] {
+            emit(&stranger, Some(&target), "ActionInvoked", id, action);
+        }
+        assert!(rig.launched.recv_timeout(A_WHILE).is_err());
+        server.nothing_more();
+        assert!(rig.handle.quiet_list().is_empty());
+
+        for action in ["ask", "ask", "show", "default", "mute", "mute", "undo"] {
+            emit(&server.conn, None, "ActionInvoked", id, action);
+        }
+        assert_eq!(server.next().title, "/ is almost full");
+        server.nothing_more();
+        assert_eq!(rig.launched.try_iter().count(), 2, "one Ask and one Show");
+        assert_eq!(rig.handle.quiet_list().len(), 1);
+    }
+
+    #[test]
+    fn dont_tell_me_again_is_for_today_and_undo_takes_it_back() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        let id = server.next().id;
+        emit(&server.conn, None, "ActionInvoked", id, "mute");
+        let told = server.next();
+        assert_eq!(server.closed.recv_timeout(SOON), Ok(id));
+        assert_eq!(
+            (told.body.as_str(), told.urgency, buttons(&told)),
+            (
+                "You won't be told of this again today. Settings, Alerts has more.",
+                0,
+                vec!["undo"]
+            )
+        );
+        let list = rig.handle.quiet_list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].rule.as_deref(), list[0].entity.as_deref()),
+            (Some("disk_space"), Some("/"))
+        );
+        assert!(list[0].until.is_some(), "a slip of the hand must not last for good");
+
+        emit(&server.conn, None, "ActionInvoked", told.id, "undo");
+        emit(&server.conn, None, "ActionInvoked", told.id, "undo");
+        let from = Instant::now();
+        while !rig.handle.quiet_list().is_empty() {
+            assert!(from.elapsed() < SOON, "not undone");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.nothing_more();
+    }
+
+    #[test]
+    fn why_something_cannot_be_silenced_is_told_once() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        // no such rule is in the config, so the list refuses it
+        rig.handle.feed().send(fired("custom.gone"));
+        let id = server.next().id;
+        emit(&server.conn, None, "ActionInvoked", id, "mute");
+        emit(&server.conn, None, "ActionInvoked", id, "mute");
+        let told = server.next();
+        assert_eq!(told.title, "This could not be silenced");
+        assert!(told.body.contains("unknown rule"), "{}", told.body);
+        assert_eq!(told.actions, Vec::<String>::new());
+        server.nothing_more();
     }
 }

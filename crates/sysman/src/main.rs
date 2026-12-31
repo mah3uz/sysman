@@ -257,4 +257,37 @@ mod tests {
             assert_eq!(parse_args(&["--open", wrong]), Args::Bad(String::new()), "{wrong}");
         }
     }
+
+    #[test]
+    fn a_notification_asks_about_an_event_by_kind_and_key_only() {
+        let asked = |kind, key: &str| {
+            let key = EventKey::try_from(key.to_owned()).unwrap();
+            Args::Ask(Request::Ask(About::Event { kind, key }))
+        };
+        for (name, kind) in [
+            ("alert", EventKind::Alert),
+            ("oom", EventKind::Oom),
+            ("port", EventKind::Port),
+            ("crash", EventKind::Crash),
+            ("boot_end", EventKind::BootEnd),
+        ] {
+            assert_eq!(parse_args(&["ask", "--event", name, "--open"]), asked(kind, "--open"));
+        }
+        for wrong in [
+            &["ask", "--event"][..],
+            &["ask", "--event", "crash"],
+            &["ask", "--event", "exec", "k"],
+            &["ask", "--event", "crash", ""],
+            &["ask", "--event", "crash", "a\nb"],
+            &["ask", "--event", "crash", "k", "more"],
+            &["ask", "--event", "crash", "k", "--send"],
+        ] {
+            assert!(matches!(parse_args(wrong), Args::Bad(_)), "{wrong:?}");
+        }
+        assert_eq!(
+            parse_args(&["--open", "logs:1799000000"]),
+            Args::Ask(Request::Open(Screen::logs_at("logs:1799000000").unwrap()))
+        );
+        assert_eq!(parse_args(&["--open", "logs:1;id"]), Args::Bad(String::new()));
+    }
 }

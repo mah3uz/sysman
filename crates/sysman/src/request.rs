@@ -491,4 +491,89 @@ mod tests {
         };
         assert_eq!((tab, link), (Tab::Help, subject.into()));
     }
+
+    fn about(json: &str) -> Result<Request, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    #[test]
+    fn a_request_can_name_an_event_only_in_the_one_way() {
+        assert!(about(r#"{"ask":{"event":{"kind":"boot_end","key":"b"}}}"#).is_ok());
+        let long = "k".repeat(ASKED_KEY_MAX + 1);
+        assert!(EventKey::try_from("k".repeat(ASKED_KEY_MAX)).is_ok());
+        for wrong in [
+            r#"{"ask":{"event":{"kind":"exec","key":"k"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":""}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"a\nb"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"a\u001bb"}}}"#.to_owned(),
+            format!(r#"{{"ask":{{"event":{{"kind":"crash","key":"{long}"}}}}}}"#),
+            r#"{"ask":{"event":{"kind":"crash"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"k","send":true}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"k"}},"answer":"allow"}"#.to_owned(),
+            r#"{"quiet":{"rule":"memory","for":"good"}}"#.to_owned(),
+            r#"{"open":{"logs_at":0}}"#.to_owned(),
+            r#"{"open":{"logs_at":99999999999}}"#.to_owned(),
+        ] {
+            assert!(about(&wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_time_for_the_log_is_digits_within_reason() {
+        let open = Screen::logs_at("logs:1799000000").unwrap();
+        let (tab, link) = Request::Open(open).destination().unwrap();
+        assert_eq!((tab, link), (Tab::Logs, Link::at(1_799_000_000_000_000)));
+        for wrong in [
+            "logs",
+            "logs:",
+            "logs:0",
+            "logs:-1",
+            "logs:+1799000000",
+            "logs: 1799000000",
+            "logs:1799000000;id",
+            "logs:1.5e9",
+            "logs:99999999999999999999",
+        ] {
+            assert_eq!(Screen::logs_at(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_event_is_asked_about_as_its_row_says_and_one_that_is_gone_is_said_to_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let rows = r#"INSERT INTO events VALUES
+            (100, 'crash', 'c', 'b', 'web crashed (SIGSEGV)', '{"died": 500}'),
+            (200, 'boot_end', 'b', 'b', 'Shut down', '{"clean": false, "last_on": 190}'),
+            (10, 'port', 'p', 'b', 'old', '{}'),
+            (20, 'port', 'p', 'b', 'web opened TCP port 80', '{}');"#;
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("{}{rows}", schema::db::SCHEMA))
+            .unwrap();
+        let ask = |kind, key: &str| {
+            let key = EventKey::try_from(key.to_owned()).unwrap();
+            Request::Ask(About::Event { kind, key }).arrive(&path)
+        };
+        let found = |at: u64, summary: &str| {
+            let subject = Subject::Event(Text::of(summary).unwrap());
+            (Some((Tab::Help, Link::about(subject, at * 1_000_000))), None)
+        };
+        assert_eq!(
+            ask(EventKind::Crash, "c"),
+            found(500, "web crashed (SIGSEGV)"),
+            "when it last crashed"
+        );
+        assert_eq!(ask(EventKind::BootEnd, "b"), found(190, "Ended without shutdown"));
+        assert_eq!(ask(EventKind::Port, "p"), found(20, "web opened TCP port 80"));
+        let empty = (Some((Tab::Help, Link::default())), Some(GONE));
+        assert_eq!(ask(EventKind::Crash, "deleted"), empty);
+        assert_eq!(ask(EventKind::Oom, "c"), empty, "another kind with that key");
+        let key = EventKey::try_from("c".to_owned()).unwrap();
+        let gone = Request::Ask(About::Event {
+            kind: EventKind::Crash,
+            key,
+        });
+        assert_eq!(gone.arrive(&dir.path().join("none.db")), empty);
+    }
 }
