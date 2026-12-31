@@ -5,7 +5,7 @@ use super::question::{Sign, compare, of_link, said, screen};
 use super::start::noticed;
 use super::*;
 use crate::data::cause::made_up::ask_about;
-use crate::data::cause::{Answer, Evidence, Outcome, Source, Sure, Unread};
+use crate::data::cause::{Answer, AskedLine, Evidence, Outcome, Source, Sure, Unread};
 use crate::data::insights::Severity;
 use crate::data::now::{Item, Kind, Now, Target};
 use crate::request::{About, Request, Screen, Text};
@@ -311,6 +311,14 @@ fn every_way_in_asks_about_its_thing_at_its_time() {
         user: false,
     };
     let thing = |thing, at_us| Start::Thing { thing, at_us };
+    let line = |text: &str, source: &str, unit: Option<&str>| {
+        Start::Line(AskedLine {
+            text: text.into(),
+            source: source.into(),
+            unit: unit.map(|u| (u.into(), false)),
+            at_us: Some(AT),
+        })
+    };
     let time = question::when(AT, AT);
     let device = |id: &str| Subject::Device(id.into());
     let table: Vec<(Subject, Option<u64>, String, Start)> = vec![
@@ -318,13 +326,13 @@ fn every_way_in_asks_about_its_thing_at_its_time() {
             entry("Failed to set mode\n  at main", "bluetoothd", Some("bluetooth.service")),
             Some(AT),
             format!("What does this mean: “Failed to set mode” (bluetoothd[712], at {time})"),
-            thing(bluetooth(), Some(AT)),
+            line("Failed to set mode\n  at main", "bluetoothd", Some("bluetooth.service")),
         ),
         (
             entry("a device went away", "kernel", None),
             Some(AT),
             format!("What does this mean: “a device went away” (kernel[712], at {time})"),
-            Start::Moment(AT),
+            line("a device went away", "kernel", None),
         ),
         (
             Subject::Failed {
@@ -417,7 +425,10 @@ fn a_hostile_log_line_is_harmless() {
     let (said, start) = of_link(&link, AT).unwrap();
     assert!(said.chars().count() < 400, "{}", said.len());
     assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}'), "{said:?}");
-    assert_eq!(start, Start::Moment(AT), "the line is never read as words");
+    assert!(
+        matches!(start, Start::Line(_)),
+        "the line is never read as words of the user"
+    );
     let Some(Subject::Entry { message, .. }) = link.subject else {
         panic!()
     };
@@ -447,7 +458,10 @@ fn an_edited_question_is_still_about_the_same_moment_and_back_returns(cx: &mut T
     cx.update(|_, cx| ask::ask_about(entry("no sound", "game", None), Some(AT), cx));
     wait(cx);
     let first = asked(&shell, cx);
-    assert_eq!(first[0].question, Question::Cause(Start::Moment(AT)));
+    let Question::Cause(Start::Line(line)) = &first[0].question else {
+        panic!("{first:?}")
+    };
+    assert_eq!((line.text.as_str(), line.at_us), ("no sound", Some(AT)));
     let field = |cx: &mut VisualTestContext| {
         let help = help(&shell, cx);
         help.read_with(cx, |help, cx| help.input.as_ref().unwrap().read(cx).value().to_string())

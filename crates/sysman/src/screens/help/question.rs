@@ -1,7 +1,7 @@
 use gpui_kit_assets::IconName;
 
 use crate::charts::trend::clock;
-use crate::data::cause::{Answer, Cause, Outcome, Source, Start, Sure, Thing, Unread};
+use crate::data::cause::{Answer, AskedLine, Cause, Outcome, Source, Start, Sure, Thing, Unread};
 use crate::data::why::unescape;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
@@ -38,9 +38,11 @@ pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
                 quoted(message.as_str()),
                 from.join(", ")
             );
-            let start = unit.as_ref().map_or_else(moment, |(name, user)| {
-                let (name, user) = (name.clone(), *user);
-                about(Thing::Unit { name, user })
+            let start = Start::Line(AskedLine {
+                text: message.as_str().to_owned(),
+                source: source.as_str().to_owned(),
+                unit: unit.clone(),
+                at_us,
             });
             return Some((said, start));
         }
@@ -226,6 +228,12 @@ pub fn said(answer: &Answer) -> Said {
             "",
         ),
         Outcome::NotPresent(what) => missing(what),
+        Outcome::NotExplained => say(
+            IconName::Search,
+            Tone::Quiet,
+            "sysman does not know what this message means",
+            "",
+        ),
         Outcome::NotRead(_) => say(
             IconName::CircleSlash,
             Tone::Quiet,

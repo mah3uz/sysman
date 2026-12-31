@@ -7,7 +7,7 @@ use gpui_kit_assets::IconName;
 
 use super::question::{self, Said, Sign, compare, screen, split, when};
 use super::{Asked, Before, Fold, Help, Reply, Tried};
-use crate::data::cause::{Action, Answer, Cause, Outcome, Source, Thing, Try};
+use crate::data::cause::{Action, Answer, Beside, Cause, Outcome, Source, Thing, Try};
 use crate::data::logs::now_us;
 use crate::data::units::Verb;
 use crate::screens::processes::unit_logs_query;
@@ -223,6 +223,7 @@ impl Help {
         let details = stack().child(line).when(open, |d| d.child(details(c, cx)));
         let card = card
             .children(bullets("Why sysman thinks so", &why, cx))
+            .children(from_log(c, cx).filter(|_| !c.why.is_empty()))
             .child(self.tries(i, c, cx))
             .child(details);
         div().id(("help-cause", n)).child(card).into_any_element()
@@ -326,10 +327,12 @@ impl Help {
             part("What was looked at", cx).child(body_said(text, cx))
         });
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
+        let search = "Search the web for the exact message. Add the name of the program that wrote it.".to_owned();
         let tries = match &answer.outcome {
             _ if !done => None,
             Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(cx))),
             Outcome::NotPresent(_) if answer.outside.is_empty() => None,
+            Outcome::NotExplained => Some(outside("What to try", &[search], cx)),
             _ if answer.outside.is_empty() => Some(outside("What to try", &[], cx)),
             _ => Some(outside("What to try outside the computer", &answer.outside, cx)),
         };
@@ -354,6 +357,7 @@ impl Help {
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
             .when(!detail.is_empty(), |d| d.child(body_said(detail, cx)))
             .children(bullets("What sysman sees", &answer.about, cx))
+            .children(around(&answer.beside, cx))
             .children(looked.filter(|_| done && !unknown))
             .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
             .children(tries)
@@ -415,8 +419,55 @@ fn beside(answer: &Answer, cx: &App) -> Option<Div> {
     let unread = answer.unread.iter().filter(|u| question::matters(answer, u));
     let unread = question::unread(&unread.cloned().collect::<Vec<_>>());
     let unread = bullets("What could not be read", &unread, cx).filter(|_| answer.reading.is_empty());
-    let parts: Vec<Div> = [about, elsewhere, unread].into_iter().flatten().collect();
+    let around = around(&answer.beside, cx);
+    let parts: Vec<Div> = [about, around, elsewhere, unread].into_iter().flatten().collect();
     (!parts.is_empty()).then(|| frame(cx).children(parts))
+}
+
+fn around(lines: &[Beside], cx: &App) -> Option<Div> {
+    let now = now_us();
+    let rows = lines.iter().enumerate().map(|(n, l)| {
+        let at = when(l.at_us, now);
+        let link = logs(&Thing::Computer, Some(l.at_us));
+        let name = format!("{at} {}: {}", l.by, l.text);
+        opens_log(
+            ("help-around", n),
+            name,
+            log_line(Tone::Quiet, at, l.by.clone(), l.text.clone(), cx),
+            link,
+            cx,
+        )
+    });
+    (!lines.is_empty()).then(|| part("Around that time in the log", cx).child(log_lines(rows)))
+}
+
+fn opens_log(id: (&'static str, usize), name: String, line: Div, link: Link, cx: &App) -> Div {
+    div().child(
+        line.id(id)
+            .role(Role::Button)
+            .aria_label(name)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme(cx).card_hover))
+            .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, link.clone(), cx)),
+    )
+}
+
+fn from_log(c: &Cause, cx: &App) -> Option<Div> {
+    let now = now_us();
+    let mut lines = c
+        .evidence
+        .iter()
+        .filter(|e| e.source == Source::Log)
+        .enumerate()
+        .peekable();
+    lines.peek()?;
+    let rows = lines.map(|(n, e)| {
+        let at = e.at_us.map_or_else(String::new, |us| when(us, now));
+        let name = format!("{at} {}: {}", c.label, e.text);
+        let line = log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx);
+        opens_log(("help-log", n), name, line, logs(&c.thing, e.at_us), cx)
+    });
+    Some(part("From the log", cx).child(log_lines(rows)))
 }
 
 fn details(c: &Cause, cx: &App) -> Div {
@@ -435,20 +486,6 @@ fn details(c: &Cause, cx: &App) -> Div {
         })
         .collect();
     let (log, other): (Vec<_>, Vec<_>) = c.evidence.iter().partition(|e| e.source == Source::Log);
-    let lines = log.iter().enumerate().map(|(n, e)| {
-        let link = logs(&c.thing, e.at_us);
-        let at = e.at_us.map_or_else(String::new, |us| when(us, now));
-        let name = format!("{at} {}: {}", c.label, e.text);
-        div().child(
-            log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx)
-                .id(("help-log", n))
-                .role(Role::Button)
-                .aria_label(name)
-                .cursor_pointer()
-                .hover(|d| d.bg(theme(cx).card_hover))
-                .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, link.clone(), cx)),
-        )
-    });
     let latest = c.evidence.iter().filter_map(|e| e.at_us).max();
     let has_log = matches!(c.thing, Thing::Unit { .. }) || !log.is_empty();
     let look: Vec<_> = further(c).collect();
@@ -460,9 +497,7 @@ fn details(c: &Cause, cx: &App) -> Div {
             d.child(part("How they are connected", cx).child(chain(&parts, cx)))
         })
         .children(bullets("What else fails because of it", &c.results, cx))
-        .when(!log.is_empty(), |d| {
-            d.child(part("From the log", cx).child(log_lines(lines)))
-        })
+        .children(from_log(c, cx).filter(|_| c.why.is_empty()))
         .when(!other.is_empty(), |d| {
             d.child(
                 part("What was read", cx).child(facts_card(cx).children(other.iter().enumerate().map(|(n, e)| {

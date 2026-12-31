@@ -106,8 +106,11 @@ pub fn failure(id: &Id, uid: u32, run: &str) -> Result<Failure, LogError> {
     if cfg!(test) {
         return Err(LogError::Failed("not read in tests".into()));
     }
-    let of = if id.user { "USER_INVOCATION_ID" } else { "INVOCATION_ID" };
-    let life = last(&life_filter(id, uid).any([(of, run)]), Seek::Tail, LIFE_ENTRIES)?;
+    let life = last(
+        &life_filter(id, uid).any([(run_field(id), run)]),
+        Seek::Tail,
+        LIFE_ENTRIES,
+    )?;
     let errors = Filter::default()
         .any([("_SYSTEMD_INVOCATION_ID", run)])
         .any(["0", "1", "2", "3"].map(|p| ("PRIORITY", p)));
@@ -142,6 +145,7 @@ pub struct Failed {
     /// How many failed one after another, this one included.
     pub in_a_row: u32,
     pub first_us: u64,
+    /// When its last good run was started: an update while it ran only counts from the next start.
     pub worked_us: Option<u64>,
     /// The log was read to its start, so nothing older is known to it.
     pub whole: bool,
@@ -176,7 +180,11 @@ pub fn failed(id: &Id, uid: u32, main: Option<(&str, u32)>, at_us: Option<u64>) 
     };
     if out.worked_us.is_none() && !whole && !out.dependency {
         let good = life_filter_of(id, uid, &[SUCCESS]);
-        out.worked_us = last(&good, Seek::Realtime(out.first_us), 1)?.first().map(|e| e.t_us);
+        let good = last(&good, Seek::Realtime(out.first_us), 1)?.pop();
+        if let Some(run) = good.as_ref().and_then(run_of) {
+            let start = life_filter_of(id, uid, &[STARTING, STARTED]).any([(run_field(id), run)]);
+            out.worked_us = last(&start, Seek::Realtime(out.first_us), 2)?.first().map(|e| e.t_us);
+        }
     }
     let Some(at) = at else {
         return Ok(Some(out));
@@ -203,6 +211,14 @@ pub fn failed(id: &Id, uid: u32, main: Option<(&str, u32)>, at_us: Option<u64>) 
         }
     }
     Ok(Some(out))
+}
+
+fn run_field(id: &Id) -> &'static str {
+    if id.user { "USER_INVOCATION_ID" } else { "INVOCATION_ID" }
+}
+
+fn run_of(e: &Entry) -> Option<&str> {
+    e.get("INVOCATION_ID").or_else(|| e.get("USER_INVOCATION_ID"))
 }
 
 /// The place in `all` is missing for one that never ran.
@@ -234,7 +250,7 @@ fn ended(life: &[Entry], all: &[Run], whole: bool, at_us: Option<u64>) -> Option
     }
     let (at, end_us) = at?;
     let run = &all[at];
-    let own = |e: &&Entry| e.get("INVOCATION_ID").or_else(|| e.get("USER_INVOCATION_ID")) == Some(&run.invocation);
+    let own = |e: &&Entry| run_of(e) == Some(&run.invocation);
     let of = |id_: &'static str| life.iter().filter(own).filter(move |e| id(e) == id_);
     let results: Vec<&str> = of(ids::UNIT_FAILURE).filter_map(|e| e.get("UNIT_RESULT")).collect();
     // the limit on starts only follows from what failed before
@@ -243,7 +259,7 @@ fn ended(life: &[Entry], all: &[Run], whole: bool, at_us: Option<u64>) -> Option
     let bad = exits.find(|e| e.get("EXIT_CODE") != Some("exited") || e.get("EXIT_STATUS") != Some("0"));
     let row = all[..=at].iter().rev().take_while(|r| failed(r)).count();
     let started = |r: &Run| {
-        let of = |e: &&Entry| e.get("INVOCATION_ID").or_else(|| e.get("USER_INVOCATION_ID")) == Some(&r.invocation);
+        let of = |e: &&Entry| run_of(e) == Some(&r.invocation);
         life.iter().filter(of).any(|e| id(e) == STARTED)
     };
     let worked = all[..=at - (row - 1)].iter().rev().nth(1);
@@ -258,7 +274,7 @@ fn ended(life: &[Entry], all: &[Run], whole: bool, at_us: Option<u64>) -> Option
         too_often: results.contains(&"start-limit-hit"),
         in_a_row: row as u32,
         first_us: all[at + 1 - row].start_us,
-        worked_us: worked.map(|r| r.end_us.unwrap_or(r.start_us)),
+        worked_us: worked.map(|r| r.start_us),
         whole,
         ..Failed::default()
     };
@@ -274,7 +290,7 @@ fn number(status: &str) -> Option<i32> {
 }
 
 fn last_words(id: &Id, uid: u32, run: &Run, main: Option<(&str, u32)>) -> Result<Vec<Entry>, LogError> {
-    let about = if id.user { "USER_INVOCATION_ID" } else { "INVOCATION_ID" };
+    let about = run_field(id);
     let of = [
         ("_SYSTEMD_INVOCATION_ID", run.invocation.clone()),
         (about, run.invocation.clone()),
@@ -443,7 +459,7 @@ fn runs(entries: &[Entry], whole: bool) -> Vec<Run> {
     }
     let mut found: Vec<Found> = Vec::new();
     for e in entries {
-        let Some(invocation) = e.get("INVOCATION_ID").or_else(|| e.get("USER_INVOCATION_ID")) else {
+        let Some(invocation) = run_of(e) else {
             continue;
         };
         let at = found.iter().rposition(|f| f.run.invocation == invocation);
@@ -530,8 +546,8 @@ pub fn signal(n: i32) -> String {
 }
 
 /// Statuses from 200 up are systemd's own, for a program it could not start; 126 and 127 are those of every shell.
-pub fn exit_status(status: i32) -> String {
-    let reason = match status {
+pub fn known_status(status: i32) -> Option<&'static str> {
+    Some(match status {
         126 => "a command in it was found but could not be run",
         127 => "a command or library it uses was not found",
         200 => "its working directory could not be opened",
@@ -553,9 +569,15 @@ pub fn exit_status(status: i32) -> String {
         240 => "its folder for its logs could not be set up",
         241 => "its folder for its settings could not be set up",
         243 => "its credentials could not be set up",
-        _ => return format!("the program exited with status {status}"),
-    };
-    format!("{reason} (status {status})")
+        _ => return None,
+    })
+}
+
+pub fn exit_status(status: i32) -> String {
+    known_status(status).map_or_else(
+        || format!("the program exited with status {status}"),
+        |reason| format!("{reason} (status {status})"),
+    )
 }
 
 /// `exit` is what is known of the main process, which says more than systemd's one word.
@@ -716,7 +738,7 @@ mod tests {
         ]
         .concat();
         let f = of(&life, None);
-        assert_eq!((f.in_a_row, f.first_us, f.worked_us), (2, 10, Some(5)));
+        assert_eq!((f.in_a_row, f.first_us, f.worked_us), (2, 10, Some(1)));
         let cut = [&[entry(1, STARTING, "g", &[])][..], &fails(10, "a", "exit-code", "1")].concat();
         assert_eq!(
             of(&cut, None).worked_us,

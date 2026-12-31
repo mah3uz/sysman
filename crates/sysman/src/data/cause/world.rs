@@ -7,6 +7,7 @@ use super::words::{GROUPS, tokens};
 use super::{Source, Thing};
 use crate::data::changes::{self, Changes, Kind as ChangeKind, Subject};
 use crate::data::units::Id;
+use crate::data::units::log::Failed;
 
 pub const NEAR: u8 = 1;
 const LOOSE: u8 = 2;
@@ -32,6 +33,11 @@ pub struct Facts {
     pub start_up: Option<Read<StartUp>>,
     pub holders: BTreeMap<String, Read<Vec<Holder>>>,
     pub about: Vec<String>,
+    pub runs: BTreeMap<Id, Read<Option<Failed>>>,
+    pub paths: BTreeMap<String, PathFact>,
+    pub ports: BTreeMap<u16, Read<PortFact>>,
+    pub packages: BTreeMap<Id, String>,
+    pub common: Option<Read<Common>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -458,6 +464,15 @@ impl Facts {
                 .as_ref()
                 .and_then(|s| s.as_ref().map_or_else(|e| Some(e.clone()), |s| s.unread.clone())),
         );
+        for run in self.runs.values() {
+            note(Source::Log, run.as_ref().err().cloned());
+        }
+        for port in self.ports.values() {
+            note(Source::Ports, port.as_ref().err().cloned());
+        }
+        if let Some(Err(e)) = &self.common {
+            note(Source::Log, Some(e.clone()));
+        }
         for holders in self.holders.values() {
             note(Source::Holders, holders.as_ref().err().cloned());
         }

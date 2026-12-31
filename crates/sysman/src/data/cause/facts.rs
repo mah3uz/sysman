@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use super::Thing;
 use crate::data::changes::Changes;
+use crate::data::units::log::Failed;
 
 pub type Read<T> = Result<T, String>;
 
@@ -39,6 +40,62 @@ pub struct UnitFact {
     pub triggered_by: Vec<String>,
     pub one_shot: bool,
     pub skipped: bool,
+    /// What cannot run without it.
+    pub needed_by: Vec<String>,
+    pub runs_as: String,
+    pub program: Option<String>,
+    pub folder: Option<String>,
+    /// Its unit file, its settings and what its command names.
+    pub files: Vec<String>,
+    /// It may only write to chosen folders.
+    pub guarded: bool,
+    /// The last main process, with the run it belonged to.
+    pub main: Option<(String, u32)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PathFact {
+    pub path: String,
+    /// `None` where this user may not look.
+    pub there: Option<bool>,
+    pub owner: String,
+    pub mode: u32,
+    pub read_only: bool,
+    /// Which package brings it, asked only for one that is missing.
+    pub package: Option<String>,
+    /// The command that installs that package anew, without its name.
+    pub again: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortFact {
+    pub port: u16,
+    pub open: bool,
+    /// Empty where only an administrator could tell.
+    pub by: Vec<Holder>,
+    /// What usually uses it, by the list every system has.
+    pub usual: Option<String>,
+}
+
+/// A line of the log somebody asks about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AskedLine {
+    pub text: String,
+    pub source: String,
+    pub unit: Option<(String, bool)>,
+    pub at_us: Option<u64>,
+}
+
+/// How often lines like it were written, and what stands beside it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Common {
+    pub count: u64,
+    pub first_us: u64,
+    pub read_from_us: u64,
+    pub beside: Vec<Line>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -193,4 +250,9 @@ pub trait Machine: Send + Sync {
     fn start_up(&self) -> Read<StartUp>;
     fn holders(&self, node: &str, stop: Stop) -> Read<Vec<Holder>>;
     fn about(&self, pid: u32, start_time: u64) -> Vec<String>;
+    fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<Failed>>;
+    fn path(&self, path: &str) -> PathFact;
+    fn port(&self, port: u16) -> Read<PortFact>;
+    fn package_of(&self, path: &str) -> Option<String>;
+    fn common(&self, line: &AskedLine, stop: Stop) -> Read<Common>;
 }

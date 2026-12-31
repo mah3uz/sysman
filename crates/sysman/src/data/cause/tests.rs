@@ -77,6 +77,7 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
         Outcome::NotPresent(_) => "not_present",
         Outcome::NotKnown(_) => "not_known",
         Outcome::NotRead(_) => "not_read",
+        Outcome::NotExplained => "not_explained",
     };
     let expected = expect.outcome.as_deref().unwrap_or("found");
     if outcome != expected {
@@ -456,6 +457,21 @@ impl Machine for Slow {
     }
     fn about(&self, pid: u32, start_time: u64) -> Vec<String> {
         self.0.about(pid, start_time)
+    }
+    fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<crate::data::units::log::Failed>> {
+        self.0.failed_run(unit, at_us)
+    }
+    fn path(&self, path: &str) -> PathFact {
+        self.0.path(path)
+    }
+    fn port(&self, port: u16) -> Read<PortFact> {
+        self.0.port(port)
+    }
+    fn package_of(&self, path: &str) -> Option<String> {
+        self.0.package_of(path)
+    }
+    fn common(&self, line: &AskedLine, stop: Stop) -> Read<Common> {
+        self.0.common(line, stop)
     }
 }
 

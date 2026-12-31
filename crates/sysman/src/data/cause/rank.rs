@@ -19,6 +19,11 @@ fn sure(scope: &Scope, sign: &Sign, links: u8) -> Option<Sure> {
         Weight::Middle if near => Sure::Possible,
         Weight::Middle | Weight::Weak => Sure::Weak,
     };
+    // what else went wrong then does not explain the line that was asked about
+    let standing = match scope.line {
+        Some(_) if links > 0 || (sign.node == 0 && !sign.of_line) => standing.max(Sure::Possible),
+        _ => standing,
+    };
     let Some(moment) = scope.moment else {
         return Some(standing);
     };
@@ -56,14 +61,19 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
         .into_iter()
         .filter_map(|s| Some((sure(scope, &s, links(&s))?, s)))
         .collect();
-    judged.sort_by_key(|(sure, s)| (*sure, Reverse(s.weight), links(s), Reverse(s.at_us)));
+    judged.sort_by_key(|(sure, s)| (!s.of_line, *sure, Reverse(s.weight), links(s), Reverse(s.at_us)));
 
     let mut merged: Vec<(Sure, Sign)> = Vec::new();
     for (sure, s) in judged {
-        match merged.iter_mut().find(|(_, m)| m.node == s.node) {
+        match merged
+            .iter_mut()
+            .find(|(_, m)| m.node == s.node && !(m.of_line && m.node == 0))
+        {
             Some((_, m)) if s.weight > Weight::Weak => {
+                let known: Vec<String> = m.evidence.iter().map(|e| e.text.clone()).collect();
                 m.why.push(s.says);
-                m.evidence.extend(s.evidence);
+                m.evidence
+                    .extend(s.evidence.into_iter().filter(|e| !known.contains(&e.text)));
             }
             Some(_) => {}
             None => merged.push((sure, s)),
