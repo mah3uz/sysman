@@ -1,13 +1,13 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
+    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_base::TestSupportExt as _;
-use gpui_base::test_support::Observed;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::ui::widgets::Block;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::ring::ring;
@@ -31,11 +31,11 @@ pub fn panel(
     )
 }
 
-pub fn expand(
-    id: impl Into<ElementId>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+pub fn expand<I: Into<ElementId>, F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
+    id: I,
+    on_click: F,
     cx: &App,
-) -> Observed<Stateful<Div>> {
+) -> impl Block + use<I, F> {
     let t = theme(cx);
     let hover = (t.card_hover, t.text);
     const OPENS: &str = "Opens a larger view with statistics and explanations";

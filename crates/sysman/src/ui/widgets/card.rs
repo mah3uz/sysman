@@ -1,27 +1,27 @@
 use gpui::{
-    App, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+    App, Hsla, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
     Styled, div,
 };
 use gpui_base::TestSupportExt as _;
-use gpui_base::test_support::Observed;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::charts::format::Unit;
 use crate::charts::sparkline::Sparkline;
+use crate::ui::widgets::Block;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::panel::caption_label;
 
-pub fn metric_card(
+pub fn metric_card<V: Into<SharedString>>(
     id: &'static str,
     label: &str,
     color: Hsla,
-    value: impl Into<SharedString>,
+    value: V,
     spark: Sparkline,
     unit: Unit,
     cx: &App,
-) -> Observed<Stateful<Div>> {
+) -> impl Block + use<V> {
     let t = theme(cx);
     let value = value.into();
     let name = card_name(label, &value, &spark, |v| unit.format(v));
@@ -47,7 +47,7 @@ pub fn card_name(label: &str, value: &str, spark: &Sparkline, say: impl Fn(f64) 
 }
 
 /// The card frame and its dotted caption row; callers add the body.
-pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Observed<Stateful<Div>> {
+pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> impl Block + use<> {
     let t = theme(cx);
     let hover = (t.card_hover, color.opacity(0.45));
     let focus = t.blue;

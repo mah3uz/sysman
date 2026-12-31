@@ -98,3 +98,8 @@ pub(crate) fn press(key: &str, cx: &mut gpui::VisualTestContext) {
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
 }
+
+/// A pressable block. `test_support` wraps it in another type where the tests' dependencies are built in.
+pub trait Block: gpui::StatefulInteractiveElement + gpui::ParentElement + gpui::Styled + gpui::IntoElement {}
+
+impl<E: gpui::StatefulInteractiveElement + gpui::ParentElement + gpui::Styled + gpui::IntoElement> Block for E {}
