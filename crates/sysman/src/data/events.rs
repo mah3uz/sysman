@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::theme::Theme;
 
@@ -108,12 +108,16 @@ impl Event {
         self.alert.as_ref().is_some_and(|a| !a.active)
     }
 
-    /// Where clicking it leads: the screen for an alert's rule, else the log entry.
+    /// Where clicking it leads, at its time: what history charts for an alert's rule, else the log entry.
     pub fn screen(&self) -> (Tab, Link) {
+        let charted = |chart: &str| {
+            let subject = Subject::Series(chart.into());
+            (Tab::Explorer, Link::about(subject, self.t_us()))
+        };
         match self.alert.as_ref().map(|a| a.rule.as_str()) {
-            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, Link::default()),
-            Some("memory") => (Tab::Processes, Link::default()),
-            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, Link::default()),
+            Some("memory") => charted("memory_used"),
+            Some("drive_temp") => charted("storage_temps"),
+            Some(rule) if rule == "disk_space" || rule.starts_with("custom.") => (Tab::Explorer, Link::at(self.t_us())),
             _ => (Tab::Logs, Link::at(self.t_us())),
         }
     }
@@ -334,10 +338,10 @@ mod tests {
     #[test]
     fn an_alert_opens_the_screen_for_its_rule() {
         for (rule, tab) in [
-            ("disk_space", Tab::Disk),
-            ("drive_health", Tab::Disk),
-            ("drive_temp", Tab::Disk),
-            ("memory", Tab::Processes),
+            ("disk_space", Tab::Explorer),
+            ("drive_health", Tab::Logs),
+            ("drive_temp", Tab::Explorer),
+            ("memory", Tab::Explorer),
             ("custom.cpu-hot", Tab::Explorer),
         ] {
             let (_dir, h) = alert_rows(&format!(

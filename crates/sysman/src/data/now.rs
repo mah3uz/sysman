@@ -158,7 +158,7 @@ impl Item {
             Target::Mount(mount) => (Tab::Disk, context::Subject::Mount(mount.clone()).into()),
             Target::Times { to_us, .. } if self.kind == Kind::MemoryKills => logs(KILL_QUERY.into(), Some(*to_us)),
             Target::Times { to_us, .. } if self.kind == Kind::Crashes => logs(of(Category::Crashes), Some(*to_us)),
-            Target::Times { to_us, .. } => logs(of(Category::SignIns), Some(*to_us)),
+            Target::Times { .. } => (Tab::Logs, context::Subject::SignIns.into()),
             Target::None if self.kind == Kind::MemoryPressure => (Tab::Processes, Link::default()),
             Target::None if self.kind == Kind::Clock => logs(TIME_SERVICES.into(), None),
             Target::None => logs(of(Category::Packages), None),

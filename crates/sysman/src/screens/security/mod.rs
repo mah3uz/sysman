@@ -32,6 +32,7 @@ use crate::data::security::sessions::{Session, sessions};
 use crate::data::security::{Book, Field, Group, Outcome, Part, Reading, Short, Text};
 use crate::screens::logs::model::ticks;
 use crate::screens::logs::toolbar::JOIN_GROUP;
+use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::{rem_px, theme};
@@ -199,18 +200,39 @@ impl Keep for Security {
     }
 }
 
+impl Kept {
+    /// The day's failed sign-ins; the shared range stays as it is.
+    fn failed_sign_ins(self) -> Self {
+        let failed = list::Filters {
+            conds: vec![list::Cond::Outcome(Outcome::Failed)],
+            window: None,
+        };
+        Self {
+            part: Part::SignIns,
+            since: Since::Day,
+            seen: self.seen,
+            filters: HashMap::from([(Part::SignIns, failed)]),
+            folded: self.folded,
+            ..Self::default()
+        }
+    }
+}
+
 fn search_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_lowercase).collect()
 }
 
 impl Security {
-    pub fn new(kept: Option<Kept>, cx: &mut Context<Self>) -> Self {
+    pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         #[allow(unused_mut)]
         let mut kept = kept.unwrap_or_default();
         let shared = picked(range::Scope::Security, cx);
         if shared != kept.seen {
             (kept.seen, kept.since) = (shared, Since::following(shared));
             kept.filters.values_mut().for_each(|f| f.window = None);
+        }
+        if link.subject == Some(Subject::SignIns) {
+            kept = kept.failed_sign_ins();
         }
         #[cfg(debug_assertions)]
         {
