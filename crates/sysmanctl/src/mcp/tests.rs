@@ -364,7 +364,7 @@ fn every_command_that_answers_is_a_tool() {
     let listed = crate::HELP.lines().take_while(|l| !l.starts_with("Options"));
     let commands: Vec<&str> = listed
         .filter_map(|l| l.strip_prefix("  ")?.split_whitespace().next())
-        .filter(|c| !["agent", "mcp"].contains(c))
+        .filter(|c| !["agent", "assistants", "mcp"].contains(c))
         .collect();
     assert_eq!(TOOLS.iter().map(|t| t.command).collect::<Vec<_>>(), commands);
 }

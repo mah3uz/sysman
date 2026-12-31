@@ -158,8 +158,8 @@ can be undone.
 ## In the terminal
 
 `sysmanctl` answers in a terminal, also on a server without a display. It reads
-only, with two exceptions: `case` keeps its own notes, and `agent` writes its own
-skill files when you agree.
+only, with three exceptions: `case` keeps its own notes, `agent` writes its own
+skill files and `assistants` installs what Ask uses, the last two when you agree.
 
 ```bash
 sysmanctl now                        # what needs attention
@@ -185,6 +185,9 @@ Checked: system services, your own services, alerts, disks filling up.
 `sysmanctl agent setup` writes a skill about this computer for the AI agents you
 already have, after showing each file and asking. `sysmanctl agent remove` takes
 it away again; pages you changed yourself are left alone.
+
+`sysmanctl assistants` lists the assistants that Ask can use; `connect`,
+`update`, `check`, `remove` and `first` do what Settings, Assistants does.
 
 ## Where things live
 

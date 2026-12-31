@@ -18,10 +18,7 @@ pub struct Prefs {
 impl Prefs {
     pub fn load(path: PathBuf) -> Self {
         let stamp = Stamp::of(&path);
-        let values = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| toml::from_str::<BTreeMap<String, toml::Value>>(&text).ok())
-            .unwrap_or_default();
+        let values = read(&path).unwrap_or_default();
         Self { path, values, stamp }
     }
 
@@ -58,6 +55,12 @@ impl Prefs {
         let Ok(value) = toml::Value::try_from(value) else {
             return;
         };
+        // what another program or the user wrote meanwhile must not be undone
+        if self.changed_on_disk()
+            && let Some(values) = read(&self.path)
+        {
+            self.values = values;
+        }
         if self.values.get(key) == Some(&value) {
             return;
         }
@@ -79,6 +82,10 @@ impl Prefs {
         self.stamp = Stamp::of(&self.path);
         Ok(())
     }
+}
+
+fn read(path: &Path) -> Option<BTreeMap<String, toml::Value>> {
+    toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 pub fn default_path() -> PathBuf {
@@ -155,6 +162,27 @@ mod tests {
         p.reload();
         assert!(!p.changed_on_disk());
         assert_eq!(p.get::<u64>("app.refresh"), Some(10));
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_program_wrote_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.toml");
+        let mut app = Prefs::load(path.clone());
+        app.set("ask.assistant", &"Claude");
+        Prefs::load(path.clone()).set("ask.assistant", &"Codex, by a command");
+        app.set("app.refresh", &5);
+        let now = Prefs::load(path.clone());
+        assert_eq!(now.get::<String>("ask.assistant").unwrap(), "Codex, by a command");
+        assert_eq!(now.get::<u64>("app.refresh"), Some(5));
+
+        std::fs::write(&path, "half a li").unwrap();
+        app.set("app.refresh", &6);
+        let now = Prefs::load(path);
+        assert!(
+            now.get::<String>("ask.assistant").is_some(),
+            "a broken file costs nothing"
+        );
     }
 
     #[test]

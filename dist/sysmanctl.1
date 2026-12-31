@@ -10,12 +10,14 @@ sysmanctl \- the state of this computer
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
 Says in the terminal what this computer is, what needs attention, what changed
-and what the system log says. It needs no display. It reads only, with two
+and what the system log says. It needs no display. It reads only, with three
 exceptions:
 .B case
-keeps its own notes, and
+keeps its own notes,
 .B agent
-writes its own skill files when you agree.
+writes its own skill files and
+.B assistants
+installs what Ask uses, the last two when you agree.
 .SH COMMANDS
 .TP
 \fBabout\fR
@@ -95,6 +97,19 @@ Writes a skill about this computer for the AI agents you use, after showing the
 files and asking;
 .B remove
 takes it away again. Pages you changed are left alone.
+The assistants that Ask in sysman uses are another thing, see
+.BR assistants .
+.TP
+\fBassistants\fR [\fIlist\fR|\fIconnect\fR|\fIupdate\fR|\fIcheck\fR|\fIremove\fR|\fIfirst\fR] [\fINAME\fR] [\fB\-\-yes\fR]
+The assistants that Ask in sysman can use, as in Settings, Assistants.
+.B connect
+installs or connects what is missing, after saying what is fetched, from whom and
+how large, and asking.
+.B remove
+takes away only what sysman installed; your own program and login stay.
+.B first
+chooses the one Ask uses first. For your AI agents to know this computer, see
+.BR agent .
 .TP
 \fBmcp\fR
 Gives these commands as tools to an AI agent, over the Model Context Protocol on
@@ -194,6 +209,11 @@ For
 .BR agent :
 write over pages you changed and keep yours as .bak.
 .TP
+\fB\-\-yes\fR
+For
+.BR assistants :
+do not ask before connect, update or remove.
+.TP
 \fB\-\-help\fR
 How to use sysmanctl or one command.
 .TP
@@ -206,9 +226,10 @@ Answered.
 .TP
 .B 1
 Could not be answered, or not within 20 seconds.
-.B case
-and
+.BR case ,
 .B agent
+and
+.B assistants
 have no such limit.
 .TP
 .B 2
