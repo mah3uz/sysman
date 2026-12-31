@@ -207,8 +207,7 @@ fn moment(us: u64, tz: &TimeZone) -> String {
     format!("{} at {}", date(us, tz), at.to_zoned(tz.clone()).strftime("%H:%M"))
 }
 
-/// Looks at every watched case whose turn it is, one after the other, and says whether any was written. Blocks for
-/// up to a minute for each: call it off the UI thread.
+/// Says whether any case was written. May block for a minute for each: call it off the UI thread.
 pub fn look_due(cancel: &AtomicBool) -> Result<bool, String> {
     let mut written = Ok(false);
     for case in list()?.cases {

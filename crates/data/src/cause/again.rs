@@ -62,8 +62,7 @@ pub fn can_look(kind: &str, thing: &Thing) -> bool {
     problem(kind, thing).is_some()
 }
 
-/// Whether the same trouble with the same thing happened after `after_us`, and when it was looked. Everything up to
-/// `looked_us` was looked at before. Blocks: call it off the UI thread.
+/// Also gives the time of the look. Up to `looked_us` all was looked at before. Blocks: call it off the UI thread.
 pub fn again(signs: &[(&str, &Thing)], after_us: u64, looked_us: u64, cancel: &AtomicBool) -> (u64, Vec<Again>) {
     again_with(&*machine(), &Areas::load(), signs, after_us, looked_us, cancel)
 }
