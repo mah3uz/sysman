@@ -7,6 +7,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use schema::history::{CRASH_LOG, Delete, Deletion, History, KINDS};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use store::{Erase, Kind};
 
@@ -57,7 +58,7 @@ enum Reply {
     Error { error: String },
 }
 
-fn exchange(socket: Option<&Path>, request: &Value) -> Result<Reply, Problem> {
+pub(crate) fn exchange<T: DeserializeOwned>(socket: Option<&Path>, request: &Value) -> Result<T, Problem> {
     let mut stream = socket
         .and_then(|path| UnixStream::connect(path).ok())
         .ok_or(Problem::NotRunning)?;

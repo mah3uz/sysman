@@ -48,7 +48,7 @@ fn about(kind: &str) -> &'static str {
         "points" => "Every reading, as it was taken",
         "minutes" => "One average for each minute",
         "quarters" => "One average for each quarter of an hour",
-        "processes" => "What each program used",
+        "processes" => "What each program used, and which programs started",
         "connections" => "Which addresses programs were connected to",
         "events" => "Crashes, alerts, updates and restarts",
         CRASH_LOG => "The last readings before a crash or power cut. Its size is fixed and not part of the limit",
@@ -104,7 +104,7 @@ fn cut_short(kind: &str, kept: Kept, h: &History, r: &Retention, c: &Connections
 }
 
 /// To the minute while that can matter, then to the day.
-fn since(t: i64, now: i64) -> String {
+pub(super) fn since(t: i64, now: i64) -> String {
     if now - t < 2 * DAY {
         return moment(t - t.rem_euclid(60), now);
     }
