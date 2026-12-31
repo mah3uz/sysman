@@ -103,7 +103,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// What Help can look for the cause of; the rest is best seen where it is recorded.
+    /// What Ask can look for the cause of; the rest is best seen where it is recorded.
     pub fn question(&self) -> Option<Link> {
         match &self.target {
             Target::Unit { name, user } => {

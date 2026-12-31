@@ -49,7 +49,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
         let about = about.clone();
         Tooltip::element(move |_, cx| {
             checks(&about, cx).max_w(rem_px(380.)).py(rem_px(4.)).child(footnote(
-                "Findings, in Help, follows memory, CPU and GPU over time.",
+                "Findings, in Ask, follows memory, CPU and GPU over time.",
                 cx,
             ))
         })

@@ -78,11 +78,11 @@ crates/sysman/src/
   cards stand in rows of three, then two.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
-  Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
+  Explorer `activity`, Ask `life-buoy`, GPU `monitor`, Energy `zap`,
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map · Find in Disk, Ask · Findings in Help. The switch stands first in the header, in place
+  Overview · Disk Map · Find in Disk, Ask · Findings in Ask. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -311,11 +311,11 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   minutes that was Critical or stayed at Warning for a minute, programs killed for lack of
   memory (one kill counted once, whoever reported it), crashes and failed
   sign-ins of the last 24 hours, disks that will be full within 14 days, a restart that is
-  needed, a clock that is not synchronised. Each asks Help for its cause, or,
+  needed, a clock that is not synchronised. Each opens Ask on its cause, or,
   where there is none to look for, leads to the screen that shows it; with more than one, "All 6" lists them. With none, "Nothing
   needs attention", with a green mark only when everything could be read.
   Hovering says what was checked and what could not be. The line has the same
-  height in every state. One reading, shared with Help, is taken when
+  height in every state. One reading, shared with Ask, is taken when
   either screen opens if the last is over a minute old, and every 5 minutes
   while it stays open; a slow reading is followed by a longer rest.
 - Six cards: PRESSURE (index, §7), AVAILABLE (`available_bytes`), APP
@@ -675,7 +675,7 @@ now"; otherwise the sentence names only the unit, app, container or session.
 Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
-### 6.9 Help
+### 6.9 Ask
 Two views: Ask, and Findings, which looks after memory, processor and graphics
 over time.
 

@@ -104,7 +104,7 @@ impl Tab {
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Explorer => "Explorer",
-            Self::Help => "Help",
+            Self::Help => "Ask",
             Self::Gpu => "GPU",
             Self::Energy => "Energy",
             Self::Hardware => "Hardware",

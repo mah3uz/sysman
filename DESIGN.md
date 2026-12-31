@@ -1410,7 +1410,7 @@ A start of `sysman` that finds another one hands it its request and ends. `runni
   are heard at once, and a message has a largest size.
 - **A request can only open and fill in.** `Request` is `Raise`, `Open(Screen)` or `Ask(About)`; unknown names and
   fields are refused. Its only way into the app is `destination`, which gives a tab and a `Link`, with every field of
-  `Link` named so that a new one does not pass unnoticed. A `Link` cannot act. The Help tab answers it with
+  `Link` named so that a new one does not pass unnoticed. A `Link` cannot act. The Ask tab answers it with
   `data::cause`, which changes nothing and sends nothing, and an agent must stay behind a click there.
 - **Its text is another's.** `Text` cannot be built, or read from a message, without being cut to 64 KB and freed of
   control characters, terminal sequences and marks that reorder text. A unit has to be named like one, and the name of

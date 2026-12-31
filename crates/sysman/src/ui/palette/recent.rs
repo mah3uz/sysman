@@ -27,8 +27,10 @@ impl Recent {
         let mut ids: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
         ids.retain(|id| id.len() <= ID_MAX);
         ids.truncate(LIMIT);
-        for id in ids.iter_mut().filter(|id| *id == "Screen:Insights") {
-            *id = "Screen:Help".into();
+        for id in &mut ids {
+            if matches!(id.as_str(), "Screen:Insights" | "Screen:Help") {
+                *id = "Screen:Ask".into();
+            }
         }
         Self(ids)
     }
@@ -86,11 +88,13 @@ mod tests {
     }
 
     #[test]
-    fn who_opened_insights_before_finds_help_in_its_place() {
+    fn a_screen_opened_under_an_old_name_keeps_its_place() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("recent.json");
-        std::fs::write(&path, r#"["Screen:Logs", "Screen:Insights"]"#).unwrap();
-        assert_eq!(Recent::load(&path).place("Screen:Help"), Some(1));
+        for old in ["Screen:Insights", "Screen:Help"] {
+            std::fs::write(&path, format!(r#"["Screen:Logs", "{old}"]"#)).unwrap();
+            assert_eq!(Recent::load(&path).place("Screen:Ask"), Some(1), "{old}");
+        }
     }
 
     #[test]
