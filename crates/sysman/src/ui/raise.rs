@@ -6,10 +6,12 @@ use std::time::Duration;
 use gpui::{App, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{self, XdgActivationTokenV1};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use x11rb::connection::Connection as _;
@@ -23,11 +25,11 @@ use x11rb::wrapper::ConnectionExt as _;
 const SETTLE: Duration = Duration::from_millis(400);
 
 /// Brings the window to the front if the desktop agrees, or else has it marked as asking for attention.
-pub fn raise(token: Option<&str>, window: &mut Window, cx: &mut App) {
+pub fn raise(token: Option<&str>, app_id: String, window: &mut Window, cx: &mut App) {
     let asked = match (surface(window), token) {
-        (Some(Surface::Wayland { .. }), None) => return ask_for_attention(window),
+        (Some(Surface::Wayland { .. }), None) => return ask_for_attention(&app_id, window),
         // SAFETY: both belong to `window`, which is borrowed until this returns.
-        (Some(Surface::Wayland { display, surface }), token) => unsafe { on_wayland(display, surface, token) },
+        (Some(Surface::Wayland { display, surface }), token) => unsafe { on_wayland(display, surface, token, &app_id) },
         (Some(Surface::X11(id)), token) => on_x11(id, token.and_then(started_at)),
         (None, _) => return window.activate_window(),
     };
@@ -37,24 +39,37 @@ pub fn raise(token: Option<&str>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(SETTLE).await;
-            cx.update(|window, _| ask_for_attention(window)).ok();
+            cx.update(|window, _| ask_for_attention(&app_id, window)).ok();
         })
         .detach();
 }
 
-fn ask_for_attention(window: &Window) {
+fn ask_for_attention(app_id: &str, window: &Window) {
     if window.is_window_active() {
         return;
     }
     match surface(window) {
         Some(Surface::Wayland { display, surface }) => {
             // SAFETY: both belong to `window`, which is borrowed until this returns.
-            if let Err(e) = unsafe { on_wayland(display, surface, None) } {
+            if let Err(e) = unsafe { on_wayland(display, surface, None, app_id) } {
                 eprintln!("sysman: could not ask for attention: {e}");
             }
         }
         _ => window.request_attention(),
     }
+}
+
+/// A token with which another window of this program takes the front from `window`, where the user just was.
+pub fn pass_on(window: &Window, app_id: &str) -> Option<String> {
+    let Surface::Wayland { display, surface } = surface(window)? else {
+        return None;
+    };
+    // SAFETY: both belong to `window`, which is borrowed until this returns.
+    let passed = unsafe { token_from(display, surface, app_id) };
+    passed.unwrap_or_else(|e| {
+        eprintln!("sysman: could not pass on the front: {e}");
+        None
+    })
 }
 
 enum Surface {
@@ -80,6 +95,9 @@ fn surface(window: &Window) -> Option<Surface> {
 #[derive(Default)]
 struct Answers {
     token: Option<String>,
+    has_keyboard: bool,
+    /// The number of the moment at which a window got the keys, and that window.
+    keys: Option<(u32, WlSurface)>,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Answers {
@@ -109,43 +127,131 @@ impl Dispatch<XdgActivationTokenV1, ()> for Answers {
     }
 }
 
+impl Dispatch<WlSeat, ()> for Answers {
+    fn event(this: &mut Self, _: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(can),
+        } = event
+        {
+            this.has_keyboard = can.contains(Capability::Keyboard);
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Answers {
+    fn event(
+        this: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Enter { serial, surface, .. } = event {
+            this.keys = Some((serial, surface));
+        }
+    }
+}
+
 delegate_noop!(Answers: ignore XdgActivationV1);
+
+struct Desk {
+    connection: Connection,
+    surface: WlSurface,
+    globals: GlobalList,
+    queue: EventQueue<Answers>,
+    activation: XdgActivationV1,
+}
+
+impl Desk {
+    /// # Safety: `display` and `surface` must be the live `wl_display` and `wl_surface` of one connection.
+    unsafe fn of(display: NonNull<c_void>, surface: NonNull<c_void>) -> Result<Self, Box<dyn Error>> {
+        // SAFETY: the caller's promise. The connection made here has a queue of its own and leaves the display open.
+        let (connection, surface) = unsafe {
+            (
+                Connection::from_backend(Backend::from_foreign_display(display.as_ptr().cast())),
+                ObjectId::from_ptr(WlSurface::interface(), surface.as_ptr().cast())?,
+            )
+        };
+        let surface = WlSurface::from_id(&connection, surface)?;
+        let (globals, queue) = registry_queue_init(&connection)?;
+        let activation = globals.bind(&queue.handle(), 1..=1, ())?;
+        Ok(Self {
+            connection,
+            surface,
+            globals,
+            queue,
+            activation,
+        })
+    }
+
+    fn token(&mut self, app_id: &str, used: Option<(u32, &WlSeat)>) -> Result<Option<String>, Box<dyn Error>> {
+        let mut answers = Answers::default();
+        let asked = self.activation.get_activation_token(&self.queue.handle(), ());
+        asked.set_app_id(app_id.into());
+        if let Some((serial, seat)) = used {
+            asked.set_serial(serial, seat);
+            asked.set_surface(&self.surface);
+        }
+        asked.commit();
+        self.queue.roundtrip(&mut answers)?;
+        asked.destroy();
+        Ok(answers.token)
+    }
+
+    fn close(self) -> Result<(), Box<dyn Error>> {
+        self.activation.destroy();
+        self.connection.flush()?;
+        Ok(())
+    }
+}
 
 /// # Safety: `display` and `surface` must be the live `wl_display` and `wl_surface` of one connection.
 unsafe fn on_wayland(
     display: NonNull<c_void>,
     surface: NonNull<c_void>,
     token: Option<&str>,
+    app_id: &str,
 ) -> Result<(), Box<dyn Error>> {
-    // SAFETY: the caller's promise. The connection made here has a queue of its own and leaves the display open.
-    let (connection, surface) = unsafe {
-        (
-            Connection::from_backend(Backend::from_foreign_display(display.as_ptr().cast())),
-            ObjectId::from_ptr(WlSurface::interface(), surface.as_ptr().cast())?,
-        )
-    };
-    let surface = WlSurface::from_id(&connection, surface)?;
-    let (globals, mut queue) = registry_queue_init::<Answers>(&connection)?;
-    let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ())?;
+    // SAFETY: the caller's promise.
+    let mut desk = unsafe { Desk::of(display, surface)? };
     let token = match token {
         Some(token) => Some(token.to_owned()),
         // one that names no key press has the window marked; GPUI's names an old one, which some compositors ignore
-        None => {
-            let mut answers = Answers::default();
-            let asked = activation.get_activation_token(&queue.handle(), ());
-            asked.set_app_id("sysman".into());
-            asked.commit();
-            queue.roundtrip(&mut answers)?;
-            asked.destroy();
-            answers.token
-        }
+        None => desk.token(app_id, None)?,
     };
     if let Some(token) = token {
-        activation.activate(token, &surface);
+        desk.activation.activate(token, &desk.surface);
     }
-    activation.destroy();
-    connection.flush()?;
-    Ok(())
+    desk.close()
+}
+
+/// # Safety: `display` and `surface` must be the live `wl_display` and `wl_surface` of one connection.
+unsafe fn token_from(
+    display: NonNull<c_void>,
+    surface: NonNull<c_void>,
+    app_id: &str,
+) -> Result<Option<String>, Box<dyn Error>> {
+    // SAFETY: the caller's promise.
+    let mut desk = unsafe { Desk::of(display, surface)? };
+    let (mut answers, handle) = (Answers::default(), desk.queue.handle());
+    let seat: WlSeat = desk.globals.bind(&handle, 5..=5, ())?;
+    desk.queue.roundtrip(&mut answers)?;
+    // a seat without a keyboard ends the connection when it is asked for one
+    let keyboard = answers.has_keyboard.then(|| seat.get_keyboard(&handle, ()));
+    desk.queue.roundtrip(&mut answers)?;
+    // compositors honour only a token from the window that has the keys, with the number of when it got them
+    let keys = answers.keys.filter(|(_, surface)| *surface == desk.surface);
+    let token = match keys {
+        Some((serial, _)) => desk.token(app_id, Some((serial, &seat)))?,
+        None => None,
+    };
+    if let Some(keyboard) = keyboard {
+        keyboard.release();
+    }
+    seat.release();
+    desk.close()?;
+    Ok(token)
 }
 
 /// The X server's time at which the user asked, which startup ids end with.

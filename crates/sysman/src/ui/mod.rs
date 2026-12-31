@@ -4,6 +4,7 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
 pub mod ask;
+pub mod ask_window;
 pub mod context;
 pub mod did;
 pub mod keys_sheet;
@@ -18,6 +19,7 @@ pub mod shell;
 pub mod theme;
 pub mod views;
 pub mod widgets;
+pub mod windows;
 
 gpui_kit_assets::icon_assets!(
     AppIcons,
@@ -141,6 +143,7 @@ gpui_kit_assets::icon_assets!(
         ScrollText,
         MessageCircleQuestionMark,
         ChartGantt,
+        PictureInPicture2,
     ]
 );
 

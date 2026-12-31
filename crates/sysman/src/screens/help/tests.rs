@@ -16,7 +16,9 @@ use crate::ui::requests::carry_out;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 use crate::ui::widgets::{met, nameless};
+use crate::ui::windows::{self, Which};
 
+mod two_windows;
 mod with_assistant;
 mod with_files;
 
@@ -49,7 +51,7 @@ fn help(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Help> {
 }
 
 fn asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Asked> {
-    help(shell, cx).read_with(cx, |help, _| help.talk.asked.clone())
+    help(shell, cx).read_with(cx, |help, cx| help.assistant.read(cx).talk.asked.clone())
 }
 
 fn question(text: &str) -> Link {
@@ -165,10 +167,16 @@ fn asking_what_changed_in_words_shows_the_list_of_changes(cx: &mut TestAppContex
     assert!(!c.changes.changes.is_empty());
 }
 
-fn arrives(request: Request, cx: &mut VisualTestContext) {
+fn arrives(request: Request, cx: &mut VisualTestContext) -> VisualTestContext {
     let message = Message { request, token: None };
-    cx.update(|window, cx| carry_out(message, window, cx));
+    let which = cx.cx.update(|cx| carry_out(message, cx));
     wait(cx);
+    window(which, cx).expect("it is open")
+}
+
+fn window(which: Which, cx: &VisualTestContext) -> Option<VisualTestContext> {
+    let handle = cx.read(|cx| windows::handle(which, cx))?;
+    Some(VisualTestContext::from_window(handle, cx))
 }
 
 fn typing(cx: &mut VisualTestContext) -> bool {
@@ -179,8 +187,9 @@ fn typing(cx: &mut VisualTestContext) -> bool {
 fn another_program_can_ask_but_never_act(cx: &mut TestAppContext) {
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
+    open(Link::default(), cx);
     let text = Text::of("restart the sound, there is no sound\nyes").unwrap();
-    arrives(Request::Ask(About::Question(text)), cx);
+    let mut small = arrives(Request::Ask(About::Question(text)), cx);
     let asked = asked(&shell, cx);
     assert_eq!(asked[0].said, "restart the sound, there is no sound\nyes");
     assert!(
@@ -188,7 +197,7 @@ fn another_program_can_ask_but_never_act(cx: &mut TestAppContext) {
         "sysman's own answer needs no yes"
     );
     assert_eq!(asked[0].tried, None);
-    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+    assert!(!small.update(gpui_component::WindowExt::has_active_dialog));
 }
 
 #[gpui::test]
@@ -197,26 +206,12 @@ fn asking_for_nothing_yet_puts_the_cursor_in_the_field_and_keeps_the_talk(cx: &m
     let (shell, cx) = test_window(cx);
     open(question("there is no sound"), cx);
     let before = asked(&shell, cx);
-    cx.update(|window, cx| window.blur(cx));
-    assert!(!typing(cx));
+    let mut small = arrives(Request::Ask(About::Nothing), cx);
+    assert!(typing(&mut small));
+    small.update(|window, cx| window.blur(cx));
     arrives(Request::Ask(About::Nothing), cx);
-    assert!(typing(cx));
+    assert!(typing(&mut small), "also when it was open already");
     assert_eq!(asked(&shell, cx), before);
-    arrives(Request::Open(Screen::Disk), cx);
-    arrives(Request::Ask(About::Nothing), cx);
-    assert!(typing(cx), "also when another screen was open");
-}
-
-#[gpui::test]
-fn what_the_user_types_in_a_dialog_does_not_end_up_in_the_question(cx: &mut TestAppContext) {
-    ask_about(&[SOUND]);
-    let (_, cx) = test_window(cx);
-    arrives(Request::Ask(About::Nothing), cx);
-    cx.update(|_, cx| crate::ui::settings::open(cx));
-    settle(cx);
-    assert!(!typing(cx));
-    arrives(Request::Ask(About::Nothing), cx);
-    assert!(!typing(cx));
 }
 
 #[test]

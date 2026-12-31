@@ -10,3 +10,9 @@ StartupNotify=true
 StartupWMClass=sysman
 Categories=System;Monitor;
 Keywords=cpu;gpu;memory;ram;disk;network;temperature;sensors;process;task manager;performance;
+Actions=ask;
+
+[Desktop Action ask]
+Name=Ask Sysman
+Icon=sysman-ask
+Exec=sysman ask

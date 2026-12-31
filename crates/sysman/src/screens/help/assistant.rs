@@ -4,10 +4,11 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Global, PathPromptOptions, Task};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Global, PathPromptOptions, SharedString, Task};
 
+use super::asking::Asking;
 use super::tray::{self, Source, Tray};
-use super::{Asked, POLL, Question, Reply};
+use super::{Asked, AtWork, POLL, Question, Reply};
 use crate::data::agent::{Message, Use};
 use crate::data::assist::{
     self, Assist, Attachment, Attachments, Body, Card, CardState, Choice, Ending, Item, MOST_FILES, Matter, Notice,
@@ -64,8 +65,6 @@ pub struct Used {
 
 pub struct Talking {
     pub assist: Assist,
-    /// The questions as they were when it began, for a screen that is opened anew.
-    pub asked: Vec<Asked>,
     pub first: String,
     first_files: Attachments,
     /// When each item was first seen here.
@@ -73,7 +72,7 @@ pub struct Talking {
     /// How much of what was sent the user wrote; sysman adds how things went.
     own: HashMap<u64, usize>,
     /// Texts that were not sent, for the field.
-    pub back: Vec<String>,
+    back: Vec<String>,
     files_back: Vec<Attachment>,
     pub not_sent: Option<Notice>,
     pub used: Option<Used>,
@@ -202,6 +201,7 @@ impl Talking {
 
 /// The one assistant of the app. It outlives the screen that shows it.
 pub struct Assistant {
+    pub talk: Asking,
     /// `None` until it was looked for.
     choices: Option<Vec<Choice>>,
     looking: bool,
@@ -233,6 +233,7 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
         return shared.0.clone();
     }
     let new = cx.new(|_| Assistant {
+        talk: Asking::default(),
         choices: None,
         looking: false,
         // a test must never find or start a real one
@@ -342,7 +343,7 @@ impl Assistant {
     }
 
     /// The only place where an assistant is started: the user read the offer and pressed “Send to …”.
-    pub fn send(&mut self, asked: Vec<Asked>, cx: &mut Context<Self>) {
+    pub fn send(&mut self, cx: &mut Context<Self>) {
         let Some(offer) = &mut self.offer else { return };
         let whole = offer.whole();
         if whole.is_empty() || offer.choice.problem().is_some() {
@@ -358,7 +359,7 @@ impl Assistant {
                 let (choice, about) = (offer.choice.clone(), offer.about.clone());
                 self.offer = None;
                 self.tray.sent(sees);
-                self.begin(assist, asked, (whole, files), choice, about, cx);
+                self.begin(assist, (whole, files), choice, about, cx);
             }
         }
         cx.notify();
@@ -367,7 +368,6 @@ impl Assistant {
     fn begin(
         &mut self,
         assist: Assist,
-        asked: Vec<Asked>,
         (first, first_files): (String, Attachments),
         choice: Choice,
         about: Start,
@@ -375,7 +375,6 @@ impl Assistant {
     ) {
         let mut talking = Talking {
             assist,
-            asked,
             first,
             first_files,
             at_us: HashMap::new(),
@@ -446,13 +445,14 @@ impl Assistant {
     }
 
     /// With the files in the tray, once all of them were read.
-    pub fn say(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub fn say(&mut self, cx: &mut Context<Self>) -> bool {
         let sees = self.sees();
         let Some(Ok(files)) = self.tray.to_send(sees) else {
             return false;
         };
-        let sent = self.send_on(text, files, cx);
+        let sent = self.send_on(&self.talk.words.clone(), files, cx);
         if sent {
+            self.talk.words = SharedString::default();
             self.tray.sent(sees);
         }
         sent
@@ -684,6 +684,7 @@ impl Assistant {
 
     fn take_back(&mut self, cx: &mut Context<Self>) {
         if let Some(talking) = &mut self.talking {
+            self.talk.give_back(std::mem::take(&mut talking.back));
             let files = std::mem::take(&mut talking.files_back);
             self.tray.put_back(files, || cx.focus_handle());
         }
@@ -741,6 +742,7 @@ impl Assistant {
     /// Ends whatever runs, and forgets it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         (self.offer, self.talking, self._poll, self._meter) = (None, None, None, None);
+        self.talk.words = SharedString::default();
         self.tray.clear();
         self.shot = None;
         self.small.clear();
@@ -766,6 +768,25 @@ impl Assistant {
         self.talking.as_ref()?.unfinished()
     }
 
+    /// What closing a window would end or leave behind, also while the assistant only works.
+    pub fn at_work(&self) -> Option<AtWork> {
+        let talking = self.talking.as_ref()?;
+        let name = &talking.assist.name;
+        let (why, now) = match talking.unfinished() {
+            Some(why) if self.open_card().is_some() => (why.into(), "A question still waits for your answer".into()),
+            Some(why) => (why.into(), "A command that you allowed is still running".into()),
+            None if talking.working() => (
+                format!("{name} is still working. It is ended too, and what it has not said yet is lost.").into(),
+                format!("{name} is still working"),
+            ),
+            None => return None,
+        };
+        Some(AtWork {
+            why,
+            goes_on: format!("{now}. The talk goes on in the main window of sysman, under Ask.").into(),
+        })
+    }
+
     #[cfg(any(test, debug_assertions))]
     pub fn made_up(&mut self, scene: &'static str, asked: &Asked, cx: &mut Context<Self>) {
         use crate::data::assist::made_up;
@@ -779,7 +800,7 @@ impl Assistant {
             self.offer(asked, cx);
         }
         if !scene.contains("before") {
-            self.send(vec![asked.clone()], cx);
+            self.send(cx);
             if let Some(talking) = &mut self.talking {
                 talking.left_waiting = scene == "crash";
             }
@@ -832,8 +853,8 @@ impl Assistant {
                 .filter_map(|source| source.read().err())
                 .collect();
         }
-        if let (Some(talking), Some(text)) = (&mut self.talking, text) {
-            talking.back.push(text.into());
+        if let Some(text) = text.filter(|_| self.talking.is_some()) {
+            self.talk.words = text.into();
         }
         self.show_files(cx);
     }

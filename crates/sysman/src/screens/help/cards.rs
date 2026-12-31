@@ -358,7 +358,10 @@ impl Help {
         let (guard, this) = (self.guard.clone(), cx.entity().downgrade());
         canvas(
             move |bounds, window, cx: &mut App| {
-                if guard.borrow_mut().end(mark, in_sight(bounds, window)) {
+                if guard
+                    .borrow_mut()
+                    .end(mark, in_sight(bounds, window), cx.background_executor().now())
+                {
                     let this = this.clone();
                     cx.defer(move |cx| {
                         this.update(cx, |_, cx| cx.notify()).ok();

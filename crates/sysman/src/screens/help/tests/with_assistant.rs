@@ -89,7 +89,7 @@ impl<'a> Scene<'a> {
     }
 
     /// Without letting time pass, unlike `click`.
-    fn press(&mut self, selector: &'static str) {
+    pub fn press(&mut self, selector: &'static str) {
         let at = self.cx.debug_bounds(selector).expect(selector).center();
         self.cx.simulate_click(at, Modifiers::default());
         draw(self.cx);
@@ -106,11 +106,11 @@ impl<'a> Scene<'a> {
         })
     }
 
-    fn waits(&mut self) -> bool {
+    pub fn waits(&mut self) -> bool {
         self.cards().contains(&CardState::Open)
     }
 
-    fn ran(&self) -> String {
+    pub fn ran(&self) -> String {
         fs::read_to_string(self.folder.join("ran")).unwrap_or_default()
     }
 
@@ -128,7 +128,10 @@ impl<'a> Scene<'a> {
         let help = help(&self.shell, self.cx);
         help.update_in(self.cx, |help, window, cx| {
             let field = help.writing.clone().unwrap();
-            field.update(cx, |s, cx| s.set_value(text, window, cx));
+            field.update(cx, |s, cx| {
+                s.select_all(window, cx);
+                s.insert(text, window, cx);
+            });
         });
         draw(self.cx);
     }

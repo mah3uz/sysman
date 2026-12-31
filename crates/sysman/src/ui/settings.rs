@@ -27,6 +27,8 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;
+use crate::ui::widgets::state;
+use crate::ui::windows;
 
 mod collector;
 mod owners;
@@ -94,7 +96,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 18] = [
+const PLACES: [(&str, &str, Tab); 19] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -102,6 +104,7 @@ const PLACES: [(&str, &str, Tab); 18] = [
     ("Pause when not focused", "idle background battery", Tab::General),
     ("Drag window from title bar", "move tiled", Tab::General),
     ("Reset layout", "sidebar widths columns defaults", Tab::General),
+    ("Ask from anywhere", "keyboard shortcut hotkey sysman ask", Tab::General),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
     ("Sampling", "collector interval seconds", Tab::Collector),
     (
@@ -198,15 +201,16 @@ pub fn open_new_alert(series: impl Into<String>, cx: &mut App) {
 }
 
 fn open_at(target: Option<Target>, cx: &mut App) {
-    let Some(host) = cx.try_global::<Host>() else {
-        return;
-    };
-    let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        return;
-    };
-    let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
     // A click handler runs while its window is borrowed, so the window is updated once it returns.
     cx.defer(move |cx| {
+        let handle = windows::main_in_front(cx).or_else(|| cx.active_window());
+        let Some(handle) = handle.or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        let Some(host) = cx.try_global::<Host>() else {
+            return;
+        };
+        let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
         let opened = handle.update(cx, |_, window, cx| {
             let shown = cx.global::<Host>().open.as_ref().and_then(WeakEntity::upgrade);
             let view = shown.unwrap_or_else(|| show(live, shell, runner, window, cx));
@@ -703,6 +707,26 @@ impl Settings {
             footnote(
                 "Auto moves the window from empty title-bar space only while it floats, never while it is tiled, \
                  maximised or fullscreen. Choose Never if your compositor still moves tiled windows.",
+                cx,
+            )
+            .into_any_element(),
+            group_title("Ask Sysman", cx).into_any_element(),
+            group(
+                vec![row(
+                    "Ask from anywhere",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem_px(4.))
+                        .children(state::command("sysman ask", cx)),
+                    cx,
+                )],
+                cx,
+            )
+            .into_any_element(),
+            footnote(
+                "Add this command as a shortcut in the keyboard settings of your desktop.",
                 cx,
             )
             .into_any_element(),

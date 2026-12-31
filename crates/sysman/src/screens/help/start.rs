@@ -174,7 +174,8 @@ impl Help {
                 .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );
         column(cx)
-            .py(rem_px(36.))
+            .pt(rem_px(if self.alone { 16. } else { 36. }))
+            .pb(rem_px(36.))
             .flex()
             .flex_col()
             .gap(rem_px(28.))
@@ -338,12 +339,12 @@ mod tests {
 
     fn asked_about(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
         let help = shell.read_with(cx, |shell, _| shell.screen::<Help>()).unwrap();
-        help.read_with(cx, |help, _| {
+        help.read_with(cx, |help, cx| {
             let moment = |a: &super::super::Asked| match a.question {
                 Question::Cause(Start::Moment(at_us)) => Some(at_us),
                 _ => None,
             };
-            help.talk.asked.iter().filter_map(moment).collect()
+            help.assistant.read(cx).talk.asked.iter().filter_map(moment).collect()
         })
     }
 

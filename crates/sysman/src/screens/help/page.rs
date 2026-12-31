@@ -115,10 +115,10 @@ impl Help {
         let assistant = self.assistant.read(cx);
         let mut rows = vec![];
         let mut row = |row, who| rows.push(Placed { row, who });
-        if self.talk.asked.is_empty() {
+        if assistant.talk.asked.is_empty() {
             row(Row::Start, None);
         }
-        for i in 0..self.talk.asked.len() {
+        for i in 0..assistant.talk.asked.len() {
             row(Row::Asked(i), None);
         }
         let talking = assistant.talking.as_ref();
@@ -170,7 +170,7 @@ impl Help {
         if assistant.offer.is_some() {
             row(Row::Offer, None);
         } else if talking.is_none() {
-            let answered = self.talk.asked.last().filter(|a| a.done);
+            let answered = assistant.talk.asked.last().filter(|a| a.done);
             if answered.is_some_and(|a| matches!(a.reply.as_deref(), Some(Reply::Cause(_)))) {
                 row(Row::Continue, None);
             }

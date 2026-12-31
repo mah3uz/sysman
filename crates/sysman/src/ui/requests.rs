@@ -1,49 +1,47 @@
-use gpui::{AnyWindowHandle, App, Window};
-use gpui_component::WindowExt;
-use gpui_component::notification::Notification;
+use gpui::App;
 
 use crate::data::history::db_path;
 use crate::request::{About, Request};
 use crate::running::{Inbox, Message};
-use crate::ui::raise::raise;
-use crate::ui::shell::{navigate, type_a_question};
 use crate::ui::views::View;
+use crate::ui::windows::{self, Which};
 
-pub fn listen(inbox: Inbox, notice: Option<String>, window: AnyWindowHandle, cx: &mut App) {
+pub fn listen(inbox: Inbox, cx: &mut App) {
     inbox.opened();
     cx.spawn(async move |cx| {
-        if let Some(notice) = notice {
-            let said = Notification::warning(notice).autohide(false);
-            window
-                .update(cx, |_, window, cx| window.push_notification(said, cx))
-                .ok();
-        }
         while let Some(arrival) = inbox.next().await {
-            let carried_out = window.update(cx, |_, window, cx| {
+            cx.update(|cx| {
+                // the last window is closed, and the program with it
+                if cx.windows().is_empty() {
+                    return;
+                }
                 if let Some(message) = arrival.take() {
-                    carry_out(message, window, cx);
+                    carry_out(message, cx);
                 }
             });
-            if carried_out.is_err() {
-                return;
-            }
         }
     })
     .detach();
 }
 
-pub(crate) fn carry_out(message: Message, window: &mut Window, cx: &mut App) {
+pub fn carry_out(message: Message, cx: &mut App) -> Which {
+    let token = message.token.as_ref().map(|t| t.as_str());
     let nothing = message.request == Request::Ask(About::Nothing);
+    let asks = matches!(message.request, Request::Ask(_));
     let (place, missing) = message.request.arrive(&db_path());
-    let to_type = nothing || missing.is_some();
-    if let Some((tab, link)) = place {
-        navigate(tab, View::Main, link, cx);
-    }
+    let which = if asks {
+        let link = place.map(|(_, link)| link).unwrap_or_default();
+        windows::show_ask(&link, token, cx);
+        if nothing || missing.is_some() {
+            windows::type_a_question(Which::Ask, cx);
+        }
+        Which::Ask
+    } else {
+        windows::show_main(place.map(|(tab, link)| (tab, View::Main, link)), token, cx);
+        Which::Main
+    };
     if let Some(missing) = missing {
-        window.push_notification(Notification::warning(missing).autohide(false), cx);
+        windows::tell(which, missing, cx);
     }
-    if to_type {
-        window.defer(cx, type_a_question);
-    }
-    raise(message.token.as_ref().map(|t| t.as_str()), window, cx);
+    which
 }

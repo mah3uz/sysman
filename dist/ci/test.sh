@@ -16,8 +16,12 @@ for image in ubuntu:22.04 debian:12 ubuntu:24.04; do
     done
     grep -q "^Group=sudo$" /usr/lib/systemd/system/sysman-helper.service
     sysmand --help | head -3
+    test -f /usr/share/applications/sysman-ask.desktop
+    test -s /usr/share/icons/hicolor/48x48/apps/sysman-ask.png
     apt-get remove -y -qq sysman >/dev/null
     test ! -e /usr/bin/sysmand
+    test ! -e /usr/share/applications/sysman-ask.desktop
+    test ! -e /usr/share/icons/hicolor/48x48/apps/sysman-ask.png
   '
 done
 
@@ -31,6 +35,8 @@ docker run --rm --name "sysman-rel-installsh-$$" -v "$assets:/assets:ro" ubuntu:
   grep -q "^ExecStart=/usr/local/bin/sysman-helper --group sudo$" /usr/local/lib/systemd/system/sysman-helper.service
   grep -q "^ExecStart=/usr/local/bin/sysmand$" /usr/local/lib/systemd/user/sysmand.service
   test -x /usr/local/bin/sysman
+  test -f /usr/local/share/applications/sysman-ask.desktop
+  test -s /usr/local/share/icons/hicolor/48x48/apps/sysman-ask.png
   /usr/local/bin/sysmand --help | head -3
   mkdir -p /root/.local/share/sysman
   /tmp/x/sysman-*-x86_64/install.sh --uninstall | tee /tmp/uninstall.log
@@ -38,6 +44,8 @@ docker run --rm --name "sysman-rel-installsh-$$" -v "$assets:/assets:ro" ubuntu:
   test ! -e /usr/local/bin/sysmand
   test ! -e /usr/local/lib/systemd/system/sysman-helper.service
   test ! -e /usr/local/share/sysman
+  test ! -e /usr/local/share/applications/sysman-ask.desktop
+  test ! -e /usr/local/share/icons/hicolor/48x48/apps/sysman-ask.png
   test -d /root/.local/share/sysman
 '
 echo "all container tests passed"

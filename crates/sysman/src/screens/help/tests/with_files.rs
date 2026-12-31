@@ -288,7 +288,8 @@ fn nothing_is_sent_while_a_file_is_read_and_it_can_be_taken_out_meanwhile(cx: &m
     let key = scene.assistant.update(scene.cx, |a, cx| {
         a.add(vec![log("app.log")], cx);
         assert!(a.tray.reading());
-        assert!(!a.say("look", cx), "it was not seen yet, and would be missing");
+        a.talk.words = "look".into();
+        assert!(!a.say(cx), "it was not seen yet, and would be missing");
         a.tray.entries[0].key
     });
     // before the reading has ended

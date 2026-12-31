@@ -100,28 +100,31 @@ impl Help {
         cx: &mut Context<Self>,
     ) -> (bool, Div) {
         let this = cx.entity().downgrade();
-        let open = self.is_open(i, &fold_);
+        let open = self.is_open(i, &fold_, cx);
         let id = format!("help-fold-{fold_:?}");
         let line = fold(SharedString::from(id), label, open, move |_, cx| {
-            this.update(cx, |this, cx| this.toggle(i, fold_.clone(), cx)).ok();
+            this.update(cx, |this, cx| {
+                this.assistant.update(cx, |a, cx| a.toggle(i, fold_.clone(), cx));
+            })
+            .ok();
         });
         (open, line)
     }
 
-    fn is_open(&self, i: usize, fold: &Fold) -> bool {
+    fn is_open(&self, i: usize, fold: &Fold, cx: &App) -> bool {
         #[cfg(debug_assertions)]
         if std::env::var_os("SYSMAN_DEV_HELP_OPEN").is_some() {
             return true;
         }
-        self.talk.asked[i].open.contains(fold)
+        self.assistant.read(cx).talk.asked[i].open.contains(fold)
     }
 
     pub(super) fn reply(&self, i: usize, last: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let asked = &self.talk.asked[i];
+        let asked = &self.assistant.read(cx).talk.asked[i].clone();
         let Some(reply) = asked.reply.clone() else {
             return waiting("Looking at this computer…", cx).into_any_element();
         };
-        if !last && !self.is_open(i, &Fold::Whole) {
+        if !last && !self.is_open(i, &Fold::Whole, cx) {
             return self.short(i, &reply, cx).into_any_element();
         }
         let known = match &*reply {
@@ -284,7 +287,10 @@ impl Help {
                 );
             }
         };
-        let tried = self.talk.asked[i].tried.as_ref().filter(|t| t.id == id);
+        let tried = self.assistant.read(cx).talk.asked[i]
+            .tried
+            .as_ref()
+            .filter(|t| t.id == id);
         let running = tried.is_some_and(|t| t.result.is_none());
         let result = tried.map(|t| {
             let line = outcome(came_of(&t.id, t.verb, t.result.as_ref()), cx);
@@ -320,7 +326,10 @@ impl Help {
                 }
                 .ask(
                     move |_, cx| {
-                        this.update(cx, |this, cx| this.act(i, tried.clone(), cx)).ok();
+                        this.update(cx, |this, cx| {
+                            this.assistant.update(cx, |a, cx| a.act(i, tried.clone(), cx));
+                        })
+                        .ok();
                     },
                     window,
                     cx,

@@ -122,12 +122,13 @@ sysmand --once                       # print one meta and one sample, write noth
 ## Opening it from elsewhere
 
 `sysman` runs once per desktop session. Starting it again brings the open window
-to the front, and these commands reach it too:
+to the front, and these commands reach it too. A question opens in a small window
+of its own, Ask Sysman, which is also in the menu of your desktop:
 
 ```bash
 sysman --open disk                   # or processes, logs, explorer
 sysman --open logs:1799000000        # the log at a time, in Unix seconds
-sysman ask                           # the Ask tab, ready to type
+sysman ask                           # Ask Sysman, ready to type
 sysman ask why is it slow            # a question in your own words
 sysman ask --unit bluetooth          # a service; add --user for one of your own
 sysman ask --pid 4242                # a process
