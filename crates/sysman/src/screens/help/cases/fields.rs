@@ -3,6 +3,7 @@ use gpui::{
     SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable, Sizable};
 
@@ -18,6 +19,7 @@ use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, caption_said};
 
 const ROWS: usize = 6;
+pub const WATCH: &str = "Watch for a week";
 const HELPED: [(Option<bool>, &str); 3] = [(Some(true), "Yes"), (Some(false), "No"), (None, "Not known")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct Draft {
     pub form: Form,
     texts: [SharedString; 2],
     helped: Option<bool>,
+    /// Only once it was chosen here, as a look may end the watching meanwhile.
+    watch: Option<bool>,
 }
 
 impl Draft {
@@ -71,7 +75,12 @@ impl Draft {
             ),
             _ => Default::default(),
         };
-        Self { form, texts, helped }
+        Self {
+            form,
+            texts,
+            helped,
+            watch: None,
+        }
     }
 
     pub fn put(&self, case: &mut Case, now_us: u64) {
@@ -100,6 +109,11 @@ impl Draft {
                     None => State::Unknown,
                 };
                 case.closed_us.get_or_insert(now_us);
+                if case.state != State::Helped || self.watch == Some(false) {
+                    case.stop_watching();
+                } else if self.watch == Some(true) && case.watched().is_none() {
+                    case.watch_for_a_week(now_us);
+                }
             }
         }
     }
@@ -165,7 +179,7 @@ impl Cases {
         });
     }
 
-    pub(super) fn form(&self, state: State, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn form(&self, case: &Case, cx: &mut Context<Self>) -> Option<AnyElement> {
         let fields = self.fields.as_ref()?;
         let draft = self.drafts.get(&fields.id)?;
         let form = draft.form;
@@ -201,13 +215,26 @@ impl Cases {
                 .child(choose)
         });
         let id = fields.id.clone();
+        let watch = (form == Form::Close && draft.helped == Some(true) && case.can_be_watched()).then(|| {
+            Checkbox::new("case-watch-too")
+                .small()
+                .label(WATCH)
+                .checked(draft.watch.unwrap_or(case.watched().is_some()))
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    if let Some(draft) = this.drafts.get_mut(&id) {
+                        draft.watch = Some(*on);
+                    }
+                    cx.notify();
+                }))
+        });
+        let id = fields.id.clone();
         let cancel = button("case-cancel", "Cancel", cx).on_click(cx.listener(move |this, _, _, cx| {
             this.drafts.remove(&id);
             this.notice = None;
             cx.notify();
         }));
         let sent = draft.clone();
-        let save = labelled(Button::new("case-save").small().primary(), form.save(state), cx)
+        let save = labelled(Button::new("case-save").small().primary(), form.save(case.state), cx)
             .debug_selector(|| "case-save".into())
             .disabled(self.writing || !draft.ready())
             .on_click(cx.listener(move |this, _, _, cx| this.save(&sent, cx)));
@@ -217,6 +244,7 @@ impl Cases {
             .gap(rem_px(12.))
             .children(inputs)
             .children(helped)
+            .children(watch)
             .child(answers(None, [cancel.into_any_element(), save.into_any_element()]));
         Some(form.into_any_element())
     }

@@ -10,6 +10,7 @@
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.
   Settings, Storage shows their size and deletes closed ones.
+  **Watch for a week** looks for the same trouble while sysman is open, and the case and Ask's start page say if it came back.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).

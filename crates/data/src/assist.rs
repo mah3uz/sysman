@@ -34,7 +34,10 @@ use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote,
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use attach::{Attachment, Attachments, MOST_FILES};
+#[cfg(any(test, feature = "test-support"))]
+pub use back::KEPT_INSTEAD;
 use back::Kept;
+pub use back::{forget_texts, kept_texts};
 use card::Mask;
 pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
 pub use desk::StepItem;

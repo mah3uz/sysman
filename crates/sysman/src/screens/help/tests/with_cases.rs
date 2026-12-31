@@ -332,3 +332,181 @@ fn whoever_cannot_see_a_case_can_tell_what_every_button_does(cx: &mut TestAppCon
         press("Cancel", cx);
     }
 }
+
+mod watched {
+    use super::*;
+    use crate::data::cause::made_up;
+    use crate::ui::now::{cases_changed, watch_cases};
+
+    const FAILED: &str = r#"
+        unit = [{ name = "pipewire.service", user = true, load = "loaded", active = "failed", sub = "failed", since_ago = "20m" }]
+        run = [{ of = "user:pipewire.service", ended = { end_ago = "20m", first_ago = "20m", result = "exit-code", in_a_row = 1, said = [{ t_ago = "20m", priority = 3, text = "no such card" }] } }]"#;
+    const HOUR_US: u64 = 3_600_000_000;
+
+    fn sign(kind: &str) -> data::Sign {
+        data::Sign {
+            kind: kind.into(),
+            thing: Thing::Unit {
+                name: "pipewire.service".into(),
+                user: true,
+            },
+            label: "pipewire.service".into(),
+        }
+    }
+
+    fn with_sign(kind: &str) -> String {
+        let id = made(TITLE).id;
+        data::change(&id, |c| c.signs = vec![sign(kind)]).unwrap();
+        id
+    }
+
+    /// Watched since yesterday, and looked at two hours ago.
+    fn since_yesterday() -> String {
+        let id = with_sign("failed");
+        data::change(&id, |c| {
+            (c.state, c.fix) = (State::Helped, Some("Restarted it".into()));
+            c.watch_for_a_week(now_us() - 24 * HOUR_US);
+            c.watch.as_mut().unwrap().looked_us = now_us() - 2 * HOUR_US;
+        })
+        .unwrap();
+        id
+    }
+
+    fn pass(seconds: u64, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn a_case_that_helped_is_watched_only_when_that_was_asked_for(cx: &mut TestAppContext) {
+        let (_dir, _) = folder();
+        let (_, cx) = test_window(cx);
+        for (answer, tick, watched) in [("Yes", true, true), ("Yes", false, false), ("No", true, false)] {
+            let id = with_sign("failed");
+            show(&id, cx);
+            press("Close case", cx);
+            press("Yes", cx);
+            if tick {
+                press("Watch for a week", cx);
+            }
+            press(answer, cx);
+            click("case-save", cx);
+            assert_eq!(data::read(&id).unwrap().watched().is_some(), watched, "{answer} {tick}");
+        }
+    }
+
+    #[gpui::test]
+    fn watching_starts_and_stops_on_the_case_and_a_note_of_someone_else_stays(cx: &mut TestAppContext) {
+        let (_dir, _) = folder();
+        let (_, cx) = test_window(cx);
+        let id = with_sign("failed");
+        show(&id, cx);
+        let theirs = |c: &mut Case| {
+            c.notes.push(Note {
+                at_us: AT,
+                by: None,
+                text: "theirs".into(),
+            })
+        };
+        data::change(&id, theirs).unwrap();
+        press("Watch for a week", cx);
+        let case = data::read(&id).unwrap();
+        assert!(case.watched().is_some() && case.notes.len() == 1);
+        assert!(says("Stop watching", cx) && cx.debug_bounds("case-watched").is_some());
+        press("Stop watching", cx);
+        assert_eq!(data::read(&id).unwrap().watch, None);
+
+        let id = with_sign("log-errors");
+        show(&id, cx);
+        assert!(!says("Watch for a week", cx), "sysman could not look for it");
+    }
+
+    #[gpui::test]
+    fn what_came_back_is_told_on_the_start_page_which_leads_to_the_case(cx: &mut TestAppContext) {
+        let (_dir, _) = folder();
+        let (shell, cx) = test_window(cx);
+        let id = since_yesterday();
+        made_up::ask_about(&[FAILED]);
+        cx.update(|_, cx| watch_cases(cx));
+        cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+        pass(30, cx);
+        assert!(
+            data::read(&id).unwrap().watched().is_some(),
+            "not at once, when all starts"
+        );
+        pass(60, cx);
+        assert!(data::read(&id).unwrap().came_back().is_some());
+        assert!(says(&format!("“{TITLE}” came back"), cx));
+        click("help-noticed-0", cx);
+        rest(cx);
+        assert_eq!(cases(&shell, cx).open, Some(id.clone()));
+        assert!(cx.debug_bounds("case-watched").is_some());
+        assert_eq!(nameless(&met(cx)), Vec::<String>::new());
+        assert_eq!(
+            data::read(&id).unwrap().state,
+            State::Helped,
+            "nothing is opened again by itself"
+        );
+
+        press("Ask again", cx);
+        let last = asked(&shell, cx).pop().unwrap();
+        assert!(last.said.contains("pipewire"), "{}", last.said);
+        data::change(&id, |c| c.state = State::DidNotHelp).unwrap();
+        help(&shell, cx).update(cx, |help, cx| help.start_over(cx));
+        cx.update(|_, cx| cases_changed(cx));
+        settle(cx);
+        assert!(!says("came back", cx), "whoever wrote that it did not help knows");
+    }
+
+    #[gpui::test]
+    fn what_is_typed_while_sysman_looks_can_still_be_saved(cx: &mut TestAppContext) {
+        let (_dir, _) = folder();
+        let (_, cx) = test_window(cx);
+        let id = since_yesterday();
+        made_up::ask_about(&[FAILED]);
+        cx.update(|_, cx| watch_cases(cx));
+        show(&id, cx);
+        press("Add note", cx);
+        write("mine", cx);
+        pass(90, cx);
+        assert!(data::read(&id).unwrap().came_back().is_some());
+        click("case-save", cx);
+        let case = data::read(&id).unwrap();
+        assert_eq!(case.notes[0].text, "mine", "without having to press it twice");
+        assert!(case.came_back().is_some());
+    }
+
+    #[gpui::test]
+    fn what_came_back_while_the_answer_was_written_is_not_wiped_by_it(cx: &mut TestAppContext) {
+        let (_dir, _) = folder();
+        let (_, cx) = test_window(cx);
+        let id = since_yesterday();
+        made_up::ask_about(&[FAILED]);
+        cx.update(|_, cx| watch_cases(cx));
+        show(&id, cx);
+        press("Change how it ended", cx);
+        pass(90, cx);
+        click("case-save", cx);
+        assert!(data::read(&id).unwrap().came_back().is_some());
+    }
+
+    #[gpui::test]
+    fn without_a_watched_case_nothing_is_read(cx: &mut TestAppContext) {
+        let (_dir, dir) = folder();
+        let (_, cx) = test_window(cx);
+        let id = with_sign("failed");
+        let text = || fs::read_to_string(dir.join(format!("{id}.json"))).unwrap();
+        let before = text();
+        made_up::ask_about(&[FAILED, WELL]);
+        cx.update(|_, cx| watch_cases(cx));
+        pass(2 * 3600, cx);
+        assert_eq!(text(), before);
+        let unit = Start::Thing {
+            thing: sign("failed").thing,
+            at_us: None,
+        };
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let first = crate::data::cause::find(&unit, &never, &mut |_| {});
+        assert_eq!(first.causes.len(), 1, "the first computer was still to be asked");
+    }
+}

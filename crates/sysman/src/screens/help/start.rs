@@ -6,9 +6,11 @@ use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
 
 use super::page::column;
 use super::{CHANGES, Help, Question};
+use crate::data::cases::Case;
 use crate::data::desktop::Behind;
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
@@ -93,6 +95,22 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
         },
     });
     items.chain(findings).collect()
+}
+
+fn came_back(cases: &[Case]) -> Vec<Noticed> {
+    let tz = TimeZone::system();
+    let all = cases.iter().filter_map(|case| {
+        let (when, _) = case.watch_says(&tz)?;
+        Some(Noticed {
+            icon: IconName::RotateCcw,
+            tone: Tone::Warning,
+            title: format!("“{}” came back", case.title),
+            detail: format!("{when}. The case shows what was seen, and what helped before."),
+            behind: None,
+            to: (Tab::Help, Subject::Case(case.id.clone()).into()),
+        })
+    });
+    all.collect()
 }
 
 /// Kept after a mark is deleted, to put it back.
@@ -223,7 +241,8 @@ impl Help {
 
     fn known(&self, cx: &mut Context<Self>) -> Div {
         let now = self.watch.read(cx).now().cloned();
-        let all = noticed(now.as_ref(), &self.findings);
+        let mut all = came_back(&self.returned.read(cx).cases);
+        all.extend(noticed(now.as_ref(), &self.findings));
         if all.is_empty() {
             let Some(now) = now else {
                 return section().child(reading(cx));
@@ -293,7 +312,9 @@ impl Help {
             .hover(|d| d.bg(tint.opacity(0.13)))
             .focus_visible(|d| d.border_color(t.blue))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if ask::asks(tab) {
+                if matches!(link.subject, Some(Subject::Case(_))) {
+                    navigate(tab, View::Cases, link.clone(), cx);
+                } else if ask::asks(tab) {
                     this.ask_link(&link, cx);
                 } else {
                     navigate(tab, View::Main, link.clone(), cx);
