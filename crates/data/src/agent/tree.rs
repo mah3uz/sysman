@@ -42,6 +42,10 @@ pub(super) fn children(of: i32) -> Vec<i32> {
     all().into_iter().filter(|p| p.parent == of).map(|p| p.pid).collect()
 }
 
+pub(super) fn parent(pid: i32) -> Option<i32> {
+    read(pid).map(|process| process.parent)
+}
+
 fn memory(pid: i32) -> u64 {
     let field = |file: &str, name: &str| {
         let text = fs::read_to_string(format!("/proc/{pid}/{file}")).ok()?;

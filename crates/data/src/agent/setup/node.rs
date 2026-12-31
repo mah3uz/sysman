@@ -73,10 +73,10 @@ pub(super) fn packages(
     let ended = held::run(
         &job,
         None,
-        |_| false,
+        |_, _| false,
         AT_MOST,
-        work,
-        || {
+        || work.go_on(),
+        |_| {
             work.tell(Phase::Fetching(what), size(&cache).min(bytes), bytes);
         },
     )?;
