@@ -15,7 +15,6 @@ fn act(place: &str, name: &str) -> ElementId {
     SharedString::from(format!("{place}-{name}")).into()
 }
 
-/// How far the one that is being set up is, with the button that stops it.
 pub fn progress(place: &str, all: &Entity<Assistants>, cx: &App) -> Option<Div> {
     let t = theme(cx);
     let this = all.read(cx);
@@ -64,7 +63,6 @@ pub fn progress(place: &str, all: &Entity<Assistants>, cx: &App) -> Option<Div> 
     )
 }
 
-/// The one button that brings it further.
 pub fn next_step(place: &str, all: &Entity<Assistants>, offer: &Offer, cx: &App) -> Option<Button> {
     let this = all.read(cx);
     let (name, next) = (offer.name, this.next(offer)?);

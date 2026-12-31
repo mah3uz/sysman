@@ -9,7 +9,7 @@ use crate::ui::settings::open_assistants;
 use crate::ui::shell::{settle, test_window};
 use crate::ui::widgets::{met, nameless, press};
 
-fn shown<'a>(change: impl FnOnce(&Fake), cx: &'a mut TestAppContext) -> (Fake, &'a mut VisualTestContext) {
+fn shown(change: impl FnOnce(&Fake), cx: &mut TestAppContext) -> (Fake, &mut VisualTestContext) {
     let (_, cx) = test_window(cx);
     let fake = cx.update(|_, cx| Fake::new(cx));
     change(&fake);

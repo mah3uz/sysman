@@ -9,7 +9,6 @@ use crate::ui::widgets::button::button;
 use crate::ui::widgets::mark::{Tone, ToneColour as _};
 use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
 
-/// The way to an assistant from a place outside Settings.
 pub struct Line<'a> {
     pub place: &'static str,
     pub all: &'a Entity<Assistants>,

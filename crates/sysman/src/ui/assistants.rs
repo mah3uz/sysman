@@ -6,7 +6,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 
 use crate::data::agent::setup::{self, Offer, Outcome, Problem, Progress, Step, Work};
 use crate::data::logs::now_us;
-use crate::data::prefs::Prefs;
+use crate::data::prefs::{Prefs, default_path};
 use crate::ui::closing::{self, Loss};
 use crate::ui::widgets::confirm::Confirm;
 
@@ -18,15 +18,15 @@ pub mod scene;
 pub mod tests;
 mod words;
 
+pub use setup::FIRST;
+
 pub use drawn::{next_step, progress};
 pub use line::{Line, line};
 pub use words::{came_of_it, fetches, removing, state, told};
 
 const POLL: Duration = Duration::from_millis(150);
-pub const FIRST: &str = "ask.assistant";
 pub const CLOSED: &str = "ask.assistant_line_closed";
 
-/// What came of the last thing that was done with one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Came {
     Ready,
@@ -40,7 +40,6 @@ pub enum Came {
     NotRemoved(Problem),
 }
 
-/// Whether the assistant knows who uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Account {
     #[default]
@@ -82,8 +81,7 @@ impl Ways {
 /// Another one is there, or one is gone.
 pub struct Changed;
 
-/// What can be done with each assistant, and what is done now. It belongs to the program, so no window that closes
-/// stops an install.
+/// It belongs to the program, so no window that closes stops an install.
 pub struct Assistants {
     pub ways: Ways,
     offers: Option<Vec<Offer>>,
@@ -93,7 +91,6 @@ pub struct Assistants {
     stopping: bool,
     removing: Option<&'static str>,
     checking: bool,
-    /// In seconds.
     pub checked: Option<i64>,
     came: BTreeMap<&'static str, Came>,
     accounts: BTreeMap<&'static str, Account>,
@@ -145,8 +142,7 @@ fn preferences() -> &'static Mutex<Prefs> {
 /// Tests that run beside each other must not choose for one another.
 #[cfg(test)]
 fn preferences() -> &'static Mutex<Prefs> {
-    let none = crate::data::prefs::default_path();
-    Box::leak(Box::new(Mutex::new(Prefs::load(none))))
+    Box::leak(Box::new(Mutex::new(Prefs::load(default_path()))))
 }
 
 fn at_start() -> Ways {
@@ -220,7 +216,6 @@ impl Assistants {
         self.offers()?.iter().find(|o| o.name == name)
     }
 
-    /// The one that is installed, connected or updated now.
     pub fn at_work(&self) -> Option<&'static str> {
         self.work.as_ref().map(Work::name)
     }
@@ -241,7 +236,6 @@ impl Assistants {
         self.checking
     }
 
-    /// One after the other.
     pub fn busy(&self) -> bool {
         self.work.is_some() || self.removing.is_some()
     }
@@ -277,7 +271,6 @@ impl Assistants {
         self.offers().is_some_and(|all| !all.iter().any(is_ready))
     }
 
-    /// The one that takes a single click, where there is one on this computer.
     pub fn to_connect(&self) -> Option<&Offer> {
         let first = self.first();
         let mut all = self.offers()?.iter().filter(|o| o.step == Step::Connect);
@@ -287,7 +280,12 @@ impl Assistants {
 
     /// The name of the one that Ask uses where more than one is ready.
     pub fn first(&self) -> Option<String> {
-        self.prefs.lock().ok()?.get(FIRST)
+        let prefs = self.prefs.lock().ok()?;
+        // Settings has to notice a change of the file itself, so it is only looked at here
+        if prefs.changed_on_disk() {
+            return Prefs::load(default_path()).get(FIRST);
+        }
+        prefs.get(FIRST)
     }
 
     pub fn set_first(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -295,7 +293,6 @@ impl Assistants {
         cx.notify();
     }
 
-    /// Whether the line about assistants on the first page of Ask was sent away.
     pub fn closed(&self) -> bool {
         let closed = self.prefs.lock().ok().and_then(|p| p.get(CLOSED));
         closed.unwrap_or(false)

@@ -276,7 +276,6 @@ fn titled(title: &'static str, end: Option<Div>, cx: &gpui::App) -> AnyElement {
         .into_any_element()
 }
 
-/// The folders and parts, which most people never need.
 fn facts(offer: &Offer) -> Vec<(&'static str, String)> {
     let path = |path: &std::path::Path| path.display().to_string();
     let mut facts = Vec::new();

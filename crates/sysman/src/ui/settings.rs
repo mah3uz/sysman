@@ -124,7 +124,7 @@ const PLACES: [(&str, &str, Tab); 23] = [
     ),
     (
         "Assistants",
-        "assistant Claude Codex Antigravity Gemini local model AI connect install update remove disconnect sign in account Ask",
+        "assistant Claude Codex Antigravity Gemini OpenCode goose local model AI connect install update remove disconnect sign in account Ask",
         Tab::Assistants,
     ),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
@@ -220,7 +220,6 @@ pub fn open_can_see(cx: &mut App) {
     open_at(Some(Target::Page(Tab::CanSee)), cx);
 }
 
-/// Opens Settings at the assistants that Ask can go on with.
 pub fn open_assistants(cx: &mut App) {
     open_at(Some(Target::Page(Tab::Assistants)), cx);
 }

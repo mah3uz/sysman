@@ -60,7 +60,6 @@ fn installed(name: &str, connector_only: bool) -> Option<Installed> {
     })
 }
 
-/// Claude is on this computer, and nothing connects it yet.
 pub fn claude() -> Offer {
     Offer {
         name: "Claude",
@@ -96,6 +95,8 @@ pub fn others() -> Vec<Offer> {
     vec![
         to_install("Codex", "OpenAI", "npm", 118, 402),
         to_install("Antigravity", "Google", "antigravity.google", 96, 340),
+        to_install("OpenCode", "Anomaly", "github.com", 44, 152),
+        to_install("goose", "Block", "github.com", 61, 188),
         Offer {
             download: download("Local model", vec![part("Ollama", "ollama.com", 820)], 2_100),
             ..to_install("Local model", "Ollama", "ollama.com", 0, 0)

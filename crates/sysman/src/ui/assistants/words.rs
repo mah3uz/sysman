@@ -17,7 +17,6 @@ impl Next {
     }
 }
 
-/// What is fetched, from whom, how large it is and what room it takes.
 pub fn fetches(download: &Download) -> String {
     let parts: Vec<String> = download
         .parts
@@ -33,7 +32,6 @@ pub fn fetches(download: &Download) -> String {
     format!("Fetches {what}: {size}. Takes {room} on the disk.")
 }
 
-/// How it stands, in a word or two.
 pub fn state(all: &Assistants, offer: &Offer) -> (Tone, &'static str) {
     let name = offer.name;
     if all.at_work() == Some(name) {
@@ -56,7 +54,6 @@ pub fn state(all: &Assistants, offer: &Offer) -> (Tone, &'static str) {
     }
 }
 
-/// What came of the last thing that was done with it, in a sentence.
 pub fn came_of_it(name: &str, came: &Came) -> (IconName, Tone, String) {
     let bad = |text| (IconName::TriangleAlert, Tone::Warning, text);
     match came {

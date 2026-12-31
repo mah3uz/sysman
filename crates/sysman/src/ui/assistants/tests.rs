@@ -16,7 +16,6 @@ pub fn nothing() -> Ways {
     }
 }
 
-/// Made-up assistants, with a note of all that was asked for.
 #[derive(Clone)]
 pub struct Fake {
     pub offers: Arc<Mutex<Vec<Offer>>>,
@@ -26,7 +25,6 @@ pub struct Fake {
 }
 
 impl Fake {
-    /// Claude to be connected and others to be installed.
     pub fn new(cx: &mut App) -> Self {
         let offers = [claude()].into_iter().chain(others()).collect();
         let fake = Self {
