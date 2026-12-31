@@ -68,21 +68,7 @@ pub(super) fn fill(root: &Path, runner: &dyn Runner, out: &mut Items) {
         .collect();
     let wanted: HashSet<String> = targets.iter().flatten().cloned().collect();
 
-    let answers = if has_entries(&under(root, Path::new("/var/lib/pacman/local")), "") {
-        pacman(root, &wanted, &merged)
-    } else if has_entries(&under(root, Path::new("/var/lib/dpkg/info")), ".list") {
-        dpkg(root, &wanted, &merged)
-    } else if ["/var/lib/rpm", "/usr/lib/sysimage/rpm"]
-        .iter()
-        .any(|d| has_entries(&under(root, Path::new(d)), ""))
-    {
-        rpm(runner, &wanted, &merged)
-    } else {
-        Answers {
-            broken: Some("No package database of pacman, dpkg or rpm was found".to_owned()),
-            ..Answers::default()
-        }
-    };
+    let answers = answers(root, runner, &wanted, &merged);
     if let Some(why) = &answers.broken {
         out.unreadable.push(Unreadable {
             what: super::OWNERSHIP.to_owned(),
@@ -113,6 +99,39 @@ pub(super) fn fill(root: &Path, runner: &dyn Runner, out: &mut Items) {
                 }
             }
         }
+    }
+}
+
+fn answers(root: &Path, runner: &dyn Runner, wanted: &HashSet<String>, merged: &Merged) -> Answers {
+    if has_entries(&under(root, Path::new("/var/lib/pacman/local")), "") {
+        pacman(root, wanted, merged)
+    } else if has_entries(&under(root, Path::new("/var/lib/dpkg/info")), ".list") {
+        dpkg(root, wanted, merged)
+    } else if ["/var/lib/rpm", "/usr/lib/sysimage/rpm"]
+        .iter()
+        .any(|d| has_entries(&under(root, Path::new(d)), ""))
+    {
+        rpm(runner, wanted, merged)
+    } else {
+        Answers {
+            broken: Some("No package database of pacman, dpkg or rpm was found".to_owned()),
+            ..Answers::default()
+        }
+    }
+}
+
+/// The package that ships the file a path leads to; `Ok(None)` only when the database says no package does.
+pub(crate) fn owner(root: &Path, runner: &dyn Runner, path: &Path) -> Result<Option<String>, String> {
+    let merged = Merged::of(root);
+    let target = resolve(root, path).unwrap_or_else(|_| path.to_owned());
+    let target = merged.name(&target.to_string_lossy());
+    let answers = answers(root, runner, &HashSet::from([target.clone()]), &merged);
+    if let Some((package, _)) = answers.owners.get(&target) {
+        return Ok(Some(package.clone()));
+    }
+    match answers.unsure.get(&target).or(answers.broken.as_ref()) {
+        Some(why) => Err(why.clone()),
+        None => Ok(None),
     }
 }
 

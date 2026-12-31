@@ -34,6 +34,7 @@ use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
+use crate::data::about::{About, Target};
 use crate::data::desktop::IconIndex;
 use crate::data::helper;
 use crate::data::history::{Bucket, History, ProcField, bucket_width, db_path};
@@ -50,6 +51,7 @@ use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
+use crate::ui::widgets;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::confirm::Confirm;
@@ -1325,6 +1327,7 @@ pub struct Processes {
     why: Option<Explained>,
     why_pref: WhyPref,
     listening: Option<Listening>,
+    what: Option<(Key, Option<Arc<About>>)>,
     port_search: Option<PortSearch>,
     /// Counts edits of the search field, so only the last `port:` typed is asked.
     typed: u64,
@@ -1436,6 +1439,7 @@ impl Processes {
             why: None,
             why_pref,
             listening: None,
+            what: None,
             port_search: None,
             typed: 0,
             unit_action: None,
@@ -1619,6 +1623,7 @@ impl Processes {
         self.sync_inspector(cx);
         self.explain(cx);
         self.listen(cx);
+        self.what_is(cx);
         let me = self.rows(cx).me.clone();
         let of = self.inspected.as_ref().map(|p| Of {
             key: key(p),
@@ -1627,6 +1632,29 @@ impl Processes {
         });
         self.files.update(cx, |files, cx| files.aim(of, cx));
         self.refresh(cx);
+    }
+
+    fn what_is(&mut self, cx: &mut Context<Self>) {
+        self.what = self.inspected.as_ref().map(|p| (key(p), None));
+        let Some(p) = &self.inspected else { return };
+        let selected = key(p);
+        let target = Target::Process {
+            pid: p.pid,
+            comm: p.comm.clone(),
+            exe: p.exe.clone(),
+            cmdline: p.cmdline.clone(),
+            kernel: p.pid == 2 || p.ppid == 2,
+        };
+        widgets::about::ask(
+            target,
+            move |this: &Self| this.what.as_ref().is_some_and(|w| w.0 == selected),
+            |this, answer| {
+                if let Some(w) = &mut this.what {
+                    w.1 = Some(answer);
+                }
+            },
+            cx,
+        );
     }
 
     /// Asks which sockets the inspected process listens on, once per instance.
@@ -2512,6 +2540,11 @@ impl Processes {
         };
         let kv = |label: &'static str, value: String| fact(label, value, 64., cx);
         let why = self.why_section(running, this.clone(), cx);
+        let what = self
+            .what
+            .as_ref()
+            .filter(|w| w.0 == key(p))
+            .and_then(|w| w.1.as_deref());
         let details = facts_card(cx)
             .child(kv("User", p.user.clone().unwrap_or_else(|| "–".into())))
             .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")))
@@ -2587,6 +2620,7 @@ impl Processes {
             },
             cx,
         ))
+        .child(widgets::about::what_is_it(what, None, cx))
         .children(why)
         .child(details)
         .children(self.listening_section(p, cx))
