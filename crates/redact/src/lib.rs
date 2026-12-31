@@ -1614,7 +1614,7 @@ fn token(bytes: &[u8]) -> Option<usize> {
             run(rest, is_dashed),
             rest.get(23..).map_or(0, |value| run(value, is_dashed)),
         );
-        return (id == 22 && rest[22] == b'.' && value == 43).then_some(3 + 22 + 1 + 43);
+        return (id == 22 && rest.get(22) == Some(&b'.') && value == 43).then_some(3 + 22 + 1 + 43);
     }
     let found = |list: &[(&str, usize)], part: fn(u8) -> bool| {
         let (prefix, least) = list.iter().find(|(prefix, _)| bytes.starts_with(prefix.as_bytes()))?;
@@ -2631,6 +2631,33 @@ mod tests {
             setting(&text);
             args(&[&text]);
             assert!(start.elapsed().as_secs() < 5, "{piece:?} took {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_secret_cut_off_at_any_place_stops_nothing() {
+        // the end of a line is chosen by whoever writes to the log
+        let (id, value) = ("a".repeat(22), "b".repeat(43));
+        for text in [
+            format!("key SG.{id}.{value}"),
+            format!("key AKIA{}", "A".repeat(16)),
+            format!("key AIza{}", "a".repeat(35)),
+            format!("key eyJ{id}.eyJ{id}.{value}"),
+            format!("Authorization: Bearer {value}"),
+            format!("postgres://bob:{id}@host/db?password={id}"),
+            format!("mysql -u root -p{id} --password={id}"),
+            format!("-----BEGIN PRIVATE KEY-----{value}-----END PRIVATE KEY-----"),
+        ] {
+            for end in 0..=text.len() {
+                line(&text[..end]);
+                command(&text[..end]);
+            }
+        }
+        for (prefix, least) in TOKENS.iter().chain(PLAIN_TOKENS) {
+            let text = format!("{prefix}{}", "a".repeat(*least));
+            for end in 0..=text.len() {
+                line(&text[..end]);
+            }
         }
     }
 }
