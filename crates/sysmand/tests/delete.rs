@@ -3,7 +3,7 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{Collector, connect, start};
 use serde_json::{Value, json};
@@ -53,15 +53,28 @@ fn the_client_and_the_collector_may_both_go_away_and_the_collector_records_on_in
         ask(home.path(), &json!({"cmd": "latest"}))["cpu"].is_object()
     });
     assert_eq!(ask(home.path(), &json!({"cmd": "flush"}))["type"], "flush");
+    drop(first);
     let db = rusqlite::Connection::open(data.join("history.db")).unwrap();
+    for kind in ["boot", "account", "port"] {
+        let sql = "INSERT INTO events (t, kind, key, summary, data) VALUES (5, ?1, 'k', 'markedevent', '{}')";
+        db.execute(sql, [kind]).unwrap();
+    }
+    let day = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() / 86_400 - 5;
+    let known = json!({"udp": false, "port": 7, "program": "/opt/markedport", "day": day});
+    let ports = json!({"tcp": true, "udp": true, "known": [known]}).to_string();
     db.execute(
-        "INSERT INTO events (t, kind, key, summary, data) VALUES (5, 'boot', 'k', 'markedevent', '{}')",
-        [],
+        "INSERT OR REPLACE INTO events_state (name, value) VALUES ('ports', ?1)",
+        [ports],
     )
     .unwrap();
     drop(db);
+    let second = start(home.path());
+    until("a sample", || {
+        ask(home.path(), &json!({"cmd": "latest"}))["cpu"].is_object()
+    });
+    assert!(holds(&data, "markedport"));
     assert!(holds(&data, "markedevent"));
-    only_its_own(&first, home.path());
+    only_its_own(&second, home.path());
     std::fs::write(data.join("log/2026-01-01.jsonl"), "{\"t\":5,\"x\":\"markedline\"}\n").unwrap();
 
     for (request, says) in [
@@ -83,12 +96,12 @@ fn the_client_and_the_collector_may_both_go_away_and_the_collector_records_on_in
         (Some("delete"), Some("deleting")),
         "{begun}"
     );
-    let second = ask(home.path(), &json!({"cmd": "delete"}));
+    let another = ask(home.path(), &json!({"cmd": "delete"}));
     assert!(
-        second["error"].as_str().is_some_and(|e| e.contains("still running")),
-        "{second}"
+        another["error"].as_str().is_some_and(|e| e.contains("still running")),
+        "{another}"
     );
-    drop(first);
+    drop(second);
     let next = start(home.path());
     connect(&home.path().join("sysman.sock"));
     only_its_own(&next, home.path());
@@ -99,6 +112,7 @@ fn the_client_and_the_collector_may_both_go_away_and_the_collector_records_on_in
         done["rows"].as_u64() > Some(0) && done["log_lines"].as_u64() > Some(0),
         "{done}"
     );
+    assert!(!holds(&data, "markedport"), "a port that was open days ago");
     assert!(!holds(&data, "markedevent") && !data.join("log/2026-01-01.jsonl").exists());
 
     let to = begun["to"].as_i64().unwrap();

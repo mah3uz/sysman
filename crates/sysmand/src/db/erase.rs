@@ -1388,4 +1388,42 @@ pub(super) mod tests {
         );
         assert_eq!(stored(&db, "conn_1m").len(), steps as usize);
     }
+
+    #[test]
+    fn a_delete_is_not_done_while_the_events_thread_can_still_write_what_it_remembers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let remembers = |ports: &str| json!({"type": "events", "t": NOON, "events": [], "state": {"ports": ports}});
+        db.write(&remembers("markh00001")).unwrap();
+        for kind in ["account", "port"] {
+            let mut e = event(NOON - 5, kind, json!({}));
+            e["events"][0]["summary"] = "markh00001".into();
+            db.write(&e).unwrap();
+        }
+        db.begin_erasure(request(&["events"], None, None), NOON as f64).unwrap();
+        while db.erase_some().unwrap() == Next::Go {}
+        assert_eq!(db.erase_some().unwrap(), Next::Wait(READER_EVERY));
+        let job = db.erasure.last.clone().unwrap();
+        assert!(job.state != DeletionState::Done && job.error.is_some(), "{job:?}");
+        drop(db);
+        let mut db = open(&dir);
+        let asked = db.erasure.forget.asked().expect("asked again after a restart");
+        assert_eq!(asked, (EVER, NOON + 2));
+        db.write(&json!({"type": "events", "t": NOON, "forgot": [1, 2]}))
+            .unwrap();
+        while db.erase_some().unwrap() == Next::Go {}
+        assert_ne!(
+            db.erasure.last.as_ref().unwrap().state,
+            DeletionState::Done,
+            "another's answer"
+        );
+        db.write(&remembers("{}")).unwrap();
+        assert_eq!(finish(&mut db).state, DeletionState::Done);
+        assert_eq!((count(&db, "events"), marks(dir.path())), (0, HashSet::new()));
+        assert_eq!(
+            db.events_state().unwrap()["ports"],
+            "{}",
+            "or all that is open would be learned anew"
+        );
+    }
 }
