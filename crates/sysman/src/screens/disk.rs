@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -33,9 +34,9 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::Tab;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
@@ -45,6 +46,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1311,6 +1313,18 @@ impl Disk {
                     .child(caption_label("SMART", cx))
                     .child(caption("No SMART reading for this drive", cx)),
             })
+            .children(disk.map(|disk| {
+                let (tab, link) = context::drive_logs(disk);
+                link_line(
+                    "drive-logs",
+                    IconName::FileText,
+                    t.blue,
+                    "Kernel messages about this drive",
+                    cx,
+                )
+                .mx(rem_px(-6.))
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+            }))
     }
 
     fn free_space_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> impl IntoElement {
@@ -1458,10 +1472,13 @@ impl Disk {
         let top = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|(r, n)| (r.comm.clone(), Unit::BytesPerSec.format(n as f64)))
+            .map(|(r, n)| {
+                let instance = (r.pid, r.start_time);
+                (r.comm.clone(), Unit::BytesPerSec.format(n as f64), instance)
+            })
             .collect();
         section(IconName::List, "Top disk processes", cx)
-            .child(top_list(top, "No disk activity", cx))
+            .child(top_list("disk-top", top, "No disk activity", cx))
             .child(caption("Read plus write per process.", cx))
             .when(helper::missing(self.live.read(cx)), |d| {
                 d.child(helper_hint(
@@ -1719,30 +1736,17 @@ impl Render for Disk {
         let map = views::current(Tab::Disk, cx) == View::DiskMap;
         let body = if map {
             let (live, feed) = (self.live.clone(), self.feed.clone());
-            self.map
-                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)))
-                .clone()
+            let map = self
+                .map
+                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
+            // most samples change nothing on it, and a map of a whole disk is not drawn again for them
+            AnyView::from(map.clone())
+                .cached(StyleRefinement::default().size_full())
                 .into_any_element()
         } else {
             self.overview(sample.as_deref(), cx).into_any_element()
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(map, |d| {
-                let t = theme(cx);
-                d.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .px(t.page_padding)
-                        .pt(t.page_padding)
-                        .child(self.view_switch(cx)),
-                )
-            })
-            .child(body)
+        div().size_full().flex().flex_col().child(body)
     }
 }
 

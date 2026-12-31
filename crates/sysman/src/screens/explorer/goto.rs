@@ -156,6 +156,7 @@ impl Explorer {
         self.goto_open = false;
         self.view.centre_on(t, now);
         self.pin_at(t, cx);
+        self.share(cx);
     }
 
     fn goto_set(&mut self, at: DateTime, window: &mut Window, cx: &mut Context<Self>) {

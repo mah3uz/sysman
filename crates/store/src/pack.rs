@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::read::{Packing, readable};
-use crate::{Kind, Readings, block_key, codec, group, merge};
+use crate::{Kind, Readings, block_key, codec, group, merge, split_key};
 
 const HOUR: i64 = 3600;
 const LATE_S: i64 = 600;
@@ -89,6 +89,12 @@ fn put_with(tx: &Transaction, rows: Readings, age: Age, encode: impl Fn(&Reading
         write.execute(params![key, data])?;
     }
     Ok(())
+}
+
+/// Adds to what the quarters already hold, without the minutes they would otherwise be worked out from.
+pub fn add_quarters(tx: &Transaction, rows: Readings) -> Result<()> {
+    ensure!(rows.kind() == Kind::Quarter, "not quarters");
+    put(tx, rows, Age::Newer)
 }
 
 fn quarters(minutes: &Readings) -> Readings {
@@ -197,6 +203,34 @@ pub fn prune(tx: &Transaction, kind: Kind, before: i64) -> Result<i64> {
         .execute(params![kind.number(), slot * kind.shape().span])?;
     }
     Ok(slot * kind.shape().span)
+}
+
+/// The start and end of the oldest span that has a block.
+pub fn oldest_span(conn: &Connection, kind: Kind) -> Result<Option<(i64, i64)>> {
+    let span = kind.shape().span;
+    let key: Option<i64> = conn
+        .prepare_cached(&format!("SELECT min(key) FROM {}", kind.shape().packed))?
+        .query_row([], |r| r.get(0))?;
+    Ok(key.map(|key| (split_key(key).0 * span, (split_key(key).0 + 1) * span)))
+}
+
+/// No reading of a packed history is older; the oldest may be younger by less than a block's span.
+pub fn oldest_time(conn: &Connection, kind: Kind) -> Result<Option<i64>> {
+    let recent: Option<i64> = conn
+        .prepare_cached("SELECT min(first_t) FROM recent WHERE kind = ?1")?
+        .query_row([kind.number()], |r| r.get(0))?;
+    Ok(oldest_span(conn, kind)?.map(|s| s.0).into_iter().chain(recent).min())
+}
+
+/// Bytes a kind takes in the database, read from every page of it.
+pub fn stored(conn: &Connection, kind: Kind) -> Result<u64> {
+    let bytes: i64 = conn
+        .prepare_cached(
+            "SELECT (SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE aggregate = TRUE AND name = ?1)
+               + (SELECT coalesce(sum(length(data)), 0) FROM recent WHERE kind = ?2)",
+        )?
+        .query_row(params![kind.shape().packed, kind.number()], |r| r.get(0))?;
+    Ok(bytes as u64)
 }
 
 #[cfg(test)]

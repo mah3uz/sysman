@@ -65,10 +65,18 @@ pub fn open_of(pid: u32, start_time: u64, cancel: &Cancel) -> Result<Found<Answe
     Ok(Found { answer, others: None })
 }
 
-fn start_ticks(pid: u32, start_time: u64) -> Option<u64> {
+pub fn start_time(pid: u32) -> Option<u64> {
+    started_at(ticks(pid)?)
+}
+
+fn ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm may contain spaces and parentheses, so fields are counted from the last ")"
-    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn start_ticks(pid: u32, start_time: u64) -> Option<u64> {
+    let ticks = ticks(pid)?;
     // the kernel works the boot time out again from a clock that is being corrected, so it can move by a second
     (started_at(ticks)?.abs_diff(start_time) <= 1).then_some(ticks)
 }

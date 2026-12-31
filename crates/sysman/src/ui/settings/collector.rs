@@ -254,13 +254,14 @@ impl CollectorForm {
                 }
             },
         );
-        let control = text_field(&state, 96., false, cx);
+        let control = text_field(&state, 96., false, label, cx);
         with_error(row(label, control, cx), self.invalid.get(&key).cloned(), cx)
     }
 
     fn toggle(&mut self, label: &'static str, path: Vec<String>, default: bool, cx: &mut Context<Self>) -> AnyElement {
         let on = self.explicit(&path).and_then(Item::as_bool).unwrap_or(default);
         let control = Switch::new(SharedString::from(path.join(".")))
+            .accessibility_label(label)
             .color(theme(cx).blue)
             .checked(on)
             .on_click(cx.listener(move |this, on: &bool, _, cx| this.edit(&path, Some((*on).into()), cx)));
@@ -419,7 +420,7 @@ impl CollectorForm {
                     .items_center()
                     .gap(rem_px(4.))
                     .children(chips)
-                    .child(text_field(&state, 150., off, cx)),
+                    .child(text_field(&state, 150., off, label, cx)),
             )
             .into_any_element();
         with_error(body, self.invalid.get(&key).cloned(), cx)
@@ -735,7 +736,7 @@ fn notice(tint: gpui::Hsla, text: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// A text field drawn like the title bar's controls, so it reads as editable on the grouped rows.
-fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) -> gpui::Div {
+fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, name: &'static str, cx: &App) -> gpui::Div {
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
@@ -747,7 +748,13 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
             .border_color(t.control_border),
         t.hairline_width,
     )
-    .child(Input::new(state).small().appearance(false).disabled(disabled))
+    .child(
+        Input::new(state)
+            .aria_label(name)
+            .small()
+            .appearance(false)
+            .disabled(disabled),
+    )
     .child(crate::ui::widgets::ring::field_ring(state, rem_px(6.)))
 }
 

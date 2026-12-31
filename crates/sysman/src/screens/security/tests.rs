@@ -3,9 +3,10 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use super::*;
 use crate::data::logs::Query;
 use crate::data::security::tests as logged;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::range::{self, picked};
 use crate::ui::widgets::table::Rows;
 
 fn go(tab: Tab, view: View, link: Link, cx: &mut VisualTestContext) {
@@ -197,6 +198,19 @@ fn screen(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Security> {
 }
 
 #[gpui::test]
+fn the_line_about_failed_sign_ins_shows_the_days_failures_and_moves_no_range(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    let before = cx.update(|_, cx| picked(range::Scope::Dashboard, cx));
+    go(Tab::Logs, View::Main, Subject::SignIns.into(), cx);
+    screen(&shell, cx).read_with(cx, |this, cx| {
+        let list = this.list.read(cx);
+        assert_eq!((list.part, this.since), (Part::SignIns, Since::Day));
+        assert_eq!(list.filters.conds, [list::Cond::Outcome(Outcome::Failed)]);
+    });
+    cx.update(|_, cx| assert_eq!(picked(range::Scope::Dashboard, cx), before));
+}
+
+#[gpui::test]
 fn no_password_is_in_a_line_a_copy_a_file_or_a_way_to_logs(cx: &mut TestAppContext) {
     let (shell, cx) = test_window(cx);
     go(Tab::Logs, View::Security, Link::default(), cx);
@@ -325,4 +339,31 @@ fn coming_back_keeps_the_checks_open_with_the_one_that_was_read(cx: &mut TestApp
         assert!(this.on_checks);
         assert_eq!(this.shown, Some(Key::Check(Kind::Firewall)));
     });
+}
+
+#[gpui::test]
+fn a_range_from_another_screen_is_shown_and_all_stays_its_own(cx: &mut TestAppContext) {
+    use crate::ui::widgets::range::{Period, Range, Scope as Ranged, period, pick};
+
+    let night = Period::Exact(1_798_574_400, 1_798_603_200);
+    cx.update(|cx| pick(Ranged::Dashboard, night, cx));
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    let since = |cx: &VisualTestContext| s.read_with(cx, |this, _| this.since);
+    assert_eq!(since(cx), Since::Exact(1_798_574_400, 1_798_603_200));
+    s.update(cx, |this, cx| this.set_since(Since::Start, cx));
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), night, "All has no start to give"));
+    go(Tab::Gpu, View::Main, Link::default(), cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    let since = |cx: &VisualTestContext| s.read_with(cx, |this, _| this.since);
+    assert_eq!(since(cx), Since::Start);
+    cx.update(|_, cx| pick(Ranged::Dashboard, Period::Last(Range::M5), cx));
+    settle(cx);
+    assert_eq!(since(cx), Since::Day, "the shortest it has");
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::M5)));
+    s.update(cx, |this, cx| this.set_since(Since::Week, cx));
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::D7)));
 }

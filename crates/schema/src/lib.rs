@@ -12,6 +12,7 @@ pub mod disk;
 pub mod fs;
 pub mod gpu;
 pub mod helper;
+pub mod history;
 pub mod hwmon;
 pub mod listeners;
 pub mod memory;
@@ -43,6 +44,8 @@ pub struct Meta {
     pub config: Value,
     pub modules: BTreeMap<String, ModuleMeta>,
     pub failed_modules: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Box<history::History>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

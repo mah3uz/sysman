@@ -1,7 +1,8 @@
 use gpui::{
-    Anchor, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    Anchor, App, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -12,7 +13,7 @@ use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict};
 use crate::ui::widgets::popover::popover;
-use crate::ui::widgets::text::footnote;
+use crate::ui::widgets::text::{footnote, footnote_said, said};
 
 const HEIGHT: f32 = 36.;
 const LINE: f32 = 24.;
@@ -25,6 +26,8 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
     let strip = hairline(
         div()
             .id("now")
+            .role(Role::Group)
+            .aria_label("Now")
             .debug_selector(|| "now".into())
             .flex()
             .flex_row()
@@ -39,7 +42,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
         t.hairline_width,
     );
     let Some(now) = now else {
-        return strip.child(reading(cx).pl(rem_px(INSET)));
+        return strip.child(reading(cx).pl(rem_px(INSET))).test_support();
     };
     let about = now.clone();
     let strip = strip.tooltip(move |window, cx| {
@@ -72,9 +75,11 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                             .max_w_full()
                             .truncate()
                             .when(i > 0, |d| d.tab_stop(false))
+                            .test_support()
                     })),
             )
-            .when(now.items.len() > 1, |d| d.child(all(now, cx)));
+            .when(now.items.len() > 1, |d| d.child(all(now, cx)))
+            .test_support();
     }
     let (icon, tone, title) = verdict(state);
     let unread = now.unread().len();
@@ -90,12 +95,13 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                 .pl(rem_px(INSET))
                 .text_size(t.caption)
                 .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(tone.colour(t)))
-                .child(div().min_w_0().truncate().child(title)),
+                .child(div().min_w_0().truncate().child(said(title))),
         )
         .when(state == Verdict::Partly, |d| {
             let text = format!("{unread} of {} checks incomplete", now.checked.len());
-            d.child(footnote(text, cx).flex_shrink_0().pr(rem_px(INSET)))
+            d.child(footnote_said(text, cx).flex_shrink_0().pr(rem_px(INSET)))
         })
+        .test_support()
 }
 
 fn all(now: &Now, cx: &App) -> impl IntoElement + use<> {
@@ -142,6 +148,7 @@ mod tests {
     use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
     use crate::screens::help::Help;
     use crate::ui::shell::{settle, test_window};
+    use crate::ui::widgets::{met, nameless};
 
     fn items(n: usize) -> Now {
         let item = |i| Item {
@@ -172,6 +179,20 @@ mod tests {
         let loading = strip(None, cx);
         for n in [0, 1, 12] {
             assert_eq!(strip(Some(items(n)), cx), loading, "{n} items");
+        }
+    }
+
+    #[gpui::test]
+    fn the_strip_says_how_bad_each_item_is_and_not_only_by_its_colour(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        strip(Some(items(2)), cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let named: Vec<&str> = all.iter().filter_map(|e| e.label()).collect();
+        let first = format!("Warning: {}", items(2).items[0].text);
+        for needed in [first.as_str(), "All 2"] {
+            assert!(named.contains(&needed), "{needed:?} is not among {named:?}");
         }
     }
 

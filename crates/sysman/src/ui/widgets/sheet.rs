@@ -2,6 +2,7 @@ use gpui::{Entity, ParentElement, Pixels, Render, Styled, Window, px};
 use gpui_component::dialog::Dialog;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::text::said;
 
 /// What the dialog's title and margins take beside its text.
 const AROUND: f32 = 150.;
@@ -24,7 +25,7 @@ pub fn titled(
 ) -> Dialog {
     let (t, rem) = (theme(cx), window.rem_size());
     dialog
-        .title(title)
+        .title(said(title))
         .w(rem_px(width).to_pixels(rem))
         .margin_top(rem_px(40.).to_pixels(rem))
         .bg(t.window)

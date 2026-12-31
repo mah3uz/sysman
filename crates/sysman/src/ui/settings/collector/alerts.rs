@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -25,8 +25,10 @@ use crate::data::helper;
 use crate::data::live::{self, Conn, Live};
 use crate::data::test_alert::{TIMEOUT, test_alert};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::text::said;
 
 const CUSTOM: [&str; 2] = ["alerts", "custom"];
 
@@ -297,6 +299,7 @@ impl CollectorForm {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let control = Switch::new(key)
+            .accessibility_label(title)
             .color(theme(cx).blue)
             .checked(self.alert_switch(key))
             .disabled(off)
@@ -309,12 +312,19 @@ impl CollectorForm {
     fn test_row(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let status = match &self.test {
-            Test::Asking => Some(Spinner::new().small().into_any_element()),
+            Test::Asking => Some(
+                div()
+                    .id("alerts-sending")
+                    .role(Role::Status)
+                    .aria_label("Sending…")
+                    .child(Spinner::new().small())
+                    .into_any_element(),
+            ),
             Test::Sent => Some(
                 div()
                     .text_size(t.caption)
                     .text_color(t.green)
-                    .child("Sent")
+                    .child(said("Sent"))
                     .into_any_element(),
             ),
             Test::Idle | Test::Failed(_) => None,
@@ -521,6 +531,9 @@ impl CollectorForm {
         let (edit, remove, path) = (rule.name.clone(), rule.name.clone(), SharedString::from(&rule.series));
         let t = theme(cx);
         div()
+            .id(("rule", i))
+            .role(Role::Group)
+            .aria_label(SharedString::from(&rule.name))
             .pl(rem_px(12.))
             .pr(rem_px(6.))
             .py(rem_px(7.))
@@ -539,7 +552,7 @@ impl CollectorForm {
                         div()
                             .truncate()
                             .text_size(t.panel_title)
-                            .child(SharedString::from(&rule.name)),
+                            .child(said(SharedString::from(&rule.name))),
                     )
                     .child(
                         div()
@@ -548,7 +561,7 @@ impl CollectorForm {
                             .text_ellipsis_middle()
                             .text_size(t.caption)
                             .text_color(t.text_secondary)
-                            .child(path.clone())
+                            .child(said(path.clone()))
                             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
                     ),
             )
@@ -560,12 +573,12 @@ impl CollectorForm {
                     .items_end()
                     .gap(px(2.))
                     .font_features(t.numbers.clone())
-                    .child(div().text_size(t.panel_title).child(rule.condition()))
+                    .child(div().text_size(t.panel_title).child(said(rule.condition())))
                     .child(
                         div()
                             .text_size(t.caption)
                             .text_color(if present { t.text_secondary } else { t.text_tertiary })
-                            .child(now),
+                            .child(said(now)),
                     ),
             )
             .child(
@@ -574,22 +587,20 @@ impl CollectorForm {
                     .flex()
                     .flex_row()
                     .child(
-                        Button::new(("rule-edit", i))
+                        named(Button::new(("rule-edit", i)), "Edit")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip("Edit")
                             .disabled(busy)
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.edit_rule(Some(&edit), "", window, cx)),
                             ),
                     )
                     .child(
-                        Button::new(("rule-remove", i))
+                        named(Button::new(("rule-remove", i)), "Remove")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("Remove")
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edit(&[CUSTOM[0].into(), CUSTOM[1].into(), remove.clone()], None, cx);
@@ -631,7 +642,7 @@ impl CollectorForm {
                 .items_center()
                 .gap(rem_px(8.))
         };
-        let field = |state, width| text_field(state, width, off, cx);
+        let field = |state, width, name| text_field(state, width, off, name, cx);
         let side = segmented(
             "rule-side",
             [(false, "Above"), (true, "Below")],
@@ -650,13 +661,15 @@ impl CollectorForm {
         let condition = line()
             .child(label("Alert when"))
             .child(side)
-            .child(field(&editor.limit, 110.))
+            .child(field(&editor.limit, 110., "Limit"))
             .child(div().text_size(t.panel_title).child("for"))
-            .child(field(&editor.hold, 64.))
+            .child(field(&editor.hold, 64., "Seconds"))
             .child(div().text_size(t.panel_title).child("seconds"))
             .into_any_element();
-        let name = line().child(label("Name")).child(field(&editor.name, 404.));
-        let path = line().child(label("Series")).child(field(&editor.series, 404.));
+        let name = line().child(label("Name")).child(field(&editor.name, 404., "Name"));
+        let path = line()
+            .child(label("Series"))
+            .child(field(&editor.series, 404., "Series"));
         let buttons = line()
             .child(
                 div()
@@ -722,8 +735,13 @@ fn detail_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(t.panel_title).child(title))
-                .child(div().text_size(t.caption).text_color(t.text_secondary).child(detail))
+                .child(div().text_size(t.panel_title).child(said(title)))
+                .child(
+                    div()
+                        .text_size(t.caption)
+                        .text_color(t.text_secondary)
+                        .child(said(detail)),
+                )
                 .children(extra),
         )
         .child(control)

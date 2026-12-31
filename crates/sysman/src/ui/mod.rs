@@ -7,6 +7,8 @@ pub mod context;
 pub mod keys_sheet;
 pub mod palette;
 pub mod places;
+pub mod raise;
+pub mod requests;
 pub mod settings;
 pub mod shell;
 pub mod theme;
@@ -123,6 +125,12 @@ gpui_kit_assets::icon_assets!(
         Unplug,
         Link,
         Unlink,
+        Film,
+        Image,
+        Music,
+        Archive,
+        FileCode,
+        ScrollText,
     ]
 );
 

@@ -9,9 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render,
+    ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -21,6 +22,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
 
 use schema::cpu::CpuMeta;
 use schema::hwmon::HwmonMeta;
@@ -34,13 +36,17 @@ use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
 use crate::ui::actions::GoToTime;
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::Keep;
 use crate::ui::settings;
+use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View as Screen;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::key_value;
@@ -54,6 +60,8 @@ const RELOAD_S: f64 = 60.;
 /// The collector's interval for machine series and for process rows.
 const MACHINE_INTERVAL_S: f64 = 2.;
 const PROCESS_INTERVAL_S: f64 = 10.;
+/// More processes than one pid is ever given within the time history is kept.
+const SAME_PID: u32 = 200;
 const SIDEBAR: Widths = Widths::new(280., 220., 420.);
 const INSPECTOR: Widths = Widths::new(320., 260., 480.);
 const TOOLBAR_HEIGHT: Rems = rem_px(44.);
@@ -205,6 +213,8 @@ enum InspectorTab {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
     view: View,
+    /// The shared range as last followed or set here.
+    seen: Option<Period>,
     pin: Option<f64>,
     enabled: Vec<&'static str>,
     preset_applied: bool,
@@ -217,6 +227,7 @@ impl Default for Kept {
     fn default() -> Self {
         Self {
             view: View::live(3600),
+            seen: None,
             pin: None,
             enabled: Preset::Overview.charts().to_vec(),
             preset_applied: false,
@@ -230,6 +241,7 @@ impl Default for Kept {
 pub struct Explorer {
     live: Entity<Live>,
     view: View,
+    seen: Option<Period>,
     cursor: Rc<Cell<Option<f64>>>,
     pin: Rc<Cell<Option<f64>>>,
     enabled: Vec<&'static str>,
@@ -243,6 +255,7 @@ pub struct Explorer {
     attempt: Option<(Request, f64)>,
     loading: bool,
     error: Option<SharedString>,
+    notice: Option<SharedString>,
     states: HashMap<&'static str, Rc<RefCell<ChartState>>>,
     version: u64,
     focused: Option<&'static str>,
@@ -284,6 +297,7 @@ impl Keep for Explorer {
     fn keep(&self, _: &App) -> Kept {
         Kept {
             view: self.view,
+            seen: self.seen,
             pin: self.pin.get(),
             enabled: self.enabled.clone(),
             preset_applied: self.preset_applied,
@@ -305,10 +319,20 @@ impl Explorer {
             .detach();
         #[cfg(debug_assertions)]
         let fresh = kept.is_none();
-        let kept = kept.unwrap_or_default();
+        let mut kept = kept.unwrap_or_default();
+        let shared = picked(range::Scope::Explorer, cx);
+        if shared != kept.seen {
+            kept.seen = shared;
+            // a link to a moment opens there
+            if link.at_us.is_none() {
+                (kept.view, kept.pin) = (kept.view.following(shared), None);
+            }
+        }
+        cx.observe_global::<Ranges>(Self::follow_range).detach();
         let mut this = Self {
             live,
             view: kept.view,
+            seen: kept.seen,
             cursor: Rc::default(),
             pin: Rc::new(Cell::new(kept.pin)),
             enabled: kept.enabled,
@@ -321,6 +345,7 @@ impl Explorer {
             attempt: None,
             loading: false,
             error: None,
+            notice: None,
             states: HashMap::new(),
             version: 0,
             focused: kept.focused,
@@ -384,6 +409,11 @@ impl Explorer {
         if let Some(at_us) = link.at_us {
             let now = this.now(cx);
             this.open_at((at_us / 1_000_000) as f64, now);
+        }
+        if let Some(wanted @ (Subject::Process { .. } | Subject::Logged { .. })) = &link.subject {
+            this.selected.clear();
+            this.why.clear();
+            this.find_process(wanted.clone(), link.at_us, cx);
         }
         this.refresh(cx);
         this
@@ -624,7 +654,54 @@ impl Explorer {
         .detach();
     }
 
+    /// Opens on the recorded process a link names, or says that there is none.
+    fn find_process(&mut self, wanted: Subject, at_us: Option<u64>, cx: &mut Context<Self>) {
+        let at = at_us.map(|us| (us / 1_000_000) as i64);
+        let task = cx.background_executor().spawn(async move {
+            let history = History::open(&db_path())?;
+            let procs = match &wanted {
+                Subject::Logged { pid, .. }
+                | Subject::Process {
+                    instance: Some((pid, _)),
+                    ..
+                } => history.search_procs(&pid.to_string(), SAME_PID)?,
+                Subject::Process { comm, .. } => history.find_procs(comm)?,
+                _ => Vec::new(),
+            };
+            Ok::<_, anyhow::Error>((model::recorded(&procs, &wanted, at).cloned(), wanted))
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok((Some(proc), _)) => this.show_recorded(proc, at, cx),
+                    Ok((None, Subject::Process { comm, .. } | Subject::Logged { comm, .. })) => {
+                        let name = if comm.is_empty() { "That process" } else { &comm };
+                        this.notice = Some(format!("{name} was not recorded at this time").into());
+                    }
+                    Ok(_) => {}
+                    Err(e) => this.error = Some(format!("History unavailable: {e}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_recorded(&mut self, proc: Proc, at: Option<i64>, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        // with no time of its own, a process long ended is shown where it was last seen
+        if at.is_none() && (proc.last_t as f64) < self.view.range(now).0 {
+            self.open_at(proc.last_t as f64, now);
+        }
+        self.focused = Some("proc_cpu");
+        self.source_tab = SourceTab::Processes;
+        self.toggle_proc(proc, cx);
+    }
+
     fn toggle_proc(&mut self, proc: Proc, cx: &mut Context<Self>) {
+        self.notice = None;
         if let Some(i) = self.selected.iter().position(|s| s.proc.id == proc.id) {
             self.why.remove(&self.selected.remove(i).proc.id);
         } else {
@@ -667,7 +744,62 @@ impl Explorer {
         if self.view.live {
             self.pin.set(None);
         }
+        // a drag gives its time once, when it is over
+        if self.drag.is_none() {
+            self.share(cx);
+        }
         self.refresh(cx);
+    }
+
+    /// Gives the shared range the window picked here.
+    fn share(&mut self, cx: &mut Context<Self>) {
+        let preset = Range::ALL.into_iter().find(|r| r.span_s() == self.view.span);
+        match preset.filter(|_| self.view.live) {
+            Some(range) => pick(range::Scope::Explorer, Period::Last(range), cx),
+            None => {
+                let (from, to) = self.view.range(self.now(cx));
+                pick_between(range::Scope::Explorer, from, to, cx);
+            }
+        }
+        self.seen = picked(range::Scope::Explorer, cx);
+    }
+
+    fn follow_range(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let shared = picked(range::Scope::Explorer, cx);
+        if shared == self.seen {
+            return;
+        }
+        self.seen = shared;
+        self.view = self.view.following(shared);
+        self.pin.set(None);
+        self.refresh(cx);
+    }
+
+    /// Pausing holds this screen only; going live again leaves an exact time for the preset under it.
+    fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        let back = !self.view.live;
+        self.view.toggle_live(now);
+        if back {
+            self.pin.set(None);
+            if matches!(picked(range::Scope::Explorer, cx), Some(Period::Exact(..))) {
+                go_live(range::Scope::Explorer, cx);
+                self.seen = picked(range::Scope::Explorer, cx);
+                if let Some(Period::Last(range)) = self.seen {
+                    self.view = View::live(range.span_s());
+                }
+            }
+        }
+        self.refresh(cx);
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) -> Option<Drag> {
+        let drag = self.drag.take()?;
+        if drag.moved {
+            self.share(cx);
+        }
+        Some(drag)
     }
 
     fn zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
@@ -698,6 +830,8 @@ impl Explorer {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.view = View::live(3600);
+        go_live(range::Scope::Explorer, cx);
+        self.seen = picked(range::Scope::Explorer, cx);
         self.pin.set(None);
         self.focused = None;
         self.grid = true;
@@ -926,6 +1060,7 @@ impl Explorer {
                     }),
             )
             .child(goto)
+            .child(link_mark(range::Scope::Explorer, cx))
             .child(
                 tool("zoom-in", IconName::ZoomIn, "Zoom in around the cursor")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom(ZOOM_IN, cx))),
@@ -946,7 +1081,7 @@ impl Explorer {
                     } else {
                         "Follow new data"
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.change_view(cx, |v, now| v.toggle_live(now)))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
             )
             .child(div().flex_1())
             .child(
@@ -1433,7 +1568,7 @@ impl Explorer {
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                     let Some(drag) = this.drag.as_mut() else { return };
                     if e.pressed_button != Some(MouseButton::Left) {
-                        this.drag = None;
+                        this.end_drag(cx);
                         return;
                     }
                     let dx = f32::from(e.position.x - drag.x);
@@ -1448,12 +1583,18 @@ impl Explorer {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                        let clicked = this.drag.take().is_some_and(|d| !d.moved);
+                        let clicked = this.end_drag(cx).is_some_and(|d| !d.moved);
                         this.selected_chart = Some(id);
                         if clicked && let Some(t) = this.cursor.get() {
                             this.pin_at(t, cx);
                         }
                         cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.end_drag(cx);
                     }),
                 )
                 .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
@@ -1620,6 +1761,16 @@ impl Explorer {
             )
     }
 
+    fn logs_line(&self, id: impl Into<ElementId>, text: String, pid: Option<i64>, cx: &Context<Self>) -> Stateful<Div> {
+        let line = link_line(id, IconName::FileText, theme(cx).blue, text, cx).mx(rem_px(-6.));
+        line.on_click(cx.listener(move |this, _, _, cx| {
+            let (from, to) = this.view.range(this.now(cx));
+            let pinned = this.pin.get().map(|t| t as i64);
+            let (tab, link) = context::window_logs((from as i64, to as i64), pinned, pid, &TimeZone::system());
+            navigate(tab, Screen::Main, link, cx);
+        }))
+    }
+
     fn values(&self, now: f64, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let pinned = self.pin.get().is_some();
@@ -1675,7 +1826,12 @@ impl Explorer {
                     .text_size(rem_px(12.))
                     .font_features(t.numbers.clone())
                     .child(clock(at, "%-d %b %Y at %H:%M:%S")),
-            );
+            )
+            .child(self.logs_line("explorer-logs", "Logs at this time".into(), None, cx))
+            .children(self.selected.iter().map(|s| {
+                let text = format!("Logs of {}", s.label());
+                self.logs_line(("explorer-proc-logs", s.proc.id as u64), text, Some(s.proc.pid), cx)
+            }));
         let Some(def) = def else {
             return col.child(
                 div()
@@ -2072,6 +2228,11 @@ impl Render for Explorer {
         let sidebar = sidebar::showing(&self.left, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.left, sidebar, window, cx);
         let header = self.header(now, cx).into_any_element();
+        let notice = self.notice.clone().map(|notice| {
+            let t = theme(cx);
+            let line = div().flex_shrink_0().px(rem_px(14.)).py(rem_px(4.));
+            line.text_size(t.caption).text_color(t.orange).child(notice)
+        });
         let workspace = self.workspace(centre, now, cx).into_any_element();
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(now, cx).into_any_element());
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
@@ -2105,6 +2266,7 @@ impl Render for Explorer {
                             .min_w_0()
                             .h_full()
                             .child(header)
+                            .children(notice)
                             .child(workspace),
                     )
                     .child(inspector),
@@ -2207,5 +2369,32 @@ mod tests {
             },
             left
         );
+    }
+
+    #[gpui::test]
+    fn a_time_from_logs_opens_in_explorer_and_live_returns_to_the_preset(cx: &mut TestAppContext) {
+        use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
+
+        let (shell, cx) = test_window(cx);
+        let now = wall_clock() as i64;
+        let (from, to) = (now - 9000, now - 5400);
+        cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::H6), cx));
+        go(Tab::Logs, Link::default(), cx);
+        cx.update(|_, cx| pick(Scope::Logs, Period::Exact(from, to), cx));
+        settle(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        let view = kept(&shell, cx).view;
+        assert_eq!((view.live, view.span, view.end), (false, 3600, to as f64));
+
+        let explorer =
+            |cx: &VisualTestContext| cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let others = |cx: &mut VisualTestContext| cx.update(|_, cx| period(Scope::Dashboard, cx));
+        explorer(cx).update(cx, |this, cx| this.change_view(cx, |v, now| v.step(-1, now)));
+        assert_eq!(others(cx), Period::Exact(from - 3600, to - 3600), "Earlier is shared");
+        explorer(cx).update(cx, |this, cx| this.toggle_live(cx));
+        assert_eq!(others(cx), Period::Last(Range::H6));
+        assert_eq!(kept(&shell, cx).view, View::live(6 * 3600));
+        explorer(cx).update(cx, |this, cx| this.toggle_live(cx));
+        assert_eq!(others(cx), Period::Last(Range::H6), "pausing holds this screen only");
     }
 }

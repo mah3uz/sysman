@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use schema::db::{ADDED_COLUMNS, AFTER_ADDED, CONNECTIONS_STORED, SCHEMA};
+use schema::history::{self, History, Kept};
 use schema::processes::Process;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use schema::series::{escape, flatten};
@@ -162,8 +163,64 @@ pub struct Db {
     connections: Connections,
     last_connections_prune: i64,
     connection_rows_since: usize,
-    path: PathBuf,
     upkeep: Upkeep,
+    /// The disk is nearly full, so samples only go to `quarters`.
+    reduced: bool,
+    /// What `reduced` recording has not written yet, by (series id, quarter start).
+    quarters: Open<Acc>,
+    /// The time of the newest sample taken in, whether as itself or only in its quarter.
+    newest: i64,
+    disk: Box<dyn Fn() -> Result<Disk> + Send>,
+    room: Disk,
+    sizes: Sizes,
+    status: Arc<Status>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Disk {
+    total: u64,
+    free: u64,
+}
+
+fn disk_of(dir: &Path) -> Result<Disk> {
+    let disk = rustix::fs::statvfs(dir)?;
+    anyhow::ensure!(
+        disk.f_blocks > 0,
+        "{} does not say how large its disk is",
+        dir.display()
+    );
+    Ok(Disk {
+        total: disk.f_blocks * disk.f_frsize,
+        free: disk.f_bavail * disk.f_frsize,
+    })
+}
+
+/// What `meta` says of the history, kept apart from the database, which a long step can hold.
+#[derive(Default)]
+pub struct Status(Mutex<(Option<History>, bool)>);
+
+impl Status {
+    fn set(&self, new: History) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (Some(new), true);
+    }
+
+    pub fn latest(&self) -> Option<History> {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        now.1 = false;
+        now.0.clone()
+    }
+
+    pub fn changed(&self) -> Option<History> {
+        let changed = self.0.lock().unwrap_or_else(PoisonError::into_inner).1;
+        changed.then(|| self.latest()).flatten()
+    }
+}
+
+/// `t` is when the bytes were last counted.
+#[derive(Default, Serialize, Deserialize)]
+struct Sizes {
+    t: Option<i64>,
+    kinds: BTreeMap<String, Kept>,
 }
 
 #[derive(Default)]
@@ -171,8 +228,20 @@ struct Upkeep {
     unread_dropped: bool,
     converted: bool,
     read_ahead: ReadAhead,
+    trimming: bool,
+    measuring: Measuring,
     pack: Trouble,
     convert: Trouble,
+    trim: Trouble,
+    give_back: Trouble,
+    measure: Trouble,
+}
+
+#[derive(Default)]
+struct Measuring {
+    done_at: Option<i64>,
+    next: usize,
+    bytes_too: bool,
 }
 
 /// How far the database has been read before its `VACUUM`: the last table or index done, and the rows of the next.
@@ -219,6 +288,15 @@ const READ_FOR: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
 const FREE_PAGES: u64 = 2048;
+const LOW_FREE: u64 = 2 << 30;
+const HOUR: i64 = 3600;
+const QUARTER: i64 = 900;
+const DETAIL_KEPT_S: i64 = 6 * HOUR;
+// counting bytes reads the whole database, which a hard disk takes seconds for
+const COUNT_EVERY_S: i64 = 6 * HOUR;
+const REDUCED: &str = "history/reduced";
+const COUNTED_TO: &str = "history/counted_to";
+const SIZES: &str = "history/sizes";
 
 impl Db {
     pub fn open(path: &Path, retention: Retention, snapshot_modules: HashSet<String>) -> Result<Self> {
@@ -256,9 +334,17 @@ impl Db {
                 .collect::<rusqlite::Result<_>>()?,
             None => HashMap::new(),
         };
-        let (minute, proc_minute) = reopen_minutes(&conn)?;
+        let counted_to: i64 = saved(&conn, COUNTED_TO)?.unwrap_or(i64::MIN);
+        let reduced = saved::<bool>(&conn, REDUCED)?.unwrap_or_default();
+        let sizes = saved(&conn, SIZES)?.unwrap_or_default();
+        let (minute, proc_minute) = reopen_minutes(&conn, counted_to)?;
+        let tx = conn.transaction()?;
+        let last = Reader::default().last(&tx, Kind::Points)?;
+        drop(tx);
         let next_proc = conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM procs", [], |r| r.get(0))?;
-        Ok(Self {
+        let dir = path.parent().unwrap_or(Path::new(".")).to_owned();
+        let disk = Box::new(move || disk_of(&dir));
+        let db = Self {
             conn,
             retention,
             snapshot_modules,
@@ -275,9 +361,20 @@ impl Db {
             connections: Connections::default(),
             last_connections_prune: 0,
             connection_rows_since: 0,
-            path: path.to_owned(),
             upkeep: Upkeep::default(),
-        })
+            reduced,
+            quarters: HashMap::new(),
+            newest: last.map_or(counted_to, |t| t.max(counted_to)),
+            room: disk().unwrap_or(Disk {
+                total: u64::MAX,
+                free: u64::MAX,
+            }),
+            disk,
+            sizes,
+            status: Arc::default(),
+        };
+        db.report()?;
+        Ok(db)
     }
 
     pub fn keep_connections(&mut self, limits: Connections) {
@@ -319,12 +416,10 @@ impl Db {
 
     /// Adds the samples a kill or a power cut kept from the database, less the process table, which is not logged.
     pub fn refill(&mut self, log_dir: &Path) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        let newest = Reader::default().last(&tx, Kind::Points)?;
-        drop(tx);
-        let Some(newest) = newest else {
+        let newest = self.newest;
+        if newest == i64::MIN {
             return Ok(());
-        };
+        }
         let tail = crate::crashlog::tail(log_dir, crate::daemon::local_date(newest as f64))?;
         for line in tail.split(|b| *b == b'\n') {
             // the first line is cut where the tail begins, and a power cut can leave the last one unfinished
@@ -353,6 +448,7 @@ impl Db {
                 )?;
             }
             Some("events") => write_events(&tx, t, record)?,
+            Some("connections") if self.reduced => {}
             Some("connections") => {
                 let rows = Vec::<Row>::deserialize(&record["rows"])?;
                 write_connections(&tx, t, &rows)?;
@@ -405,6 +501,16 @@ impl Db {
         for (name, value) in fields.iter().filter(|(k, _)| !ENVELOPE.contains(&k.as_str())) {
             flatten(value, &mut format!("/{}", escape(name)), &mut points);
         }
+        let minute = t - t.rem_euclid(60);
+        // between two minutes, so that none is recorded in both ways; a failure here must not cost the sample
+        let watched = match self.current == minute {
+            true => Ok(()),
+            false => self.watch_disk(),
+        };
+        if self.reduced {
+            return watched.and(self.hold_quarters(t, &points));
+        }
+        self.newest = self.newest.max(t);
         let table = match record["processes"].get("table") {
             Some(table) => Vec::<Process>::deserialize(table)?,
             None => Vec::new(),
@@ -417,7 +523,7 @@ impl Db {
             *last = t;
             let id = *id;
             self.held.points.push((id, t, v));
-            add_point(&mut self.minute, id, t, v);
+            add_point(&mut self.minute, id, t, 60, v);
         }
         let mut scan = Vec::with_capacity(table.len());
         for r in table {
@@ -449,11 +555,85 @@ impl Db {
             self.held.errors.push((t, module.into(), message.into()));
         }
 
-        let minute = t - t.rem_euclid(60);
         if std::mem::replace(&mut self.current, minute) != minute || self.held.bytes() > HELD_MAX {
             self.flush()?;
         }
-        Ok(())
+        watched
+    }
+
+    fn hold_quarters(&mut self, t: i64, points: &[(String, f64)]) -> Result<()> {
+        let before = std::mem::replace(&mut self.current, t - t.rem_euclid(60));
+        let written = match before.div_euclid(QUARTER) == t.div_euclid(QUARTER) {
+            true => Ok(()),
+            false => self.write_quarters(true),
+        };
+        self.add_series(t, points)?;
+        for (path, v) in points {
+            let (id, last) = self.series.get_mut(path).expect("added above");
+            *last = t;
+            add_point(&mut self.quarters, *id, t, QUARTER, *v);
+        }
+        self.newest = self.newest.max(t);
+        written
+    }
+
+    /// Adds what is held to the quarters stored, and notes up to where samples are counted, as no reading says so.
+    fn write_quarters(&mut self, reduced: bool) -> Result<()> {
+        if self.quarters.is_empty() && reduced {
+            return Ok(());
+        }
+        let written = (|| {
+            let tx = self.conn.transaction()?;
+            store::add_quarters(&tx, rolled(Kind::Quarter, &self.quarters, i64::MAX))?;
+            save(&tx, COUNTED_TO, &self.newest)?;
+            save(&tx, REDUCED, &reduced)?;
+            Ok(tx.commit()?)
+        })();
+        let full = self.quarters.len() * size_of::<((i64, i64), Acc)>() > HELD_MAX;
+        if written.is_ok() || full {
+            self.quarters = HashMap::new();
+        }
+        if full {
+            written.context("readings dropped")
+        } else {
+            written
+        }
+    }
+
+    fn watch_disk(&mut self) -> Result<()> {
+        if let Ok(room) = (self.disk)() {
+            self.room = room;
+        }
+        let low = LOW_FREE.min(self.room.total / 20);
+        let enough = low / 4 * 5;
+        if !self.reduced && self.room.free < low {
+            // every minute is closed, as from here on only quarters are added to
+            let current = std::mem::replace(&mut self.current, i64::MAX);
+            let flushed = self.flush();
+            self.current = current;
+            flushed?;
+            let tx = self.conn.transaction()?;
+            save(&tx, COUNTED_TO, &self.newest)?;
+            save(&tx, REDUCED, &true)?;
+            tx.commit()?;
+            self.reduced = true;
+            eprintln!(
+                "db: the disk is nearly full ({} MB free); until {} MB are free, only 15-minute averages, \
+                 events and alerts are recorded",
+                self.room.free / 1_000_000,
+                enough / 1_000_000
+            );
+        } else if self.reduced && self.room.free >= enough {
+            self.write_quarters(false)?;
+            self.reduced = false;
+            eprintln!(
+                "db: {} MB are free again; everything is recorded",
+                self.room.free / 1_000_000
+            );
+        } else {
+            return Ok(());
+        }
+        self.report()
     }
 
     fn add_series(&mut self, t: i64, points: &[(String, f64)]) -> Result<()> {
@@ -506,6 +686,9 @@ impl Db {
 
     /// Writes what is held in one transaction; what cannot be written is kept for the next try, up to `HELD_MAX`.
     pub fn flush(&mut self) -> Result<()> {
+        if self.reduced {
+            return self.write_quarters(true);
+        }
         let written = self.write_held();
         let full = self.held.bytes() > HELD_MAX;
         if written.is_ok() || full {
@@ -535,7 +718,9 @@ impl Db {
     }
 
     fn write_held(&mut self) -> Result<()> {
-        if self.held.points.is_empty() && self.held.snapshots.is_empty() && self.held.errors.is_empty() {
+        let nothing = self.held.points.is_empty() && self.held.snapshots.is_empty() && self.held.errors.is_empty();
+        let ends = |t: i64| t < self.current;
+        if nothing && !self.minute.keys().any(|k| ends(k.1)) && !self.proc_minute.keys().any(|k| ends(k.1)) {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
@@ -569,7 +754,22 @@ impl Db {
                     .attempt("packing the history from before this version", || {
                         self.convert_some(unread_dropped, converted, read_ahead)
                     })
+            })
+            .or_else(|| {
+                let (trimming, measuring) = (&mut upkeep.trimming, &mut upkeep.measuring);
+                upkeep.trim.attempt("keeping the history within its limit", || {
+                    self.trim_some(trimming, measuring)
+                })
             });
+        // before its VACUUM a database has no free pages to give and is about to change its size
+        let pause = pause.or_else(|| {
+            let (give_back, measure) = (&mut upkeep.give_back, &mut upkeep.measure);
+            let measuring = &mut upkeep.measuring;
+            upkeep.converted.then_some(())?;
+            give_back
+                .attempt("giving space back", || self.give_back_some())
+                .or_else(|| measure.attempt("measuring the history", || self.measure_some(measuring)))
+        });
         self.upkeep = upkeep;
         // one part work to nineteen parts rest, which a slow machine gets as well
         pause.map(|pause| pause.max(started.elapsed() * 19))
@@ -587,7 +787,7 @@ impl Db {
         read_ahead: &mut ReadAhead,
     ) -> Result<Option<Duration>> {
         if *converted {
-            return self.give_back_some();
+            return Ok(None);
         }
         if !*unread_dropped {
             *unread_dropped = !self.drop_unread_snapshots()?;
@@ -609,9 +809,7 @@ impl Db {
     }
 
     fn room_for(&self, bytes: u64) -> Result<()> {
-        let dir = self.path.parent().unwrap_or(Path::new("."));
-        let disk = rustix::fs::statvfs(dir)?;
-        let free = disk.f_bavail * disk.f_frsize;
+        let free = (self.disk)()?.free;
         anyhow::ensure!(
             free >= bytes,
             "waiting for {} MB of free disk space; there are {} MB. Nothing is lost, it goes on by itself",
@@ -697,10 +895,174 @@ impl Db {
         Ok(true)
     }
 
-    /// Some free pages stay, as the next hour's blocks need them.
+    fn used(&self) -> Result<u64> {
+        Ok((self.pages("page_count")? - self.pages("freelist_count")?) * self.pages("page_size")?)
+    }
+
+    fn limit(&self) -> u64 {
+        self.retention.limit(self.room.total)
+    }
+
+    /// Removes one span or hour once the history is over its limit, then on until it is a little below.
+    fn trim_some(&mut self, trimming: &mut bool, measuring: &mut Measuring) -> Result<Option<Duration>> {
+        if self.current == i64::MIN || store::converting(&self.conn)? {
+            return Ok(None);
+        }
+        let (used, limit) = (self.used()?, self.limit());
+        if used <= limit && !*trimming {
+            return Ok(None);
+        }
+        if used > limit / 100 * 95 && self.drop_oldest()? {
+            *trimming = true;
+            return Ok(Some(CONVERT_EVERY));
+        }
+        if std::mem::take(trimming) {
+            *measuring = Measuring::default();
+            self.sizes.t = None;
+        }
+        anyhow::ensure!(
+            used <= limit,
+            "at {} MB with nothing left to remove but the last hours, alerts and crashes",
+            limit >> 20
+        );
+        Ok(None)
+    }
+
+    /// The most detailed and oldest first; the newest detail goes only once nothing coarser is left.
+    fn drop_oldest(&mut self) -> Result<bool> {
+        let ended = self.current - HOUR;
+        let detail = [Kind::Points, Kind::ProcPoints];
+        Ok(self.drop_span(&detail, self.current - DETAIL_KEPT_S)?
+            || self.drop_span(&[Kind::ProcMinute, Kind::Minute], ended)?
+            || self.drop_connections(ended)?
+            || self.drop_routine_events(ended)?
+            || self.drop_span(&[Kind::Quarter], ended)?
+            || self.drop_span(&detail, ended)?)
+    }
+
+    fn drop_span(&mut self, kinds: &[Kind], ended: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let mut end = i64::MAX;
+        for kind in kinds {
+            end = end.min(store::oldest_span(&tx, *kind)?.map_or(i64::MAX, |span| span.1));
+        }
+        if end > ended {
+            return Ok(false);
+        }
+        for kind in kinds {
+            store::prune(&tx, *kind, end)?;
+        }
+        if kinds.contains(&Kind::Points) {
+            prune_samples(&tx, end)?;
+        }
+        let mut procs_from = ended;
+        for kind in [Kind::ProcPoints, Kind::ProcMinute] {
+            procs_from = procs_from.min(store::oldest_time(&tx, kind)?.unwrap_or(i64::MAX));
+        }
+        let mut alive = self.alive.clone();
+        alive.extend(self.held.seen.iter().map(|(id, t)| (*id, *t)));
+        prune_procs(&tx, procs_from, self.current, &alive)?;
+        tx.commit()?;
+        self.procs.retain(|_, (_, last)| *last >= procs_from);
+        Ok(true)
+    }
+
+    fn drop_connections(&mut self, ended: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let oldest = "SELECT min(t) FROM (SELECT min(t) AS t FROM conn_1m UNION ALL SELECT min(t) FROM conn_hourly)";
+        let oldest: Option<i64> = tx.query_row(oldest, [], |r| r.get(0))?;
+        let Some(end) = oldest.map(|t| hour(t) + HOUR).filter(|end| *end <= ended) else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM conn_1m WHERE t < ?1", [end])?;
+        tx.execute("DELETE FROM conn_hourly WHERE t < ?1", [end])?;
+        forget_unused(&tx)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn drop_routine_events(&mut self, ended: i64) -> Result<bool> {
+        let gone = self.conn.execute(
+            "DELETE FROM events WHERE (t, kind, key) IN (
+               SELECT t, kind, key FROM events WHERE t < ?1 AND (kind IN ('boot', 'suspend', 'resume', 'packages')
+                 OR kind = 'boot_end' AND json_valid(data) AND json_extract(data, '$.clean') = 1)
+               ORDER BY t LIMIT 500)",
+            [ended],
+        )?;
+        Ok(gone > 0)
+    }
+
+    /// Each hour the oldest time of each kind, and less often its bytes, one kind a step.
+    fn measure_some(&mut self, at: &mut Measuring) -> Result<Option<Duration>> {
+        let due = |since: Option<i64>, every: i64| since.is_none_or(|t| (self.current - t).abs() >= every);
+        if self.current == i64::MIN || !due(at.done_at, HOUR) {
+            return Ok(None);
+        }
+        if at.next == 0 {
+            at.bytes_too = due(self.sizes.t, COUNT_EVERY_S);
+        }
+        let Some(name) = history::KINDS.get(at.next) else {
+            *at = Measuring {
+                done_at: Some(self.current),
+                ..Measuring::default()
+            };
+            self.sizes.t = self.sizes.t.or(Some(self.current));
+            save(&self.conn, SIZES, &self.sizes)?;
+            self.report()?;
+            return Ok(None);
+        };
+        let (kinds, tables): (&[Kind], &[&str]) = match *name {
+            "points" => (&[Kind::Points], &["snapshots", "errors"]),
+            "minutes" => (&[Kind::Minute], &[]),
+            "quarters" => (&[Kind::Quarter], &[]),
+            "processes" => (&[Kind::ProcPoints, Kind::ProcMinute], &["procs", "cgroups", "alive"]),
+            "connections" => (&[], &["conn_hourly", "conn_1m", "conn_owners", "units", "programs"]),
+            _ => (&[], &["events"]),
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let mut oldest = Vec::new();
+        for kind in kinds {
+            oldest.extend(Reader::default().first(&tx, *kind)?);
+        }
+        if let (true, Some(table)) = (kinds.is_empty(), tables.first()) {
+            let first: Option<i64> = tx.query_row(&format!("SELECT min(t) FROM {table}"), [], |r| r.get(0))?;
+            oldest.extend(first);
+        }
+        let mut bytes = self.sizes.kinds.get(*name).map_or(0, |k| k.bytes);
+        if at.bytes_too {
+            bytes = 0;
+            for kind in kinds {
+                bytes += store::stored(&tx, *kind)?;
+            }
+            for table in tables {
+                bytes += table_bytes(&tx, table)?;
+            }
+        }
+        drop(tx);
+        let oldest = oldest.into_iter().min();
+        self.sizes.kinds.insert((*name).into(), Kept { bytes, oldest });
+        at.next += 1;
+        Ok(Some(CONVERT_EVERY))
+    }
+
+    fn report(&self) -> Result<()> {
+        self.status.set(History {
+            limit_bytes: self.limit(),
+            limit_set: self.retention.max_mb.is_some(),
+            used_bytes: self.used()?,
+            disk_free_bytes: self.room.free,
+            reduced: self.reduced,
+            converting: store::converting(&self.conn)?,
+            kinds: self.sizes.kinds.clone(),
+        });
+        Ok(())
+    }
+
+    /// Some free pages stay, as the next hour's blocks need them, but not beyond the limit.
     fn give_back_some(&mut self) -> Result<Option<Duration>> {
         let (all, free) = (self.pages("page_count")?, self.pages("freelist_count")?);
-        if free <= FREE_PAGES.max(all / 10) {
+        let below_limit = self.limit().saturating_sub(self.used()?) / self.pages("page_size")?;
+        if free <= FREE_PAGES.max(all / 10).min(below_limit) {
             return Ok(None);
         }
         let mut vacuum = self.conn.prepare("PRAGMA incremental_vacuum(256)")?;
@@ -781,7 +1143,35 @@ const CONN_MINUTES_S: i64 = 86400;
 const CONN_ROW_BYTES: usize = 256;
 
 fn hour(t: i64) -> i64 {
-    t - t.rem_euclid(3600)
+    t - t.rem_euclid(HOUR)
+}
+
+fn saved<T: serde::de::DeserializeOwned>(conn: &Connection, name: &str) -> Result<Option<T>> {
+    let value: Option<String> = conn
+        .query_row("SELECT value FROM events_state WHERE name = ?1", [name], |r| r.get(0))
+        .optional()?;
+    Ok(value.and_then(|v| serde_json::from_str(&v).ok()))
+}
+
+fn save(conn: &Connection, name: &str, value: &impl Serialize) -> Result<()> {
+    conn.prepare_cached("INSERT OR REPLACE INTO events_state (name, value) VALUES (?1, ?2)")?
+        .execute(params![name, serde_json::to_string(value)?])?;
+    Ok(())
+}
+
+/// Bytes of a table with its indexes.
+fn table_bytes(conn: &Connection, table: &str) -> Result<u64> {
+    let names: Vec<String> = conn
+        .prepare_cached("SELECT name FROM sqlite_schema WHERE tbl_name = ?1")?
+        .query_map([table], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut size =
+        conn.prepare_cached("SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE aggregate = TRUE AND name = ?1")?;
+    let mut bytes = 0;
+    for name in names {
+        bytes += size.query_row([name], |r| r.get::<_, i64>(0))? as u64;
+    }
+    Ok(bytes)
 }
 
 fn write_connections(tx: &Transaction, t: i64, rows: &[Row]) -> Result<()> {
@@ -1129,9 +1519,8 @@ fn shrink<T>(minute: &mut Open<T>) {
     }
 }
 
-fn add_point(minute: &mut HashMap<(i64, i64), Acc>, id: i64, t: i64, v: f64) {
-    minute
-        .entry((id, t - t.rem_euclid(60)))
+fn add_point(open: &mut Open<Acc>, id: i64, t: i64, span: i64, v: f64) {
+    open.entry((id, t - t.rem_euclid(span)))
         .and_modify(|a| a.add(v))
         .or_insert_with(|| Acc::new(v));
 }
@@ -1139,12 +1528,14 @@ fn add_point(minute: &mut HashMap<(i64, i64), Acc>, id: i64, t: i64, v: f64) {
 type Open<A> = HashMap<(i64, i64), A>;
 
 /// Rebuilds the minutes a previous run left open from their raw points, so a
-/// restart does not drop them from the rollups.
-fn reopen_minutes(conn: &Connection) -> Result<(Open<Acc>, Open<ProcAcc>)> {
+/// restart does not drop them from the rollups. Those up to `counted_to` are in their quarters already.
+fn reopen_minutes(conn: &Connection, counted_to: i64) -> Result<(Open<Acc>, Open<ProcAcc>)> {
     let tx = conn.unchecked_transaction()?;
     let (mut minute, mut proc_minute) = (HashMap::new(), HashMap::new());
     unrolled(&tx, Kind::Points, Kind::Minute, |rows, i, id, t| {
-        add_point(&mut minute, id, t, rows.real(i, 0).unwrap_or_default());
+        if t > counted_to {
+            add_point(&mut minute, id, t, 60, rows.real(i, 0).unwrap_or_default());
+        }
     })?;
     unrolled(&tx, Kind::ProcPoints, Kind::ProcMinute, |rows, i, id, t| {
         let p = ProcPoint {
@@ -1155,7 +1546,9 @@ fn reopen_minutes(conn: &Connection) -> Result<(Open<Acc>, Open<ProcAcc>)> {
             read_bps: rows.real(i, store::proc::READ),
             write_bps: rows.real(i, store::proc::WRITE),
         };
-        add_proc_point(&mut proc_minute, id, t, p);
+        if t > counted_to {
+            add_proc_point(&mut proc_minute, id, t, p);
+        }
     })?;
     Ok((minute, proc_minute))
 }
@@ -1223,12 +1616,16 @@ fn close_proc_minutes(tx: &Transaction, minute: &Open<ProcAcc>, current: i64) ->
 
 /// Writes every 1-minute bucket older than `current`; its 15-minute bucket is worked out from it when it is packed.
 fn close_minutes(tx: &Transaction, minute: &Open<Acc>, current: i64) -> Result<()> {
-    let mut rows = Readings::new(Kind::Minute);
-    for ((id, t), a) in minute.iter().filter(|((_, t), _)| *t < current) {
+    store::append(tx, rolled(Kind::Minute, minute, current))
+}
+
+fn rolled(kind: Kind, open: &Open<Acc>, current: i64) -> Readings {
+    let mut rows = Readings::new(kind);
+    for ((id, t), a) in open.iter().filter(|((_, t), _)| *t < current) {
         let avg = a.sum / a.count as f64;
         rows.push(*id, *t, &[a.count.into(), a.max.into(), a.min.into(), avg.into()]);
     }
-    store::append(tx, rows)
+    rows
 }
 
 fn kept_from(r: &Retention, kind: Kind, now: i64) -> i64 {
@@ -1250,6 +1647,18 @@ fn prune(tx: &Transaction, r: &Retention, now: i64, alive: &[(i64, i64)]) -> Res
             procs_from = procs_from.min(from);
         }
     }
+    prune_samples(tx, raw)?;
+    tx.execute(
+        // an alert still open is loaded at the next start, so that it is not announced again
+        "DELETE FROM events WHERE t < ?1
+         AND NOT (kind = 'alert' AND json_valid(data) AND json_extract(data, '$.ended') IS NULL)",
+        params![now - i64::from(r.events_days) * 86400],
+    )?;
+    prune_procs(tx, procs_from, now, alive)
+}
+
+/// What is kept of single samples beside their readings.
+fn prune_samples(tx: &Transaction, before: i64) -> Result<()> {
     let modules: Vec<String> = tx
         .prepare("SELECT DISTINCT module FROM snapshots")?
         .query_map([], |row| row.get(0))?
@@ -1257,24 +1666,19 @@ fn prune(tx: &Transaction, r: &Retention, now: i64, alive: &[(i64, i64)]) -> Res
     for module in modules {
         tx.execute(
             "DELETE FROM snapshots WHERE module = ?1 AND t < ?2",
-            params![module, raw],
+            params![module, before],
         )?;
     }
-    tx.execute("DELETE FROM errors WHERE t < ?1", params![raw])?;
-    tx.execute(
-        // an alert still open is loaded at the next start, so that it is not announced again
-        "DELETE FROM events WHERE t < ?1
-         AND NOT (kind = 'alert' AND json_valid(data) AND json_extract(data, '$.ended') IS NULL)",
-        params![now - i64::from(r.events_days) * 86400],
-    )?;
-    prune_procs(tx, procs_from, alive)
+    tx.execute("DELETE FROM errors WHERE t < ?1", params![before])?;
+    Ok(())
 }
 
-fn prune_procs(tx: &Transaction, cutoff: i64, alive: &[(i64, i64)]) -> Result<()> {
+fn prune_procs(tx: &Transaction, cutoff: i64, now: i64, alive: &[(i64, i64)]) -> Result<()> {
     let mut touch = tx.prepare_cached("UPDATE procs SET last_t = ?2 WHERE id = ?1 AND last_t < ?3")?;
+    let ahead = ((now - cutoff) / 2).clamp(0, 86400);
     for (id, t) in alive {
-        // a day ahead, so that a long-running process costs a write in days rather than each hour
-        touch.execute([*id, *t, cutoff + 86400])?;
+        // up to a day ahead, so that a long-running process costs a write in days rather than each hour
+        touch.execute([*id, *t, cutoff + ahead])?;
     }
     if tx.execute("DELETE FROM procs WHERE last_t < ?1", params![cutoff])? > 0 {
         // probes the procs_cgroup index once per distinct path
@@ -1291,6 +1695,7 @@ fn prune_procs(tx: &Transaction, cutoff: i64, alive: &[(i64, i64)]) -> Result<()
 pub struct Writer {
     tx: SyncSender<Value>,
     db: Shared,
+    status: Arc<Status>,
     dropped: u64,
 }
 
@@ -1318,6 +1723,7 @@ impl Drop for Writer {
 impl Writer {
     pub fn spawn(db: Db) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
+        let status = db.status.clone();
         let db = Shared(Arc::new(Mutex::new(db)));
         thread::Builder::new()
             .name("db".into())
@@ -1326,7 +1732,16 @@ impl Writer {
                 move || serve(db, rx)
             })
             .expect("spawning the db thread");
-        Self { tx, db, dropped: 0 }
+        Self {
+            tx,
+            db,
+            status,
+            dropped: 0,
+        }
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
     }
 
     pub fn shared(&self) -> Shared {
@@ -1396,7 +1811,14 @@ mod tests {
 
     fn open(dir: &tempfile::TempDir) -> Db {
         let snapshots = HashSet::from(["processes".to_string()]);
-        Db::open(&dir.path().join("h.db"), Retention::default(), snapshots).unwrap()
+        let mut db = Db::open(&dir.path().join("h.db"), Retention::default(), snapshots).unwrap();
+        on_disk(&mut db, 1000 << 30, 500 << 30);
+        db
+    }
+
+    fn on_disk(db: &mut Db, total: u64, free: u64) {
+        db.room = Disk { total, free };
+        db.disk = Box::new(move || Ok(Disk { total, free }));
     }
 
     #[test]
@@ -2696,5 +3118,555 @@ mod tests {
         for table in ["conn_1m", "conn_hourly", "conn_owners", "units", "programs"] {
             assert_eq!(count(&db, table), 0, "{table}");
         }
+    }
+    const NOON: i64 = 1_760_011_200;
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 as f64 / 1e3
+        }
+    }
+
+    /// A minute's sample of 40 series and 20 processes whose numbers do not compress.
+    fn busy(t: i64, dice: &mut Dice) -> Value {
+        let mut s = proc_sample(t, (0..20).map(|pid| proc_row(pid, 50, dice.roll())).collect());
+        let temps: serde_json::Map<String, Value> = (0..40).map(|i| (format!("t{i}"), dice.roll().into())).collect();
+        s["hwmon"] = json!({"chip": {"temp": temps}});
+        s["errors"] = json!({"gpu": "no answer"});
+        s
+    }
+
+    fn event(t: i64, kind: &str, data: Value) -> Value {
+        json!({"type": "events", "t": t, "events": [
+            {"t": t, "kind": kind, "key": kind, "boot_id": null, "summary": kind, "data": data}]})
+    }
+
+    /// Hours of everything that is recorded, ending at `NOON`, packed as it goes.
+    fn recorded(db: &mut Db, hours: i64) {
+        let mut dice = Dice(7);
+        for t in (NOON - hours * HOUR..=NOON).step_by(60) {
+            let mut sample = busy(t, &mut dice);
+            // one that runs for this hour only
+            let short = proc_row(100 + (t / HOUR % 1000) as u32, 60, dice.roll());
+            sample["processes"]["table"].as_array_mut().unwrap().push(short);
+            db.write(&sample).unwrap();
+            if t % HOUR == 0 {
+                db.write(&conns(t, (0..20).map(|n| conn(n, 1)).collect())).unwrap();
+                for (kind, data) in [
+                    ("packages", json!({})),
+                    ("boot_end", json!({"clean": true})),
+                    ("alert", json!({"ended": t})),
+                    ("crash", json!({"last_us": t * 1_000_000})),
+                ] {
+                    db.write(&event(t, kind, data)).unwrap();
+                }
+                db.write(&event(t + 1, "boot_end", json!({"clean": false}))).unwrap();
+                work(db);
+            }
+        }
+        db.flush().unwrap();
+        work(db);
+    }
+
+    fn limited(db: &mut Db, mb: u32) {
+        db.retention.max_mb = Some(mb);
+        db.upkeep.trim = Trouble::default();
+    }
+
+    /// What is left of each part, in the order in which they are to go.
+    fn left(db: &Db) -> [i64; 6] {
+        let one = |sql: &str| db.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let blocks = |table: &str, from: i64, to: i64, span: i64| {
+            let key = |t: i64| (t / span) << 32;
+            one(&format!(
+                "SELECT count(*) FROM {table} WHERE key >= {} AND key < {}",
+                key(from),
+                key(to)
+            ))
+        };
+        let detail = |from, to| blocks("packed_points", from, to, HOUR) + blocks("packed_proc_points", from, to, HOUR);
+        let day = NOON / 86400 * 86400;
+        [
+            detail(0, NOON - DETAIL_KEPT_S),
+            blocks("packed_rollup_1m", 0, NOON - HOUR, 6 * HOUR)
+                + blocks("packed_proc_rollup_1m", 0, NOON - HOUR, 6 * HOUR),
+            one("SELECT count(*) FROM conn_hourly") - 40,
+            one("SELECT count(*) FROM events WHERE kind = 'packages' OR data LIKE '%true%'") - 4,
+            blocks("packed_rollup_15m", 0, day, 86400),
+            detail(NOON - DETAIL_KEPT_S, NOON - HOUR),
+        ]
+        .map(|n| n.max(0))
+    }
+
+    #[test]
+    fn the_most_detailed_and_oldest_goes_first_and_alerts_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 60);
+        let whole = left(&db);
+        assert!(whole.iter().all(|n| *n > 0), "{whole:?}");
+        let fast = |db: &Db| {
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind IN ('alert', 'crash')
+             OR data LIKE '%false%'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let alerts = fast(&db);
+        let points = times_of(&dir, Kind::Points);
+        let minutes = rollup(&db, Kind::Minute);
+
+        limited(&mut db, 0);
+        let mut before = whole;
+        let mut steps = 0;
+        while db.drop_oldest().unwrap() {
+            let now = left(&db);
+            let gone = (0..6).find(|i| now[*i] < before[*i]);
+            if let Some(part) = gone {
+                assert!(
+                    before[..part].iter().all(|n| *n == 0),
+                    "part {part} went while something more detailed was left: {before:?}"
+                );
+            }
+            let kept = times_of(&dir, Kind::Points);
+            assert!(
+                points.ends_with(&kept),
+                "always from the oldest end, and each reading once"
+            );
+            assert!(minutes.ends_with(&rollup(&db, Kind::Minute)));
+            for kind in [Kind::ProcPoints, Kind::ProcMinute] {
+                let ids: HashSet<i64> = readings(&db.conn, kind).keys().iter().map(|k| k.0).collect();
+                let named = |id: &i64| {
+                    (db.conn.prepare("SELECT 1 FROM procs WHERE id = ?1").unwrap())
+                        .exists([id])
+                        .unwrap()
+                };
+                assert!(ids.iter().all(named), "a reading without its process");
+            }
+            before = now;
+            steps += 1;
+            assert!(steps < 500, "it never ends");
+        }
+        assert_eq!(before, [0; 6]);
+        assert_eq!(
+            fast(&db),
+            alerts,
+            "alerts, crashes and power cuts are what people come back for"
+        );
+        assert!(
+            times_of(&dir, Kind::Points).contains(&(NOON - 600)),
+            "the last hour stays"
+        );
+        let orphans: i64 = (db.conn)
+            .query_row(
+                "SELECT count(*) FROM conn_owners WHERE id NOT IN (SELECT owner_id FROM conn_hourly)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0);
+        let procs = count(&db, "procs");
+        assert!(
+            (20..28).contains(&procs),
+            "{procs}: those still running, and those of the last hours"
+        );
+    }
+
+    #[test]
+    fn a_lowered_limit_is_reached_in_small_steps_and_the_file_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 60);
+        let quarters = rollup(&db, Kind::Quarter);
+        let before = db.used().unwrap();
+        assert!(before > 7 << 19, "{before}");
+        drop(db);
+        let mut db = open(&dir);
+        limited(&mut db, 3);
+        work(&mut db);
+        assert_eq!(db.used().unwrap(), before, "not before the time is known");
+        db.write(&busy(NOON + 60, &mut Dice(3))).unwrap();
+        let mut steps = 0;
+        while db.used().unwrap() > db.limit() {
+            assert!(db.step().is_some());
+            steps += 1;
+        }
+        assert!(
+            steps > 2,
+            "each lets go of the database, so readings are written in between: {steps}"
+        );
+        work(&mut db);
+        let (used, limit) = (db.used().unwrap(), db.limit());
+        assert!(used <= limit / 100 * 95, "or the next hour would start it again");
+        assert!(used > limit / 100 * 75, "no more goes than has to: {used}");
+        assert!(db.pages("page_count").unwrap() * 4096 <= limit, "free pages count too");
+        let now = rollup(&db, Kind::Quarter);
+        assert_eq!(
+            now[..quarters.len() - 1],
+            quarters[..quarters.len() - 1],
+            "the coarse level is whole"
+        );
+        assert!(!db.upkeep.trimming);
+    }
+
+    #[test]
+    fn a_limit_that_cannot_be_kept_is_said_once_and_does_not_stop_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 30);
+        limited(&mut db, 0);
+        work(&mut db);
+        let said = db.upkeep.trim.said.clone().unwrap();
+        assert!(said.contains("nothing left to remove"), "{said}");
+        assert!(count(&db, "events") > 60, "alerts and crashes are left");
+        let mut dice = Dice(5);
+        for minute in 1..20 {
+            db.write(&busy(NOON + minute * 60, &mut dice)).unwrap();
+            let mut steps = 0;
+            while db.step().is_some() {
+                steps += 1;
+                assert!(steps < 100, "it is tried again only after a while");
+            }
+        }
+        assert!(times_of(&dir, Kind::Points).contains(&(NOON + 1080)));
+        db.upkeep.trim.retry = Some(Instant::now());
+        work(&mut db);
+        assert_eq!(db.upkeep.trim.said, Some(said), "the same words are not printed twice");
+    }
+
+    #[test]
+    fn a_kill_while_the_history_is_cut_down_leaves_whole_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 60);
+        let (points, quarters) = (times_of(&dir, Kind::Points), rollup(&db, Kind::Quarter));
+        let mut dice = Dice(3);
+        for restart in 1..=30 {
+            limited(&mut db, 3);
+            db.write(&busy(NOON + restart * 60, &mut dice)).unwrap();
+            db.step();
+            std::mem::forget(db);
+            db = open(&dir);
+            let sound: String = db.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(sound, "ok");
+            let kept = times_of(&dir, Kind::Points);
+            let old: Vec<i64> = kept.iter().copied().filter(|t| *t <= NOON).collect();
+            assert!(points.ends_with(&old));
+            assert_eq!(
+                rollup(&db, Kind::Quarter)[..quarters.len() - 1],
+                quarters[..quarters.len() - 1]
+            );
+        }
+        assert!(times_of(&dir, Kind::Points)[0] > points[0], "it goes on where it was");
+    }
+
+    #[test]
+    fn a_clock_that_is_wrong_removes_nothing_that_was_recorded_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 60);
+        let before = left(&db);
+        limited(&mut db, 1);
+        // an empty clock battery, until the time comes from the network
+        db.write(&busy(86400, &mut Dice(3))).unwrap();
+        work(&mut db);
+        assert_eq!(left(&db), before);
+        limited(&mut db, 3);
+        db.write(&busy(NOON + 60, &mut Dice(4))).unwrap();
+        work(&mut db);
+        assert!(left(&db)[0] < before[0] && db.used().unwrap() <= db.limit());
+        assert!(times_of(&dir, Kind::Points).contains(&(NOON - 600)));
+    }
+
+    #[test]
+    fn an_app_that_is_reading_sees_the_history_of_one_moment_while_it_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 30);
+        let app = Connection::open(dir.path().join("h.db")).unwrap();
+        let tx = app.unchecked_transaction().unwrap();
+        let all = || KINDS.map(|k| Reader::default().read(&tx, k, Ids::All, 0, i64::MAX).unwrap().len());
+        let before = all();
+        limited(&mut db, 1);
+        work(&mut db);
+        assert!(left(&db)[0] == 0);
+        assert_eq!(all(), before);
+    }
+
+    #[test]
+    fn nothing_goes_for_size_while_an_old_history_is_converted() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::daemon::unix_now() as i64 / 3600 * 3600;
+        let (mut raw, _) = single_rows(&dir, now - 10 * 3600);
+        let mut db = open(&dir);
+        limited(&mut db, 0);
+        db.write(&sample(now, 1.0)).unwrap();
+        raw.push(now);
+        while store::converting(&db.conn).unwrap() {
+            if count(&db, "packed_points") > 0 && db.upkeep.convert.said.is_none() {
+                on_disk(&mut db, 1000 << 30, 0);
+                work(&mut db);
+                assert!(db.upkeep.convert.said.is_some(), "it waits for space");
+                on_disk(&mut db, 1000 << 30, ROOMY);
+                db.upkeep.convert.retry = None;
+            }
+            assert_eq!(
+                times_of(&dir, Kind::Points),
+                raw,
+                "it is about to become many times smaller"
+            );
+            assert!(db.status.latest().unwrap().converting);
+            assert!(db.step().is_some());
+        }
+        work(&mut db);
+        assert_eq!(times_of(&dir, Kind::Points), [now], "then the limit holds");
+        assert!(!db.status.latest().unwrap().converting);
+    }
+
+    #[test]
+    fn meta_says_what_each_kind_takes_and_from_when_without_counting_at_each_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 30);
+        db.sizes.t = None;
+        db.write(&busy(NOON + 4000, &mut Dice(3))).unwrap();
+        work(&mut db);
+        let status = db.status.latest().unwrap();
+        let used = db.used().unwrap();
+        assert_eq!(status.kinds.keys().count(), history::KINDS.len());
+        let sum: u64 = status.kinds.values().map(|k| k.bytes).sum();
+        assert!(sum > used / 10 * 8 && sum <= used, "{sum} of {used}");
+        let oldest = |kind: &str| status.kinds[kind].oldest;
+        for kind in ["points", "minutes", "processes", "events", "connections"] {
+            assert_eq!(oldest(kind), Some(NOON - 30 * HOUR), "{kind}");
+        }
+        assert_eq!(
+            (status.limit_bytes, status.limit_set, status.reduced),
+            (500 << 20, false, false)
+        );
+
+        assert!(db.status.changed().is_none(), "said once");
+        db.write(&busy(NOON + 4060, &mut Dice(3))).unwrap();
+        work(&mut db);
+        assert!(db.status.changed().is_none());
+        db.write(&busy(NOON + 8000, &mut Dice(3))).unwrap();
+        work(&mut db);
+        assert!(db.status.changed().is_some());
+        let counted = db.sizes.t;
+        assert_eq!(
+            counted,
+            Some((NOON + 4000) / 60 * 60),
+            "bytes are read from the whole file, so not each hour"
+        );
+        drop(db);
+        assert_eq!(
+            open(&dir).status.latest().unwrap().kinds,
+            status.kinds,
+            "nor again at each start"
+        );
+    }
+
+    fn quarters_alike(a: &Db, b: &Db) {
+        let (a, b) = (rollup(a, Kind::Quarter), rollup(b, Kind::Quarter));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!((a.0, a.1, a.3, a.4), (b.0, b.1, b.3, b.4));
+            assert!((a.2 - b.2).abs() < 1e-6, "{a:?} {b:?}");
+        }
+    }
+
+    const ROOMY: u64 = 500 << 30;
+    const NEARLY_FULL: u64 = 1 << 30;
+
+    #[test]
+    fn quarters_are_whole_over_a_nearly_full_disk_restarts_and_kills() {
+        let (whole, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut never_full = open(&whole);
+        let mut db = open(&dir);
+        let mut samples = Vec::new();
+        let mut free = ROOMY;
+        for i in 0..1800 {
+            let t = NOON + 7 + i * 5;
+            let s = sample(t, (i * 7919 % 100) as f64);
+            match i {
+                // each within a minute and within a quarter
+                250 => free = NEARLY_FULL,
+                1000 => free = ROOMY,
+                1300 => free = NEARLY_FULL,
+                _ => {}
+            }
+            on_disk(&mut db, 1000 << 30, free);
+            match i {
+                // killed with readings held, in each way of recording and just after a change
+                100 | 263 | 360 | 500 | 790 | 1009 | 1015 | 1200 | 1500 => {
+                    std::mem::forget(db);
+                    let log = logged(&dir, &samples, "");
+                    db = open(&dir);
+                    on_disk(&mut db, 1000 << 30, free);
+                    db.refill(&log).unwrap();
+                }
+                // stopped, or asked by an app for what is held
+                320 | 1100 | 1400 => {
+                    db.flush().unwrap();
+                    drop(db);
+                    db = open(&dir);
+                    on_disk(&mut db, 1000 << 30, free);
+                }
+                400 | 401 | 1600 => db.flush().unwrap(),
+                _ => {}
+            }
+            db.write(&s).unwrap();
+            never_full.write(&s).unwrap();
+            samples.push(s);
+            if i % 90 == 0 {
+                work(&mut db);
+                work(&mut never_full);
+            }
+        }
+        on_disk(&mut db, 1000 << 30, ROOMY);
+        for db in [&mut db, &mut never_full] {
+            for minute in 0..2 {
+                db.write(&sample(NOON + 7 + 3 * HOUR + minute * 60, 1.0)).unwrap();
+            }
+        }
+
+        quarters_alike(&db, &never_full);
+        let (raw, all) = (times_of(&dir, Kind::Points), times_of(&whole, Kind::Points));
+        assert!(
+            raw.len() > all.len() / 4 && raw.len() < all.len() / 4 * 3,
+            "{} of {}",
+            raw.len(),
+            all.len()
+        );
+        assert!(all.starts_with(&raw[..200]), "what was stored before stays");
+        work(&mut db);
+        work(&mut never_full);
+        quarters_alike(&db, &never_full);
+    }
+
+    #[test]
+    fn a_restart_does_not_count_the_last_full_minute_again_once_its_average_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.retention.rollup_1m_days = 1;
+        for t in [NOON, NOON + 20, NOON + 60] {
+            db.write(&sample(t, 5.0)).unwrap();
+        }
+        on_disk(&mut db, 1000 << 30, NEARLY_FULL);
+        for hours in 1..47 {
+            db.write(&sample(NOON + hours * HOUR, 5.0)).unwrap();
+            work(&mut db);
+        }
+        assert!(times_of(&dir, Kind::Minute).is_empty() && !times_of(&dir, Kind::Points).is_empty());
+        drop(db);
+        let mut db = open(&dir);
+        on_disk(&mut db, 1000 << 30, ROOMY);
+        for minutes in 0..3 {
+            db.write(&sample(NOON + 47 * HOUR + minutes * 60, 5.0)).unwrap();
+        }
+        assert_eq!(rollup(&db, Kind::Quarter)[0], (NOON, 5.0, 5.0, 5.0, 3));
+    }
+
+    #[test]
+    fn a_nearly_full_disk_takes_only_quarters_events_and_alerts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let mut dice = Dice(9);
+        for minute in 0..10 {
+            db.write(&busy(NOON + minute * 60, &mut dice)).unwrap();
+        }
+        db.write(&conns(NOON, vec![conn(1, 1)])).unwrap();
+        let tables = ["recent", "snapshots", "errors", "procs", "conn_1m", "conn_hourly"];
+        on_disk(&mut db, 1000 << 30, NEARLY_FULL);
+        db.write(&busy(NOON + 600, &mut dice)).unwrap();
+        assert!(db.status.changed().unwrap().reduced);
+        let before = tables.map(|t| count(&db, t));
+        let kept = (times_of(&dir, Kind::Points), times_of(&dir, Kind::Minute));
+        assert!(
+            kept.0.contains(&(NOON + 540)) && kept.1.contains(&(NOON + 540)),
+            "what came before is all written"
+        );
+        let mut new = busy(NOON + 660, &mut dice);
+        new["processes"]["table"]
+            .as_array_mut()
+            .unwrap()
+            .push(proc_row(99, 60, 1.0));
+        db.write(&new).unwrap();
+        db.write(&conns(NOON + 660, vec![conn(2, 1)])).unwrap();
+        db.write(&event(NOON + 660, "alert", json!({"ended": null}))).unwrap();
+        db.write(&event(NOON + 660, "crash", json!({}))).unwrap();
+        for minute in 12..40 {
+            db.write(&busy(NOON + minute * 60, &mut dice)).unwrap();
+        }
+        assert_eq!(tables.map(|t| count(&db, t)), before);
+        assert_eq!(count(&db, "events"), 2);
+        let quarters = rollup(&db, Kind::Quarter);
+        assert!(quarters.iter().any(|q| q.0 == NOON + 900 && q.4 == 15), "{quarters:?}");
+        on_disk(&mut db, 1000 << 30, ROOMY);
+        for minute in 40..43 {
+            db.write(&busy(NOON + minute * 60, &mut dice)).unwrap();
+        }
+        assert!(!db.status.changed().unwrap().reduced);
+        assert!(times_of(&dir, Kind::Points).contains(&(NOON + 2400)));
+        assert_eq!(count(&db, "procs"), 20);
+    }
+
+    #[test]
+    fn a_disk_that_hovers_at_the_mark_does_not_switch_back_and_forth() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let mut modes = Vec::new();
+        let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
+        for (minute, free) in [3.0, 2.1, 1.9, 2.1, 1.9, 2.4, 1.9, 2.4, 2.6, 2.1, 2.4]
+            .into_iter()
+            .enumerate()
+        {
+            on_disk(&mut db, 1000 << 30, gb(free));
+            db.write(&sample(NOON + minute as i64 * 60, 1.0)).unwrap();
+            if minute == 5 {
+                drop(db);
+                db = open(&dir);
+            }
+            modes.push(db.reduced);
+        }
+        let (f, t) = (false, true);
+        assert_eq!(modes, [f, f, t, t, t, t, t, t, f, f, f]);
+        // a small disk is nearly full later, or a card of 16 GB would never record in full
+        on_disk(&mut db, 16 << 30, gb(0.9));
+        db.write(&sample(NOON + 900, 1.0)).unwrap();
+        assert!(!db.reduced);
+        on_disk(&mut db, 16 << 30, gb(0.7));
+        db.write(&sample(NOON + 960, 1.0)).unwrap();
+        assert!(db.reduced);
+    }
+
+    #[test]
+    fn a_disk_with_no_room_at_all_loses_no_quarter_it_can_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&sample(NOON, 1.0)).unwrap();
+        on_disk(&mut db, 1000 << 30, 0);
+        db.write(&sample(NOON + 60, 2.0)).unwrap();
+        assert!(db.reduced);
+        db.conn.pragma_update(None, "query_only", true).unwrap();
+        assert!(db.write(&sample(NOON + 900, 3.0)).is_err());
+        on_disk(&mut db, 1000 << 30, ROOMY);
+        assert!(
+            db.write(&sample(NOON + 960, 4.0)).is_err() && db.reduced,
+            "not until the quarters are safe"
+        );
+        db.conn.pragma_update(None, "query_only", false).unwrap();
+        db.write(&sample(NOON + 1020, 5.0)).unwrap();
+        db.write(&sample(NOON + 1080, 6.0)).unwrap();
+        let quarters = rollup(&db, Kind::Quarter);
+        assert_eq!(quarters, [(NOON, 1.0, 1.5, 2.0, 2), (NOON + 900, 3.0, 4.0, 5.0, 3)]);
     }
 }

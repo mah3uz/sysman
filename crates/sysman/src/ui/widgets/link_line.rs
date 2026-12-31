@@ -1,6 +1,6 @@
 use gpui::{
-    App, Div, ElementId, Hsla, InteractiveElement, ParentElement, SharedString, Stateful, Styled, div, px,
-    transparent_black,
+    App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, px, transparent_black,
 };
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
@@ -15,8 +15,11 @@ pub fn link_line(
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
+    let text = text.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(text.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -32,5 +35,5 @@ pub fn link_line(
         .hover(|d| d.bg(t.card_hover))
         .focus_visible(|d| d.border_color(t.blue))
         .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(tint))
-        .child(div().flex_1().min_w_0().overflow_hidden().child(text.into()))
+        .child(div().flex_1().min_w_0().overflow_hidden().child(text))
 }

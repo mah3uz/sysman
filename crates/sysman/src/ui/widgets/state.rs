@@ -6,7 +6,9 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline_bottom;
+use crate::ui::widgets::text::said;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -50,7 +52,7 @@ pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<Sha
                 .text_center()
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
-                .child(title.into()),
+                .child(said(title)),
         )
         .when(!detail.is_empty(), |d| {
             d.child(
@@ -59,7 +61,7 @@ pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<Sha
                     .text_center()
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
-                    .child(detail),
+                    .child(said(detail)),
             )
         })
 }
@@ -71,7 +73,7 @@ pub fn reading(what: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(t.caption)
         .text_color(t.text_secondary)
         .child(spinner(cx))
-        .child(what.into())
+        .child(said(what))
 }
 
 pub fn spinner(cx: &App) -> AnyElement {
@@ -102,7 +104,7 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
         t,
     )
     .child(Icon::new(icon).small().text_color(t.orange).flex_shrink_0())
-    .child(div().min_w_0().child(text.into()))
+    .child(div().min_w_0().child(said(text)))
 }
 
 pub const RESTART: &str = "systemctl --user restart sysmand";
@@ -129,13 +131,12 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
             .bg(t.card)
             .font_family(t.mono.clone())
             .text_size(t.small_caption)
-            .child(text.clone())
+            .child(said(text.clone()))
             .into_any_element(),
-        Button::new(text.clone())
+        named(Button::new(text.clone()), "Copy the command")
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Copy))
-            .tooltip("Copy the command")
             .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone())))
             .into_any_element(),
     ]

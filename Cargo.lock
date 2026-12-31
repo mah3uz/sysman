@@ -7121,7 +7121,9 @@ name = "sysman"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "flate2",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -7133,6 +7135,7 @@ dependencies = [
  "jiff",
  "libc",
  "md-5",
+ "raw-window-handle",
  "regex",
  "rusqlite",
  "rustix",
@@ -7148,6 +7151,10 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "toml_edit 0.25.17+spec-1.1.0",
  "uuid",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
  "zbus",
  "zstd",
 ]

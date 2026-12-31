@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 use schema::db::{ADDED_COLUMNS, AFTER_ADDED, PLAIN, SCHEMA};
 use sysman_store::{
-    Cell, Ids, KINDS, Kind, Reader, Readings, append, convert_step, minute, pack_step, prune, set_aside,
+    Cell, Ids, KINDS, Kind, Reader, Readings, add_quarters, append, convert_step, minute, oldest_span, oldest_time,
+    pack_step, prune, set_aside,
 };
 
 const START: i64 = 1_800_000_000 / 86400 * 86400;
@@ -638,4 +639,78 @@ fn retention_drops_whole_blocks_and_nothing_younger() {
     let left = stored(&conn, Kind::Points, Ids::All, 0, START * 2);
     let first = left.keys().iter().map(|k| k.1).min().unwrap();
     assert!((START + 3600..START + 3700).contains(&first), "{first}");
+}
+
+#[test]
+fn the_oldest_span_goes_whole_even_while_its_hour_is_half_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = new_database(&dir.path().join("new.db"));
+    let mut dice = Dice(6);
+    for m in 0..130 {
+        write_packed(&mut conn, a_minute(&mut dice, START + m * 60));
+    }
+    let whole = KINDS.map(|k| stored(&conn, k, Ids::All, 0, START * 2));
+    for _ in 0..3 {
+        pack_step(&mut conn, START + 86400, ROWS).unwrap();
+    }
+    for (kind, whole) in KINDS.into_iter().zip(&whole) {
+        let first = whole.keys().iter().map(|k| k.1).min();
+        let tx = conn.transaction().unwrap();
+        assert_eq!(Reader::default().first(&tx, kind).unwrap(), first, "{kind:?}");
+        if kind != Kind::Quarter {
+            let known = oldest_time(&tx, kind).unwrap();
+            assert!(known <= first, "{kind:?}: a name could go before its last reading");
+        }
+    }
+    let mut dropped = 0;
+    loop {
+        let more = pack_step(&mut conn, START + 86400, ROWS).unwrap();
+        for kind in [Kind::Points, Kind::ProcPoints] {
+            if let Some((start, end)) = oldest_span(&conn, kind).unwrap().filter(|s| s.1 <= START + 3600) {
+                assert_eq!(end - start, 3600);
+                let tx = conn.transaction().unwrap();
+                prune(&tx, kind, end).unwrap();
+                tx.commit().unwrap();
+                dropped += 1;
+            }
+            let left = stored(&conn, kind, Ids::All, 0, START * 2);
+            let keys: std::collections::BTreeSet<_> = left.keys().iter().collect();
+            assert_eq!(keys.len(), left.len(), "none twice");
+            let of = whole.iter().find(|w| w.kind() == kind).unwrap();
+            let young = |rows: &Readings| rows.keys().iter().filter(|k| k.1 >= START + 3600).count();
+            assert_eq!(young(&left), young(of), "and nothing younger goes with it");
+        }
+        if !more {
+            break;
+        }
+    }
+    assert!(dropped >= 2, "{dropped}");
+    let left = stored(&conn, Kind::Points, Ids::All, 0, START * 2);
+    assert!(left.keys().iter().all(|k| k.1 >= START + 3600));
+}
+
+#[test]
+fn quarters_written_in_parts_beside_minutes_add_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = new_database(&dir.path().join("new.db"));
+    let part = |kind, t, count: i64, max: f64, min: f64, avg: f64| {
+        let mut rows = Readings::new(kind);
+        rows.push(1, t, &[count.into(), max.into(), min.into(), avg.into()]);
+        rows
+    };
+    let tx = conn.transaction().unwrap();
+    append(&tx, part(Kind::Minute, START + 60, 2, 9.0, 1.0, 5.0)).unwrap();
+    add_quarters(&tx, part(Kind::Quarter, START, 1, 4.0, 4.0, 4.0)).unwrap();
+    add_quarters(&tx, part(Kind::Quarter, START, 1, 30.0, 30.0, 30.0)).unwrap();
+    assert!(add_quarters(&tx, part(Kind::Minute, START, 1, 1.0, 1.0, 1.0)).is_err());
+    tx.commit().unwrap();
+    for _ in 0..2 {
+        let rows = stored(&conn, Kind::Quarter, Ids::All, 0, START * 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            cells(&rows, 0),
+            [Cell::Int(4), Cell::Real(30.0), Cell::Real(1.0), Cell::Real(11.0)]
+        );
+        while pack_step(&mut conn, START + 86400, ROWS).unwrap() {}
+    }
 }

@@ -671,7 +671,7 @@ fn of_thing(world: &World, thing: &Thing) -> Option<usize> {
         Body::Program(p) => p
             .all
             .iter()
-            .any(|p| p.pid == *pid && (*start_time == 0 || p.start_time == *start_time)),
+            .any(|p| p.pid == *pid && (*start_time == 0 || p.start_time.abs_diff(*start_time) <= 1)),
         _ => false,
     })
 }

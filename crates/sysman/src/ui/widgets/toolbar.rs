@@ -8,6 +8,7 @@ use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::sidebar::Sidebar;
 use crate::ui::widgets::{chip, hairline_bottom, hairline_top};
@@ -114,14 +115,16 @@ pub fn field(
 pub fn sidebar_button(sidebar: &Entity<Sidebar>, cx: &App) -> Button {
     let shown = !sidebar.read(cx).collapsed();
     let sidebar = sidebar.downgrade();
-    Button::new("sidebar-toggle")
-        .small()
-        .icon(Icon::new(IconName::PanelLeft))
-        .selected(shown)
-        .tooltip(if shown { "Hide sidebar" } else { "Show sidebar" })
-        .on_click(move |_, _, cx| {
-            sidebar.update(cx, |s, cx| s.toggle(cx)).ok();
-        })
+    named(
+        Button::new("sidebar-toggle"),
+        if shown { "Hide sidebar" } else { "Show sidebar" },
+    )
+    .small()
+    .icon(Icon::new(IconName::PanelLeft))
+    .selected(shown)
+    .on_click(move |_, _, cx| {
+        sidebar.update(cx, |s, cx| s.toggle(cx)).ok();
+    })
 }
 
 pub fn inspector_button(button: Button, row: &str, selected: bool, open: bool) -> Button {
@@ -130,7 +133,12 @@ pub fn inspector_button(button: Button, row: &str, selected: bool, open: bool) -
     } else {
         "a"
     };
-    button
+    let name = match (open, selected) {
+        (true, _) => "Hide details".to_string(),
+        (false, true) => format!("Show details of the selected {row}"),
+        (false, false) => format!("Select {article} {row} to see its details"),
+    };
+    named(button, name)
         .icon(Icon::new(if open {
             IconName::PanelRightClose
         } else {
@@ -138,9 +146,4 @@ pub fn inspector_button(button: Button, row: &str, selected: bool, open: bool) -
         }))
         .disabled(!selected)
         .tab_stop(selected)
-        .tooltip(match (open, selected) {
-            (true, _) => "Hide details".to_string(),
-            (false, true) => format!("Show details of the selected {row}"),
-            (false, false) => format!("Select {article} {row} to see its details"),
-        })
 }

@@ -12,6 +12,12 @@
   - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
   - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
+- **One sysman at a time:** starting it again, or **Show** on a notification, brings the open window to the front.
+- **`sysman ask`** opens the app with a question, a service (`--unit`), a process (`--pid`) or what a command says.
+- **The recorded history has a size limit:** 2% of the disk, at most 500 MB, or `[retention] max_mb`. The oldest detail goes
+  first; alerts, crashes and power cuts stay. On a nearly full disk only 15-minute averages, events and alerts are recorded.
+- **Screen readers:** buttons, tabs and switches have names and states, Help's answers can be read and are announced when ready,
+  and Settings → Alerts can be used. The other screens' tables and charts are still to come.
 - **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
 - **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
@@ -56,8 +62,14 @@
 - **Saved files** can be read only by you, in every screen that saves.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
+- **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in, Escape to go back. The
+  earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **What is this, and do I need it?** The details of a process and a service say what it is, which package it came from, what
+  needs it, and whether the computer starts with it.
+- **Links between screens** open at the right moment: from Explorer, log entries, top processes, drives, app traffic, alerts and
+  failed sign-ins.
 - **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
   lists the kinds of warnings and errors that were not there before the previous boot, yesterday, the last update or a time
   you choose.

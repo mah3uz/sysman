@@ -28,6 +28,7 @@ use crate::data::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
+use crate::ui::context;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
@@ -571,7 +572,13 @@ pub(crate) fn readout(
         )
 }
 
-pub(crate) fn top_list(rows: Vec<(String, String)>, empty: &'static str, cx: &App) -> AnyElement {
+/// Each row, a name, its value and the process behind it, opens that process.
+pub(crate) fn top_list(
+    id: &'static str,
+    rows: Vec<(String, String, (u32, u64))>,
+    empty: &'static str,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     if rows.is_empty() {
         return caption(empty, cx).into_any_element();
@@ -581,11 +588,24 @@ pub(crate) fn top_list(rows: Vec<(String, String)>, empty: &'static str, cx: &Ap
         .flex_col()
         .gap(rem_px(6.))
         .text_size(t.caption)
-        .children(rows.into_iter().map(|(name, value)| {
+        .children(rows.into_iter().enumerate().map(|(i, (name, value, instance))| {
+            let comm = name.clone();
             div()
+                .id((id, i))
                 .flex()
                 .flex_row()
                 .gap(rem_px(8.))
+                .mx(rem_px(-4.))
+                .px(rem_px(4.))
+                .rounded(rem_px(4.))
+                .cursor_pointer()
+                .tab_index(0)
+                .hover(|d| d.bg(t.card_hover))
+                .focus_visible(|d| d.bg(t.card_hover))
+                .on_click(move |_, _, cx| {
+                    let (tab, link) = context::process(&comm, Some(instance), context::still_running(instance));
+                    navigate(tab, View::Main, link, cx)
+                })
                 .child(
                     div()
                         .flex_1()
@@ -1135,7 +1155,7 @@ impl Dashboard {
         let top_cpu = by_cpu
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), format!("{:.1}%", r.cpu_pct)))
+            .map(|r| (r.comm.clone(), format!("{:.1}%", r.cpu_pct), (r.pid, r.start_time)))
             .collect();
         let io = |r: &Process| (r.read_bps.unwrap_or(0) + r.write_bps.unwrap_or(0)) as f64;
         let mut by_io: Vec<&Process> = rows.iter().filter(|r| io(r) > 0.).collect();
@@ -1143,7 +1163,7 @@ impl Dashboard {
         let top_disk = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), Unit::BytesPerSec.format(io(r))))
+            .map(|r| (r.comm.clone(), Unit::BytesPerSec.format(io(r)), (r.pid, r.start_time)))
             .collect();
 
         div()
@@ -1200,8 +1220,18 @@ impl Dashboard {
                     )
                     .child(legend(self.width_s, cx)),
             )
-            .child(section(IconName::Activity, "Top CPU", cx).child(top_list(top_cpu, "No processes reported", cx)))
-            .child(section(IconName::HardDrive, "Top disk", cx).child(top_list(top_disk, "No disk activity", cx)))
+            .child(section(IconName::Activity, "Top CPU", cx).child(top_list(
+                "top-cpu",
+                top_cpu,
+                "No processes reported",
+                cx,
+            )))
+            .child(section(IconName::HardDrive, "Top disk", cx).child(top_list(
+                "top-disk",
+                top_disk,
+                "No disk activity",
+                cx,
+            )))
             .child(section(IconName::Zap, "Recent events", cx).child(self.recent_events(cx)))
     }
 

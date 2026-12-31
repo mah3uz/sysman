@@ -13,7 +13,7 @@ use crate::ui::widgets::answer::{bullet, headline, part};
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::frame;
-use crate::ui::widgets::text::{body, footnote};
+use crate::ui::widgets::text::{body_said, footnote_said};
 use gpui::StatefulInteractiveElement;
 
 const SHOWN: usize = 100;
@@ -102,7 +102,7 @@ impl Help {
             )
             .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
             .child(
-                footnote(format!("{by}{}", when(change.when.to_us, c.now_us)), cx)
+                footnote_said(format!("{by}{}", when(change.when.to_us, c.now_us)), cx)
                     .flex_shrink_0()
                     .font_features(t.numbers.clone()),
             )
@@ -132,7 +132,7 @@ impl Help {
             )
             .child(whole)
             .when(hidden > 0, |d| {
-                d.child(footnote(format!("And {hidden} more, in Logs."), cx))
+                d.child(footnote_said(format!("And {hidden} more, in Logs."), cx))
             });
             // a short list needs no opening
             if first.len() + rest.len() <= 12 {
@@ -151,7 +151,7 @@ impl Help {
         let note = "A fault that began after one of these may come from it. That alone does not prove it.";
         frame(cx)
             .child(headline(IconName::Calendar, Tone::Notice.colour(t), title(c), cx))
-            .when(!c.changes.changes.is_empty(), |d| d.child(body(note, cx)))
+            .when(!c.changes.changes.is_empty(), |d| d.child(body_said(note, cx)))
             .children(first_lines)
             .children(rest)
             .children(settings)

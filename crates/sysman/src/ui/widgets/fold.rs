@@ -22,6 +22,7 @@ pub fn fold(
                 IconName::ChevronRight
             }))
             .label(label)
+            .toggled(open)
             .on_click(move |_, window, cx| on_toggle(window, cx)),
     )
 }

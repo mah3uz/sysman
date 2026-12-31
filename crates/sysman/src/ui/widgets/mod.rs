@@ -1,3 +1,4 @@
+pub mod about;
 pub mod answer;
 pub mod app_icon;
 pub mod button;
@@ -66,4 +67,24 @@ pub fn hairline_left<E: Styled>(mut e: E, t: &Theme) -> E {
 pub fn hairline_right<E: Styled>(mut e: E, t: &Theme) -> E {
     e.style().border_widths.right = Some(t.hairline_width.into());
     e.border_color(t.hairline)
+}
+
+/// What a screen reader would meet in the window: the elements that report themselves to tests.
+#[cfg(test)]
+pub(crate) fn met(cx: &mut gpui::VisualTestContext) -> Vec<gpui_base::test_support::ElementSnapshot> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.update(|window, _| gpui_base::test_support::snapshots(window))
+}
+
+/// Things to press that would be read out as only "button": no use to who cannot see their icon.
+#[cfg(test)]
+pub(crate) fn nameless(all: &[gpui_base::test_support::ElementSnapshot]) -> Vec<String> {
+    use gpui::Role;
+    let pressed = [Role::Button, Role::Tab, Role::RadioButton, Role::Switch, Role::Link];
+    all.iter()
+        .filter(|e| e.role().is_some_and(|r| pressed.contains(&r)))
+        .filter(|e| e.label().is_none_or(|l| l.trim().is_empty()))
+        .map(|e| format!("{:?}", e.path()))
+        .collect()
 }

@@ -31,9 +31,10 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
-use crate::ui::shell::{Paused, Tab, paused};
+use crate::ui::context;
+use crate::ui::shell::{Paused, Tab, navigate, paused};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views;
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
@@ -619,8 +620,16 @@ impl Network {
                 .gap(rem_px(6.))
                 .text_size(t.caption)
                 .children(first)
-                .children(top.into_iter().map(|p| {
+                .children(top.into_iter().enumerate().map(|(i, p)| {
+                    let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
                     row()
+                        .id(("app-traffic", i))
+                        .rounded(rem_px(4.))
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .hover(|d| d.bg(t.card_hover))
+                        .focus_visible(|d| d.bg(t.card_hover))
+                        .on_click(move |_, _, cx| navigate(tab, View::Connections, link.clone(), cx))
                         .flex()
                         .flex_row()
                         .items_center()

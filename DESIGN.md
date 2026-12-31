@@ -367,6 +367,67 @@ costs no sample; it runs with the recording off as well.
 | `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
 | Crash log | 64 MB, a day or two | `log_days` × 32 MB |
 | `meta`, `events_state` | forever | |
+| all of `history.db` | 2 % of its disk, from 50 to 500 MB | `max_mb` |
+
+#### The size limit
+
+`[retention] max_mb` bounds the whole database beside the days above; at least 50.
+Unset, it is 2 % of the disk, no more than 500 MB and no less than 50. It counts
+the pages in use, the connection history with them (whose own `max_mb` stays
+within it), but neither the write-ahead log (up to 64 MB) nor the crash log.
+
+- Over the limit, `Db::trim_some` removes one block span or hour in a transaction,
+  as part of the normal upkeep and with its rest between steps, until 95 % is in
+  use. The order is: points and process points (with `snapshots` and `errors`) but
+  the last 6 hours; 1-minute rollups of processes and series; connections; events
+  of routine kinds (`boot`, `suspend`, `resume`, `packages`, a clean `boot_end`),
+  500 at a time; 15-minute rollups; then the last hours of detail. Within one level
+  the oldest span goes, of both kinds in it. The last hour always stays, and so do
+  alerts, crashes, OOM kills, failed units and power cuts.
+- `procs` rows go with the last block that could name them.
+- "Old" is seen from the newest sample. Under a clock that is far behind, nothing
+  recorded after it is removed, so the limit waits until the clock is right.
+- When nothing is left to remove, that is said once and tried every ten minutes.
+- Free pages go back to the disk by incremental vacuum. Up to 8 MB or a tenth of the
+  file stay for the next blocks, but never so many that the file passes the limit.
+- While an old history is converted the limit waits, as that makes it many times
+  smaller. It holds from when the old tables are gone, before the `VACUUM`: what is
+  removed then is less for it to copy.
+
+#### A nearly full disk
+
+When less than 5 % or 2 GiB of the disk is free, whichever is smaller, only
+15-minute rollups, events, alerts and `meta` are written, until a quarter more than
+that is free. The disk is looked at once a minute. What is stored stays, as long as
+its days and the limit allow. Live values, the socket, the alert rules and the crash
+log go on as they were. The journal says when it begins and ends.
+
+A quarter must hold each sample once, however the two ways of recording follow each
+other:
+
+- The change comes between two minutes. At the beginning every open minute is closed
+  and written, so no minute is recorded in both ways.
+- Samples are then added up in memory for each quarter, and added to the stored
+  quarter when it ends, on `flush`, on a stop, and when full recording resumes. A
+  quarter may so be written in parts, beside minutes that are still to be packed;
+  parts of one quarter add up.
+- No reading tells how far this has come, so `history/counted_to` in `events_state`
+  has the time of the newest sample counted, in the same transaction. After a kill
+  only newer samples are read back from the crash log, and only newer points reopen
+  a minute. `history/reduced` lets a restart go on in the same way.
+
+#### What `meta` says of it
+
+`meta.history` (`schema::history::History`): `limit_bytes` and `limit_set` (the user's
+own, or worked out from the disk), `used_bytes`, `disk_free_bytes`, `reduced`,
+`converting`, and in `kinds`, for `points`, `minutes`, `quarters`, `processes`,
+`connections` and `events`, their `bytes` and `oldest` time. The rest of `used_bytes`
+is series names, `meta` and free space inside pages. It is published again each hour,
+after a removal, and when `reduced` changes; subscribers get such a `meta` line as they
+do at midnight. The oldest times are read each hour. Bytes come from `dbstat`, which
+reads the whole file (500 MB packed: 0.07 s of CPU, 0.2 s from an NVMe drive, seconds
+from a hard disk), so they are counted every 6 hours and after a removal, one kind a
+step, and kept over a restart.
 
 ### Packed readings
 
@@ -1062,7 +1123,8 @@ or not, since a failing drive can add errors at every reading.
   may have started too early to have. The `ActivationToken` signal's token is
   passed on as `XDG_ACTIVATION_TOKEN` so the window can take focus. The binary
   is the one beside `sysmand`, else `sysman` from `PATH`. An app that is
-  already open gets a second window.
+  already open shows the screen and comes to the front with that token
+  ([One running program](#one-running-program)).
 - A click counts only from the server that gave the notification its id, while
   that server still owns the name: any program on the bus can address an
   `ActionInvoked` to the daemon. For the same reason an id is never passed as
@@ -1134,6 +1196,41 @@ built in, and more are read from `/usr/share/sysman/areas`, `/etc/sysman/areas` 
 file with the same `name` replaces an earlier one. A file lists `words`, device `kinds`, `units` to look at, `outside`
 (what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
 a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
+
+## One running program
+
+A start of `sysman` that finds another one hands it its request and ends. `running.rs` finds and speaks to it,
+`request.rs` is what can be asked, `ui/requests.rs` carries it out and `ui/raise.rs` brings the window to the front.
+
+- **One per display and build.** The names of the lock and the socket in `$XDG_RUNTIME_DIR` hold a hash of the display
+  the window would open on (`WAYLAND_DISPLAY`, else `DISPLAY`), the version and a hash of the program file's time and
+  size. A second desktop session of the same user therefore gets a window of its own, where that user sits. After an
+  update the new program never speaks to the old one: it opens, and says that another version is still open. Without
+  `XDG_RUNTIME_DIR`, without a display, or when that folder is another user's, each start is on its own.
+- **A lock decides, not the socket.** Whoever holds the `flock` is the program that is running. The kernel releases it
+  with the process, so a socket left by a crash is known to be stale and is removed, and two starts at once cannot both
+  win. The socket is 0600, and both sides check the user of the other with `SO_PEERCRED` before they say anything.
+- **Nothing waits for ever.** The program that is running greets within 2 s and its window takes the request within 3 s
+  (15 s while it is still being opened). Otherwise the new start says so, opens by itself, and waits for the lock in
+  the background, to be the one that later starts find. A request is either taken or given up, never both. At most 16
+  are heard at once, and a message has a largest size.
+- **A request can only open and fill in.** `Request` is `Raise`, `Open(Screen)` or `Ask(About)`; unknown names and
+  fields are refused. Its only way into the app is `destination`, which gives a tab and a `Link`, with every field of
+  `Link` named so that a new one does not pass unnoticed. A `Link` cannot act. The Help tab answers it with
+  `data::cause`, which changes nothing and sends nothing, and an agent must stay behind a click there.
+- **Its text is another's.** `Text` cannot be built, or read from a message, without being cut to 64 KB and freed of
+  control characters, terminal sequences and marks that reorder text. A unit has to be named like one, and the name of
+  a process is read by the program that shows it. Standard input is read only when it is not a terminal, for at most 60
+  s; when standard error is no terminal either, 2 s without a first byte is enough, since a desktop may leave it open.
+
+**Focus.** On Wayland only a token from the program the user just used moves the focus. GPUI uses
+`XDG_ACTIVATION_TOKEN` once, for its first window, and offers no call that takes a later one. The new start sends its
+token along, and `raise.rs` calls `xdg_activation_v1.activate` for GPUI's own surface, through the raw window handle and
+a second event queue on the same connection, so GPUI is not patched. If the window is not active 400 ms later, or there
+is no token, a token without a key press is asked for and used: compositors answer that by marking the window as urgent.
+`Window::activate_window` does not do this, as its token names an old press, which sway and niri drop. On X11
+`_NET_ACTIVE_WINDOW` is sent with the time in `DESKTOP_STARTUP_ID`, or else the server's present time, and the urgency
+hint is set if the window manager refuses.
 
 ## Hosting an agent
 
@@ -1278,6 +1375,7 @@ rollup_1m_days = 90
 rollup_15m_days = 730
 proc_rollup_days = 7
 events_days = 90
+# max_mb = 500        # the whole history; 2 % of the disk, from 50 to 500, when not set
 
 [connections]
 enabled = true

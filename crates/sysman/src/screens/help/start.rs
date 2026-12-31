@@ -1,6 +1,8 @@
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    Context, Div, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -14,13 +16,14 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::answer::part_title;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::now::{checks, explained, reading, verdict};
-use crate::ui::widgets::panel::{caption_label, heading};
-use crate::ui::widgets::text::footnote;
+use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::text::{footnote_said, said};
 
 const FINDINGS: usize = 2;
 const NOTICED: usize = 4;
@@ -86,22 +89,22 @@ impl Help {
                 div()
                     .text_size(t.card_value)
                     .font_weight(t.weight_semibold)
-                    .child("What's wrong?"),
+                    .child(said("What's wrong?")),
             )
             .child(self.field(cx));
         let lately = section()
-            .child(caption_label("Did it start not long ago?", cx))
+            .child(part_title("Did it start not long ago?", cx))
             .child(
                 self.lately("help-moment", IconName::Clock, "It just happened", cx, |this, cx| {
                     this.ask_link(&Link::at(now_us()), cx);
                 })
-                .child(footnote("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
+                .child(footnote_said("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
             )
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
                     this.ask(CHANGES, Question::Changes, None, cx);
                 })
-                .child(footnote("Updates, settings, devices and services.", cx).min_w_0()),
+                .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );
         column(cx)
             .py(rem_px(36.))
@@ -110,7 +113,7 @@ impl Help {
             .gap(rem_px(28.))
             .child(ask)
             .child(self.known(cx))
-            .child(section().child(caption_label("Often asked", cx)).child(self.often(cx)))
+            .child(section().child(part_title("Often asked", cx)).child(self.often(cx)))
             .child(lately)
     }
 
@@ -176,7 +179,7 @@ impl Help {
             })
     }
 
-    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui_base::ObservedElement<gpui::Stateful<Div>> {
         let t = theme(cx);
         let tint = n.tone.colour(t);
         let (tab, link) = n.to;
@@ -185,9 +188,15 @@ impl Help {
         } else {
             format!("{} Opens {}.", n.detail, tab.label())
         };
+        let name = match n.tone.word() {
+            Some(word) => format!("{word}: {}. {detail}", n.title),
+            None => format!("{}. {detail}", n.title),
+        };
         callout(n.icon, tint, n.title, detail, cx)
             .id(("help-noticed", i))
             .debug_selector(move || format!("help-noticed-{i}"))
+            .role(Role::Button)
+            .aria_label(name)
             .cursor_pointer()
             .tab_index(0)
             .hover(|d| d.bg(tint.opacity(0.13)))
@@ -206,6 +215,7 @@ impl Help {
                     .flex_shrink_0()
                     .my_auto(),
             )
+            .test_support()
     }
 
     pub(super) fn often(&self, cx: &mut Context<Self>) -> Div {

@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::theme::Theme;
 
@@ -108,12 +108,17 @@ impl Event {
         self.alert.as_ref().is_some_and(|a| !a.active)
     }
 
-    /// Where clicking it leads: the screen for an alert's rule, else the log entry.
+    /// Where clicking it leads: a full disk where it can be cleared, the rest at its time.
     pub fn screen(&self) -> (Tab, Link) {
+        let charted = |chart: &str| {
+            let subject = Subject::Series(chart.into());
+            (Tab::Explorer, Link::about(subject, self.t_us()))
+        };
         match self.alert.as_ref().map(|a| a.rule.as_str()) {
-            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, Link::default()),
-            Some("memory") => (Tab::Processes, Link::default()),
-            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, Link::default()),
+            Some("memory") => charted("memory_used"),
+            Some("drive_temp") => charted("storage_temps"),
+            Some("disk_space") if self.active() => (Tab::Disk, Link::default()),
+            Some(rule) if rule == "disk_space" || rule.starts_with("custom.") => (Tab::Explorer, Link::at(self.t_us())),
             _ => (Tab::Logs, Link::at(self.t_us())),
         }
     }
@@ -335,9 +340,9 @@ mod tests {
     fn an_alert_opens_the_screen_for_its_rule() {
         for (rule, tab) in [
             ("disk_space", Tab::Disk),
-            ("drive_health", Tab::Disk),
-            ("drive_temp", Tab::Disk),
-            ("memory", Tab::Processes),
+            ("drive_health", Tab::Logs),
+            ("drive_temp", Tab::Explorer),
+            ("memory", Tab::Explorer),
             ("custom.cpu-hot", Tab::Explorer),
         ] {
             let (_dir, h) = alert_rows(&format!(
@@ -345,6 +350,13 @@ mod tests {
             ));
             assert_eq!(active_alerts(&h).unwrap()[0].screen().0, tab, "{rule}");
         }
+    }
+
+    #[test]
+    fn a_disk_that_was_full_opens_at_that_time_and_one_that_is_full_where_it_can_be_cleared() {
+        let (_dir, h) = alert_rows(r#"(1, 'alert', 'a', 'b', 't', '{"rule":"disk_space","ended":5}')"#);
+        let (tab, link) = between(&h, 0, 10).unwrap().unwrap()[0].screen();
+        assert_eq!((tab, link.at_us), (Tab::Explorer, Some(1_000_000)));
     }
 
     #[test]
