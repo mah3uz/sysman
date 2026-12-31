@@ -260,11 +260,15 @@ impl FreeSpace {
 
     fn choose(&mut self, line: Option<Line>, cx: &mut Context<Self>) {
         let shows = matches!(line, Some(Line::Item { .. }));
+        self.show(line, shows, cx);
+    }
+
+    fn show(&mut self, line: Option<Line>, details: bool, cx: &mut Context<Self>) {
         if let Some(ix) = line.as_ref().and_then(|l| self.lines.iter().position(|o| o == l)) {
             self.list.scroll_to_reveal_item(ix);
         }
         self.chosen = line;
-        self.details.update(cx, |s, cx| s.set_collapsed(!shows, cx));
+        self.details.update(cx, |s, cx| s.set_collapsed(!details, cx));
         cx.notify();
     }
 
@@ -278,8 +282,7 @@ impl FreeSpace {
         let line = self.lines[ix].clone();
         // moving through the list keeps the details open or closed as they are
         let shows = self.details.read(cx).open() && matches!(line, Line::Item { .. });
-        self.choose(Some(line), cx);
-        self.details.update(cx, |s, cx| s.set_collapsed(!shows, cx));
+        self.show(Some(line), shows, cx);
         if ix == self.lines.iter().position(Line::stops).unwrap_or(0) {
             self.list.scroll_to(ListOffset::default());
         }

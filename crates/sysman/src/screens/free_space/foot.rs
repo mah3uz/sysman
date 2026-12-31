@@ -1,5 +1,6 @@
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -7,9 +8,10 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::review;
-use super::store::{Store, Work, known};
+use super::store::{Store, Turn, Work, known};
 use super::up_to;
 use crate::charts::format::bytes;
+use crate::data::free_space::clear::Outcome;
 use crate::data::free_space::{Removal, totals};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
@@ -62,7 +64,7 @@ fn words(bold: String, rest: String, cx: &App) -> impl IntoElement + use<> {
                 .font_weight(t.weight_semibold)
                 .child(bold),
         )
-        .child(footnote(rest, cx))
+        .when(!rest.is_empty(), |d| d.child(footnote(rest, cx)))
         .test_support()
 }
 
@@ -116,7 +118,8 @@ fn at_work(work: &Work, cx: &App) -> Div {
             .child(show);
     }
     let (title, detail) = super::work::told(work);
-    let good = work.summary.is_some();
+    let went = |t: &Turn| matches!(t, Turn::Done(d) if matches!(d.outcome, Outcome::Cleared | Outcome::InTrash));
+    let good = work.summary.is_some() && work.turns.iter().all(went);
     bar(cx)
         .child(
             Icon::new(if good {

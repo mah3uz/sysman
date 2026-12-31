@@ -444,7 +444,10 @@ fn the_review_opens_and_runs_by_keys_alone(cx: &mut TestAppContext) {
     scene.keys("down down down down down space");
     assert_eq!(scene.ticked(), ["build:weather-station", "trash", "maps", "previews"]);
     scene.keys("tab tab space");
-    assert!(scene.find("free-space-clear").is_some(), "{}", scene.texts());
+    assert!(
+        scene.find("free-space-clear").is_some(),
+        "no stop of Tab is in details that are closed"
+    );
     scene.keys("pagedown pagedown tab tab space");
     assert_eq!(scene.begun(), 1);
 }
