@@ -566,6 +566,16 @@ mod tests {
     }
 
     #[test]
+    fn looking_for_what_is_there_runs_nothing() {
+        // a page that only tells how things are must not start a program of another maker
+        let bin = tempfile::tempdir().unwrap();
+        program(bin.path(), "opencode", "touch \"$0.ran\"; echo 2.0.0");
+        let found = look(&[bin.path().to_owned()], &limit::held(), None);
+        assert_eq!(found[0].hosting, Err(Missing::Unasked));
+        assert!(!bin.path().join("opencode.ran").exists());
+    }
+
+    #[test]
     fn codex_is_not_offered_where_nothing_holds_it() {
         let home = tempfile::tempdir().unwrap();
         program(home.path(), "codex-acp", "echo 2.18.0");
