@@ -189,8 +189,7 @@ pub fn wake_with_samples(slow: Option<u64>) {
     TICK.store(slow.unwrap_or(TICK_S), Ordering::Relaxed);
 }
 
-/// `pause`, cut to end when a sample is taken anyway: an idle processor is then woken once for both. It is at least as
-/// long as a slow pause between samples.
+/// `pause`, or a slow pace's longer one, cut to end with a sample: an idle processor is then woken once for both.
 pub fn until_tick(pause: Duration) -> Duration {
     cut_to_tick(unix_now(), pause.max(tick()), tick().as_secs_f64())
 }

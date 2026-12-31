@@ -133,8 +133,7 @@ fn steps_of(meta: &Value) -> Steps {
         .collect()
 }
 
-/// How many usual readings one stands for that came `since` seconds after the one before. In an average the busy time,
-/// which is read more often, would otherwise count for more than it lasted.
+/// How many usual readings one stands for, or busy times, which are read more often, would weigh too much in averages.
 fn weight(steps: &Steps, module: &str, since: i64) -> f64 {
     steps.get(module).map_or(1.0, |(usual, longest)| {
         (since as f64 / usual).clamp(1.0, longest / usual)

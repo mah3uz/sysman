@@ -227,8 +227,7 @@ impl Live {
         modules.filter_map(|m| m.battery_interval_s).min()
     }
 
-    /// How far apart two points of `module` in buckets of `width_s` are when nothing was recorded between them: a bucket
-    /// and a half, or a few of the longest steps the collector takes, which are longer on battery.
+    /// Missing buckets wider than this are gaps: a bucket and a half, or a few of the collector's longest steps.
     pub fn gap_s(&self, module: &str, width_s: f64) -> f64 {
         let step = match self.meta.as_ref().and_then(|m| m.modules.get(module)) {
             Some(m) => m.battery_interval_s.unwrap_or(m.interval_s),
