@@ -10,7 +10,6 @@ const links = [
   { href: '/#admins', label: 'Administrators' },
   { href: '/#architecture', label: 'How it works' },
   { href: '/#hardware', label: 'Hardware' },
-  { href: '/#faq', label: 'FAQ' },
 ]
 
 defineProps({ manual: Boolean })
