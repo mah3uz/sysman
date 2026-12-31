@@ -11,14 +11,14 @@ use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use crate::charts::format::Unit;
-use crate::charts::trend::{ChartState, TrendChart, YScale};
+use crate::charts::trend::{ChartState, TrendChart, YScale, nothing};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::caption_label;
-use crate::ui::widgets::range::{Range, range_picker};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::{caption, footnote};
 
 const BUCKETS: u32 = 180;
@@ -48,7 +48,8 @@ pub struct Detail {
     pub ticks: Option<&'static [f64]>,
     pub meaning: &'static str,
     pub method: &'static str,
-    pub range: Range,
+    /// Whose range it shows and picks.
+    pub scope: Scope,
     pub live: Entity<Live>,
 }
 
@@ -108,14 +109,14 @@ pub fn stats(data: &[Bucket]) -> Option<Stats> {
 }
 
 struct Stored {
-    range: Range,
+    period: Period,
     buckets: Vec<Vec<Bucket>>,
     samples: Vec<i64>,
 }
 
-fn load(sources: Vec<Source>, range: Range, to: i64) -> Result<Stored> {
+fn load(sources: Vec<Source>, period: Period, now: f64) -> Result<Stored> {
     let history = History::joined(&db_path())?;
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut buckets = Vec::new();
     let mut samples = Vec::new();
     for source in &sources {
@@ -128,7 +129,7 @@ fn load(sources: Vec<Source>, range: Range, to: i64) -> Result<Stored> {
         samples.push(most);
     }
     Ok(Stored {
-        range,
+        period,
         buckets,
         samples,
     })
@@ -136,10 +137,10 @@ fn load(sources: Vec<Source>, range: Range, to: i64) -> Result<Stored> {
 
 struct Sheet {
     detail: Detail,
-    range: Range,
+    period: Period,
     stored: Option<Stored>,
     loading: bool,
-    attempt: Option<(Range, f64)>,
+    attempt: Option<(Period, f64)>,
     error: Option<SharedString>,
     merged: Vec<Rc<[Bucket]>>,
     latest: Vec<Option<f64>>,
@@ -152,8 +153,9 @@ struct Sheet {
 impl Sheet {
     fn new(detail: Detail, cx: &mut Context<Self>) -> Self {
         cx.observe(&detail.live, |this, _, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
-            range: detail.range,
+            period: period(detail.scope, cx),
             detail,
             stored: None,
             loading: false,
@@ -175,22 +177,18 @@ impl Sheet {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(self.detail.scope, cx);
         let now = self.now(cx);
-        let stale = self.attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .detail
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
+        let stale = self.attempt.is_none_or(|(period, at)| {
+            period != self.period || period.due(self.detail.live.read(cx), at, now, RELOAD_S)
         });
         if stale && !self.loading && now > 0. {
             self.loading = true;
-            self.attempt = Some((self.range, now));
-            let (sources, range) = (self.sources(), self.range);
+            self.attempt = Some((self.period, now));
+            let (sources, period) = (self.sources(), self.period);
             let task = cx
                 .background_executor()
-                .spawn(async move { load(sources, range, now as i64) });
+                .spawn(async move { load(sources, period, now) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
@@ -218,29 +216,21 @@ impl Sheet {
 
     fn merge(&mut self, now: f64, cx: &App) {
         let live = self.detail.live.read(cx);
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         self.merged.clear();
         self.latest.clear();
         for (i, line) in self.detail.lines.iter().enumerate() {
             let history = stored.and_then(|s| s.buckets.get(i)).map_or(&[][..], Vec::as_slice);
             self.merged
-                .push(line.source.top_up(history, live, from, self.width_s).into());
-            let newest = line.source.top_up(&[], live, to - 60, 1);
+                .push(line.source.top_up(history, live, (from, to), self.width_s).into());
+            let newest = line.source.top_up(&[], live, (now as i64 - 60, now as i64), 1);
             self.latest
                 .push(newest.last().map(|b| b.avg).or_else(|| history.last().map(|b| b.avg)));
         }
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            self.refresh(cx);
-        }
     }
 
     /// Missing buckets wider than this are gaps, as on the screen the sheet was opened from.
@@ -266,7 +256,7 @@ impl Sheet {
     fn statistics(&self, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let unit = self.detail.unit;
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let cell = |text: SharedString, color: Hsla| {
             div()
                 .w(rem_px(96.))
@@ -332,7 +322,6 @@ fn precise(unit: Unit, v: f64) -> String {
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let this = cx.weak_entity();
         let d = &self.detail;
         let empty = self.merged.iter().all(|m| m.is_empty());
         let mut chart = TrendChart::new(
@@ -342,6 +331,7 @@ impl Render for Sheet {
             self.width_s as f64,
             self.gap_s(cx),
         )
+        .picks(d.scope)
         .unit(d.unit)
         .y(d.y)
         .height(px(CHART_HEIGHT));
@@ -384,14 +374,9 @@ impl Render for Sheet {
                             .child(d.title.clone()),
                     )
                     .child(div().flex_1())
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |s, cx| s.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(d.scope)),
             )
+            .children(not_kept(d.scope, cx))
             .when_some(self.error.clone(), |d, e| d.child(caption(e, cx).text_color(t.orange)))
             .child(if empty {
                 div()
@@ -399,7 +384,7 @@ impl Render for Sheet {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(caption("No recorded history for this range yet.", cx))
+                    .child(caption(nothing(self.loading), cx))
                     .into_any_element()
             } else {
                 chart.into_any_element()

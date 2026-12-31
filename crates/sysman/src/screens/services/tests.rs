@@ -4,7 +4,7 @@ use super::inspector::{explain, sensible, sentence};
 use super::*;
 use crate::data::units::about::CutsOff;
 use crate::data::units::{Details, fake};
-use crate::ui::shell::{Shell, navigate, settle, test_window};
+use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
 use crate::ui::views::View;
 
 fn id(name: &str) -> Id {

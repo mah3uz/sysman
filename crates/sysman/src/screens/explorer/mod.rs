@@ -125,11 +125,7 @@ fn read(req: &Request) -> Result<Read> {
         History::complete_to(&db_path(), req.to)?
     };
     let known = history.paths("/")?;
-    let oldest: Option<i64> = history.conn().query_row(
-        "SELECT min(t) FROM (SELECT min(t) AS t FROM rollup_15m UNION ALL SELECT min(t) FROM meta)",
-        [],
-        |row| row.get(0),
-    )?;
+    let oldest = history.first_recorded()?;
     let refs: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut charts = Vec::new();
     for id in &req.charts {
@@ -536,7 +532,7 @@ impl Explorer {
         for lines in self.lines.values_mut() {
             for line in lines {
                 line.data = match (&line.source, follow) {
-                    (Some(source), true) => source.top_up(&line.stored, live, from as i64, width).into(),
+                    (Some(source), true) => source.top_up(&line.stored, live, (from as i64, i64::MAX), width).into(),
                     _ => line.stored.clone(),
                 };
             }

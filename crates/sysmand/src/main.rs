@@ -22,16 +22,18 @@ mod sys;
 #[cfg(test)]
 mod testutil;
 
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::IntoRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::collector::{MODULES, loggable};
 use crate::config::Config;
@@ -112,6 +114,19 @@ fn flush_on_stop() -> Result<()> {
     Ok(())
 }
 
+/// Two collectors would give new processes the same ids in one database; the lock lasts as long as the file is open.
+fn only_one(data: &Path) -> Result<File> {
+    let path = data.join("sysmand.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    crashlog::lock(&file, &path)?;
+    Ok(file)
+}
+
 fn printed(result: std::io::Result<()>) -> Result<()> {
     match result {
         // `sysmand --log | head` closes the pipe early; that is not an error
@@ -144,6 +159,16 @@ fn run() -> Result<()> {
         }
     }
 
+    let data = config::data_dir();
+    let _lock = if once {
+        None
+    } else {
+        crashlog::private_dir(&data)?;
+        // SAFETY: no other thread runs yet. SQLite would use /var/tmp, on a disk whose free space nothing checks.
+        unsafe { std::env::set_var("SQLITE_TMPDIR", &data) };
+        Some(only_one(&data)?)
+    };
+
     flush_on_stop()?;
     let config = Config::load(&config_path)?;
     let (general, retention) = (config.general.clone(), config.retention.clone());
@@ -164,7 +189,6 @@ fn run() -> Result<()> {
         return printed(std::io::stdout().write_all(text.as_bytes()));
     }
 
-    let data = config::data_dir();
     let log_days = retention.log_days;
     let snapshots = MODULES
         .iter()

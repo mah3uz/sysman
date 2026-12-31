@@ -30,7 +30,7 @@ pub const MODULES: &[Spec] = &[
     Spec {
         name: "cgroups",
         default_interval: 10,
-        snapshot: true,
+        snapshot: false,
         unlogged: &[],
         build: |o, sys| Ok(Box::new(collectors::cgroups::Cgroups::new(options(o)?, sys)?)),
     },
@@ -114,7 +114,7 @@ pub const MODULES: &[Spec] = &[
     Spec {
         name: "processes",
         default_interval: 10,
-        snapshot: true,
+        snapshot: false,
         unlogged: &["table"],
         build: |o, sys| Ok(Box::new(collectors::processes::Processes::new(options(o)?, sys)?)),
     },

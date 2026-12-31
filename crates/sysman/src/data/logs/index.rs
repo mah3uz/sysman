@@ -237,14 +237,14 @@ impl Bucket {
         self.errors + self.warnings + self.notices + self.info
     }
 
-    fn merge(&mut self, more: &Bucket) {
+    pub(super) fn merge(&mut self, more: &Bucket) {
         self.errors += more.errors;
         self.warnings += more.warnings;
         self.notices += more.notices;
         self.info += more.info;
     }
 
-    fn add(&mut self, priority: u8) {
+    pub(super) fn add(&mut self, priority: u8) {
         match priority {
             0..=3 => self.errors += 1,
             4 => self.warnings += 1,
@@ -1200,7 +1200,7 @@ fn is_app(comm: &str, wanted: &str) -> bool {
     comm == wanted || (wanted.len() > COMM_BYTES && wanted.as_bytes().get(..COMM_BYTES) == Some(comm.as_bytes()))
 }
 
-fn bucket_of(t: u64, from: u64, to: u64, n: usize) -> Option<usize> {
+pub(super) fn bucket_of(t: u64, from: u64, to: u64, n: usize) -> Option<usize> {
     if n == 0 || t < from || t >= to {
         return None;
     }

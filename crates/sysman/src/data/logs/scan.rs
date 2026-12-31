@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::iter::Peekable;
 use std::ops::Range;
@@ -1140,9 +1141,9 @@ impl SearchSpec {
 
     /// `only.fields` is not checked: the journal's filter did.
     pub fn matches(&self, e: &Entry) -> bool {
-        let message = e.message();
-        self.only.all_in(message)
-            && !self.not.any_in(message)
+        let message = as_shown(e.message());
+        self.only.all_in(&message)
+            && !self.not.any_in(&message)
             && !self.not.fields.iter().any(|(f, v)| e.get(f) == Some(v))
     }
 
@@ -1155,8 +1156,9 @@ impl SearchSpec {
         let same = |name: &str, value: &str| h.get(name) == Some(value);
         // values of one field are alternatives, as in the journal's filter
         let has = |name: &str| self.only.fields.iter().any(|(n, v)| n == name && same(n, v));
-        self.only.all_in(h.message())
-            && !self.not.any_in(h.message())
+        let message = as_shown(h.message());
+        self.only.all_in(&message)
+            && !self.not.any_in(&message)
             && self.only.fields.iter().all(|(n, _)| has(n))
             && !self.not.fields.iter().any(|(n, v)| same(n, v))
     }
@@ -1165,6 +1167,14 @@ impl SearchSpec {
         let names: Vec<&str> = t.changes.iter().map(|c| c.name.as_str()).collect();
         let names = names.join(" ");
         self.only.fields.is_empty() && self.only.all_in(&names) && !self.not.any_in(&names)
+    }
+}
+
+/// The text the list shows, so that what is read there is found.
+fn as_shown(message: &str) -> Cow<'_, str> {
+    match message.contains('\u{1b}') {
+        true => super::plain(message).into(),
+        false => message.into(),
     }
 }
 

@@ -76,7 +76,7 @@ impl Source {
     }
 
     /// Stored history up to where the live rings begin, then the rings bucketed on the same grid, so a line reaches now.
-    pub fn top_up(&self, stored: &[Bucket], live: &Live, from: i64, width: i64) -> Vec<Bucket> {
+    pub fn top_up(&self, stored: &[Bucket], live: &Live, span: (i64, i64), width: i64) -> Vec<Bucket> {
         let mut rows: BTreeMap<i64, Vec<Option<f64>>> = BTreeMap::new();
         let mut start = f64::INFINITY;
         for (i, path) in self.paths.iter().enumerate() {
@@ -92,7 +92,7 @@ impl Source {
         let points = rows
             .into_iter()
             .filter_map(|(ms, row)| Some((ms, self.combine.apply(&row)?)));
-        top_up(stored, start, points, from, width)
+        top_up(stored, start, points, span, width)
     }
 }
 
@@ -109,12 +109,12 @@ pub fn reload_due(read_at: f64, now: f64, span_s: f64, every_s: f64, resumed_at:
 }
 
 /// `stored` up to the first bucket that `points` (ms, value; oldest first, starting at `start` s) cover whole,
-/// then the points bucketed on the same grid.
+/// then the points up to `to` bucketed on the same grid.
 pub fn top_up(
     stored: &[Bucket],
     start: f64,
     points: impl IntoIterator<Item = (i64, f64)>,
-    from: i64,
+    (from, to): (i64, i64),
     width: i64,
 ) -> Vec<Bucket> {
     if !start.is_finite() {
@@ -127,7 +127,7 @@ pub fn top_up(
     let mut current: Option<(Bucket, u32)> = None;
     for (ms, v) in points {
         let b = ms.div_euclid(1000).div_euclid(w) * w;
-        if b < cut || b < from {
+        if b < cut || b < from || ms.div_euclid(1000) > to {
             continue;
         }
         match &mut current {
@@ -238,7 +238,7 @@ mod tests {
             live.apply(sample(t, &[("/a", 1.), ("/b", f64::from(i))]));
         }
         let stored = [bucket(0, 9.), bucket(15, 9.), bucket(30, 9.), bucket(45, 9.)];
-        let merged = source.top_up(&stored, &live, 0, 15);
+        let merged = source.top_up(&stored, &live, (0, i64::MAX), 15);
         assert_eq!(merged.iter().map(|b| b.t).collect::<Vec<_>>(), [0, 15, 30, 45, 60]);
         assert_eq!(
             merged[2].avg, 9.,
@@ -250,10 +250,22 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_is_over_gets_nothing_of_what_was_measured_after_it() {
+        let source = Source::new(vec!["/a".into()], Combine::Sum);
+        let mut live = Live::default();
+        for i in 0..60 {
+            live.apply(sample(f64::from(i) * 2., &[("/a", 1.)]));
+        }
+        let merged = source.top_up(&[], &live, (30, 60), 15);
+        assert_eq!(merged.iter().map(|b| b.t).collect::<Vec<_>>(), [30, 45, 60]);
+        assert_eq!(merged[2].max, 1., "its last second is part of it");
+    }
+
+    #[test]
     fn without_live_data_history_is_returned_whole() {
         let source = Source::new(vec!["/a".into()], Combine::Sum);
         let stored = [bucket(0, 1.), bucket(15, 2.)];
-        assert_eq!(source.top_up(&stored, &Live::default(), 0, 15), stored);
+        assert_eq!(source.top_up(&stored, &Live::default(), (0, i64::MAX), 15), stored);
     }
 
     #[test]

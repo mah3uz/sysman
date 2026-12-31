@@ -28,7 +28,7 @@ use crate::data::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
-use crate::ui::shell::{Tab, navigate};
+use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::card::metric_card;
@@ -36,7 +36,7 @@ use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::caption;
 
 const BUCKETS: u32 = 120;
@@ -239,7 +239,7 @@ pub(crate) fn whole_disk(name: &str) -> bool {
 
 /// History read for one range; the newest end is replaced by live rings on every tick.
 struct Stored {
-    range: Range,
+    period: Period,
     known: Vec<String>,
     buckets: HashMap<Metric, Vec<Bucket>>,
     /// `None` when the collector has not made the `events` table.
@@ -247,13 +247,13 @@ struct Stored {
     active_alerts: Vec<Event>,
 }
 
-fn load(range: Range, to: i64) -> Result<Stored> {
+fn load(period: Period, now: f64) -> Result<Stored> {
     let history = History::joined(&db_path())?;
     let mut known = Vec::new();
     for prefix in Metric::PREFIXES {
         known.extend(history.paths(prefix)?);
     }
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut buckets = HashMap::new();
     for metric in Metric::ALL {
         let source = metric.source(known.iter().map(String::as_str));
@@ -262,7 +262,7 @@ fn load(range: Range, to: i64) -> Result<Stored> {
     let events = events::between(&history, from, to + 1)?;
     let active_alerts = events::active_alerts(&history)?;
     Ok(Stored {
-        range,
+        period,
         known,
         buckets,
         events,
@@ -285,13 +285,13 @@ pub struct Dashboard {
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
     watch: Entity<Watch>,
-    range: Range,
+    period: Period,
     stored: Option<Stored>,
     /// The stored read's events, shared with every chart.
     events: Option<Rc<[Event]>>,
     loading: bool,
     /// Range and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, f64)>,
+    attempt: Option<(Period, f64)>,
     error: Option<SharedString>,
     merged: HashMap<Metric, Rc<[Bucket]>>,
     span: (f64, f64),
@@ -315,18 +315,13 @@ impl Dashboard {
     pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
             feed,
             watch: follow(cx),
-            #[cfg(not(debug_assertions))]
-            range: remembered(Tab::Dashboard, cx),
-            #[cfg(debug_assertions)]
-            range: std::env::var("SYSMAN_DEV_RANGE")
-                .ok()
-                .and_then(|r| Range::ALL.into_iter().find(|x| x.label() == r))
-                .unwrap_or_else(|| remembered(Tab::Dashboard, cx)),
+            period: period(Scope::Dashboard, cx),
             stored: None,
             events: None,
             loading: false,
@@ -356,30 +351,19 @@ impl Dashboard {
         self.live.read(cx).latest.is_some()
             && self.feed.read(cx).latest.is_some()
             && !self.loading
-            && self.attempt.is_some_and(|(range, _)| range == self.range)
+            && self.attempt.is_some_and(|(period, _)| period == self.period)
     }
 
     fn now(&self, cx: &App) -> f64 {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Dashboard, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Dashboard, cx);
         let now = self.now(cx);
-        let stale = self.attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let stale = self
+            .attempt
+            .is_none_or(|(period, at)| period != self.period || period.due(self.live.read(cx), at, now, RELOAD_S));
         if stale && !self.loading {
             self.load(now, cx);
         }
@@ -389,9 +373,9 @@ impl Dashboard {
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, now));
-        let range = self.range;
-        let task = cx.background_executor().spawn(async move { load(range, now as i64) });
+        self.attempt = Some((self.period, now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -422,10 +406,9 @@ impl Dashboard {
                 .and_then(|m| m.modules.get("cpu")?.info.clone())
                 .and_then(|info| serde_json::from_value(info).ok());
         }
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let known: Vec<&str> = stored
             .map(|s| s.known.iter().map(String::as_str).collect::<Vec<_>>())
             .unwrap_or_default()
@@ -437,10 +420,10 @@ impl Dashboard {
             let history = stored
                 .and_then(|s| s.buckets.get(&metric))
                 .map_or(&[][..], Vec::as_slice);
-            let merged = source.top_up(history, live, from, self.width_s);
+            let merged = source.top_up(history, live, (from, to), self.width_s);
             self.merged.insert(metric, merged.into());
         }
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
     }
 
@@ -472,13 +455,15 @@ impl Dashboard {
             self.gap_s(metric, cx),
         )
         .events(self.events().unwrap_or_default())
+        .picks(Scope::Dashboard)
+        .reading(self.loading)
     }
 
     /// Only those read for the current range, so a range change never shows the last range's events.
     fn events(&self) -> Option<Rc<[Event]>> {
         self.stored
             .as_ref()
-            .filter(|s| s.range == self.range)
+            .filter(|s| s.period == self.period)
             .and(self.events.clone())
     }
 
@@ -639,7 +624,6 @@ impl Dashboard {
             facts.push(bytes(memory.total_bytes as f64));
         }
         let system = sample.and_then(|s| s.system.as_ref());
-        let this = cx.entity().downgrade();
         div()
             .flex()
             .flex_row()
@@ -690,13 +674,8 @@ impl Dashboard {
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |d, cx| d.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Dashboard))
+                    .children(not_kept(Scope::Dashboard, cx)),
             )
     }
 
@@ -951,7 +930,7 @@ impl Dashboard {
             ticks,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Dashboard,
             live: self.live.clone(),
         }
     }
@@ -1242,11 +1221,7 @@ impl Dashboard {
         let collecting = matches!(self.live.read(cx).conn, Conn::Connected);
         if worst.is_empty() {
             let line = if events.is_some() && collecting {
-                let span = match self.range {
-                    Range::D7 => "7 days",
-                    r => r.label(),
-                };
-                format!("Nothing notable in the last {span}")
+                format!("Nothing notable {}", self.period.within())
             } else {
                 "Events appear here once the collector records them.".into()
             };

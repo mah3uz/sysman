@@ -60,7 +60,7 @@ use crate::ui::widgets::inspector::{
 };
 use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
-use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered, remembered_in};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -70,7 +70,6 @@ use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
-const INSPECTOR_RANGE: &str = "inspector";
 const INSPECTOR: Widths = Widths::new(420., 320., 640.);
 const COLUMNS_KEY: &str = "processes.columns";
 const SORT_KEY: &str = "processes.sort";
@@ -1150,13 +1149,13 @@ fn memory_share(pct: f64) -> String {
 
 /// The cards' history read for one range.
 struct StoredCards {
-    range: Range,
+    period: Period,
     cards: HashMap<Card, Vec<Bucket>>,
 }
 
 /// History read for one range and one selected process.
 struct Stored {
-    range: Range,
+    period: Period,
     key: Key,
     /// `None` when the daemon has not recorded the process yet.
     proc_id: Option<i64>,
@@ -1171,7 +1170,7 @@ fn earlier_runs(
     history: &History,
     name: &(String, String),
     start: u64,
-    from: i64,
+    (from, to): (i64, i64),
     current: Option<i64>,
 ) -> Result<Vec<i64>> {
     let (comm, live) = name;
@@ -1189,25 +1188,26 @@ fn earlier_runs(
                 && Some(p.id) != current
                 && p.start_time < start as i64
                 && p.last_t >= from
+                && p.first_t <= to
         })
         .map(|p| p.id)
         .collect())
 }
 
-fn load_cards(range: Range, to: i64) -> Result<StoredCards> {
+fn load_cards(period: Period, now: f64) -> Result<StoredCards> {
     let history = History::joined(&db_path())?;
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut cards = HashMap::new();
     for card in Card::ALL {
         cards.insert(card, card.source().query(&history, from, to, BUCKETS)?);
     }
-    Ok(StoredCards { range, cards })
+    Ok(StoredCards { period, cards })
 }
 
 /// `live_from` is where the live trail takes over.
-fn load(range: Range, to: i64, live_from: i64, selected: Key, name: (String, String)) -> Result<Stored> {
+fn load(period: Period, now: f64, live_from: i64, selected: Key, name: (String, String)) -> Result<Stored> {
     let history = History::complete_to(&db_path(), live_from)?;
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let (pid, start) = selected;
     let proc_id = history.proc_id(pid, start)?;
     let mut fields = HashMap::new();
@@ -1216,7 +1216,7 @@ fn load(range: Range, to: i64, live_from: i64, selected: Key, name: (String, Str
             fields.insert(field, history.proc_series(id, field, from, to, BUCKETS)?);
         }
     }
-    let ids = earlier_runs(&history, &name, start, from, proc_id)?;
+    let ids = earlier_runs(&history, &name, start, (from, to), proc_id)?;
     let mut earlier = HashMap::new();
     if !ids.is_empty() {
         for field in [ProcField::Rss, ProcField::Cpu, ProcField::Fds] {
@@ -1224,7 +1224,7 @@ fn load(range: Range, to: i64, live_from: i64, selected: Key, name: (String, Str
         }
     }
     Ok(Stored {
-        range,
+        period,
         key: selected,
         proc_id,
         fields,
@@ -1295,15 +1295,15 @@ pub struct Processes {
     pending: Option<ProcessRows>,
     search: Option<Entity<InputState>>,
     /// The cards' range.
-    range: Range,
+    period: Period,
     cards_stored: Option<StoredCards>,
     cards_loading: bool,
-    cards_attempt: Option<(Range, f64)>,
-    /// The inspector's range, chosen apart from the cards'.
-    proc_range: Range,
+    cards_attempt: Option<(Period, f64)>,
+    /// The inspector's.
+    proc_period: Period,
     stored: Option<Stored>,
     loading: bool,
-    attempt: Option<(Range, Key, f64)>,
+    attempt: Option<(Period, Key, f64)>,
     error: Option<SharedString>,
     /// The selected process as last scanned; kept after it exits.
     inspected: Option<Process>,
@@ -1378,6 +1378,7 @@ impl Processes {
     ) -> Self {
         let kept = kept.unwrap_or_default().at(link);
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |this, _, cx| this.on_feed(cx)).detach();
         let icons = match cx.try_global::<Icons>() {
             Some(icons) => icons.0.clone(),
@@ -1443,11 +1444,11 @@ impl Processes {
             files: cx.new(|_| OpenFiles::new()),
             keys: cx.focus_handle(),
             search: None,
-            range: remembered(Tab::Processes, cx),
+            period: period(Scope::Processes, cx),
             cards_stored: None,
             cards_loading: false,
             cards_attempt: None,
-            proc_range: remembered_in(Tab::Processes, INSPECTOR_RANGE, cx),
+            proc_period: period(Scope::Process, cx),
             stored: None,
             loading: false,
             attempt: None,
@@ -1496,13 +1497,6 @@ impl Processes {
             this.why_pref.evidence = true;
         }
         #[cfg(debug_assertions)]
-        if let Ok(name) = std::env::var("SYSMAN_DEV_INSPECTOR_RANGE") {
-            this.proc_range = Range::ALL
-                .into_iter()
-                .find(|r| r.label().eq_ignore_ascii_case(&name))
-                .unwrap_or(this.proc_range);
-        }
-        #[cfg(debug_assertions)]
         if let Ok(query) = std::env::var("SYSMAN_DEV_PROC_QUERY") {
             this.set_query(query, cx);
         }
@@ -1519,10 +1513,10 @@ impl Processes {
             && self.dev_select.is_none()
             && !self.cards_loading
             && !self.loading
-            && self.cards_attempt.is_some_and(|(range, _)| range == self.range)
+            && self.cards_attempt.is_some_and(|(period, _)| period == self.period)
             && selected.is_none_or(|selected| {
                 self.attempt
-                    .is_some_and(|(range, key, _)| range == self.proc_range && key == selected)
+                    .is_some_and(|(period, key, _)| period == self.proc_period && key == selected)
                     && self.why.as_ref().is_some_and(|e| e.key == selected && e.complete)
                     && self
                         .listening
@@ -1858,14 +1852,6 @@ impl Processes {
         }
     }
 
-    fn set_proc_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.proc_range {
-            self.proc_range = range;
-            remember_in(Tab::Processes, INSPECTOR_RANGE, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn set_column(&mut self, col: Col, cx: &mut Context<Self>) {
         let cols = toggle_column(self.shown(cx), col);
         store(|p| save_columns(p, Some(&cols)));
@@ -1901,23 +1887,21 @@ impl Processes {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Processes, cx);
+        self.proc_period = period(Scope::Process, cx);
         let now = self.now(cx);
-        let cards_stale = self.cards_attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let cards_stale = self
+            .cards_attempt
+            .is_none_or(|(period, at)| period != self.period || period.due(self.live.read(cx), at, now, RELOAD_S));
         if cards_stale && !self.cards_loading {
             self.load_cards(now, cx);
         }
         if let Some(p) = &self.inspected {
             let selected = key(p);
             // The inspected process's series have no live rings to fill a pause.
-            let stale = self
-                .attempt
-                .is_none_or(|(range, key, at)| range != self.proc_range || key != selected || now - at > RELOAD_S);
+            let stale = self.attempt.is_none_or(|(period, key, at)| {
+                period != self.proc_period || key != selected || period.due_unaided(at, now, RELOAD_S)
+            });
             if stale && !self.loading {
                 let name = (p.comm.clone(), p.cmdline.clone());
                 self.load(now, selected, name, cx);
@@ -1929,11 +1913,9 @@ impl Processes {
 
     fn load_cards(&mut self, now: f64, cx: &mut Context<Self>) {
         self.cards_loading = true;
-        self.cards_attempt = Some((self.range, now));
-        let range = self.range;
-        let task = cx
-            .background_executor()
-            .spawn(async move { load_cards(range, now as i64) });
+        self.cards_attempt = Some((self.period, now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load_cards(period, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1954,12 +1936,12 @@ impl Processes {
 
     fn load(&mut self, now: f64, selected: Key, name: (String, String), cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.proc_range, selected, now));
-        let range = self.proc_range;
+        self.attempt = Some((self.proc_period, selected, now));
+        let period = self.proc_period;
         let live_from = self.trail.first().map_or(now, |(t, _)| *t) as i64;
         let task = cx
             .background_executor()
-            .spawn(async move { load(range, now as i64, live_from, selected, name) });
+            .spawn(async move { load(period, now, live_from, selected, name) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1987,23 +1969,22 @@ impl Processes {
                 .and_then(|m| m.modules.get("cpu")?.info.clone())
                 .and_then(|info| serde_json::from_value(info).ok());
         }
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.cards_stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.cards_stored.as_ref().filter(|s| s.period == self.period);
         for card in Card::ALL {
             let history = stored.and_then(|s| s.cards.get(&card)).map_or(&[][..], Vec::as_slice);
-            let merged = card.source().top_up(history, live, from, self.width_s);
+            let merged = card.source().top_up(history, live, (from, to), self.width_s);
             self.cards.insert(card, merged.into());
         }
-        self.span = (from as f64, now);
-        let from = to - self.proc_range.span_s();
+        self.span = self.period.span(now);
+        let (from, to) = self.proc_period.bounds(now);
         self.proc_width_s = bucket_width(from, to, BUCKETS);
         let selected = self.inspected.as_ref().map(key);
         let stored = self
             .stored
             .as_ref()
-            .filter(|s| s.range == self.proc_range && Some(s.key) == selected);
+            .filter(|s| s.period == self.proc_period && Some(s.key) == selected);
         let start = self.trail.first().map_or(f64::INFINITY, |(t, _)| *t);
         for field in FIELDS {
             let history = stored.and_then(|s| s.fields.get(&field)).map_or(&[][..], Vec::as_slice);
@@ -2011,10 +1992,10 @@ impl Processes {
                 .trail
                 .iter()
                 .filter_map(|(t, p)| Some(((t * 1000.).round() as i64, field_value(p, field)?)));
-            let merged = top_up(history, start, points, from, self.proc_width_s);
+            let merged = top_up(history, start, points, (from, to), self.proc_width_s);
             self.fields.insert(field, merged.into());
         }
-        self.proc_span = (from as f64, now);
+        self.proc_span = self.proc_period.span(now);
         self.version += 1;
     }
 
@@ -2125,7 +2106,7 @@ impl Processes {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Processes,
             live: self.live.clone(),
         }
     }
@@ -2195,11 +2176,16 @@ impl Processes {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
+                    .gap_x(rem_px(10.))
+                    .gap_y(rem_px(6.))
                     .children(views::switch(Tab::Processes, cx))
+                    .child(caption(cores_label, cx))
                     .child(div().flex_1())
-                    .child(caption(cores_label, cx)),
+                    .child(range_picker(Scope::Processes)),
             )
+            .children(not_kept(Scope::Processes, cx))
             .child(
                 div()
                     .flex()
@@ -2343,7 +2329,9 @@ impl Processes {
             self.proc_width_s as f64,
             gap,
         )
-        .relative_axis()
+        .picks(Scope::Process)
+        .reading(self.loading)
+        .when(self.proc_period.live(), TrendChart::relative_axis)
         .y(YScale::Zero)
         .height(px(CHART_HEIGHT))
     }
@@ -2514,7 +2502,7 @@ impl Processes {
         let stored = self
             .stored
             .as_ref()
-            .filter(|s| s.range == self.proc_range && s.key == key(p));
+            .filter(|s| s.period == self.proc_period && s.key == key(p));
         let status = if !running {
             Some("This process has exited; its last values are shown.")
         } else if stored.is_some_and(|s| s.proc_id.is_none()) {
@@ -2573,7 +2561,7 @@ impl Processes {
         let earlier_of = self
             .stored
             .as_ref()
-            .filter(|s| s.range == self.proc_range && s.key == key(p) && s.earlier_runs > 0);
+            .filter(|s| s.period == self.proc_period && s.key == key(p) && s.earlier_runs > 0);
         let earlier = |f: ProcField| -> Rc<[Bucket]> {
             earlier_of
                 .and_then(|s| s.earlier.get(&f))
@@ -2604,13 +2592,8 @@ impl Processes {
         .children(self.listening_section(p, cx))
         .child(self.files.clone())
         .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.orange)))
-        .child(range_picker(
-            self.proc_range,
-            move |range, _, cx| {
-                this.update(cx, |p, cx| p.set_proc_range(range, cx)).ok();
-            },
-            cx,
-        ))
+        .child(div().flex().child(range_picker(Scope::Process)))
+        .children(not_kept(Scope::Process, cx))
         .when(runs > 0, |d| {
             let runs = if runs == 1 {
                 "1 earlier run".to_owned()
@@ -2838,9 +2821,9 @@ mod tests {
         .unwrap();
         let history = History::open(&path).unwrap();
         let live = ("app".to_owned(), "app --token invented".to_owned());
-        assert_eq!(earlier_runs(&history, &live, 500, 0, Some(3)).unwrap(), [1]);
+        assert_eq!(earlier_runs(&history, &live, 500, (0, 900), Some(3)).unwrap(), [1]);
         let unrecorded = ("app".to_owned(), "app --other".to_owned());
-        assert_eq!(earlier_runs(&history, &unrecorded, 700, 0, None).unwrap(), [2]);
+        assert_eq!(earlier_runs(&history, &unrecorded, 700, (0, 900), None).unwrap(), [2]);
     }
 
     fn proc(pid: u32, ppid: u32, comm: &str, rss: u64) -> Process {

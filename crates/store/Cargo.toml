@@ -1,0 +1,15 @@
+[package]
+name = "sysman-store"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rusqlite.workspace = true
+schema.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

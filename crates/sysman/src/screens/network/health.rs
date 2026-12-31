@@ -25,7 +25,7 @@ use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::panel::{caption_label, expand, section};
-use crate::ui::widgets::range::Range;
+use crate::ui::widgets::range::Period;
 use crate::ui::widgets::state::{RESTART, command, needs_newer};
 use crate::ui::widgets::text::{caption, footnote};
 
@@ -49,7 +49,7 @@ const GUTTER: Pixels = px(40.);
 const CELL: f32 = 216.;
 
 struct Journal {
-    range: Range,
+    period: Period,
     to: f64,
     found: link_drops::Found,
 }
@@ -240,29 +240,29 @@ impl Network {
         if self.health.scanning {
             return;
         }
-        let range = self.range;
-        let begin = now - range.span_s() as f64;
+        let period = self.period;
+        let (begin, end) = period.span(now);
         let from = match &self.health.journal {
-            Some(j) if j.range == range && now - j.to < JOURNAL_EVERY_S => return,
-            Some(j) if j.range == range => (j.to - JOURNAL_LATE_S).max(begin),
+            Some(j) if j.period == period && (end - j.to < JOURNAL_EVERY_S) => return,
+            Some(j) if j.period == period => (j.to - JOURNAL_LATE_S).max(begin),
             _ => begin,
         };
         self.health.scanning = true;
         let task = cx
             .background_executor()
-            .spawn(async move { link_drops::read((from * 1e6) as u64, (now * 1e6) as u64) });
+            .spawn(async move { link_drops::read((from * 1e6) as u64, (end * 1e6) as u64) });
         cx.spawn(async move |this, cx| {
             let mut found = task.await;
             this.update(cx, |this, cx| {
                 this.health.scanning = false;
-                if let Some(old) = this.health.journal.take().filter(|j| j.range == range) {
+                if let Some(old) = this.health.journal.take().filter(|j| j.period == period) {
                     let kept = |d: &LinkDrop| d.t_us >= (begin * 1e6) as u64 && d.t_us < (from * 1e6) as u64;
                     let mut drops: Vec<LinkDrop> = old.found.drops.into_iter().filter(kept).collect();
                     drops.append(&mut found.drops);
                     found.drops = drops;
                     found.unread = found.unread.or(old.found.unread);
                 }
-                this.health.journal = Some(Journal { range, to: now, found });
+                this.health.journal = Some(Journal { period, to: end, found });
                 this.refresh(cx);
             })
             .ok();
@@ -281,16 +281,16 @@ impl Network {
         self.health.errors = gained(&errors, self.width_s).into();
         self.health.share = sent_again(&self.data(&Key::Retrans), &self.data(&Key::SegOut), self.width_s).into();
 
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
-        let from = (self.span.0 * 1e6) as u64;
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
+        let (from, to) = ((self.span.0 * 1e6) as u64, (self.span.1 * 1e6) as u64);
         let mut counted = stored.map(|s| s.drops.clone()).unwrap_or_default();
         let first = live.first().map_or(u64::MAX, |d| d.t_us);
         counted.retain(|d| d.t_us + 1_000_000 < first);
-        counted.extend(live.into_iter().filter(|d| d.t_us >= from));
-        let told = self.health.journal.as_ref().filter(|j| j.range == self.range);
+        counted.extend(live.into_iter().filter(|d| d.t_us >= from && d.t_us <= to));
+        let told = self.health.journal.as_ref().filter(|j| j.period == self.period);
         let told = told.map(|j| j.found.drops.clone()).unwrap_or_default();
         // a stored count carries the start of its minute at best, or of its quarter hour
-        let slack = if self.range.span_s() > 6 * 3600 { 960 } else { 65 };
+        let slack = if self.period.span_s() > 6 * 3600 { 960 } else { 65 };
         let sleeps = stored.map(|s| s.sleeps.clone()).unwrap_or_default();
         self.health.drops = link_drops::awake(link_drops::joined(told, counted, slack), &sleeps);
         let mut marks: Vec<Event> = self.health.drops.iter().map(LinkDrop::event).chain(sleeps).collect();
@@ -305,7 +305,7 @@ impl Network {
         section(IconName::HeartPulse, "Is it slow, and where?", cx)
             .child(caption_label("Now · the last 5 minutes, while this page is open", cx))
             .child(row().child(self.router_cell(cx)).child(self.internet_cell(cx)))
-            .child(caption_label(&format!("Over {}", self.range.label()), cx))
+            .child(caption_label(&format!("Over {}", self.period.label()), cx))
             .child(
                 row()
                     .child(self.again_cell(sample, cx))
@@ -599,7 +599,7 @@ impl Network {
     fn drops_line(&self, cx: &App) -> Option<Div> {
         let h = &self.health;
         let last = h.drops.last().map(|d| {
-            let day = if self.range.span_s() > 6 * 3600 {
+            let day = if self.period.span_s() > 6 * 3600 {
                 "%a %H:%M"
             } else {
                 "%H:%M"
@@ -666,7 +666,7 @@ fn judge(pings: &[Ping], wifi: bool) -> Answer {
 
 fn in_buckets(points: impl Iterator<Item = (f64, f64)>) -> Vec<Bucket> {
     let ms = points.map(|(t, v)| ((t * 1000.) as i64, v));
-    crate::data::source::top_up(&[], 0., ms, 0, NOW_BUCKET_S)
+    crate::data::source::top_up(&[], 0., ms, (0, i64::MAX), NOW_BUCKET_S)
 }
 
 /// Averages alone: one failure within two seconds is not "30 a minute".

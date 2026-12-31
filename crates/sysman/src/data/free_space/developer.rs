@@ -1,0 +1,256 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::super::find_files::{quoted, shown};
+use super::{Env, Group, Item, Out, Removal, measure};
+
+const DEPTH: usize = 12;
+const WORTH_SHOWING: u64 = 1 << 20;
+
+struct Tool {
+    id: &'static str,
+    name: &'static str,
+    what: &'static str,
+    /// The variable that moves the folder, and where it is otherwise.
+    var: &'static str,
+    base: Base,
+    parts: &'static [&'static str],
+    /// The tool's own way, when it is installed.
+    command: Option<(&'static str, &'static str)>,
+}
+
+#[derive(Clone, Copy)]
+enum Base {
+    Cache(&'static str),
+    Home(&'static str),
+    GoModules,
+}
+
+const TOOLS: [Tool; 6] = [
+    Tool {
+        id: "dev:pip",
+        name: "Python package downloads",
+        what: "Python packages kept so they need not be downloaded twice.",
+        var: "PIP_CACHE_DIR",
+        base: Base::Cache("pip"),
+        parts: &[],
+        command: Some(("pip", "pip cache purge")),
+    },
+    Tool {
+        id: "dev:uv",
+        name: "Python package downloads (uv)",
+        what: "Python packages kept so projects can be set up without downloading again.",
+        var: "UV_CACHE_DIR",
+        base: Base::Cache("uv"),
+        parts: &[],
+        command: Some(("uv", "uv cache clean")),
+    },
+    Tool {
+        id: "dev:npm",
+        name: "JavaScript package downloads",
+        what: "JavaScript packages kept so they need not be downloaded twice.",
+        var: "npm_config_cache",
+        base: Base::Home(".npm"),
+        parts: &["_cacache"],
+        command: Some(("npm", "npm cache clean --force")),
+    },
+    Tool {
+        id: "dev:go-modules",
+        name: "Go package downloads",
+        what: "Source code of the Go packages your projects use.",
+        var: "GOMODCACHE",
+        base: Base::GoModules,
+        parts: &[],
+        command: Some(("go", "go clean -modcache")),
+    },
+    Tool {
+        id: "dev:go-build",
+        name: "Go build leftovers",
+        what: "Results of earlier builds, kept to make the next one faster.",
+        var: "GOCACHE",
+        base: Base::Cache("go-build"),
+        parts: &[],
+        command: None,
+    },
+    Tool {
+        id: "dev:cargo",
+        name: "Rust package downloads",
+        what: "Source code of the Rust packages your projects use.",
+        var: "CARGO_HOME",
+        base: Base::Home(".cargo"),
+        parts: &["registry/cache", "registry/src", "git/checkouts"],
+        command: None,
+    },
+];
+
+fn find(env: &Env, tool: &Tool) -> Result<Option<PathBuf>, String> {
+    match tool.base {
+        Base::Cache(below) => {
+            if env.vars.contains_key(tool.var) {
+                env.folder(tool.var, below)
+            } else {
+                Ok(env.cache()?.map(|c| c.join(below)))
+            }
+        }
+        Base::Home(below) => env.folder(tool.var, below),
+        Base::GoModules => {
+            if env.vars.contains_key(tool.var) {
+                return env.folder(tool.var, "go/pkg/mod");
+            }
+            let Some(go) = env.vars.get("GOPATH") else {
+                return env.folder(tool.var, "go/pkg/mod");
+            };
+            let first = std::env::split_paths(go).next().unwrap_or_default();
+            let first = env.own(&first, "GOPATH")?;
+            Ok(Some(first.join("pkg/mod")))
+        }
+    }
+}
+
+fn roots(env: &Env, tool: &Tool, folder: PathBuf) -> Vec<PathBuf> {
+    let all = match tool.parts {
+        [] => vec![folder],
+        parts => parts.iter().map(|p| folder.join(p)).collect(),
+    };
+    all.into_iter()
+        .filter(|p| env.plain_folder(p) && fs::canonicalize(p).is_ok_and(|real| real == *p))
+        .collect()
+}
+
+/// The folders these rules offer, so that no other rule offers them again.
+pub(super) fn claimed(env: &Env) -> Vec<PathBuf> {
+    TOOLS
+        .iter()
+        .filter_map(|tool| Some(roots(env, tool, find(env, tool).ok()??)))
+        .flatten()
+        .collect()
+}
+
+pub(super) fn caches(env: &Env, out: &Out) {
+    for tool in &TOOLS {
+        if env.stopped() {
+            return;
+        }
+        let item = Item::new(tool.id, tool.name, Group::ComesBack).says(
+            tool.what,
+            "They are downloaded or built again when needed, if still published and you are online.",
+        );
+        let folder = match find(env, tool) {
+            Ok(Some(folder)) => folder,
+            Ok(None) => continue,
+            Err(why) => {
+                out.send(item.cant_tell(why));
+                continue;
+            }
+        };
+        let mut size = measure::Size::default();
+        let paths = roots(env, tool, folder);
+        for path in &paths {
+            size.merge(measure::folder(env, path, &[]));
+        }
+        if size.files == 0 {
+            continue;
+        }
+        let mut item = match tool.command {
+            Some((program, line)) if env.has(program) => item.by(Removal::Command {
+                line: line.into(),
+                root: false,
+            }),
+            _ => item,
+        };
+        size.fill(&mut item);
+        item.paths = paths;
+        out.send(item);
+    }
+}
+
+struct Project {
+    folder: PathBuf,
+    node: bool,
+}
+
+pub(super) fn build_folders(env: &Env, out: &Out) {
+    let home = match env.home() {
+        Ok(home) => home,
+        Err(why) => {
+            let item = Item::new("build", "Build files of your projects", Group::LookFirst);
+            return out.send(item.cant_tell(why));
+        }
+    };
+    let mut closed = claimed(env);
+    closed.extend(env.cache().ok().flatten());
+    search(env, &home, DEPTH, &closed, &mut |found| measured(env, out, found));
+}
+
+/// Hidden folders are programs' own, and nothing below one is a project of the user's.
+fn search(env: &Env, dir: &Path, depth: usize, closed: &[PathBuf], found: &mut dyn FnMut(Project)) {
+    if env.stopped() {
+        return;
+    }
+    let Ok(listing) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        let name: OsString = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b".") || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if closed.contains(&path) || env.is_mount(&path) {
+            continue;
+        }
+        let marker = match name.to_str() {
+            Some("target") => Some(("Cargo.toml", false)),
+            Some("node_modules") => Some(("package.json", true)),
+            _ => None,
+        };
+        match marker {
+            Some((file, node)) if fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file()) => {
+                found(Project { folder: path, node });
+            }
+            // without its list of packages nothing says it can be made again, here or inside
+            Some((_, true)) => {}
+            _ if depth > 0 => search(env, &path, depth - 1, closed, found),
+            _ => {}
+        }
+    }
+}
+
+fn measured(env: &Env, out: &Out, Project { folder, node }: Project) {
+    if !fs::symlink_metadata(&folder).is_ok_and(|m| m.uid() == env.uid) {
+        return;
+    }
+    let size = measure::folder(env, &folder, &[]);
+    if size.bytes() < WORTH_SHOWING {
+        return;
+    }
+    let Some(project) = folder.parent() else {
+        return;
+    };
+    let of = shown(project.file_name().unwrap_or_default());
+    let id = format!("build:{}", folder.display());
+    let mut item = if node {
+        Item::new(id, format!("Installed JavaScript libraries of {of}"), Group::LookFirst).says(
+            "Libraries the project downloaded to run and build.",
+            "The project stops working until they are installed again, which needs its package list, \
+             lock file and the internet.",
+        )
+    } else {
+        let manifest = project.join("Cargo.toml");
+        Item::new(id, format!("Build files of {of}"), Group::LookFirst)
+            .says(
+                "What was made when the project was last built.",
+                "The next build starts from the beginning and takes longer.",
+            )
+            .by(Removal::Command {
+                line: format!("cargo clean --manifest-path {}", quoted(manifest.as_os_str())),
+                root: false,
+            })
+    };
+    size.fill(&mut item);
+    item.running = env.programs.holds(project);
+    item.paths = vec![folder];
+    out.send(item);
+}

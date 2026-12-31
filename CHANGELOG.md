@@ -56,10 +56,19 @@
 - **Saved files** can be read only by you, in every screen that saves.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
+- **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
+  shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
+  lists the kinds of warnings and errors that were not there before the previous boot, yesterday, the last update or a time
+  you choose.
 - **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also
   from a pasted timestamp. When there are too many entries to show, the hour that was cut off is one click away.
 - **Connection history:** the collector records which programs and services connected where, how often and how much they
   sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
+- **History takes far less space:** recorded readings are packed without losing any of them (1.6 GB became 67 MB on one
+  computer), and the collector writes much less to the drive. An existing history is converted in the background after the
+  update; recording and charts go on meanwhile. sysman 0.3.0 cannot open a converted history, so copy
+  `~/.local/share/sysman/history.db` first if you may want to go back.
 - **Crash log:** it is forced to disk at every reading only while something looks risky (heat, heavy load, low memory, drive or
   kernel errors, low battery) and for two minutes after; in calm times every 30 seconds. A power cut in a calm moment can
   lose up to 30 seconds of readings. *Force every sample* in Settings, Collector brings the old behaviour back.
