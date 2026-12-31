@@ -1257,6 +1257,38 @@ file with the same `name` replaces an earlier one. A file lists `words`, device 
 (what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
 a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
 
+## Freeing disk space
+
+`data::free_space` looks for what can go, and `data::free_space::clear` removes what a person ticked. Nothing is ticked
+in advance, and `Item::handling` says how each thing goes, whether it can be undone, and why it can't be ticked.
+
+| What | How it goes | Undo |
+| --- | --- | --- |
+| Caches, picture previews, `node_modules` | sysman moves the folder to the home Trash; the space comes free when that is emptied | yes |
+| A `target` folder | sysman runs `cargo clean` for that project and that folder | no |
+| A Trash, at home or on a disk | sysman removes what was in it when it was listed; the folders `files` and `info` stay | no |
+| What needs an administrator, containers, package tools, Flatpak | only a command to copy; sysman runs none of them and never asks for a password | no |
+| Browser caches, snapshots | in the program that owns them | - |
+
+- **A yes is for one plan.** `Plan` is made from ticked items, can't be changed or copied, and is used up by doing it.
+  A Trash is emptied first, so that nothing the person can put back is moved there before.
+- **Looked at again right before.** The rule that offered a folder is asked again, with the programs and mounts of that
+  moment. The folder is opened with `openat2`, through no link and onto no other mount, and has to be the one listed:
+  same device, inode and time of birth, own, with nothing of another user, no other disk and no saved logins inside.
+  What differs is left with the reason, and the rest goes on. A kernel without `openat2` gets a refusal.
+- **A move is a rename from one open folder to another**, never a copy and never over something. A Trash on another
+  disk is refused. The note that `Restore` needs is on the disk first. A name can be given to something else up to the
+  very rename, so what arrived is compared with what was checked and put back if it is another thing.
+- **cargo runs from `/`**, without its `CARGO_` variables. It asks `rustc` for its version even to clean, and inside a
+  project the settings there could name any program as `rustc`. The folder must carry the tag that cargo writes, no
+  setting may point elsewhere, and cargo itself has to name this project and this folder first. Tools that run a
+  project's own code to clean are not run.
+- **Measured, not promised.** Free space is read before and after each step and for each disk. Btrfs, XFS, ZFS, bcachefs
+  and F2FS give space back later, so sysman waits up to 4 s, and `so_far` says that more may come.
+
+What stays possible: a program of the same user can swap a folder between the last check and the moment cargo opens it by
+its path. Such a program could remove the files itself.
+
 ## One running program
 
 A start of `sysman` that finds another one hands it its request and ends. `running.rs` finds and speaks to it,

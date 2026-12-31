@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fstat, fsync, mkdirat,
-    openat, openat2, renameat_with, statat, statx, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fstat, fsync,
+    mkdirat, openat, openat2, renameat_with, statat, statx, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -257,7 +257,6 @@ pub(super) struct Bin {
 }
 
 pub(super) const ELSEWHERE: &str =
-    
     "The Trash is on another disk, or another part of this one, so moving it there would copy it and free nothing.";
 
 impl Bin {

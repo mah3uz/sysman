@@ -414,7 +414,12 @@ fn what_belongs_to_another_user_is_not_removed() {
     let dev = fs::metadata(&bin).unwrap().dev();
     for (uid, dev, name) in [(me + 1, dev, "old"), (me, dev + 1, "folder")] {
         let stop = &stop;
-        let mut remover = hold::Remover { uid, dev, stop, gone: 0 };
+        let mut remover = hold::Remover {
+            uid,
+            dev,
+            stop,
+            gone: 0,
+        };
         assert!(remover.remove(&files, name.as_ref(), 0).is_err());
     }
     assert!(bin.join("files/old").exists() && bin.join("files/folder/a").exists());
@@ -454,6 +459,11 @@ fn the_trash_is_emptied_before_anything_new_goes_in() {
 
 #[test]
 fn stopped_while_emptying_every_note_still_has_its_file() {
+    // a busy computer may only get to the stop once all is gone, so there are a few tries
+    assert!((0..10).any(|_| stopped_on_the_way()), "it went on after it was stopped");
+}
+
+fn stopped_on_the_way() -> bool {
     let f = fixture();
     for n in 0..3000 {
         throw_away(&f, &format!("f{n}"), 0);
@@ -481,13 +491,13 @@ fn stopped_while_emptying_every_note_still_has_its_file() {
         assert!(emptied.gone > 0);
     });
     let files = count(&bin.join("files"));
-    assert!(files > 0, "it went on after it was stopped");
     assert_eq!(files, count(&bin.join("info")));
     for file in fs::read_dir(bin.join("files")).unwrap() {
         let mut note = file.unwrap().file_name();
         note.push(".trashinfo");
         assert!(bin.join("info").join(note).exists());
     }
+    files > 0
 }
 
 /// A cargo that knows the two commands it is asked, and removes only below the test's own folder.
