@@ -261,12 +261,11 @@ impl<'a> Place<'a> {
         let manager = format!("/user@{uid}.service");
         let Some(at) = path.find(&format!("{manager}/")).map(|i| i + manager.len()) else {
             return Err(if path.contains("/session-") {
-                "It runs directly in your login session, together with the desktop, so it can't be paused or slowed \
-                 alone."
+                "It runs directly in your login session, together with the desktop."
             } else if path.contains("/system.slice/") || path.contains("/user@") {
-                "Your account did not start it, so only an administrator can pause or slow it."
+                "Your account did not start it, so only an administrator can."
             } else {
-                "Your system does not keep it in a group of its own, so it can't be paused or slowed alone."
+                "Your system does not keep it in a group of its own."
             }
             .into());
         };
@@ -401,7 +400,9 @@ fn refusal(desk: &dyn Desk, place: &Place, facts: &Facts, members: &[Member]) ->
     let main = main(members)?;
     let service = place.unit.ends_with(".service");
     if !app && !service && members.iter().any(|m| is_root(m, members) && !related(m, main)) {
-        return say("Programs that were started separately share it, so none can be paused or slowed alone.");
+        return say(
+            "Programs that were started separately share its group, and sysman can't tell which belong together.",
+        );
     }
     None
 }
@@ -478,7 +479,7 @@ fn weighed(desk: &dyn Desk, place: &Place) -> Result<String, String> {
             .iter()
             .any(|other| other != target && app_desktop_id(other) != id)
         {
-            return Err("It shares what it gets with other programs, so it can't be given less alone.".into());
+            return Err("It shares what it gets with other programs.".into());
         }
         target = slice;
     }
@@ -602,6 +603,13 @@ pub fn wake(desk: &dyn Desk, unit: &str) -> Result<(), String> {
         Ok(f) if f.frozen() => desk.thaw(unit),
         _ => Ok(()),
     }
+}
+
+/// A paused process answers a request to exit only once it continues, so one that can't is not asked: it would exit later.
+pub fn continue_to_end(desk: &dyn Desk, unit: &str, end: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    desk.thaw(unit)
+        .map_err(|e| format!("it is paused and could not be continued: {e}"))?;
+    end()
 }
 
 /// Every program of this user that is paused or gets less now.

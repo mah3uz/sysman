@@ -17,6 +17,7 @@ struct Fake {
     recalled: RefCell<HashMap<String, u64>>,
     no_processor: bool,
     stuck: bool,
+    held: bool,
     done: RefCell<Vec<String>>,
 }
 
@@ -157,6 +158,9 @@ impl Desk for Fake {
     }
 
     fn thaw(&self, unit: &str) -> Result<(), String> {
+        if self.held {
+            return Err("frozen by a parent".into());
+        }
         self.done.borrow_mut().push(format!("thaw {unit}"));
         self.unit(unit, |f| f.freezer = "running".into());
         Ok(())
@@ -502,6 +506,26 @@ fn a_paused_unit_is_woken_before_systemd_is_asked_to_stop_it() {
 }
 
 #[test]
+fn a_paused_program_is_asked_to_exit_only_once_it_can_hear_it() {
+    let mut desk = firefox();
+    let unit = "app-gnome-firefox-3422.scope";
+    desk.freeze(unit).unwrap();
+    let mut heard = None;
+    continue_to_end(&desk, unit, || {
+        heard = Some(desk.facts(unit)?.freezer);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(heard.as_deref(), Some("running"));
+
+    desk.held = true;
+    let failed = continue_to_end(&desk, unit, || {
+        panic!("it would exit by surprise when it is continued later")
+    });
+    assert!(failed.unwrap_err().contains("could not be continued"));
+}
+
+#[test]
 fn a_test_build_cannot_reach_the_desktop_it_runs_on() {
     for unit in [
         "dms.service",
@@ -524,7 +548,11 @@ fn on_this_machine_a_program_stands_still_and_runs_on() {
     let unit = format!("sysman-test-{}.scope", std::process::id());
     let mut run = Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet", "--slice=app.slice", "--unit", &unit])
-        .args(["sh", "-c", "while :; do :; done & sleep 60"])
+        .args([
+            "sh",
+            "-c",
+            "while :; do :; done & bash -c 'trap \"exit 3\" TERM; while :; do sleep 0.05; done'",
+        ])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -532,7 +560,7 @@ fn on_this_machine_a_program_stands_still_and_runs_on() {
     let desk = Live::default();
     let path = format!("{MANAGER}/app.slice/{unit}").replace("1000", &desk.uid().to_string());
     let members = desk.members(&path).unwrap();
-    let busy = members.iter().max_by_key(|m| m.start_ticks).unwrap().pid;
+    let busy = members.iter().rfind(|m| m.comm == "sh").unwrap().pid;
     let key = (busy, desk.started(busy).unwrap());
     let used = || {
         let stat = std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cpu.stat")).unwrap();
@@ -571,6 +599,20 @@ fn on_this_machine_a_program_stands_still_and_runs_on() {
         assert_eq!((weight().unwrap().trim(), marked()), ("20", vec![Kind::Slowed]));
         undo(&desk, Kind::Slowed, &unit).unwrap();
         assert!(marked().is_empty() && weight().map_or(true, |w| w.trim() == "100"));
+        pause(&desk, key, &unit).unwrap();
+        let child = members.iter().find(|m| m.comm == "bash").unwrap().pid;
+        let term = || match unsafe { libc::kill(child as i32, libc::SIGTERM) } {
+            0 => Ok(()),
+            _ => Err("it was not reached".to_owned()),
+        };
+        let gone = || {
+            std::thread::sleep(Duration::from_millis(200));
+            desk.members(&path).unwrap().iter().all(|m| m.pid != child)
+        };
+        term().unwrap();
+        assert!(!gone(), "it would save its work first, and cannot while it is paused");
+        continue_to_end(&desk, &unit, || Ok(())).unwrap();
+        assert!(gone(), "it does once it runs on");
         pause(&desk, key, &unit).unwrap();
         wake(&desk, &unit).unwrap();
         stop("stop");

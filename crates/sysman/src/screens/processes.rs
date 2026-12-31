@@ -902,11 +902,11 @@ fn user_name(uid: u32) -> Option<String> {
     }
 }
 
-/// A paused process keeps SIGTERM waiting until it continues, but SIGKILL ends it as it stands.
+/// A paused process that saves its work on SIGTERM only does so once it continues; SIGKILL ends it as it stands.
 fn while_paused(signal: Signal, mark: &Mark) -> String {
     match signal {
         Signal::Term => format!(
-            "{} is paused. It continues first, or it could neither save its work nor exit.",
+            "{} is paused. It continues first, so that it can save its work and exit.",
             mark.name
         ),
         Signal::Kill if mark.pids.len() > 1 => format!("The rest of {} stays paused.", mark.name),
@@ -943,23 +943,19 @@ fn confirm(
                 .filter(|_| signal == Signal::Term)
                 .map(|m| m.unit.clone())
             else {
-                return end(&p, signal, window, cx);
+                return window.push_notification(ended(&p, signal, send(&p, signal)), cx);
             };
+            let of = p.clone();
+            let task = cx.background_executor().spawn(async move {
+                let desk = calming::Live::default();
+                calming::continue_to_end(&desk, &unit, || send(&of, signal))
+            });
             let p = p.clone();
-            let task = cx
-                .background_executor()
-                .spawn(async move { calming::undo(&calming::Live::default(), Kind::Paused, &unit) });
             window
                 .spawn(cx, async move |cx| {
-                    let continued = task.await;
-                    cx.update(|window, cx| match continued {
-                        Ok(()) => end(&p, signal, window, cx),
-                        Err(e) => {
-                            let note = format!("{} was not ended, because it could not be continued: {e}", p.comm);
-                            window.push_notification(Notification::error(note), cx);
-                        }
-                    })
-                    .ok();
+                    let result = task.await;
+                    cx.update(|window, cx| window.push_notification(ended(&p, signal, result), cx))
+                        .ok();
                 })
                 .detach();
         },
@@ -968,12 +964,11 @@ fn confirm(
     );
 }
 
-fn end(p: &Process, signal: Signal, window: &mut Window, cx: &mut App) {
-    let note = match send(p, signal) {
+fn ended(p: &Process, signal: Signal, result: Result<(), String>) -> Notification {
+    match result {
         Ok(()) => Notification::success(format!("Sent {} to {} ({})", signal_name(signal), p.comm, p.pid)),
         Err(e) => Notification::error(format!("Could not end {} ({}): {e}", p.comm, p.pid)),
-    };
-    window.push_notification(note, cx);
+    }
 }
 
 fn signal_name(signal: Signal) -> &'static str {

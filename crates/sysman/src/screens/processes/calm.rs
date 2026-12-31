@@ -19,6 +19,9 @@ use crate::ui::widgets::text::{caption, footnote};
 
 pub const PAUSE: &str = "Pause…";
 pub const SLOW: &str = "Give it less of the processor";
+const NOT_PAUSED: &str = "It can't be paused.";
+const NOT_SLOWED: &str = "It can't be given less.";
+const NEITHER: &str = "It can't be paused or slowed.";
 
 impl Kind {
     fn word(self) -> &'static str {
@@ -161,7 +164,7 @@ impl Calm {
             this.update_in(cx, |_, window, cx| {
                 let group = match looked.and_then(|g| g.pause.clone().map(|()| g)) {
                     Ok(group) => group,
-                    Err(why) => return refused("It can't be paused", why, window, cx),
+                    Err(why) => return refused(NOT_PAUSED, why, window, cx),
                 };
                 let (title, explain) = group.question();
                 let this = cx.weak_entity();
@@ -199,10 +202,10 @@ impl Calm {
             this.update_in(cx, |this, window, cx| {
                 let group = match looked.and_then(|g| g.slow.clone().map(|()| g)) {
                     Ok(group) => group,
-                    Err(why) => return refused("It can't be given less", why, window, cx),
+                    Err(why) => return refused(NOT_SLOWED, why, window, cx),
                 };
                 let failed = format!("Could not slow {}", group.name);
-                let done = Kind::Slowed.says(&group.reach());
+                let done = format!("Less of the processor for {}", group.reach());
                 let work = move || calm::slow(&Live::default(), (pid, start), &group.unit);
                 this.run(work, done, failed, window, cx);
             })
@@ -264,7 +267,7 @@ impl Calm {
 }
 
 fn refused(what: &str, why: String, window: &mut Window, cx: &mut App) {
-    window.push_notification(Notification::warning(format!("{what}. {why}")), cx);
+    window.push_notification(Notification::warning(format!("{what} {why}")), cx);
 }
 
 /// What is paused or slowed anywhere, so that it is found again whatever the list shows.
@@ -310,7 +313,7 @@ pub fn cell(row: usize, mark: &Mark, calm: &Entity<Calm>, cx: &App) -> Div {
 impl Render for Calm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let body = section(IconName::CirclePause, "Pause or slow down", cx);
+        let body = section(IconName::Hand, "Pause or slow down", cx);
         let Some(key) = self.selected else { return body };
         let marks = marks_of(&self.marks, key.0);
         let states = marks.iter().enumerate().map(|(i, mark)| {
@@ -318,6 +321,7 @@ impl Render for Calm {
                 .flex()
                 .flex_col()
                 .gap(rem_px(2.))
+                .text_size(theme(cx).caption)
                 .child(status(
                     mark.kind.colour(theme(cx)),
                     format!("{}.", mark.kind.says(&mark.name)),
@@ -328,23 +332,25 @@ impl Render for Calm {
         let body = body.children(states);
         let group = match &self.group {
             None => return body,
-            Some(Err(why)) => return body.child(footnote(why.clone(), cx)),
+            Some(Err(why)) => return body.child(footnote(format!("{NEITHER} {why}"), cx)),
             Some(Ok(group)) => group,
         };
         let on = |kind| marks.iter().any(|m| m.kind == kind);
-        let mut why: Vec<&String> = [(Kind::Paused, &group.pause), (Kind::Slowed, &group.slow)]
-            .into_iter()
-            .filter(|(kind, _)| !on(*kind))
-            .filter_map(|(_, may)| may.as_ref().err())
-            .collect();
-        why.dedup();
+        let why = match (&group.pause, &group.slow) {
+            (Err(pause), Err(slow)) if pause == slow => vec![format!("{NEITHER} {pause}")],
+            (pause, slow) => [(Kind::Paused, NOT_PAUSED, pause), (Kind::Slowed, NOT_SLOWED, slow)]
+                .into_iter()
+                .filter(|(kind, ..)| !on(*kind))
+                .filter_map(|(_, what, may)| Some(format!("{what} {}", may.as_ref().err()?)))
+                .collect(),
+        };
         let pause = group.pause.is_ok().then(|| {
             action("calm-pause", IconName::Pause, PAUSE)
                 .disabled(self.busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.ask_to_pause(key, window, cx)))
         });
         let slow = group.slow.is_ok().then(|| {
-            action("calm-slow", IconName::Snail, SLOW)
+            action("calm-slow", IconName::Gauge, SLOW)
                 .disabled(self.busy)
                 .on_click(cx.listener(move |this, _, window, cx| this.slow(key, window, cx)))
         });
@@ -353,7 +359,7 @@ impl Render for Calm {
             d.child(caption(format!("For {}.", group.reach()), cx))
                 .child(actions().children(pause).children(slow))
         })
-        .children(why.into_iter().map(|w| footnote(w.clone(), cx)))
+        .children(why.into_iter().map(|w| footnote(w, cx)))
     }
 }
 
