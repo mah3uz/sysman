@@ -99,7 +99,8 @@ crates/sysman/src/
   time (sort, columns and tree are preferences); Explorer its window, pin,
   charts and compared processes; Connections its filters, grouping, selection,
   past range and which of its two lists showed; Security its range, search, selection and
-  the filters and order of each part, with the check that was open. The rest open fresh. Kept state lives for the
+  the filters and order of each part, with the check that was open, and in Activity the subject, its times, the
+  selected mark and what was below the axis. The rest open fresh. Kept state lives for the
   session and is never written to disk.
 - Links: a click that leads to another screen calls `navigate(tab, view, link)`
   with a `Link` (`ui/context.rs`): a range, a moment and a subject, each
@@ -225,6 +226,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Who or what a stacked chart is made of | `Theme::series` for the fills, five told apart by hue and by lightness or pattern, then grey for all the others; `legend::series` for each with its name and total, in the legend and in a tooltip |
 | The largest of many, by name | `charts::bars::bar`: name, a bar made of parts, the count. Ten at most, all against the largest of them; the note says how many there are |
 | When in the day something happens | `charts::heatmap::heatmap`: a row for each day, a cell for each hour, one hue, darker is more, with `shades` as its scale. An hour that was not measured is blank, not a zero |
+| The way from a thing to what it did | `did::action` in a details pane, `did::menu_item` in a menu, `did::person` for a user known by name |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
@@ -277,7 +279,7 @@ place with a picker of its own; Processes and Services have two, one for their i
   time stands still and is read again only until all of it has been written. Live rings are cut at its end.
 - `not_kept` says when the time is older than the collector keeps, with the limit from its settings.
   `TrendChart::reading` tells "Reading…" from "Nothing was recorded in this time"; neither is a line at zero.
-- Logs, Security, Findings, Connections and Explorer follow the same time through controls of their own. Each keeps
+- Logs, Security, Activity, Findings, Connections and Explorer follow the same time through controls of their own. Each keeps
   what it was showing until the shared time is changed elsewhere.
   - Logs: "This boot" or a finished boot is an exact time to the others; `since:`, `until:` and `around:` are too, except
     that a range with no start stays in Logs. An exact time from elsewhere is written into the question as `since:` and
@@ -285,12 +287,14 @@ place with a picker of its own; Processes and Services have two, one for their i
     This boot.
   - Security: 24 hr and 7 day are shared presets, 30 day and This boot exact times, All its own. A shorter shared preset
     shows as 24 hr, and it says so.
+  - Activity starts at 24 hr. Dragging along its axis gives an exact time; Escape, or the button beside the range, goes
+    back to the one before.
   - Findings (the top consumers) and Connections' past view start at 1 hr: a shorter shared preset shows as 1 hr, said
     beside it, and is not changed. Connections stays on Now when a preset is picked elsewhere, and goes to the past view
     for an exact time. Now ends the exact time for the others too.
   - Explorer: zoom, drag, Earlier/Later and go-to-time give an exact time, or the preset where the window is live and
     matches one. Pausing and pinning a moment stay in Explorer. Going live from an exact time returns to the preset.
-  - Escape does not end an exact time in Logs or Security.
+  - Escape does not end an exact time in Logs or in Security's other parts.
 
 Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap, bubbles and energy flow are separate small elements.
@@ -920,7 +924,8 @@ libsystemd the page falls back to `journalctl`; without either, it says so.
 
 **Security** (`screens/security/`, facts in `data/security/`) answers who has
 been on this computer, who used administrator rights, and whether something is
-worth changing. Its parts share one sidebar, search and inspector:
+worth changing. Its parts share one sidebar, search and inspector, except
+Activity:
 
 - *Sign-ins*: who is signed in now (logind, asked every 15 s while the view is
   open), then every user, address and way in with its count. Failures from the
@@ -946,6 +951,19 @@ worth changing. Its parts share one sidebar, search and inspector:
   not looked at, why it matters and how to change it, with a command only where
   the distribution is known. Ignore moves a line to the end; it comes back when
   something else is found (`app.security.ignored` in `ui.toml`).
+- *Activity* (`screens/security/activity/`, facts in `data/activity/`): what a
+  user, program, service, process or session did, or everything, on one time
+  axis. A lane for each kind, always in the same order, so that places are
+  learned. Where there is room a mark is one thing, else a bar is several, on a
+  square-root scale; how it ended is told by shape first: a dot, a ring for
+  failed, a diamond for refused or crashed. Asleep, off and not recorded are
+  hatched with their word. A lane with nothing is one thin line with the reason,
+  so an empty night and one that was not recorded never look alike. Below it is
+  the same as a list, for a process or session the tree of what started what,
+  and the starts per hour by program. A mark selected in one is selected in the
+  others; Enter opens it where it belongs. Left and right go along a lane, up
+  and down to the nearest mark of the next. "What it did" leads here from a
+  process, a service, a user and a session (`ui/did.rs`).
 
 The journal is read once per range, newest first, at most 500,000 lines or
 100,000 events; past that a banner says from when. Kernel and audit lines
