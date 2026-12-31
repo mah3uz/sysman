@@ -436,3 +436,15 @@ fn all_there_is_to_press_has_a_name(cx: &mut TestAppContext) {
     scene.finish();
     assert_eq!(nameless(&met(scene.cx)), none, "the result");
 }
+
+#[gpui::test]
+fn the_review_opens_and_runs_by_keys_alone(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    scene.keys("down down down down space down space down down down right down space");
+    scene.keys("down down down down down space");
+    assert_eq!(scene.ticked(), ["build:weather-station", "trash", "maps", "previews"]);
+    scene.keys("tab tab space");
+    assert!(scene.find("free-space-clear").is_some(), "{}", scene.texts());
+    scene.keys("pagedown pagedown tab tab space");
+    assert_eq!(scene.begun(), 1);
+}
