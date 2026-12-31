@@ -346,3 +346,17 @@ fn a_row_taken_by_mouse_is_walked_on_by_keys(cx: &mut TestAppContext) {
     let selected = |cx: &mut VisualTestContext| services.read_with(cx, |s, cx| s.rows(cx).selected.clone());
     crate::ui::widgets::table::worked_by_mouse(keys, true, selected, cx);
 }
+
+#[gpui::test]
+fn every_thing_to_press_in_services_is_named_and_a_row_is_one_sentence(cx: &mut TestAppContext) {
+    use crate::ui::widgets::table::Rows;
+    use crate::ui::widgets::{met, nameless};
+
+    let (services, cx) = open(vec![fake::unit("z.service", "failed", "failed")], to("z.service"), cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    settle(cx);
+    let all = met(cx);
+    assert_eq!(nameless(&all), Vec::<String>::new());
+    let row = services.read_with(cx, |this, cx| this.rows(cx).name(0, cx));
+    assert!(row.starts_with("z, failed"), "{row}");
+}

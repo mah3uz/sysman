@@ -89,3 +89,17 @@ pub(crate) fn nameless(all: &[gpui_base::test_support::ElementSnapshot]) -> Vec<
         .map(|e| format!("{:?}", e.path()))
         .collect()
 }
+
+/// Enter and Space act when the key comes up, which a test keystroke alone never does.
+#[cfg(test)]
+pub(crate) fn press(key: &str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    let keystroke = gpui::Keystroke::parse(key).expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+/// A pressable block. `test_support` wraps it in another type where the tests' dependencies are built in.
+pub trait Block: gpui::StatefulInteractiveElement + gpui::ParentElement + gpui::Styled + gpui::IntoElement {}
+
+impl<E: gpui::StatefulInteractiveElement + gpui::ParentElement + gpui::Styled + gpui::IntoElement> Block for E {}

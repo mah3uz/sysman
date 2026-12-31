@@ -13,7 +13,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
 use crate::ui::widgets::state;
-use crate::ui::widgets::text::caption;
+use crate::ui::widgets::text::{caption, caption_said, pair, said};
 
 pub fn inspector(id: &'static str, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
@@ -80,9 +80,9 @@ pub fn title(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(name.into()),
+                        .child(said(name)),
                 )
-                .child(caption(detail, cx).font_features(t.numbers.clone())),
+                .child(caption_said(detail, cx).font_features(t.numbers.clone())),
         )
         .child(div().flex_1())
         .child(
@@ -115,17 +115,17 @@ pub fn state_line(
                 .flex_shrink_0()
                 .text_color(t.ink(colour))
                 .font_weight(t.weight_semibold)
-                .child(word.into()),
+                .child(said(word)),
         )
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_color(t.text_secondary)
-                .child(format!("· {}", of.into())),
+                .child(said(format!("· {}", of.into()))),
         )
         .child(div().flex_1())
-        .child(div().flex_shrink_0().text_color(t.text_secondary).child(at.into()))
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(said(at)))
 }
 
 pub fn facts_card(cx: &App) -> Div {
@@ -144,26 +144,18 @@ pub fn facts_card(cx: &App) -> Div {
     )
 }
 
+#[track_caller]
 pub fn fact(label: impl Into<SharedString>, value: impl Into<SharedString>, label_width: f32, cx: &App) -> Div {
     let t = theme(cx);
-    div()
+    let (label, value): (SharedString, SharedString) = (label.into(), value.into());
+    let row = pair(&label, &value)
         .flex()
         .flex_row()
         .gap(rem_px(8.))
         .text_size(t.caption)
-        .child(
-            div()
-                .w(rem_px(label_width))
-                .text_color(t.text_secondary)
-                .child(label.into()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_features(t.numbers.clone())
-                .child(value.into()),
-        )
+        .child(div().w(rem_px(label_width)).text_color(t.text_secondary).child(label))
+        .child(div().flex_1().min_w_0().font_features(t.numbers.clone()).child(value));
+    div().child(row)
 }
 
 pub fn copyable(id: &'static str, label: &str, value: Option<String>, absent: &str, cx: &App) -> Div {
@@ -193,8 +185,8 @@ pub fn copyable(id: &'static str, label: &str, value: Option<String>, absent: &s
                 }),
         )
         .child(match value {
-            Some(value) => text.text_color(t.text).child(value),
-            None => text.text_color(t.text_tertiary).child(absent.to_owned()),
+            Some(value) => text.text_color(t.text).child(said(value)),
+            None => text.text_color(t.text_tertiary).child(said(absent.to_owned())),
         })
 }
 

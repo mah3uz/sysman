@@ -5,6 +5,7 @@ mod tests;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -31,7 +32,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel;
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::state::{State, banner, reading, state};
-use crate::ui::widgets::text::{body, caption, footnote};
+use crate::ui::widgets::text::{body, caption_said, footnote_said};
 use crate::ui::widgets::timeline::{self, Span};
 use crate::ui::widgets::toolbar::toolbar;
 
@@ -191,7 +192,7 @@ impl Boot {
                     .small()
                     .icon(Icon::new(IconName::RefreshCw))
                     .disabled(found.is_none())
-                    .tooltip("Read both again")
+                    .map(|b| crate::ui::widgets::button::named(b, "Read both again"))
                     .ml_auto()
                     .on_click(cx.listener(|this, _, _, cx| this.read_both(cx))),
             );
@@ -232,7 +233,7 @@ impl Boot {
             .flex_col()
             .gap(rem_px(3.))
             .child(body(headline(c), cx).font_weight(semibold))
-            .child(footnote(alike(c), cx));
+            .child(footnote_said(alike(c), cx));
         let sections = [
             self.changes(c, cx),
             self.times(c, window, cx),
@@ -277,8 +278,9 @@ impl Boot {
             .ml(px(0.))
         });
         let opened = open.then(|| lines.by_ref().take(MOST).collect::<Vec<_>>());
-        let left = (open && more > MOST)
-            .then(|| caption(format!("The first {MOST} of them are shown. The rest are in Logs."), cx).px(rem_px(6.)));
+        let left = (open && more > MOST).then(|| {
+            caption_said(format!("The first {MOST} of them are shown. The rest are in Logs."), cx).px(rem_px(6.))
+        });
         div()
             .flex()
             .flex_col()
@@ -311,9 +313,9 @@ impl Boot {
         Some(
             panel::section(IconName::PencilLine, "Also changed", cx)
                 .gap(rem_px(8.))
-                .child(footnote(note, cx))
+                .child(footnote_said(note, cx))
                 .children(list)
-                .children(c.changes_unread.clone().map(|text| caption(text, cx))),
+                .children(c.changes_unread.clone().map(|text| caption_said(text, cx))),
         )
     }
 
@@ -363,7 +365,7 @@ impl Boot {
                 .gap(rem_px(8.))
                 .children(bars)
                 .children(list)
-                .children(said::small(c).map(|text| caption(text, cx))),
+                .children(said::small(c).map(|text| caption_said(text, cx))),
         )
     }
 
@@ -415,7 +417,7 @@ impl Boot {
         Some(
             panel::section(IconName::FileText, "Messages of one start only", cx)
                 .gap(rem_px(8.))
-                .child(footnote(note, cx))
+                .child(footnote_said(note, cx))
                 .child(self.listed("compare-said", lines, first, rest, cx)),
         )
     }
@@ -464,10 +466,12 @@ fn line(
     cx: &App,
 ) -> Stateful<Div> {
     let whole = text.clone();
+    let said = format!("{text}, {note}");
     link_line(id, icon, tint, text, cx)
+        .aria_label(said)
         .truncate()
         .child(
-            caption(note, cx)
+            caption_said(note, cx)
                 .flex_shrink_0()
                 .font_features(theme(cx).numbers.clone()),
         )

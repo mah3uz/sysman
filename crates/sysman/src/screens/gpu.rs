@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, relative,
@@ -658,6 +659,11 @@ impl Gpu {
         cx: &App,
     ) -> AnyElement {
         card(id, label, color, cx)
+            .role(Role::Button)
+            .aria_label(match &detail {
+                Some(detail) => format!("{label}: {value}, {detail}"),
+                None => format!("{label}: {value}"),
+            })
             .child(value_row(value, detail, cx))
             .child(spark)
             .on_click(self.expand(field))

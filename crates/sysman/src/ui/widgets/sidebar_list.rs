@@ -157,6 +157,7 @@ pub fn item_count(n: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// Under an [`item`] whose count alone would mislead, such as a zero that was never counted.
+#[track_caller]
 pub fn item_note(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
@@ -165,5 +166,5 @@ pub fn item_note(text: impl Into<SharedString>, cx: &App) -> Div {
         .pb(rem_px(3.))
         .text_size(t.small_caption)
         .text_color(t.text_tertiary)
-        .child(text.into())
+        .child(said(text))
 }

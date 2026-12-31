@@ -20,7 +20,7 @@ use crate::ui::widgets::inspector::{
 };
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::command;
-use crate::ui::widgets::text::{caption, footnote, mono};
+use crate::ui::widgets::text::{caption_said, footnote_said, mono};
 
 pub fn cause(item: &Item) -> String {
     let user = &item.user;
@@ -150,7 +150,17 @@ fn still_on(item: &Item) -> String {
 }
 
 impl Startup {
-    fn ask_to_turn_off(&self, item: &Item, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the selected row's buttons would do now: the item, its name, whether it can be turned off and is expected.
+    pub(super) fn selected_item(&self, cx: &App) -> Option<(Item, String, bool, bool)> {
+        let rows = self.rows(cx);
+        let row = rows.get(rows.selected.as_ref()?)?;
+        let item = row.item()?;
+        let busy = self.off.as_ref().is_some_and(|o| o.result.is_none());
+        let off = can_turn_off(item) && !holds_system(item) && !busy;
+        Some((item.clone(), row.name(), off, row.expected))
+    }
+
+    pub(super) fn ask_to_turn_off(&self, item: &Item, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let item = item.clone();
         let id = item.unit();
         let cuts_off = cx.background_executor().spawn(async move {
@@ -201,7 +211,7 @@ impl Startup {
             return body
                 .child(title(large(IconName::CircleSlash), name, said, close, cx))
                 .children(self.outcome(key, None, cx))
-                .children(off.map(|_| footnote("To have it back, enable it under Services.", cx)))
+                .children(off.map(|_| footnote_said("To have it back, enable it under Services.", cx)))
                 .into_any_element();
         };
         let Some(item) = row.item() else {
@@ -219,7 +229,7 @@ impl Startup {
                             "",
                             cx,
                         ))
-                        .child(footnote(format!("Why: {}", row.runs()), cx)),
+                        .child(footnote_said(format!("Why: {}", row.runs()), cx)),
                 )
                 .into_any_element();
         };
@@ -239,7 +249,7 @@ impl Startup {
                     .child(state_line(colour(tone, t), word, noun(item.kind), String::new(), cx))
                     .child(div().text_size(t.caption).child(said))
                     .child(self.buttons(&row, item, cx))
-                    .children(instead(item).map(|text| caption(text, cx)))
+                    .children(instead(item).map(|text| caption_said(text, cx)))
                     .children(self.outcome(key, Some(item), cx)),
             )
             .child(facts(&row, item, cx))
@@ -316,7 +326,7 @@ fn place(row: &Row, item: &Item, cx: &App) -> Div {
                 .flex_row()
                 .items_center()
                 .gap(rem_px(6.))
-                .child(footnote("In your own crontab. To change it:", cx))
+                .child(footnote_said("In your own crontab. To change it:", cx))
                 .children(command("crontab -e", cx)),
         );
     }

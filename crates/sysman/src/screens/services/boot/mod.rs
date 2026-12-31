@@ -36,7 +36,7 @@ use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, reading, state};
 use crate::ui::widgets::table::{self};
-use crate::ui::widgets::text::{body, caption, footnote};
+use crate::ui::widgets::text::{body, caption_said, footnote_said};
 use crate::ui::widgets::timeline::{self, COLUMN_MAX, Column, LANE, Span, columns, cut_above, lane_label, spans};
 use crate::ui::widgets::{hairline_bottom, hairline_top};
 
@@ -251,7 +251,7 @@ impl Boot {
                     .small()
                     .icon(Icon::new(IconName::RefreshCw))
                     .disabled(self.reading())
-                    .tooltip("Read it again")
+                    .map(|b| crate::ui::widgets::button::named(b, "Read it again"))
                     .ml_auto()
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
             )
@@ -343,7 +343,7 @@ impl Boot {
                     .flex_col()
                     .gap(rem_px(3.))
                     .child(body(headline(boot), cx).font_weight(t.weight_semibold))
-                    .children((!more.is_empty() && room >= NARROW).then(|| footnote(more.join(" "), cx))),
+                    .children((!more.is_empty() && room >= NARROW).then(|| footnote_said(more.join(" "), cx))),
             )
             .children(switch);
         let bars = boot.phases.iter().filter_map(|p| {
@@ -397,7 +397,7 @@ impl Boot {
             .flex_col()
             .gap(rem_px(2.))
             .child(colours(phases, cx))
-            .children(missing(boot).map(|text| caption(text, cx)))
+            .children(missing(boot).map(|text| caption_said(text, cx)))
     }
 
     fn trend(&self, open: bool, room: f32, cx: &mut Context<Self>) -> Div {
@@ -431,7 +431,7 @@ impl Boot {
                             })
                             .flex_shrink_0(),
                         )
-                        .child(footnote(said, cx).flex_1().map(|d| match open {
+                        .child(footnote_said(said, cx).flex_1().map(|d| match open {
                             true => d.min_w(rem_px(180.)),
                             false => d.min_w_0().truncate(),
                         }))
@@ -516,7 +516,7 @@ impl Boot {
             .gap(rem_px(3.))
             .child(columns("boot-starts", each.collect(), colours, usual, open, menu, cx))
             .child(timeline::ticks(days, cx).w(rem_px(COLUMN_MAX * count)).max_w_full())
-            .child(caption(notes.join(" "), cx))
+            .child(caption_said(notes.join(" "), cx))
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {

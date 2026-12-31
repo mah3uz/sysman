@@ -4,6 +4,8 @@ mod list;
 #[cfg(test)]
 mod tests;
 
+use crate::ui::actions::RunScheduled;
+use crate::ui::widgets::ring;
 #[cfg(not(test))]
 use std::path::Path;
 use std::time::Duration;
@@ -40,7 +42,7 @@ use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
-use crate::ui::widgets::text::caption;
+use crate::ui::widgets::text::caption_said;
 use crate::ui::widgets::timeline::{self, LANE, Span, lane_label, placed, slice, spans};
 
 /// Nothing announces that a timer was started or a crontab changed, so all is read again this often.
@@ -525,7 +527,7 @@ impl Scheduled {
                 .child(timeline::ticks(ticks, cx).ml(rem_px(labels)).mt(rem_px(2.)))
                 .when(room >= NARROW, |d| {
                     d.child(self.legend(cx).mt(rem_px(4.)))
-                        .children(self.not_shown().map(|text| caption(text, cx).mt(rem_px(2.))))
+                        .children(self.not_shown().map(|text| caption_said(text, cx).mt(rem_px(2.))))
                 })
         });
         hairline_bottom(
@@ -615,9 +617,12 @@ impl Scheduled {
         });
         let key = lane.key.clone();
         let selected = key.is_some() && key == self.rows(cx).selected;
-        div()
-            .id(("scheduled-lane", i))
-            .flex()
+        let line = div().id(("scheduled-lane", i));
+        let line = match key {
+            Some(_) => ring::press(line, format!("{}, {} runs", lane.name, lane.runs), t.blue).aria_selected(selected),
+            None => line,
+        };
+        line.flex()
             .flex_row()
             .items_center()
             .rounded(rem_px(4.))
@@ -827,6 +832,10 @@ impl Render for Scheduled {
         let banners = self.banners(cx);
         let body = self.body(cx);
         let toolbar = self.toolbar(cx);
-        self.page(toolbar, banners, panes, [strip, body], cx)
+        let runnable = self.runnable(cx);
+        let page = self.page(toolbar, banners, panes, [strip, body], cx);
+        page.when_some(runnable, |page, id| {
+            page.on_action(cx.listener(move |this, _: &RunScheduled, window, cx| this.ask_to_run(&id, window, cx)))
+        })
     }
 }

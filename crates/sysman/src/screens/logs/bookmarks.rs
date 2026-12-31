@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, px,
@@ -391,7 +392,7 @@ impl Logs {
         Button::new("logs-bookmarks")
             .small()
             .icon(Icon::new(IconName::Bookmark))
-            .tooltip("Bookmarks")
+            .map(|b| crate::ui::widgets::button::named(b, "Bookmarks"))
             .on_click(cx.listener(|this, _, window, cx| this.open_marks(window, cx)))
     }
 
@@ -549,7 +550,7 @@ impl Shelf {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
-                .tooltip(tooltip)
+                .map(|b| crate::ui::widgets::button::named(b, tooltip))
         };
         let buttons = div()
             .flex()
@@ -603,6 +604,17 @@ impl Shelf {
         let text = b.text.lines().take(TEXT_LINES).collect::<Vec<_>>().join("\n");
         hairline_bottom(div(), t)
             .id(("logs-mark", ix))
+            .map(|d| {
+                crate::ui::widgets::ring::stop(
+                    d,
+                    format!(
+                        "Bookmark, {}: {}",
+                        b.source,
+                        if b.note.is_empty() { &b.text } else { &b.note }
+                    ),
+                    t.blue,
+                )
+            })
             .w_full()
             .flex()
             .flex_col()

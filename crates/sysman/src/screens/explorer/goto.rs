@@ -251,6 +251,7 @@ impl Explorer {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
+                .accessibility_label(if months < 0 { "Previous month" } else { "Next month" })
                 .disabled(!enabled)
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| this.goto_month(months, cx)).ok();
@@ -331,10 +332,12 @@ impl Explorer {
         let valid = goto.time.is_some();
         let stepper = |id: &'static str, icon: IconName, minutes: i64| {
             let me = me.clone();
+            let way = if minutes < 0 { "earlier" } else { "later" };
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
+                .accessibility_label(format!("{} minutes {way}", minutes.abs()))
                 .disabled(!valid)
                 .on_click(move |_, window, cx| {
                     me.update(cx, |this, cx| this.goto_step(minutes, window, cx)).ok();

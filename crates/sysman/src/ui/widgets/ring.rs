@@ -1,6 +1,6 @@
 use gpui::{
-    App, Div, Entity, Focusable, Hsla, InteractiveElement, IntoElement, Rems, RenderOnce, Stateful, Styled, Window,
-    div, prelude::FluentBuilder, px, transparent_black,
+    App, Div, Entity, Focusable, Hsla, InteractiveElement, IntoElement, Rems, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
 use gpui_component::input::InputState;
 
@@ -14,6 +14,20 @@ pub fn ring(control: Stateful<Div>, colour: Hsla) -> Stateful<Div> {
         .mx(px(-1.))
         .border_color(transparent_black())
         .focus_visible(move |d| d.border_color(colour))
+}
+
+/// [`ring`] on something to press: it says what it is, and Enter or Space does what a click does.
+pub fn press(control: Stateful<Div>, name: impl Into<SharedString>, colour: Hsla) -> Stateful<Div> {
+    ring(control, colour)
+        .my(px(-1.))
+        .role(Role::Button)
+        .aria_label(name.into())
+}
+
+/// For a block with a border or a shape of its own: named, a stop of Tab, and bordered while reached by keyboard.
+pub fn stop(control: Stateful<Div>, name: impl Into<SharedString>, colour: Hsla) -> Stateful<Div> {
+    let control = control.role(Role::Button).aria_label(name.into()).tab_index(0);
+    control.focus_visible(move |d| d.border_1().border_color(colour))
 }
 
 #[derive(IntoElement)]

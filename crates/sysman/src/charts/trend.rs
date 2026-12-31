@@ -4,11 +4,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, Background, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
-    ElementId, Font, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Path, PathBuilder, Pixels, Point, Render, RenderOnce, SharedString, StyleRefinement,
-    Styled, TextAlign, TextRun, TransformationMatrix, Window, canvas, div, fill, linear_color_stop, linear_gradient,
-    outline, point, px, size,
+    ElementId, Font, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Path, PathBuilder, Pixels, Point, Render, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextRun, TransformationMatrix,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, outline, point, px, size,
 };
+use gpui_base::TestSupportExt as _;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -1086,6 +1087,25 @@ pub(crate) fn dot(center: Point<Pixels>, r: Pixels, color: Hsla) -> gpui::PaintQ
 }
 
 impl TrendChart {
+    /// Each line in words: its newest reading, and the lowest and highest of the time shown.
+    fn sentence(&self) -> String {
+        let lines = self.lines.iter().filter_map(|line| {
+            let data = || self.visible(line);
+            let now = data().last()?.avg;
+            let low = data().map(|b| b.min).fold(f64::INFINITY, f64::min);
+            let high = data().map(|b| b.max).fold(f64::NEG_INFINITY, f64::max);
+            let say = |v| self.unit.format(v);
+            let (label, now, low, high) = (&line.label, say(now), say(low), say(high));
+            Some(format!("{label} chart: now {now}, lowest {low}, highest {high}"))
+        });
+        let said = lines.collect::<Vec<_>>().join(". ");
+        match self.empty {
+            _ if !said.is_empty() => said,
+            Some(why) => format!("Chart: {why}"),
+            None => "Chart with no readings".to_owned(),
+        }
+    }
+
     fn canvas(self) -> AnyElement {
         canvas(
             |_, _, _| (),
@@ -1124,16 +1144,22 @@ impl RenderOnce for TrendChart {
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element()
         };
-        div().relative().w_full().h(height).child(base).child(
-            canvas(
-                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                move |bounds, hitbox, window, cx| cursor.paint_cursor_layer(bounds, hitbox, window, cx),
+        let said = cursor.sentence();
+        let described = div().id("chart").role(Role::Image).aria_label(SharedString::from(said));
+        let chart = div().relative().w_full().h(height);
+        chart
+            .child(described.absolute().top_0().left_0().size_full().test_support())
+            .child(base)
+            .child(
+                canvas(
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| cursor.paint_cursor_layer(bounds, hitbox, window, cx),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
     }
 }
 
@@ -1170,6 +1196,15 @@ mod tests {
         let at = |f: f32| point(plot.left() + plot.size.width * f, plot.center().y);
         cx.simulate_mouse_down(at(a), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(at(b), MouseButton::Left, Modifiers::default());
+    }
+
+    #[test]
+    fn a_chart_says_what_it_shows_to_one_who_cannot_see_it() {
+        let data = [(900, 0., 1., 99.), (1100, 10., 20., 30.), (1900, 5., 42., 90.)];
+        let data = data.map(|(t, min, avg, max)| Bucket { t, min, avg, max });
+        let chart = TrendChart::new(ChartState::new(), 0, (1000., 2000.), 10., 25.);
+        let chart = chart.line(Rc::from(data), gpui::red(), "CPU");
+        assert_eq!(chart.sentence(), "CPU chart: now 42%, lowest 5%, highest 90%");
     }
 
     #[gpui::test]

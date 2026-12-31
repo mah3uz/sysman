@@ -69,10 +69,15 @@ impl Find {
             .ghost()
             .small()
             .icon(Icon::new(IconName::SquareTerminal))
-            .tooltip(if narrow {
-                "Copy as command"
-            } else {
-                "The same search for a terminal"
+            .map(|b| {
+                crate::ui::widgets::button::named(
+                    b,
+                    if narrow {
+                        "Copy as command"
+                    } else {
+                        "The same search for a terminal"
+                    },
+                )
             })
             .disabled(!self.form.asks())
             .tab_stop(self.form.asks())
@@ -188,7 +193,7 @@ impl Find {
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis))
-            .tooltip("Choose the folder")
+            .map(|b| crate::ui::widgets::button::named(b, "Choose the folder"))
             .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)));
         let named = |all: &[(u64, &'static str)]| all.iter().map(|(v, l)| (*v, (*l).into())).collect();
         let bar = toolbar(cx).flex_wrap().gap(rem_px(4.)).child(
@@ -244,7 +249,7 @@ impl Find {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Take all filters off")
+                    .map(|b| crate::ui::widgets::button::named(b, "Take all filters off"))
                     .on_click(cx.listener(|this, _, _, cx| this.refine(Form::clear_filters, cx))),
             )
         })

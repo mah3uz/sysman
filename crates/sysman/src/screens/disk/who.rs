@@ -393,7 +393,7 @@ impl WhoUses {
             } else {
                 IconName::ChevronRight
             }))
-            .tooltip(if open { "Hide its files" } else { "Show its files" })
+            .map(|b| crate::ui::widgets::button::named(b, if open { "Hide its files" } else { "Show its files" }))
             .on_click(cx.listener(move |this, _, _, cx| this.unfold(pid, cx)));
         let service = p.service.clone().map(|(name, user)| {
             let label = clean(&why::unescape(&name));

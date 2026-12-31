@@ -6,7 +6,8 @@ use super::*;
 use crate::data::startup::Owner;
 use crate::data::units::about::CutsOff;
 use crate::data::units::fake;
-use crate::ui::shell::{settle, test_window};
+use crate::ui::shell::{Tab, settle, test_window};
+use crate::ui::views::View;
 use crate::ui::widgets::inspector::Outcome;
 use crate::ui::widgets::mark::Tone;
 
@@ -311,4 +312,30 @@ fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
     assert!(selected(cx).is_some());
     cx.simulate_keystrokes("escape");
     assert_eq!(selected(cx), None);
+}
+
+#[gpui::test]
+fn what_the_startup_buttons_do_is_offered_to_the_palette_for_the_selected_row(cx: &mut TestAppContext) {
+    use crate::ui::actions::{ExpectStartup, TurnOffStartup};
+    use crate::ui::widgets::table::Rows;
+    use crate::ui::widgets::{met, nameless};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("startup.json");
+    set(vec![thing("unit:user:sync.service", Kind::Unit)], no_helper(), &path);
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| crate::ui::shell::navigate(Tab::Services, View::Startup, Default::default(), cx));
+    settle(cx);
+    let view: Entity<Startup> = shell.read_with(cx, |shell, _| shell.screen().expect("Startup is open"));
+    let offered = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            [&TurnOffStartup as &dyn gpui::Action, &ExpectStartup].map(|a| window.is_action_available(a, cx))
+        })
+    };
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(offered(cx), [true, true]);
+    assert_eq!(nameless(&met(cx)), Vec::<String>::new());
+    let row = view.read_with(cx, |v, cx| v.rows(cx).name(0, cx));
+    assert!(row.starts_with("sync.service, ") || row.starts_with("sync, "), "{row}");
 }

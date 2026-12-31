@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::Role;
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -236,7 +237,7 @@ impl DiskMap {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
-                .tooltip(tooltip)
+                .map(|b| crate::ui::widgets::button::named(b, tooltip))
                 .disabled(to.is_none())
                 .tab_stop(to.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.retrace(by, cx)))
@@ -265,6 +266,7 @@ impl DiskMap {
             .children(parts.into_iter().enumerate().flat_map(|(i, part)| {
                 let id = part.or(hidden).unwrap_or(ROOT);
                 let text = part.map_or_else(|| "…".to_string(), name);
+                let said = format!("Go to {text}");
                 let crumb = div()
                     .id(("disk-map-crumb", i))
                     .px(rem_px(4.))
@@ -276,6 +278,8 @@ impl DiskMap {
                     crumb.font_weight(t.weight_semibold).text_color(t.text)
                 } else {
                     ring(crumb, t.blue)
+                        .role(Role::Button)
+                        .aria_label(said)
                         .cursor_pointer()
                         .hover(|d| d.text_color(t.text).bg(t.card_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.zoom_to(id, cx)))
@@ -464,7 +468,7 @@ impl DiskMap {
                 let of = self.selected.unwrap_or(self.zoom);
                 cx.write_to_clipboard(ClipboardItem::new_string(path_of(&tree, of).display().to_string()));
             }
-            Some(ListKey::Close) | None => return false,
+            Some(ListKey::Menu | ListKey::Close) | None => return false,
         }
         true
     }

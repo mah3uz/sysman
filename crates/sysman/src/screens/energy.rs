@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -1040,7 +1041,10 @@ impl Energy {
         range: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let said = format!("{label}: {value}, {}, {range}", detail.as_deref().unwrap_or_default());
         card(id, label, colour, cx)
+            .role(Role::Button)
+            .aria_label(said)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(kind, cx)))
             .child(big_value(value, cx))
@@ -1791,6 +1795,8 @@ impl Energy {
             let mut block = rows(5.).child(
                 div()
                     .id("energy-board-toggle")
+                    .map(|d| crate::ui::widgets::ring::stop(d, "Board voltage pins", t.blue))
+                    .aria_expanded(open)
                     .flex()
                     .flex_row()
                     .items_center()

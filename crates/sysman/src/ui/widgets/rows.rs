@@ -1,8 +1,13 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder,
+    uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 
@@ -50,6 +55,77 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
         .cursor_pointer()
         .when(selected, |d| d.bg(t.row_selected))
         .when(!selected, |d| d.hover(|d| d.bg(t.card)))
+        .when(selected, |d| d.child(menu_anchor()))
+}
+
+thread_local! {
+    static MENU_WANTED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Opens the menu of the selected row, the same one a right click on it opens.
+pub fn open_menu(window: &mut Window) {
+    MENU_WANTED.set(Some(Instant::now()));
+    window.refresh();
+}
+
+fn right_click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        let button = MouseButton::Right;
+        let down = MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+}
+
+/// For a card or line with a right-click menu of its own: the menu key or Shift+F10 opens it while it has the keys.
+pub fn menu_by_key(element: Stateful<Div>) -> Stateful<Div> {
+    let at = Rc::new(Cell::new(None));
+    let seen = at.clone();
+    element
+        .on_key_down(move |e, window, cx| {
+            if list_key(e) == Some(ListKey::Menu)
+                && let Some(position) = at.get()
+            {
+                cx.stop_propagation();
+                right_click(position, window, cx);
+            }
+        })
+        .child(
+            canvas(move |bounds, _, _| seen.set(Some(bounds.center())), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+}
+
+/// Goes into the selected row, the only one that knows where it stands.
+pub fn menu_anchor() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, (), window, cx| {
+            // a row that was out of sight when asked must not open a menu later
+            let asked = MENU_WANTED.take();
+            if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                right_click(bounds.center(), window, cx);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub fn cell(text: impl Into<SharedString>, width: f32, cx: &App) -> Div {
@@ -66,6 +142,7 @@ pub enum ListKey {
     Open,
     Copy,
     Close,
+    Menu,
 }
 
 const PAGE: isize = 20;
@@ -73,7 +150,7 @@ const PAGE: isize = 20;
 /// The key context of a screen that has a list, so its keys are told only there.
 pub const LIST_CONTEXT: &str = "List";
 
-pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
+pub const LIST_KEYS: [(&str, ListKey, &str); 10] = [
     ("up", ListKey::Step(-1), "Row above"),
     ("down", ListKey::Step(1), "Row below"),
     ("pageup", ListKey::Step(-PAGE), "A page up"),
@@ -82,6 +159,7 @@ pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
     ("end", ListKey::Step(isize::MAX), "Last row"),
     ("enter", ListKey::Open, "Open the details"),
     ("ctrl-c", ListKey::Copy, "Copy the row"),
+    ("shift-f10", ListKey::Menu, "Open the row's menu"),
     (
         "escape",
         ListKey::Close,
@@ -92,8 +170,14 @@ pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
 pub fn list_key(e: &KeyDownEvent) -> Option<ListKey> {
     let pressed = |keys: &str| match keys.strip_prefix("ctrl-") {
         Some(key) => e.keystroke.modifiers.control && key == e.keystroke.key,
-        None => keys == e.keystroke.key,
+        None => match keys.strip_prefix("shift-") {
+            Some(key) => e.keystroke.modifiers.shift && key == e.keystroke.key,
+            None => keys == e.keystroke.key,
+        },
     };
+    if e.keystroke.key == "menu" {
+        return Some(ListKey::Menu);
+    }
     LIST_KEYS
         .iter()
         .find(|(keys, ..)| pressed(keys))
@@ -119,10 +203,7 @@ pub fn step(from: Option<usize>, count: usize, by: isize, selectable: impl Fn(us
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui::{Context, IntoElement, Render, ScrollStrategy, TestAppContext};
+    use gpui::{Context, Render, ScrollStrategy, TestAppContext};
 
     use super::*;
     use crate::ui::theme::{Appearance, TextSize, install};
@@ -189,6 +270,41 @@ mod tests {
                 .flex_col()
                 .child(rows("long", COUNT, &self.0, build, cx))
         }
+    }
+
+    struct Menus(gpui::FocusHandle);
+
+    impl Render for Menus {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use gpui_component::menu::ContextMenuExt;
+            let line = div().id("line").track_focus(&self.0).w(gpui::px(200.)).h(gpui::px(30.));
+            let line = menu_by_key(line).context_menu(|menu, _, _| menu.label("Ask"));
+            let selected = row("row", true, cx).on_mouse_down(MouseButton::Right, |_, _, cx| cx.set_global(Asked));
+            div().size_full().child(line).child(selected)
+        }
+    }
+
+    struct Asked;
+
+    impl gpui::Global for Asked {}
+
+    #[gpui::test]
+    fn what_is_only_in_a_right_click_menu_is_reached_by_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| Menus(cx.focus_handle()));
+        let keys = view.read_with(cx, |view, _| view.0.clone());
+        cx.update(|window, cx| keys.focus(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        let focused = cx.update(|window, cx| window.focused(cx));
+        assert!(focused.is_some_and(|f| f != keys), "the line's menu has the keys");
+        cx.update(|window, _| open_menu(window));
+        cx.run_until_parked();
+        assert!(cx.has_global::<Asked>(), "the selected row was right clicked");
     }
 
     const COUNT: usize = 2_000_000;

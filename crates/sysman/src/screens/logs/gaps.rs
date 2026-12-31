@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -87,10 +88,15 @@ impl Logs {
             .small()
             .icon(Icon::new(IconName::Timer))
             .selected(shown)
-            .tooltip(if shown {
-                "Hide the time between rows"
-            } else {
-                "Show the time between rows"
+            .map(|b| {
+                crate::ui::widgets::button::named(
+                    b,
+                    if shown {
+                        "Hide the time between rows"
+                    } else {
+                        "Show the time between rows"
+                    },
+                )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.set_gaps(!shown, cx)));
         div()

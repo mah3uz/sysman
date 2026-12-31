@@ -577,10 +577,15 @@ impl Connections {
                         .small()
                         .icon(Icon::new(IconName::ListTree))
                         .selected(grouped)
-                        .tooltip(if grouped {
-                            "Show every connection on its own"
-                        } else {
-                            "Group by app and address"
+                        .map(|b| {
+                            crate::ui::widgets::button::named(
+                                b,
+                                if grouped {
+                                    "Show every connection on its own"
+                                } else {
+                                    "Group by app and address"
+                                },
+                            )
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.current_mut().with(cx, |t| {
@@ -1051,6 +1056,7 @@ impl Render for Connections {
                     Some(ListKey::Copy) if this.keys.is_focused(window) && this.inspected.is_some() => {
                         this.copy_row(cx)
                     }
+                    Some(ListKey::Menu) if this.keys.is_focused(window) => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Step(by)) => match this.show {
                         Show::Talking => this.current_mut().step(by, cx),
                         Show::Listening => this.listening.step(by, cx),

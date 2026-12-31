@@ -80,7 +80,7 @@ pub(crate) fn place(shown: String, cx: &App) -> Div {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Copy))
-                .tooltip("Copy path")
+                .map(|b| crate::ui::widgets::button::named(b, "Copy path"))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
         )
 }
@@ -93,7 +93,11 @@ pub(crate) fn button(
     tooltip: &'static str,
 ) -> Button {
     if narrow {
-        Button::new(key).ghost().small().icon(Icon::new(icon)).tooltip(label)
+        Button::new(key)
+            .ghost()
+            .small()
+            .icon(Icon::new(icon))
+            .map(|b| crate::ui::widgets::button::named(b, label))
     } else {
         action(key, icon, label).tooltip(tooltip)
     }
@@ -200,7 +204,7 @@ pub(crate) fn who_panel(
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::X))
-                .tooltip("Close")
+                .map(|b| crate::ui::widgets::button::named(b, "Close"))
                 .on_click(on_close),
         )
 }

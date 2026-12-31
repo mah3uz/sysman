@@ -41,6 +41,7 @@ use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
+use crate::ui::widgets::rows;
 use crate::ui::widgets::text::caption;
 
 const BUCKETS: u32 = 120;
@@ -741,6 +742,7 @@ impl Dashboard {
                     pressure_colour,
                     index.map_or("–".into(), |i| format!("{i:.0}%")),
                     fixed(self.spark(Metric::Pressure, pressure_colour, cx), 100., "100%"),
+                    Unit::Percent,
                     cx,
                 )
                 .on_click(self.expand(Metric::Pressure)),
@@ -752,6 +754,7 @@ impl Dashboard {
                     t.green,
                     value(memory.map(|m| m.available_bytes)),
                     fixed(self.spark(Metric::Available, t.green, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Available)),
@@ -763,6 +766,7 @@ impl Dashboard {
                     t.blue,
                     value(memory.and_then(|m| m.anon_bytes)),
                     fixed(self.spark(Metric::App, t.blue, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::App)),
@@ -774,6 +778,7 @@ impl Dashboard {
                     t.teal,
                     value(memory.and_then(|m| m.cache_bytes)),
                     fixed(self.spark(Metric::Cached, t.teal, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Cached)),
@@ -785,6 +790,7 @@ impl Dashboard {
                     fourth_colour,
                     value(fourth_value),
                     fixed(self.spark(fourth_metric, fourth_colour, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(fourth_metric)),
@@ -800,6 +806,7 @@ impl Dashboard {
                         swap_total.max(1.),
                         &bytes(swap_total),
                     ),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Swap)),
@@ -1280,18 +1287,25 @@ impl Dashboard {
                 let (tab, link) = e.screen();
                 let (asked, at_us) = (Subject::Event(e.summary.to_string().into()), e.t_us());
                 let tint = if e.over() { t.text_secondary } else { e.kind.color(t) };
-                link_line(("recent-event", i), e.kind.icon(), tint, e.summary.clone(), cx)
-                    .truncate()
-                    .when(e.over(), |d| d.text_color(t.text_secondary))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(t.text_secondary)
-                            .font_features(t.numbers.clone())
-                            .child(clock(at, pattern)),
-                    )
-                    .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
-                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
+                rows::menu_by_key(link_line(
+                    ("recent-event", i),
+                    e.kind.icon(),
+                    tint,
+                    e.summary.clone(),
+                    cx,
+                ))
+                .truncate()
+                .when(e.over(), |d| d.text_color(t.text_secondary))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary)
+                        .font_features(t.numbers.clone())
+                        .child(clock(at, pattern)),
+                )
+                .aria_label(format!("{}, {}", e.summary, clock(at, pattern)))
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
             }))
             .into_any_element()
     }
@@ -1422,5 +1436,21 @@ mod tests {
             (2, Combine::Max),
             "the hottest device wins"
         );
+    }
+
+    #[gpui::test]
+    fn the_dashboard_says_what_each_thing_to_press_is(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::{settle, test_window};
+        use crate::ui::widgets::{met, nameless};
+
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let named: Vec<&str> = all.iter().filter_map(|e| e.label()).collect();
+        // a card that said only its title would leave the reading to the eyes
+        assert!(named.iter().any(|n| n.starts_with("Pressure: ")), "{named:?}");
+        assert!(named.contains(&"Larger view of Processor"), "{named:?}");
     }
 }

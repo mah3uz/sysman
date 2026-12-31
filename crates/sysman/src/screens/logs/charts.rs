@@ -1,6 +1,7 @@
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
@@ -245,7 +246,7 @@ impl Logs {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::ChevronDown))
-                .tooltip("Lanes and charts")
+                .map(|b| crate::ui::widgets::button::named(b, "Lanes and charts"))
                 .on_click(cx.listener(|this, _, _, cx| this.set_panel(true, this.charts.panel, cx)));
             return self.strip(Some(open), window, cx).into_any_element();
         }
@@ -338,7 +339,7 @@ impl Logs {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::ChevronUp))
-                    .tooltip("Back to the strip")
+                    .map(|b| crate::ui::widgets::button::named(b, "Back to the strip"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_panel(false, this.charts.panel, cx))),
             )
     }

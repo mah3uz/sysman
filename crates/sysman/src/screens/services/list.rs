@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use gpui::App;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_component::menu::PopupMenu;
 use gpui_kit_assets::IconName;
@@ -524,6 +525,23 @@ impl table::Rows for UnitRows {
     fn set_sort(&mut self, sort: (Col, bool)) {
         self.sort = sort;
         self.rebuild();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(u) = self.unit(row) else {
+            return String::new();
+        };
+        let mut said = format!("{}, {}", display_name(u), word(u).1.to_lowercase());
+        if u.user {
+            said.push_str(", a service of your user");
+        }
+        if let Some(memory) = u.memory {
+            said = format!("{said}, {} of memory", bytes(memory as f64));
+        }
+        if let Some(n) = u.restarts.filter(|&n| n > 0) {
+            said = format!("{said}, restarted {n} times");
+        }
+        said
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {

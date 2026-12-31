@@ -752,7 +752,7 @@ impl DiskMap {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Stop scanning and map what has been found")
+                    .map(|b| crate::ui::widgets::button::named(b, "Stop scanning and map what has been found"))
                     .disabled(stopping)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(scan) = &this.scan {

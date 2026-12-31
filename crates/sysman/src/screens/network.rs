@@ -642,6 +642,18 @@ impl Network {
                     let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
                     row()
                         .id(("app-traffic", i))
+                        .map(|d| {
+                            crate::ui::widgets::ring::stop(
+                                d,
+                                format!(
+                                    "{}, {} down, {} up",
+                                    p.comm,
+                                    Unit::BytesPerSec.format(p.net_rx_bps.unwrap_or(0) as f64),
+                                    Unit::BytesPerSec.format(p.net_tx_bps.unwrap_or(0) as f64)
+                                ),
+                                t.blue,
+                            )
+                        })
                         .rounded(rem_px(4.))
                         .cursor_pointer()
                         .tab_index(0)

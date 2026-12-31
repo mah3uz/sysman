@@ -155,7 +155,7 @@ impl DiskMap {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close (Escape)")
+                            .map(|b| crate::ui::widgets::button::named(b, "Close (Escape)"))
                             .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
                     ),
             )
@@ -179,7 +179,7 @@ impl DiskMap {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip("Copy path")
+                            .map(|b| crate::ui::widgets::button::named(b, "Copy path"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()))
                             }),

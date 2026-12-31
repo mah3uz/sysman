@@ -1,6 +1,7 @@
 use gpui::{App, Div, Hsla, ParentElement, SharedString, Styled, div, px};
 
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::text::said;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -54,6 +55,18 @@ pub fn status(colour: Hsla, text: impl Into<SharedString>) -> Div {
         .gap(rem_px(5.))
         .child(dot(colour, 6.))
         .child(text.into())
+}
+
+/// [`status`] for where no row name already says it.
+#[track_caller]
+pub fn status_said(colour: Hsla, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(5.))
+        .child(dot(colour, 6.))
+        .child(said(text))
 }
 
 pub fn badge(text: impl Into<SharedString>, colour: Hsla, cx: &App) -> Div {
