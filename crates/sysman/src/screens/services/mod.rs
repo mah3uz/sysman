@@ -36,7 +36,7 @@ use crate::data::units::about::{self, About};
 use crate::data::units::log::{self, Log, LogError};
 use crate::data::units::usage::{self, Failures, Usage, usage};
 use crate::data::units::{self, ActError, Event, Handle, Id, State as Reach, Unit, Verb};
-use crate::screens::processes::{ask_listeners, wall_clock};
+use crate::screens::processes::{Icons, ask_listeners, wall_clock};
 use crate::ui::actions::{ClearUnitFailure, DisableUnit, EnableUnit, ReloadUnit, RestartUnit, StartUnit, StopUnit};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
@@ -147,6 +147,7 @@ impl Services {
         let mut kept = kept.unwrap_or_default().at(link);
         #[cfg(debug_assertions)]
         dev_kept(&mut kept);
+        Icons::want(cx);
         let (handle, events) = units::subscribe();
         let cursor = Rc::default();
         let mut rows = UnitRows::new(kept.filter);

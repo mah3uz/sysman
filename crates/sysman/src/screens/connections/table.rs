@@ -18,18 +18,18 @@ use crate::charts::format::{Unit, bytes, thousands};
 use crate::charts::trend::clock;
 use crate::data::conn_history::Before;
 use crate::data::connections::service;
-use crate::data::desktop::IconIndex;
+use crate::data::desktop::{IconIndex, Program};
 use crate::data::open_files::started_at;
 use crate::data::why::unescape;
 use crate::ui::ask;
 use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::app_icon::{app_icon, no_app_icon, service_icon};
 use crate::ui::widgets::mark::count;
 use crate::ui::widgets::save::{Export, tabbed};
 use crate::ui::widgets::table::{self, Age, State, absent, absent_because, disclosure, number, text};
 
-const ICON: f32 = 16.;
+const ICON: f32 = 18.;
 const UNCOUNTED: &str = "The kernel counts no bytes for UDP";
 const FIRST_READING: &str = "Known from the second reading on";
 
@@ -130,7 +130,8 @@ impl table::Col for Col {
 
     fn width(self) -> f32 {
         match self {
-            Self::App | Self::Remote => 158.,
+            Self::App => 166.,
+            Self::Remote => 158.,
             Self::Down | Self::Up => 86.,
             Self::State | Self::RoundTrip => 88.,
             Self::Total | Self::Direction | Self::Received | Self::Sent => 78.,
@@ -179,24 +180,12 @@ pub fn round_trip(us: u64) -> String {
     Unit::Millis.format(us as f64 / 1000.)
 }
 
-pub fn program_icon(
-    name: &str,
-    named: Named,
-    command: Option<&str>,
-    icons: &IconIndex,
-    size: f32,
-    cx: &App,
-) -> AnyElement {
-    let glyph = match named {
-        Named::Process => return app_icon(name, command.unwrap_or(name), icons, size, cx),
-        Named::Unit => IconName::Layers,
-        Named::Nobody => IconName::CircleSlash,
-    };
-    Icon::new(glyph)
-        .size(gpui::px(size))
-        .flex_shrink_0()
-        .text_color(theme(cx).text_tertiary)
-        .into_any_element()
+pub fn program_icon(name: &str, named: Named, command: Option<&str>, icons: &IconIndex, height: f32) -> AnyElement {
+    match named {
+        Named::Process => app_icon(Program::new(name, command.unwrap_or_default()), icons, height),
+        Named::Unit => service_icon(name, IconName::Layers, icons, height),
+        Named::Nobody => no_app_icon(IconName::CircleSlash, height),
+    }
 }
 
 fn name(text: impl Into<SharedString>) -> gpui::Div {
@@ -245,17 +234,10 @@ impl Talking {
         cols
     }
 
-    pub fn icon(&self, r: &Row, size: f32, cx: &App) -> AnyElement {
+    pub fn icon(&self, r: &Row, height: f32) -> AnyElement {
         let command = r.c.pid.and_then(|pid| self.commands.get(&pid)).map(String::as_str);
         let command = command.or_else(|| r.past.as_ref()?.exe.as_deref());
-        program_icon(
-            &r.name,
-            r.named,
-            command.filter(|c| !c.is_empty()),
-            &self.icons,
-            size,
-            cx,
-        )
+        program_icon(&r.name, r.named, command.filter(|c| !c.is_empty()), &self.icons, height)
     }
 
     pub fn details(&self, row: usize) -> Option<String> {
@@ -294,7 +276,7 @@ impl Talking {
         let cell = beside().children(arrow);
         if whole {
             return cell
-                .child(self.icon(r, ICON, cx))
+                .child(self.icon(r, ICON))
                 .child(name(r.name.clone()))
                 .when(line.rows.len() > 1 && !self.past, |d| {
                     d.child(count(thousands(line.rows.len() as i64), cx))
@@ -592,7 +574,7 @@ impl table::Col for PortCol {
     fn width(self) -> f32 {
         match self {
             Self::Port => 110.,
-            Self::App => 140.,
+            Self::App => 144.,
             Self::Reach => 150.,
             Self::Clients => 170.,
             Self::Protocol => 80.,
@@ -667,7 +649,7 @@ impl table::Rows for Listening {
                 .children(service(p.proto, p.port).map(|s| name(s).text_color(theme(cx).text_tertiary)))
                 .into_any_element(),
             PortCol::App => beside()
-                .child(program_icon(&p.name, p.named, None, &self.icons, ICON, cx))
+                .child(program_icon(&p.name, p.named, None, &self.icons, ICON))
                 .child(name(p.name.clone()))
                 .when_some(p.note.clone(), |d, note| {
                     d.child(

@@ -15,7 +15,7 @@ use schema::open_files::{Entry, Kind, Missed, Use};
 
 use crate::charts::format::{bytes, plural, thousands};
 use crate::data::connections::command_line;
-use crate::data::desktop::IconIndex;
+use crate::data::desktop::{self, IconIndex};
 use crate::data::logs::user_name;
 use crate::data::lookup::Lookup;
 use crate::data::open_files::{Cancel, Target, deleted_held, started_at, users_of};
@@ -373,7 +373,7 @@ impl WhoUses {
         };
         let line = program(
             id("program"),
-            app_icon(&p.comm, &p.command, icons, 18., cx),
+            app_icon(desktop::Program::new(&p.comm, &p.command), icons, 18.),
             p.comm.clone(),
             who,
             does,
@@ -440,7 +440,7 @@ impl WhoUses {
     }
 
     fn programs(&self, found: &Answered, cx: &Context<Self>) -> Div {
-        let icons = cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default();
+        let icons = Icons::index(cx);
         let listed = first(&found.programs, found.deleted) + self.further;
         let left = found.programs.len().saturating_sub(listed);
         let rows = found.programs.iter().take(listed).enumerate();

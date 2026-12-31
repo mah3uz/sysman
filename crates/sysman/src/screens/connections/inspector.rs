@@ -24,6 +24,7 @@ use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate, refresh_interval};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon;
 use crate::ui::widgets::inspector::{
     action, actions, chart_section, copyable, fact, facts_card, section, sections, state_line, title,
 };
@@ -203,8 +204,14 @@ impl Connections {
         let close = cx.entity().downgrade();
         let talking = self.talking.read(cx);
         let icon = match inspected {
-            Inspected::Talking { rows, .. } if !rows.is_empty() => talking.icon(&rows[0], 32., cx),
-            _ => program_icon(inspected.name(), inspected.named(), None, &talking.icons, 32., cx),
+            Inspected::Talking { rows, .. } if !rows.is_empty() => talking.icon(&rows[0], app_icon::TITLE),
+            _ => program_icon(
+                inspected.name(),
+                inspected.named(),
+                None,
+                &talking.icons,
+                app_icon::TITLE,
+            ),
         };
         let body = sections().child(title(
             icon,

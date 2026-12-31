@@ -63,7 +63,7 @@ use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets;
-use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::app_icon::{self, app_icon};
 use crate::ui::widgets::button;
 use crate::ui::widgets::card::{card, card_name};
 use crate::ui::widgets::confirm::Confirm;
@@ -263,7 +263,8 @@ impl table::Col for Col {
     /// The fixed width, or for a column that flexes to fill, its minimum.
     fn width(self) -> f32 {
         match self {
-            Self::Process | Self::Command => 220.,
+            Self::Process => 228.,
+            Self::Command => 220.,
             Self::Path => 240.,
             Self::Memory => 96.,
             Self::MemPct => 72.,
@@ -1163,7 +1164,7 @@ impl table::Rows for ProcessRows {
                     }
                     model.rebuild();
                 };
-                let icon = app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx);
+                let icon = app_icon(p.into(), &self.icons, 18.);
                 let disclosure = self
                     .model
                     .hierarchy
@@ -1324,6 +1325,11 @@ pub(crate) struct Icons(pub(crate) Arc<IconIndex>);
 impl Global for Icons {}
 
 impl Icons {
+    /// Empty until it has been read.
+    pub(crate) fn index(cx: &App) -> Arc<IconIndex> {
+        cx.try_global::<Self>().map(|icons| icons.0.clone()).unwrap_or_default()
+    }
+
     pub(crate) fn want(cx: &mut App) {
         if cx.has_global::<Self>() {
             return;
@@ -3006,7 +3012,7 @@ impl Processes {
             "Not permitted: the collector cannot read another user's I/O."
         };
         body.child(title(
-            app_icon(&p.comm, &p.cmdline, &icons, 32., cx),
+            app_icon(p.into(), &icons, app_icon::TITLE),
             p.comm.clone(),
             format!("PID {}", p.pid),
             move |_, cx| {

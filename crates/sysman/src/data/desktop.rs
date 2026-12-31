@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod looks;
+
+pub use looks::{Program, Shown};
+
 const ICON_SIZE: u32 = 32;
 const ICON_EXTENSIONS: [&str; 2] = ["png", "svg"];
 
@@ -9,6 +13,8 @@ const ICON_EXTENSIONS: [&str; 2] = ["png", "svg"];
 #[derive(Debug, Default)]
 pub struct IconIndex {
     by_name: HashMap<String, PathBuf>,
+    /// By the part of a longer name that the kernel keeps, `None` where several have it.
+    by_cut: HashMap<String, Option<PathBuf>>,
 }
 
 /// Keys a `.desktop` entry is known by (its `Exec` basename and `StartupWMClass`, lower case) and its `Icon=`.
@@ -30,7 +36,7 @@ pub fn parse_entry(text: &str) -> Option<Entry> {
             continue;
         };
         match key.trim() {
-            "Exec" => exec = exec_name(value.trim()),
+            "Exec" => exec = exec_key(value.trim()),
             "StartupWMClass" => class = Some(value.trim().to_lowercase()),
             "Icon" => icon = Some(value.trim().to_owned()),
             "Hidden" => hidden = value.trim() == "true",
@@ -43,21 +49,39 @@ pub fn parse_entry(text: &str) -> Option<Entry> {
     (!keys.is_empty()).then_some(Entry { keys, icon })
 }
 
-/// Basename of the program an `Exec=` line runs, past `env` and its `VAR=value` assignments.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What an `Exec=` line runs, past `env` and its `VAR=value` assignments, and the arguments it gives it.
+fn exec_words(exec: &str) -> Option<(&str, Vec<&str>)> {
+    if let Some(quoted) = exec.strip_prefix('"') {
+        let (program, rest) = quoted.split_once('"')?;
+        return Some((program, rest.split_whitespace().collect()));
+    }
+    let mut words = exec.split_whitespace();
+    let mut program = words.next()?;
+    if file_name(program) == "env" {
+        program = words.find(|w| !w.contains('=') && !w.starts_with('-'))?;
+    }
+    Some((program, words.collect()))
+}
+
+/// Basename of the program an `Exec=` line runs.
 pub fn exec_name(exec: &str) -> Option<String> {
-    let word = if let Some(quoted) = exec.strip_prefix('"') {
-        quoted.split('"').next()?
-    } else {
-        let mut words = exec.split_whitespace();
-        let first = words.next()?;
-        if first == "env" || first.ends_with("/env") {
-            words.find(|w| !w.contains('=') && !w.starts_with('-'))?
-        } else {
-            first
-        }
-    };
-    let name = Path::new(word).file_name()?.to_str()?;
-    Some(name.to_lowercase())
+    let name = file_name(exec_words(exec)?.0).to_lowercase();
+    Some(name).filter(|name| !name.is_empty())
+}
+
+/// The program's name, or what it is given where it runs others, or one app would stand for all of them.
+fn exec_key(exec: &str) -> Option<String> {
+    let (program, args) = exec_words(exec)?;
+    let name = file_name(program);
+    let args = args.iter().copied().filter(|arg| !arg.starts_with('%'));
+    if looks::runs_others(name) && args.clone().next().is_some() {
+        return looks::given(name, std::iter::once(program).chain(args)).map(str::to_lowercase);
+    }
+    exec_name(exec)
 }
 
 /// The names a running process may match an entry by: its executable's basename, then its `comm`.
@@ -115,14 +139,21 @@ impl IconIndex {
                 }
             }
         }
-        Self { by_name }
+        Self::of(by_name)
     }
 
-    pub fn lookup(&self, comm: &str, cmdline: &str) -> Option<&PathBuf> {
-        process_keys(comm, cmdline)
-            .into_iter()
-            .flatten()
-            .find_map(|key| self.by_name.get(&key))
+    fn of(by_name: HashMap<String, PathBuf>) -> Self {
+        let mut by_cut: HashMap<String, Option<PathBuf>> = HashMap::new();
+        for (name, path) in &by_name {
+            let Some(kept) = name.get(..looks::KEPT) else {
+                continue;
+            };
+            by_cut
+                .entry(kept.to_owned())
+                .and_modify(|known| *known = known.take().filter(|known| known == path))
+                .or_insert_with(|| Some(path.clone()));
+        }
+        Self { by_name, by_cut }
     }
 }
 
@@ -321,19 +352,19 @@ mod tests {
         );
         let index = IconIndex::build(&[user, system], &icons);
         assert_eq!(
-            index.lookup("code", "/usr/share/code/code --type=renderer"),
-            Some(&theme.join("scalable/apps/vscode.svg"))
+            index.program(Program::new("code", "/usr/share/code/code --type=renderer")),
+            Shown::Icon(theme.join("scalable/apps/vscode.svg"))
         );
         assert_eq!(
-            index.lookup("signal", ""),
-            Some(&theme.join("16x16/apps/chat.png")),
+            index.program(Program::new("signal", "")),
+            Shown::Icon(theme.join("16x16/apps/chat.png")),
             "by StartupWMClass"
         );
         assert_eq!(
-            index.lookup("kitty", "kitty"),
-            Some(&theme.join("scalable/apps/kitty-custom.svg")),
+            index.program(Program::new("kitty", "kitty")),
+            Shown::Icon(theme.join("scalable/apps/kitty-custom.svg")),
             "a user entry whose icon is missing falls through to the next user entry, before the system one"
         );
-        assert_eq!(index.lookup("bash", "/bin/bash"), None);
+        assert_eq!(index.program(Program::new("own-tool", "/bin/own-tool")), Shown::Nothing);
     }
 }

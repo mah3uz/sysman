@@ -195,7 +195,7 @@ fn outside(folder: &Path) -> String {
     )
 }
 
-fn is_interpreter(name: &str) -> bool {
+pub fn is_interpreter(name: &str) -> bool {
     let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     matches!(
         bare,
@@ -204,17 +204,17 @@ fn is_interpreter(name: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-enum Runs<'a> {
+pub enum Runs<'a> {
     File(&'a str),
     Module(&'a str),
     Nothing,
 }
 
 /// What an interpreter was told to run.
-fn script<'a>(interpreter: &str, args: &'a [String]) -> Runs<'a> {
+pub fn script<'a>(interpreter: &str, args: impl Iterator<Item = &'a str>) -> Runs<'a> {
     let python = interpreter.starts_with("python");
     let java = interpreter == "java";
-    let mut rest = args.iter().skip(1).map(String::as_str);
+    let mut rest = args.skip(1);
     while let Some(arg) = rest.next() {
         match arg {
             "-jar" if java => return rest.next().map_or(Runs::Nothing, Runs::File),
@@ -371,7 +371,7 @@ impl Env<'_> {
         } else {
             String::new()
         };
-        let mut about = match (!interpreter.is_empty()).then(|| script(&interpreter, &args)) {
+        let mut about = match (!interpreter.is_empty()).then(|| script(&interpreter, args.iter().map(String::as_str))) {
             Some(Runs::File(file)) => {
                 let full = if file.starts_with('/') {
                     Some(PathBuf::from(file))

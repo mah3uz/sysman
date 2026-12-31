@@ -8,10 +8,11 @@ use gpui_kit_assets::IconName;
 use crate::charts::format::bytes;
 use crate::data::units::{self, Details, Id, State, Unit, Units};
 use crate::data::why::unescape;
-use crate::screens::processes::{cpu_time, started, wall_clock};
+use crate::screens::processes::{Icons, cpu_time, started, wall_clock};
 use crate::ui::ask;
 use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::service_icon;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, Col as _, absent, number, text};
 
@@ -86,7 +87,7 @@ impl table::Col for Col {
     fn width(self) -> f32 {
         match self {
             Self::State => 112.,
-            Self::Name => 160.,
+            Self::Name => 190.,
             Self::Description => 190.,
             Self::Since => 80.,
             Self::Restarts => 86.,
@@ -574,6 +575,7 @@ impl table::Rows for UnitRows {
                 .items_center()
                 .gap(rem_px(6.))
                 .min_w_0()
+                .child(service_icon(&u.name, Kind::of(&u.kind).icon(), &Icons::index(cx), 18.))
                 .child(div().min_w_0().truncate().child(display_name(u)))
                 .children(u.user.then(|| badge("user", t.text_secondary, cx).flex_shrink_0()))
                 .into_any_element(),

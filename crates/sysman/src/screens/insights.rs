@@ -21,7 +21,7 @@ use store::proc_minute::{COUNT, CPU_AVG, READ_AVG, RSS_AVG, RSS_MAX, WRITE_AVG};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
-use crate::data::desktop::IconIndex;
+use crate::data::desktop::{IconIndex, Program};
 use crate::data::history::{Bucket, History, Proc, bucket_width, db_path};
 use crate::data::insights::{
     self, Event, GPU_WINDOW_S, Growth, Insight, Kind, PRESSURE_BUCKETS, PRESSURE_WINDOW_S, Target, band_label,
@@ -846,11 +846,9 @@ impl Insights {
                     .items_center()
                     .gap(rem_px(6.))
                     .child(app_icon(
-                        &g.comm,
-                        g.cmdline.as_deref().unwrap_or(""),
+                        Program::recorded(&g.comm, g.cmdline.as_deref()),
                         &self.icons,
                         18.,
-                        cx,
                     ))
                     .child(
                         div()
@@ -1013,11 +1011,9 @@ impl Insights {
                     .child(format!("{}", i + 1)),
             )
             .child(app_icon(
-                &c.comm,
-                c.cmdline.as_deref().unwrap_or(""),
+                Program::recorded(&c.comm, c.cmdline.as_deref()),
                 &self.icons,
                 22.,
-                cx,
             ))
             .child(
                 div()
