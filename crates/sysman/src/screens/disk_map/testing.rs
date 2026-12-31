@@ -3,7 +3,6 @@ use std::time::{Duration, SystemTime};
 
 use crate::data::diskmap::{Counts, DIR, Kind, Node, Tree};
 
-/// A tree of paths with the bytes of each file, parents first; a folder adds up what is in it.
 pub(super) fn tree(entries: &[(&str, u64, Kind)]) -> Tree {
     let mut nodes: Vec<Node> = Vec::new();
     for (i, (path, bytes, kind)) in entries.iter().enumerate() {

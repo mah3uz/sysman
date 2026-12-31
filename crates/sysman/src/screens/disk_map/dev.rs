@@ -4,8 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::data::diskmap::{Counts, DIR, Kind, Node, ROOT, Tree, cache_dir, classify};
 
-/// `SYSMAN_DEV_DISKMAP_TREE=<file>` shows an invented tree: on each line a path below the root and, after a tab, its
-/// bytes; a further tab gives how many items it stands for and another how many days ago it changed.
+/// Lines of `SYSMAN_DEV_DISKMAP_TREE=<file>` are a path below the root, bytes, items and days since it changed, tabs between.
 pub(super) fn invented(root: &Path) -> Option<Tree> {
     let text = std::fs::read_to_string(std::env::var_os("SYSMAN_DEV_DISKMAP_TREE")?).ok()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;

@@ -14,7 +14,6 @@ pub enum Words {
     Size,
 }
 
-/// What stands in a bubble, from its middle.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Label {
     pub icon: Option<Mark>,
@@ -39,7 +38,6 @@ pub struct Line {
 }
 
 impl Label {
-    /// Whether something `r` around this place, from the middle, would stand behind the words.
     pub fn covers(&self, x: f32, y: f32, r: f32) -> bool {
         let near = r * 1.5;
         self.lines
@@ -48,7 +46,6 @@ impl Label {
     }
 }
 
-/// Name and size as large as the bubble bears, the largest first.
 fn steps(r: f32, k: f32, t: &Theme) -> impl Iterator<Item = (f32, f32)> {
     let [value, title, caption, small] = [t.card_value, t.panel_title, t.caption, t.small_caption].map(f32::from);
     [
@@ -62,7 +59,6 @@ fn steps(r: f32, k: f32, t: &Theme) -> impl Iterator<Item = (f32, f32)> {
     .map(|(_, name, size)| (name, size))
 }
 
-/// `name` on two lines, broken where one of its words ends, as evenly as it can be.
 fn halves(name: &str) -> Option<(&str, &str)> {
     let chars: Vec<(usize, char)> = name.char_indices().collect();
     let middle = name.len() as isize / 2;
@@ -80,7 +76,6 @@ fn halves(name: &str) -> Option<(&str, &str)> {
         .map(|at| (name[..at].trim_end(), &name[at..]))
 }
 
-/// `name` cut to `max`, at the end of a word when one ends near there.
 fn cut(name: &str, max: f32, wide: &impl Fn(&str) -> f32) -> Option<String> {
     let ends: Vec<usize> = name.char_indices().map(|(i, _)| i).skip(1).collect();
     let fits = |end: &usize| wide(&format!("{}…", &name[..*end])) <= max;
@@ -100,8 +95,6 @@ fn cut(name: &str, max: f32, wide: &impl Fn(&str) -> f32) -> Option<String> {
     Some(format!("{kept}…"))
 }
 
-/// `wide` measures a text at a size. A name is whole, on one line or two, or cut late enough to be known by;
-/// below that the bubble has its icon only.
 pub fn label(
     name: &str,
     size: &str,

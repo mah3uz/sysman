@@ -21,7 +21,6 @@ const GROW: Duration = Duration::from_millis(480);
 const SPECKS: usize = 160;
 const GOLDEN_ANGLE: f32 = 2.399_963;
 
-/// Which bubble of the outer folder the open one grows out of, or shrinks back into.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Way {
     In(u32),
@@ -99,7 +98,6 @@ fn ramp(k: f32, from: f32, to: f32) -> f32 {
     ((k - from) / (to - from)).clamp(0., 1.)
 }
 
-/// The open folder's circle on its way from `link` to `frame`, swelling evenly towards one fixed point.
 fn grown(link: Circle, frame: Circle, k: f32) -> Circle {
     let r = link.r * (frame.r / link.r.max(1.)).powf(k);
     let along = if (frame.r - link.r).abs() < 1. {
@@ -114,7 +112,6 @@ fn grown(link: Circle, frame: Circle, k: f32) -> Circle {
 }
 
 impl Stage {
-    /// Said before the next folder is shown, so that it can grow out of where it was.
     pub fn go(&mut self, way: Way) {
         self.way = Some(way);
     }
@@ -127,7 +124,6 @@ impl Stage {
         }
     }
 
-    /// The circles of the folder being shown, where they are drawn at `now`.
     pub(super) fn circles(&self, now: Instant) -> Vec<Circle> {
         let Some(scene) = &self.scene else {
             return Vec::new();
@@ -151,7 +147,6 @@ impl Stage {
         }
     }
 
-    /// Takes over what is to be shown, placing it only when it or its room has changed.
     pub(super) fn show(
         &mut self,
         show: &Show,
@@ -378,7 +373,6 @@ impl Ink {
         }
     }
 
-    /// Fill from the top to the bottom, and edge.
     fn bubble(&self, b: &Bubble, pointed: bool) -> (Hsla, Hsla, Hsla) {
         let (base, mut a): (Hsla, [f32; 3]) = match (b.colour, b.key, self.dark) {
             (_, REST, true) => (self.wash, [0.06, 0.03, 0.12]),
@@ -469,7 +463,6 @@ impl Painter<'_> {
         }
     }
 
-    /// What the bubble stands for, seen from afar: that many things, all of them small.
     fn specks(&mut self, many: usize, label: Option<&Label>, c: Circle, alpha: f32) {
         let count = many.min(SPECKS);
         let r = c.r * (0.42 / count as f32).sqrt();
@@ -554,7 +547,6 @@ impl Painter<'_> {
             .ok();
     }
 
-    /// The name of a bubble too small to hold it, beside the bubble.
     fn tag(&mut self, b: &Bubble, c: Circle, room: Bounds<Pixels>) {
         let text = self.ink.caption;
         let name = self.line(short(&b.name), Words::Name, text, 1.);

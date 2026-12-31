@@ -7,17 +7,14 @@ use gpui::{Hsla, SharedString};
 
 pub use stage::{Show, Stage, Way, bubbles};
 
-/// The key of the bubble that stands for everything too small to have one.
 pub const REST: u32 = u32::MAX;
 
 const MOST: usize = 24;
 const LEAST_SHARE: f64 = 0.002;
 const MARGIN: f32 = 0.05;
-/// Circles this much smaller than they could be are placed anew.
 const LOOSE: f32 = 0.88;
 /// Half the space between two circles, where the areas of all of them add up to π.
 const PAD: f32 = 0.013;
-/// How much of the open folder's circle the bubbles cover, near enough to start from.
 const COVER: f32 = 0.68;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -40,7 +37,6 @@ impl Circle {
         }
     }
 
-    /// Where this circle is once everything has moved so that `from` lies on `to`.
     fn carried(self, from: Circle, to: Circle) -> Circle {
         let scale = to.r / from.r.max(f32::EPSILON);
         Circle {
@@ -55,7 +51,6 @@ impl Circle {
     }
 }
 
-/// One thing inside the open folder, or all that is too small, under [`REST`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bubble {
     pub key: u32,
@@ -64,15 +59,12 @@ pub struct Bubble {
     pub size: SharedString,
     pub icon: SharedString,
     pub colour: Option<Hsla>,
-    /// How many things it stands for, when it is not one.
     pub many: usize,
-    /// Its size is still being added up.
     pub counting: bool,
 }
 
 pub type Bubbles = Rc<Vec<Bubble>>;
 
-/// How many of `values`, largest first, are large enough for a bubble of their own.
 pub fn own(values: &[u64]) -> usize {
     let total: u64 = values.iter().sum();
     let least = total as f64 * LEAST_SHARE;
@@ -82,7 +74,6 @@ pub fn own(values: &[u64]) -> usize {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Placed {
-    /// The open folder itself.
     pub frame: Circle,
     pub circles: Vec<Circle>,
 }
@@ -102,7 +93,6 @@ fn radii(values: &[u64]) -> Vec<f32> {
     values.iter().map(|v| share(v).sqrt() as f32).collect()
 }
 
-/// The two places where a circle of radius `r` touches both `a` and `b`.
 fn beside(a: &Circle, b: &Circle, r: f32) -> Option<[Circle; 2]> {
     let (ra, rb, d) = (a.r + r, b.r + r, a.apart(b));
     if d <= f32::EPSILON || d > ra + rb {
@@ -118,7 +108,6 @@ fn beside(a: &Circle, b: &Circle, r: f32) -> Option<[Circle; 2]> {
     }))
 }
 
-/// A circle close around all of `circles`, closer with more `steps`.
 fn around(circles: &[Circle], steps: usize) -> Circle {
     let weight: f32 = circles.iter().map(|c| c.r * c.r).sum::<f32>().max(f32::EPSILON);
     let mean = |of: fn(&Circle) -> f32| circles.iter().map(|c| of(c) * c.r * c.r).sum::<f32>() / weight;
@@ -148,7 +137,6 @@ fn around(circles: &[Circle], steps: usize) -> Circle {
     best
 }
 
-/// Puts `packed`, whose radii include their padding, inside the circle of a `w` by `h` area.
 fn fitted(packed: Vec<Circle>, w: f32, h: f32) -> Placed {
     let frame = frame(w, h);
     let hull = around(&packed, 400);
@@ -165,7 +153,6 @@ fn fitted(packed: Vec<Circle>, w: f32, h: f32) -> Placed {
     }
 }
 
-/// Each circle goes, largest first, where it touches two others and widens the whole least.
 pub fn place(values: &[u64], w: f32, h: f32) -> Placed {
     let radii = radii(values);
     let mut order: Vec<usize> = (0..values.len()).collect();

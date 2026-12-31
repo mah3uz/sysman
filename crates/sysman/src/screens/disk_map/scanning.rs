@@ -20,11 +20,9 @@ use crate::ui::widgets::rows;
 use crate::ui::widgets::state;
 use crate::ui::widgets::text::{footnote, mono};
 
-/// The bubbles take new sizes this often; the numbers follow as they come.
 const STEP: Duration = Duration::from_millis(500);
 const LISTED: usize = 200;
 
-/// What a running scan has found so far, held still between two steps.
 #[derive(Default)]
 pub(super) struct Growth {
     at: Option<Instant>,

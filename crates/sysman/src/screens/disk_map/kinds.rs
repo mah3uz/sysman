@@ -21,7 +21,6 @@ pub(super) fn kind_colour(kind: Kind) -> Hsla {
     .into()
 }
 
-/// The tint of what is mostly `kind`; the kinds that say nothing have none.
 pub(super) fn tint(kind: Option<Kind>) -> Option<Hsla> {
     match kind {
         None | Some(Kind::Folder | Kind::System | Kind::Other) => None,
@@ -56,7 +55,6 @@ pub(super) fn file_icon(kind: Kind) -> IconName {
     }
 }
 
-/// For each node the kind that more than half of its bytes are, if one is.
 pub(super) fn fillings(tree: &Tree) -> Vec<Option<Kind>> {
     const KINDS: usize = Kind::ALL.len();
     const NONE: u32 = u32::MAX;

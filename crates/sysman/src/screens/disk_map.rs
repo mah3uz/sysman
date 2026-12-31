@@ -57,7 +57,6 @@ use tables::{Col, KindTotals, RowsKey};
 const RAIL: Widths = Widths::new(340., 280., 480.);
 const DEFAULT_ROOT: &str = "/home";
 const VIEW: &str = "disk_map.view";
-/// Below this many pixels at the regular text size, what can be said shorter is.
 const NARROW: f32 = 960.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,14 +152,12 @@ fn share(part: u64, whole: u64) -> String {
     }
 }
 
-/// Which of the two sides the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Over {
     List,
     Bubbles,
 }
 
-/// What takes a pass over the whole tree to find out, so it is done once and off the window's thread.
 struct Learned {
     fills: Vec<Option<Kind>>,
     snapshots: bool,
@@ -187,7 +184,6 @@ pub struct DiskMap {
     mode: Mode,
     colour: Colour,
     zoom: u32,
-    /// The folders opened so far, and which of them is open.
     trail: (Vec<u32>, usize),
     selected: Option<u32>,
     /// The row of the smaller items is selected, which is no node of the tree.
@@ -200,7 +196,6 @@ pub struct DiskMap {
     level: Option<Shown>,
     stage: Rc<RefCell<Stage>>,
     list: UniformListScrollHandle,
-    /// In a narrow window one of the two has all the room.
     bubbles_only: bool,
     still: bool,
     hover: Rc<Cell<Option<usize>>>,
@@ -492,14 +487,12 @@ impl DiskMap {
         self.list.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    /// Opens `node` from the folder that is open; coming out of a folder leaves that folder selected.
     fn travel(&mut self, node: u32, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let from = self.zoom;
         if node == from {
             return;
         }
-        // the child of `outer` that `inner` is, or is somewhere below
         let step = |outer: u32, inner: u32| {
             let line = tree.lineage(inner);
             let at = line.iter().position(|n| *n == outer)?;
@@ -566,7 +559,6 @@ impl DiskMap {
         }
     }
 
-    /// Selects a row of the open folder, unfolding the smaller items when it is one of them.
     fn pick(&mut self, item: Item, scroll: ScrollStrategy, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let (level, _) = self.level(&tree);
@@ -582,7 +574,6 @@ impl DiskMap {
         self.list.scroll_to_item(row, scroll);
     }
 
-    /// A folder opens; the smaller items fold out below their row, and back.
     fn open(&mut self, item: Item, cx: &mut Context<Self>) {
         match item {
             Item::Node(id) if self.tree.as_ref().is_some_and(|t| t.openable(id)) => self.zoom_to(id, cx),
@@ -806,7 +797,7 @@ impl Render for DiskMap {
         if std::mem::take(&mut self.unfocused) {
             self.focus.focus(window, cx);
         }
-        let narrow = f32::from(window.viewport_size().width / window.rem_size()) * 16. < NARROW;
+        let narrow = (window.viewport_size().width / window.rem_size()) * 16. < NARROW;
         let still = self.still || cx.reduce_motion() || paused(cx);
         let body = match (self.tree.clone(), self.scan.clone()) {
             (None, Some(scan)) => self.scanning(&scan, narrow, still, cx).into_any_element(),

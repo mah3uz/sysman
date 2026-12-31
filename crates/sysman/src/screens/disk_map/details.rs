@@ -27,7 +27,6 @@ fn chip(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
-/// What an item is that its kind does not say.
 pub(super) const BADGES: [(u8, &str); 5] = [
     (FOLD, "Small files folded together"),
     (HARD_LINK, "Hard link (counted elsewhere)"),

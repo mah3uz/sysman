@@ -21,7 +21,6 @@ use crate::ui::widgets::text::{body, footnote};
 const WORTH_A_REASON: f64 = 0.02;
 const NAMED: usize = 4;
 
-/// The parts of the volume bar: scanned, not in the scan, reserved, free.
 fn segments(scanned: u64, fs: &Filesystem) -> [u64; 4] {
     let used = fs.used_bytes;
     [
@@ -84,11 +83,9 @@ pub(super) struct Part {
     pub name: SharedString,
     pub bytes: u64,
     pub detail: Option<SharedString>,
-    /// Free space is the part of the bar left empty.
     pub fills: bool,
 }
 
-/// One bar and, above it, one line that names its parts.
 pub(super) fn bar(parts: Vec<Part>, whole: u64, end: Div, cx: &App) -> Div {
     let t = theme(cx);
     let filled = parts.iter().filter(|p| p.fills && p.bytes > 0).map(|p| {

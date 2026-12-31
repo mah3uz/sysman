@@ -31,11 +31,9 @@ use crate::ui::widgets::text::{caption, footnote, mono};
 use crate::ui::widgets::{hairline_bottom, hairline_right, hairline_top};
 
 const ROW: f32 = 30.;
-/// Path parts shown before the ones in the middle become one.
 const CRUMBS: usize = 5;
 const WHO_MAX: f32 = 220.;
 
-/// One line of the list, of a finished folder and of one still being scanned alike.
 pub(super) struct Row {
     pub icon: IconName,
     pub colour: Option<Hsla>,
@@ -47,7 +45,6 @@ pub(super) struct Row {
     pub counting: bool,
 }
 
-/// The icon's colour: that of its kind, a little nearer to the text so that it reads on either theme.
 fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
     match colour {
         Some(c) if t.mode.is_dark() => c,
@@ -130,7 +127,6 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
         )
 }
 
-/// The list's side, as wide as its names need and no wider.
 pub(super) fn list_side(narrow: bool, cx: &App) -> Div {
     let side = div().h_full().flex().flex_col().min_h_0();
     if narrow {
@@ -143,7 +139,6 @@ pub(super) fn list_side(narrow: bool, cx: &App) -> Div {
         .max_w(rem_px(540.))
 }
 
-/// The bubbles' side, with what their colours mean below them.
 pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, cx: &App) -> Div {
     let t = theme(cx);
     let names = kinds.into_iter().map(|kind| match kind {
@@ -190,7 +185,6 @@ pub(super) fn strip(cx: &App) -> Div {
     )
 }
 
-/// The parts of a long path that are shown, `None` where some are left out.
 fn crumbs(line: &[u32]) -> Vec<Option<u32>> {
     if line.len() <= CRUMBS {
         return line.iter().copied().map(Some).collect();
@@ -440,7 +434,6 @@ impl DiskMap {
         bubbles_side(chart, kinds, cx)
     }
 
-    /// A folder's bubble opens it, a file's selects it, and that of the rest shows in the list what it holds.
     fn pressed(&mut self, item: Option<Item>, cx: &mut Context<Self>) {
         let Some(item) = item else {
             return self.select(None, cx);
@@ -518,7 +511,6 @@ impl DiskMap {
         )
     }
 
-    /// What is selected, or else the open folder, and what can be done with it.
     fn strip(&self, tree: &Tree, level: &Level, narrow: bool, cx: &Context<Self>) -> Div {
         let t = theme(cx);
         let within = |bytes: u64, of: u64, name: &str| format!("{} of {name}", share(bytes, of));
@@ -683,13 +675,11 @@ impl DiskMap {
     }
 }
 
-/// The path of a thing on the disk; small files folded into one are where their folder is.
 fn path_of(tree: &Tree, id: u32) -> PathBuf {
     let n = tree.node(id);
     tree.path(if n.is(FOLD) { n.parent } else { id })
 }
 
-/// A name with its facts over a second line.
 pub(super) fn told(name: SharedString, facts: String, below: impl IntoElement, cx: &App) -> Div {
     let t = theme(cx);
     div()

@@ -6,14 +6,12 @@ use crate::charts::bubbles::{Bubble, REST, own};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{Kind, Tree};
 
-/// What can be pointed at and selected: one thing, or everything too small for a bubble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
     Node(u32),
     Rest,
 }
 
-/// One open folder, as the list and the bubbles both show it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Level {
     kids: Vec<u32>,
@@ -44,7 +42,6 @@ impl Level {
         self.kids.len() - self.own
     }
 
-    /// The rest has a row of its own only below things that are larger.
     fn folds(&self) -> bool {
         self.own > 0 && self.rest() > 0
     }
@@ -76,7 +73,6 @@ impl Level {
         }
     }
 
-    /// The bubble an item is in, which for a small one is that of the rest.
     pub fn bubble(&self, item: Item) -> Option<u32> {
         match item {
             Item::Rest => Some(REST),
