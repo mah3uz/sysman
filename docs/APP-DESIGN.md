@@ -818,6 +818,15 @@ worth changing. Its parts share one sidebar, search and inspector:
 - *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
   before a command are told on its line.
 - *Accounts*: accounts, groups, shells and passwords that were changed.
+- *Blocked* (`data/security/blocked.rs`): what AppArmor, SELinux and the
+  firewall stopped, one line per cause (program, rule and what it wanted; for
+  the firewall a port and protocol, with the number of addresses), said as a
+  sentence. Only the kernel's and the audit daemon's lines count, and a record
+  that arrives twice counts once. Complain and permissive mode are "would be
+  blocked", a firewall prefix without drop, reject, block or deny is "logged
+  only". An empty list never claims more than is known: logging off, auditd or
+  rules that need an administrator are said. The details say where the rule is
+  and keep the log line; nothing advises switching a protection off.
 - *Checks* (`data/checks.rs`): what a careful person would look at, in three
   states, worst first: Look at this, Can't tell, Fine. Read when the section is
   opened and on reload, without administrator rights and without changing
@@ -828,7 +837,9 @@ worth changing. Its parts share one sidebar, search and inspector:
   something else is found (`app.security.ignored` in `ui.toml`).
 
 The journal is read once per range, newest first, at most 500,000 lines or
-100,000 events; past that a banner says from when. Commands pass through
+100,000 events; past that a banner says from when. Kernel and audit lines
+are read apart, with the same limits, so a flood there costs the other
+sections nothing. Commands pass through
 `redact` before they are kept, so no list, copy, file or filter holds a
 password. A name that is no account here is "Unknown user" and is only
 counted, since people type passwords into the name field. Words stay factual:
