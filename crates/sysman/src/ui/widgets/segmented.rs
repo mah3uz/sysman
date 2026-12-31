@@ -128,7 +128,7 @@ fn build<T: Clone + PartialEq + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, TestAppContext};
+    use gpui::{AppContext, Context, TestAppContext};
 
     use super::*;
     use crate::ui::theme::{Appearance, TextSize, install};
@@ -162,5 +162,40 @@ mod tests {
                 ("Below".to_owned(), radio, Some(true)),
             ]
         );
+    }
+
+    struct Picker(Rc<std::cell::Cell<bool>>);
+
+    impl gpui::Render for Picker {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let open = self.0.clone();
+            gpui_component::popover::Popover::new("picker")
+                .on_open_change(move |is, _, _| open.set(*is))
+                .trigger(segment("custom", "Custom…", false))
+                .content(|_, _, _| div())
+        }
+    }
+
+    #[gpui::test]
+    fn a_lone_segment_is_reached_by_tab_and_opens_by_enter(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let open = Rc::new(std::cell::Cell::new(false));
+        let seen = open.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Picker(seen));
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        // Tab only moves from something that has the keys
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(open.get());
     }
 }

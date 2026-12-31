@@ -1247,6 +1247,27 @@ impl Render for Network {
 }
 
 #[cfg(test)]
+mod link_tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::ui::shell::{Tab, navigate, settle, test_window};
+    use crate::ui::views::View;
+
+    #[gpui::test]
+    fn a_link_to_an_adapter_opens_it(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        for asked in ["wlan0", "net:wlan0"] {
+            let link = Subject::Device(asked.into()).into();
+            cx.update(|_, cx| navigate(Tab::Network, View::Main, link, cx));
+            settle(cx);
+            let network = shell.read_with(cx, |shell, _| shell.screen::<Network>().unwrap());
+            network.read_with(cx, |n, _| assert_eq!(n.expanded.as_deref(), Some("wlan0")));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use schema::netinfo::{Interface, Route};
 

@@ -131,7 +131,13 @@ impl Render for KeysSheet {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::data::logs::fake;
+    use crate::screens::logs::testing::entries;
+    use crate::ui::shell::{Tab, navigate, settle, test_window};
+    use crate::ui::views::View;
 
     #[test]
     fn the_sheet_lists_every_key_there_is() {
@@ -146,5 +152,59 @@ mod tests {
             assert!(listed.contains(keys), "{keys} works and is not in the list");
         }
         assert_eq!(listed.len(), all.len(), "and nothing else is");
+    }
+
+    fn listed(cx: &mut VisualTestContext) -> Vec<&'static str> {
+        cx.update(|window, cx| here(window, cx))
+            .into_iter()
+            .filter(|(title, _)| *title != "Screens")
+            .flat_map(|(_, rows)| rows)
+            .map(|r| r.label)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn each_screen_is_told_its_own_keys_and_no_other(cx: &mut TestAppContext) {
+        let everywhere: Vec<&str> = bindings()
+            .iter()
+            .filter(|b| !b.on_screen && !b.action.as_any().is::<OpenTab>())
+            .map(|b| b.label)
+            .fold(Vec::new(), |mut all, label| {
+                if !all.contains(&label) {
+                    all.push(label);
+                }
+                all
+            });
+        fake::install(entries());
+        let (_shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Gpu, View::Main, Default::default(), cx));
+        settle(cx);
+        assert_eq!(listed(cx), everywhere, "a screen without a list has no list keys");
+
+        cx.update(|_, cx| navigate(Tab::Logs, View::Main, Default::default(), cx));
+        settle(cx);
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        let mut logs = everywhere.clone();
+        logs.extend([
+            "Go to a time",
+            "Follow new entries, or stop",
+            "Next error",
+            "Previous error",
+        ]);
+        if listed(cx).contains(&"Next finding") {
+            logs.extend(["Next finding", "Previous finding"]);
+        }
+        logs.extend([
+            "Hide this app",
+            "Show only this app",
+            "Select this row too, or not",
+            "Bookmark this row, or not",
+            "Select every row",
+            "Select the row above too",
+            "Select the row below too",
+        ]);
+        logs.extend(LIST_KEYS.iter().map(|(.., label)| *label));
+        assert_eq!(listed(cx), logs);
     }
 }

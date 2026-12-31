@@ -4,6 +4,7 @@ use super::inspector::{explain, sensible, sentence};
 use super::*;
 use crate::data::units::about::CutsOff;
 use crate::data::units::{Details, fake};
+use crate::ui::actions::{RestartUnit, StartUnit, StopUnit};
 use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
 use crate::ui::views::View;
 
@@ -306,4 +307,33 @@ fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
     assert_eq!(selected(cx), Some(id("a.service")));
     cx.simulate_keystrokes("escape");
     assert_eq!(selected(cx), None);
+}
+
+#[gpui::test]
+fn what_a_units_buttons_do_is_offered_by_name_and_still_asks(cx: &mut TestAppContext) {
+    let units = vec![fake::unit("z.service", "active", "running")];
+    let (services, cx) = open(units, Link::default(), cx);
+    let can = |cx: &mut VisualTestContext, action: &dyn gpui::Action| {
+        cx.update(|window, cx| window.is_action_available(action, cx))
+    };
+    assert!(!can(cx, &StopUnit), "nothing is selected");
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert!(can(cx, &StopUnit) && can(cx, &RestartUnit));
+    assert!(!can(cx, &StartUnit), "it has no button while the unit runs");
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("z.service")
+    );
+    cx.dispatch_action(StopUnit);
+    settle(cx);
+    assert!(
+        fake::asked().is_empty(),
+        "the same question as the button, not the deed"
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(fake::asked(), [(Verb::Stop, id("z.service"))]);
+    drop(services);
 }

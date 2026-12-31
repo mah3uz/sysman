@@ -652,3 +652,52 @@ mod tests {
         assert_eq!(cut_above(None, 300), 300);
     }
 }
+
+#[cfg(test)]
+mod column_tests {
+    use std::cell::Cell;
+
+    use gpui::{AppContext, Context, Render, TestAppContext};
+
+    use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
+
+    struct Starts(Rc<Cell<Option<usize>>>);
+
+    impl Render for Starts {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.0.clone();
+            let each = || Column {
+                parts: [1],
+                marked: false,
+                tip: vec!["A start".into()],
+            };
+            let open = move |i, _: &mut Window, _: &mut App| opened.set(Some(i));
+            let colour = [theme(cx).blue];
+            columns("starts", vec![each(), each()], colour, None, open, |_, menu| menu, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_column_opens_without_a_mouse(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let opened = Rc::new(Cell::new(None));
+        let seen = opened.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Starts(seen));
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab enter");
+        // a button is pressed when the key comes up
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(opened.get(), Some(1));
+    }
+}

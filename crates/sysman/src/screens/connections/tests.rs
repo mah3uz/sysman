@@ -290,3 +290,21 @@ fn a_narrow_list_shows_whole_columns_and_never_one_direction_alone() {
         assert!(taken <= room - table::SCROLLBAR, "ports: {taken} in {room}");
     }
 }
+
+#[gpui::test]
+fn a_connection_is_copied_and_opened_from_the_list_alone(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Connections, Link::default(), cx);
+    fill(&shell, 100., cx);
+    let s = screen(&shell, cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    s.update(cx, |this, cx| this.toggle_inspector(cx));
+    cx.simulate_keystrokes("enter ctrl-c");
+    s.read_with(cx, |this, _| assert!(this.inspector_open(), "Enter opens the details"));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert!(
+        copied.is_some_and(|c| c.contains('\t')),
+        "Ctrl+C takes the row, as its menu does"
+    );
+}

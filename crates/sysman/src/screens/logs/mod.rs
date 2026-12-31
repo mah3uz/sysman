@@ -27,7 +27,7 @@ mod sources;
 mod strip;
 mod suggest;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub(crate) mod toolbar;
 
 use std::collections::{HashMap, HashSet};
