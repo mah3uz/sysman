@@ -1,7 +1,5 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -179,11 +177,7 @@ static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Any answer will do: an older daemon does not know the command, and holds nothing.
 fn flush(socket: &Path) -> std::io::Result<()> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(ASK_TIMEOUT))?;
-    stream.write_all(b"{\"cmd\":\"flush\"}\n")?;
-    BufReader::new(stream).read_line(&mut String::new())?;
-    Ok(())
+    crate::socket::ask(socket, r#"{"cmd":"flush"}"#, ASK_TIMEOUT).map(|_| ())
 }
 
 /// The lock is held while asking, so a screen that loads meanwhile waits for the same answer.
@@ -709,6 +703,7 @@ mod compare;
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -24,7 +24,7 @@ pub struct Facts {
     pub programs: Option<(Vec<ProcessFact>, Option<String>)>,
     pub devices: Option<Read<Vec<DeviceFact>>>,
     pub sound: Option<Read<Option<DeviceFact>>>,
-    pub volumes: Option<Read<Vec<VolumeFact>>>,
+    pub volumes: Option<(Vec<VolumeFact>, Option<String>)>,
     pub measures: Option<(Vec<Measure>, Option<String>)>,
     pub usual: BTreeMap<(String, bool), Read<Option<Usual>>>,
     pub restart: Option<Vec<String>>,
@@ -140,7 +140,7 @@ impl World {
         for d in devices.chain(facts.sound.iter().flatten().flatten()) {
             world.add(Thing::Device(d.id.clone()), d.label.clone(), Body::Device(d.clone()));
         }
-        for v in facts.volumes.iter().flatten().flatten() {
+        for v in facts.volumes.iter().flat_map(|v| &v.0) {
             world.add(Thing::Mount(v.mount.clone()), v.mount.clone(), Body::Volume(v.clone()));
         }
         for c in facts
@@ -439,10 +439,7 @@ impl Facts {
             Source::Sound,
             self.sound.as_ref().and_then(|r| r.as_ref().err().cloned()),
         );
-        note(
-            Source::Disks,
-            self.volumes.as_ref().and_then(|r| r.as_ref().err().cloned()),
-        );
+        note(Source::Disks, self.volumes.as_ref().and_then(|v| v.1.clone()));
         note(Source::History, self.measures.as_ref().and_then(|m| m.1.clone()));
         match &self.log {
             Some(Err(e)) => note(Source::Log, Some(e.clone())),

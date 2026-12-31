@@ -484,7 +484,7 @@ impl Scope<'_> {
     }
 
     fn check_space(&self, clue: &Clue, out: &mut Checked) {
-        let volumes = self.facts.volumes.iter().flatten().flatten();
+        let volumes = self.facts.volumes.iter().flat_map(|v| &v.0);
         let path = clue.path.as_deref();
         let volume = match path {
             Some(path) => volumes

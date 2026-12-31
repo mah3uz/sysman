@@ -3,7 +3,6 @@ use std::fmt::Write;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
@@ -11,9 +10,10 @@ use schema::connections::{Direction, Proto, Table};
 use schema::listeners::{Listeners, Protocol, reachable};
 use serde::Serialize;
 use sysman_data::connections::{Client, Problem, service};
+use sysman_data::socket::connect;
 
 use crate::common::{self, More, NotRead, Options, Report, outside, word};
-use crate::here::{REFUSED, UNITS_UNSEEN};
+use crate::here::{COLLECTOR_TAKES, REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl connections [WORDS] [--listening] [--limit N] [--json]
 Who talks to whom now, by program and unit. --listening: the open ports instead, and whether
@@ -66,9 +66,10 @@ fn unreachable_collector(socket: Option<&Path>) -> Option<&'static str> {
     let Some(socket) = socket else {
         return Some("XDG_RUNTIME_DIR is not set, so the collector's socket cannot be found");
     };
-    match UnixStream::connect(socket) {
+    match connect(socket, COLLECTOR_TAKES) {
         Ok(_) => None,
         Err(e) if e.kind() == ErrorKind::PermissionDenied => Some(REFUSED),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Some("the collector does not answer"),
         Err(_) => Some("the collector is not running"),
     }
 }

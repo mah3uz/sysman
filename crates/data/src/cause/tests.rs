@@ -443,6 +443,42 @@ fn what_faults_come_from_is_told_before_what_programs_write_themselves() {
     assert_eq!(told.settings, 1);
 }
 
+#[test]
+fn a_thing_is_only_called_gone_where_all_was_read_that_would_know_it() {
+    // whoever is told that a mount or a service is gone starts to put another in its place
+    let outcome = |thing: Thing, unread: &[(&str, &str)]| {
+        let mut asked = fixture("what_fills_the_disk");
+        asked.unread = unread.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+        let start = Start::Thing { thing, at_us: None };
+        let never = AtomicBool::new(false);
+        find_with(Arc::new(on(asked)), &Areas::built_in(), &start, &never, &mut |_| {}).outcome
+    };
+    let unit = |user| Thing::Unit {
+        name: "nosuch.service".into(),
+        user,
+    };
+    let mount = || Thing::Mount("/mnt/nosuch".into());
+    for (thing, source, other) in [
+        (unit(false), "system_units", "user_units"),
+        (unit(true), "user_units", "system_units"),
+        (mount(), "disks", "system_units"),
+    ] {
+        let name = name_of(&thing);
+        assert_eq!(outcome(thing.clone(), &[]), Outcome::NotPresent(name.clone()));
+        assert_eq!(
+            outcome(thing.clone(), &[(other, "no")]),
+            Outcome::NotPresent(name.clone())
+        );
+        assert_eq!(outcome(thing, &[(source, "no")]), Outcome::NotRead(name));
+    }
+    let hung = outcome(mount(), &[("disks", "/mnt/nosuch: it took too long")]);
+    assert_eq!(
+        hung,
+        Outcome::NotRead("/mnt/nosuch".into()),
+        "the other disks were read"
+    );
+}
+
 struct Slow(Fixture, Duration);
 
 impl Machine for Slow {
@@ -467,7 +503,7 @@ impl Machine for Slow {
     fn sound_output(&self) -> Read<Option<DeviceFact>> {
         self.0.sound_output()
     }
-    fn volumes(&self) -> Read<Vec<VolumeFact>> {
+    fn volumes(&self) -> (Vec<VolumeFact>, Option<String>) {
         self.0.volumes()
     }
     fn measures(&self) -> (Vec<Measure>, Option<String>) {

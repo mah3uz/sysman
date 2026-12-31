@@ -494,19 +494,6 @@ pub fn parse_sinks(info: &str, list: &str) -> Option<DeviceFact> {
     Some(fact)
 }
 
-fn statvfs(mount: &str) -> Option<(u64, u64, u64)> {
-    let path = CString::new(mount).ok()?;
-    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
-    // SAFETY: `path` is NUL-terminated and `s` is a valid place for the result.
-    if unsafe { libc::statvfs(path.as_ptr(), s.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs returned 0, so it filled the structure, which was zeroed before.
-    let s = unsafe { s.assume_init() };
-    let size = s.f_frsize;
-    Some((s.f_blocks * size, (s.f_blocks - s.f_bfree) * size, s.f_bavail * size))
-}
-
 pub fn line_of(e: &Entry, me: u32) -> Option<Line> {
     let get = |k: &str| e.get(k);
     let own = get("_UID").and_then(|u| u.parse::<u32>().ok());
@@ -666,18 +653,27 @@ impl Machine for Live {
         Ok(parse_sinks(&ask(&["info"])?, &ask(&["list", "sinks"])?))
     }
 
-    fn volumes(&self) -> Read<Vec<VolumeFact>> {
-        let mounts =
-            fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("Mounts could not be read ({e})"))?;
+    fn volumes(&self) -> (Vec<VolumeFact>, Option<String>) {
+        let mounts = match fs::read_to_string("/proc/self/mountinfo") {
+            Ok(mounts) => mounts,
+            Err(e) => return (Vec::new(), Some(format!("Mounts could not be read ({e})"))),
+        };
         let now = now_s();
         let recorded = history()
             .and_then(|h| now::load_disks(&h, now))
             .map(|d| d.volumes)
             .unwrap_or_default();
-        let mut out = Vec::new();
-        for mount in now::watched(&mounts, now::removable) {
-            let Some((total, used, available)) = statvfs(&mount).filter(|v| v.0 > 0) else {
-                continue;
+        let (mut out, mut unread) = (Vec::new(), Vec::new());
+        let watched = now::watched(&mounts, now::removable);
+        let spaces = now::spaces(&watched);
+        for (mount, space) in watched.into_iter().zip(spaces) {
+            let now::Space { total, used, available } = match space {
+                Ok(space) if space.total > 0 => space,
+                Ok(_) => continue,
+                Err(why) => {
+                    unread.push(format!("{mount}: {why}"));
+                    continue;
+                }
             };
             let mut volume = VolumeFact {
                 total,
@@ -698,7 +694,7 @@ impl Machine for Live {
             volume.mount = mount;
             out.push(volume);
         }
-        Ok(out)
+        (out, (!unread.is_empty()).then(|| unread.join("; ")))
     }
 
     fn measures(&self) -> (Vec<Measure>, Option<String>) {

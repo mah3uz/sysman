@@ -1,7 +1,6 @@
 use std::fmt::Write;
 use std::fs;
 use std::io::Read;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
@@ -9,11 +8,12 @@ use serde::Serialize;
 use sysman_data::checks::{self, Guard};
 use sysman_data::format::bytes;
 use sysman_data::hardware::{self, Inventory};
-use sysman_data::now::{TIME_SERVICES, ejectable, watched};
+use sysman_data::now::{Space, TIME_SERVICES, ejectable, spaces, watched};
+use sysman_data::socket::connect;
 use sysman_data::units::{self, Listed};
 
 use crate::common::{self, More, NotRead, Options, Report, outside};
-use crate::here::{Here, REFUSED};
+use crate::here::{COLLECTOR_TAKES, Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl about [--limit N] [--json]
 What this computer is: system, hardware, disks, network, and which programs do which job.
@@ -138,7 +138,11 @@ fn graphics(inventory: &Inventory) -> Vec<Graphics> {
         .collect()
 }
 
-fn disks(mountinfo: &str) -> Vec<Disk> {
+fn disks(
+    mountinfo: &str,
+    ask: impl Fn(&[String]) -> Vec<std::io::Result<Space>>,
+    not_read: &mut Vec<NotRead>,
+) -> Vec<Disk> {
     let mut mounts = watched(mountinfo, |device| ejectable("/", device));
     // ZFS has no device to group by, and a container's root is no disk at all
     let zfs = mountinfo.lines().filter(|l| l.contains(" - zfs "));
@@ -146,10 +150,20 @@ fn disks(mountinfo: &str) -> Vec<Disk> {
     if mounts.is_empty() {
         mounts.push("/".into());
     }
+    let spaces = ask(&mounts);
     mounts
         .into_iter()
-        .filter_map(|mount| {
-            let space = rustix::fs::statvfs(&mount).ok().filter(|s| s.f_blocks > 0)?;
+        .zip(spaces)
+        .filter_map(|(mount, space)| {
+            let space = space
+                .map_err(|e| {
+                    not_read.push(NotRead::new(
+                        &format!("disk {}", outside(&mount)),
+                        outside(&e.to_string()),
+                    ))
+                })
+                .ok()
+                .filter(|s| s.total > 0)?;
             let kind = mountinfo.lines().rev().find_map(|l| {
                 let (before, after) = l.split_once(" - ")?;
                 let at = before.split_whitespace().nth(4)?.replace("\\040", " ");
@@ -157,8 +171,8 @@ fn disks(mountinfo: &str) -> Vec<Disk> {
             });
             Some(Disk {
                 file_system: kind.unwrap_or("unknown").to_owned(),
-                total_bytes: space.f_blocks * space.f_frsize,
-                free_bytes: space.f_bavail * space.f_frsize,
+                total_bytes: space.total,
+                free_bytes: space.available,
                 mount: outside(&mount),
             })
         })
@@ -308,10 +322,14 @@ fn collector(socket: Option<PathBuf>, not_read: &mut Vec<NotRead>) -> Option<&'s
         not_read.push(NotRead::new("collector", why));
         return None;
     };
-    match UnixStream::connect(socket) {
+    match connect(&socket, COLLECTOR_TAKES) {
         Ok(_) => Some("running"),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             not_read.push(NotRead::new("collector", REFUSED));
+            None
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            not_read.push(NotRead::new("collector", outside(&e.to_string())));
             None
         }
         Err(_) => Some("not running"),
@@ -356,6 +374,7 @@ pub fn gather(here: &Here) -> Data {
         not_read.push(NotRead::new("disks", e.to_string()));
         String::new()
     });
+    let disks = disks(&mountinfo, spaces, &mut not_read);
     let jobs = jobs(units.as_deref(), &mut not_read);
     if here.own_processes {
         not_read.push(NotRead::new("init", "not seen from here"));
@@ -374,7 +393,7 @@ pub fn gather(here: &Here) -> Data {
         memory_available_bytes: memory(&meminfo, "MemAvailable"),
         swap_total_bytes: memory(&meminfo, "SwapTotal"),
         graphics: graphics(&inventory),
-        disks: disks(&mountinfo),
+        disks,
         network: interfaces(Path::new("/sys/class/net")),
         package_managers: MANAGERS.iter().filter(|m| on_path(m.0)).map(|m| m.1).collect(),
         init: file("/proc/1/comm")
@@ -494,6 +513,29 @@ pub fn run(options: &Options) -> Report {
 mod tests {
     use super::*;
     use crate::common::Format;
+
+    #[test]
+    fn a_disk_that_does_not_answer_is_named_and_not_left_out() {
+        // without a word, a failing disk would look like one that was never there
+        let line = |dev: &str, at: &str| format!("1 1 {dev} / {at} rw - ext4 /dev/sd{dev} rw\n");
+        let mounts = line("8:1", "/") + &line("8:2", "/data");
+        let ask = |mounts: &[String]| {
+            let space = Space {
+                total: 10,
+                used: 4,
+                available: 5,
+            };
+            let of = |m: &String| match m.as_str() {
+                "/" => Ok(space),
+                _ => Err(std::io::Error::other("it took too long")),
+            };
+            mounts.iter().map(of).collect()
+        };
+        let mut not_read = Vec::new();
+        let disks = disks(&mounts, ask, &mut not_read);
+        assert_eq!((disks.len(), disks[0].free_bytes), (1, 5));
+        assert_eq!(not_read, [NotRead::new("disk /data", "it took too long")]);
+    }
 
     fn made_up() -> Data {
         let disk = |mount: &str| Disk {

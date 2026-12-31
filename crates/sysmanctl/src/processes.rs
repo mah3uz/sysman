@@ -2,7 +2,6 @@ use std::fmt::Write;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -193,22 +192,20 @@ struct Found {
 fn find(socket: Option<PathBuf>, proc_root: &Path, between: Duration) -> Found {
     let mut not_read = Vec::new();
     if let Some(socket) = socket {
-        match UnixStream::connect(&socket) {
-            Ok(_) => match sysman_data::process::table(&socket) {
-                Ok(table) => {
-                    return Found {
-                        rows: table.rows,
-                        source: Source::Collector,
-                        not_read,
-                    };
-                }
-                Err(e) => not_read.push(NotRead::new("collector", outside(&format!("{e:#}")))),
-            },
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                not_read.push(NotRead::new("collector", REFUSED));
+        match sysman_data::process::table(&socket) {
+            Ok(table) => {
+                return Found {
+                    rows: table.rows,
+                    source: Source::Collector,
+                    not_read,
+                };
             }
-            // not running: /proc says the same
-            Err(_) => {}
+            Err(e) => match e.downcast_ref().map(std::io::Error::kind) {
+                Some(ErrorKind::PermissionDenied) => not_read.push(NotRead::new("collector", REFUSED)),
+                // not running: /proc says the same
+                Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
+                _ => not_read.push(NotRead::new("collector", outside(&format!("{e:#}")))),
+            },
         }
     }
     let rows = read_proc(proc_root, between).unwrap_or_else(|e| {

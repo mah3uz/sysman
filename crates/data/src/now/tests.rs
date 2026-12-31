@@ -450,6 +450,30 @@ fn an_unsynchronised_clock_counts_only_with_a_time_service_on() {
 }
 
 #[test]
+fn a_disk_that_does_not_answer_is_named_while_the_others_are_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stat = dir.path().join("stat");
+    let script = "#!/bin/sh\ncase \"$5\" in /hangs*) exec sleep 60;; esac\necho 4096 100 40 30\n";
+    std::fs::write(&stat, script).unwrap();
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let began = Instant::now();
+    let mounts = ["/hangs", "/", "/hangs/2", "/hangs/3", "/hangs/4", "/hangs/5"].map(str::to_owned);
+    let found = spaces_from(stat.to_str().unwrap(), &mounts);
+    assert!(began.elapsed() < DISK_TIMEOUT * 3, "all are asked at once");
+    let whole = Space {
+        total: 409_600,
+        used: 245_760,
+        available: 122_880,
+    };
+    assert_eq!(*found[1].as_ref().unwrap(), whole);
+    assert_eq!(found[0].as_ref().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    let real = spaces(&["/".into()]).remove(0).unwrap();
+    let asked = rustix::fs::statvfs("/").unwrap();
+    assert_eq!(real.total, asked.f_blocks * asked.f_frsize);
+}
+
+#[test]
 fn the_clock_is_judged_as_the_time_service_would_without_starting_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("50-own.list"), "# a comment\n\nown-time.service\n").unwrap();

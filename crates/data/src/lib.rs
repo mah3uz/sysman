@@ -46,6 +46,7 @@ pub mod processes_at;
 pub mod recorded_programs;
 pub mod router;
 pub mod security;
+pub mod socket;
 pub mod source;
 pub mod startup;
 pub mod systemd;

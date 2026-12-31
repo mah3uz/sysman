@@ -2,13 +2,20 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sysman_data::socket::connect;
 
 pub const LIMITED: &str = "This runs in a sandbox: programs of the rest of the computer, its services, its log \
                            and the collector can't be seen from here, or only in part.";
 pub const REFUSED: &str = "not allowed from here";
 pub const UNITS_UNSEEN: &str = "which unit runs a program cannot be seen from here";
+
+/// To take a connection; what is asked on it has a limit of its own.
+pub const COLLECTOR_TAKES: Duration = Duration::from_secs(2);
+// a refusal comes at once, whatever else is wrong with the socket
+const REFUSAL_TAKES: Duration = Duration::from_millis(100);
 
 /// What keeps this program from seeing the whole computer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,7 +65,7 @@ fn judge(seen: &Seen) -> Here {
 }
 
 fn refused(socket: &Path) -> bool {
-    UnixStream::connect(socket).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+    connect(socket, REFUSAL_TAKES).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
 }
 
 /// Another user's folder refuses anyone else, sandbox or not.

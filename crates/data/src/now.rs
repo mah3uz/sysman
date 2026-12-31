@@ -3,6 +3,7 @@ pub mod dev;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use journal::Entry;
@@ -12,6 +13,7 @@ use journal::findings::{Detector, Finding, FindingKind};
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
 
+use super::changes::run_within;
 use super::desktop::{Behind, Program, Who};
 use super::events::{self, Event, Kind as EventKind};
 use super::history::{Bucket, History, bucket_width, db_path};
@@ -43,6 +45,7 @@ const RATE_DAYS: usize = 7;
 const FILLING_DAYS: usize = 4;
 const RECENT_DAYS: usize = 3;
 const RESIZE_TOLERANCE: f64 = 0.01;
+const DISK_TIMEOUT: Duration = Duration::from_secs(2);
 /// The services that count as setting the clock, one list from each package that brings one.
 const TIME_SERVICE_LISTS: [&str; 4] = [
     "/etc/systemd/ntp-units.d",
@@ -667,6 +670,41 @@ pub fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String>
         .filter(|g| !g.iter().all(|m| m.1) && !g.iter().any(|m| m.2))
         .filter_map(|g| g.into_iter().map(|m| m.0).min_by_key(|m| (m.len(), m.clone())))
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
+/// Of each mount in turn, or why it is not known.
+pub fn spaces(mounts: &[String]) -> Vec<std::io::Result<Space>> {
+    spaces_from("stat", mounts)
+}
+
+fn spaces_from(stat: &str, mounts: &[String]) -> Vec<std::io::Result<Space>> {
+    std::thread::scope(|all| {
+        let asked: Vec<_> = mounts.iter().map(|m| all.spawn(move || space(stat, m))).collect();
+        let failed = |_| Err(std::io::Error::other("it could not be asked"));
+        asked.into_iter().map(|a| a.join().unwrap_or_else(failed)).collect()
+    })
+}
+
+/// In a program of its own: one that waits for a disk which no longer answers cannot be ended, not even by a kill.
+fn space(stat: &str, mount: &str) -> std::io::Result<Space> {
+    let never = AtomicBool::new(false);
+    let ran = run_within(DISK_TIMEOUT, &never, stat, &["-f", "-c", "%S %b %f %a", "--", mount])?;
+    let numbers: Vec<u64> = ran.stdout.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    match numbers[..] {
+        [size, blocks, free, available] => Ok(Space {
+            total: blocks * size,
+            used: blocks.saturating_sub(free) * size,
+            available: available * size,
+        }),
+        _ => Err(std::io::Error::other("it could not be asked")),
+    }
 }
 
 fn below_media(mount: &str) -> bool {

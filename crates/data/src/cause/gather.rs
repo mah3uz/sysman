@@ -35,7 +35,7 @@ pub enum Part {
     Programs(Vec<ProcessFact>, Option<String>),
     Devices(Read<Vec<DeviceFact>>),
     Sound(Read<Option<DeviceFact>>),
-    Volumes(Read<Vec<VolumeFact>>),
+    Volumes(Vec<VolumeFact>, Option<String>),
     Measures(Vec<Measure>, Option<String>),
     Usual(String, bool, Read<Option<Usual>>),
     Restart(Option<Vec<String>>),
@@ -99,7 +99,10 @@ impl Gather {
         g.read(Source::Hardware, |m, _| Part::Devices(m.devices()));
         g.read(Source::Hardware, |m, _| Part::Restart(m.restart_needed()));
         g.read(Source::Sound, |m, _| Part::Sound(m.sound_output()));
-        g.read(Source::Disks, |m, _| Part::Volumes(m.volumes()));
+        g.read(Source::Disks, |m, _| {
+            let (volumes, unread) = m.volumes();
+            Part::Volumes(volumes, unread)
+        });
         g.read(Source::History, |m, _| {
             let (measures, unread) = m.measures();
             Part::Measures(measures, unread)
@@ -164,7 +167,7 @@ impl Gather {
             Part::Programs(rows, unread) => f.programs = Some((rows, unread)),
             Part::Devices(devices) => f.devices = Some(devices),
             Part::Sound(output) => f.sound = Some(output),
-            Part::Volumes(volumes) => f.volumes = Some(volumes),
+            Part::Volumes(volumes, unread) => f.volumes = Some((volumes, unread)),
             Part::Measures(measures, unread) => f.measures = Some((measures, unread)),
             Part::Usual(name, memory, usual) => drop(f.usual.insert((name, memory), usual)),
             Part::Restart(needed) => f.restart = needed,

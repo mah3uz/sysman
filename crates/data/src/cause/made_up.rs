@@ -354,8 +354,14 @@ impl Machine for Fixture {
         self.case.read("sound", self.case.sound_output.clone())
     }
 
-    fn volumes(&self) -> Read<Vec<VolumeFact>> {
-        self.case.read("disks", self.case.volume.clone())
+    fn volumes(&self) -> (Vec<VolumeFact>, Option<String>) {
+        let unread = self.case.unread.get("disks").cloned();
+        let read = |v: &&VolumeFact| {
+            unread
+                .as_ref()
+                .is_none_or(|why| !why.starts_with(&format!("{}:", v.mount)))
+        };
+        (self.case.volume.iter().filter(read).cloned().collect(), unread)
     }
 
     fn measures(&self) -> (Vec<Measure>, Option<String>) {

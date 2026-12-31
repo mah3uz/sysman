@@ -13,6 +13,7 @@ use schema::processes::Table;
 use serde::Deserialize;
 
 use crate::live::Conn;
+use crate::socket;
 
 const BACKOFF_START: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
@@ -99,6 +100,11 @@ fn parse(line: &str) -> Event {
     }
 }
 
+fn ask(path: &Path, cmd: &str) -> Result<String> {
+    socket::ask(path, &format!(r#"{{"cmd":"{cmd}"}}"#), LISTENERS_TIMEOUT)
+        .with_context(|| format!("asking {}", path.display()))
+}
+
 /// Every listening socket now, and why other users' holders are missing when they are; asked once on a connection
 /// of its own, blocking while the daemon scans.
 pub fn listeners(path: &Path) -> Result<Listeners> {
@@ -108,11 +114,8 @@ pub fn listeners(path: &Path) -> Result<Listeners> {
         Listeners(Listeners),
         Error { error: String },
     }
-    let mut stream = UnixStream::connect(path).with_context(|| format!("connecting to {}", path.display()))?;
-    stream.set_read_timeout(Some(LISTENERS_TIMEOUT))?;
-    stream.write_all(b"{\"cmd\":\"listeners\"}\n")?;
-    let mut line = String::new();
-    if BufReader::new(stream).read_line(&mut line)? == 0 {
+    let line = ask(path, "listeners")?;
+    if line.is_empty() {
         bail!("the daemon closed the connection");
     }
     match serde_json::from_str(&line).context("the daemon's answer does not fit the schema")? {
@@ -123,12 +126,7 @@ pub fn listeners(path: &Path) -> Result<Listeners> {
 
 /// One full process table, asked for once on a connection of its own.
 pub fn table(path: &Path) -> Result<Table> {
-    let mut stream = UnixStream::connect(path).with_context(|| format!("connecting to {}", path.display()))?;
-    stream.set_read_timeout(Some(LISTENERS_TIMEOUT))?;
-    stream.write_all(b"{\"cmd\":\"processes\"}\n")?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
-    match parse(&line) {
+    match parse(&ask(path, "processes")?) {
         Event::Table { table, .. } => Ok(table),
         _ => bail!("the daemon's answer does not fit the schema"),
     }

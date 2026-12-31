@@ -672,7 +672,12 @@ impl<'a> Look<'a> {
         if let Start::Thing { thing, .. } = start
             && self.asked.is_empty()
         {
-            return Outcome::NotPresent(clean(&name_of(thing)));
+            let name = clean(&name_of(thing));
+            return if self.would_know(thing) {
+                Outcome::NotPresent(name)
+            } else {
+                Outcome::NotRead(name)
+            };
         }
         if let Some(kind) = self
             .absent()
@@ -687,6 +692,21 @@ impl<'a> Look<'a> {
             return Outcome::NotKnown(self.words.unknown.join(" "));
         }
         Outcome::NothingUnusual
+    }
+
+    /// Whether all was read that would hold this thing if it is there.
+    fn would_know(&self, thing: &Thing) -> bool {
+        let source = match thing {
+            Thing::Computer => return true,
+            Thing::Unit { user: false, .. } => Source::SystemServices,
+            Thing::Unit { user: true, .. } => Source::UserServices,
+            Thing::Process { .. } | Thing::Program(_) => Source::Programs,
+            Thing::Device(_) => Source::Hardware,
+            Thing::Mount(_) => Source::Disks,
+        };
+        // of the programs only what each uses may be missing, and they are listed all the same
+        let whole = source == Source::Programs || !self.facts.unread().iter().any(|(s, _)| *s == source);
+        whole && self.read().contains(&source)
     }
 
     fn absent(&self) -> Option<&'static str> {
@@ -804,7 +824,10 @@ impl<'a> Look<'a> {
             (Source::Programs, f.programs.as_ref().is_some_and(|p| !p.0.is_empty())),
             (Source::Hardware, matches!(f.devices, Some(Ok(_)))),
             (Source::Sound, matches!(f.sound, Some(Ok(_)))),
-            (Source::Disks, matches!(f.volumes, Some(Ok(_)))),
+            (
+                Source::Disks,
+                f.volumes.as_ref().is_some_and(|v| v.1.is_none() || !v.0.is_empty()),
+            ),
             (Source::History, f.measures.as_ref().is_some_and(|m| m.1.is_none())),
             (Source::Log, matches!(f.log, Some(Ok(_)))),
             (Source::Changes, f.changes.is_some()),
