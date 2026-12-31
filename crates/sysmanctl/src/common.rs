@@ -26,6 +26,9 @@ pub struct Options {
     pub words: Vec<String>,
     pub similar: bool,
     pub by: crate::processes::By,
+    pub failed: bool,
+    pub all: bool,
+    pub user: bool,
     pub here: Here,
 }
 

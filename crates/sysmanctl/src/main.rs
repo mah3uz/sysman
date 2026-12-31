@@ -6,6 +6,7 @@ mod logs;
 mod moment;
 mod now;
 mod processes;
+mod services;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   about     what this computer is            sysmanctl about
   now       what needs attention now         sysmanctl now
   processes what is running and what it uses sysmanctl processes --by memory
+  services  services, failed ones first     sysmanctl services --failed
   changes   what changed, newest first       sysmanctl changes --since 2h
   logs      search the system log            sysmanctl logs unit:sshd since:1h
   moment    what went on at one time         sysmanctl moment 19:40
@@ -31,6 +33,7 @@ enum Command {
     About,
     Now,
     Processes,
+    Services,
     Changes,
     Logs,
     Moment,
@@ -42,6 +45,7 @@ impl Command {
             "about" => Some(Self::About),
             "now" => Some(Self::Now),
             "processes" => Some(Self::Processes),
+            "services" => Some(Self::Services),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -50,7 +54,7 @@ impl Command {
     }
 
     fn takes_words(self) -> bool {
-        matches!(self, Self::Processes | Self::Logs | Self::Moment)
+        matches!(self, Self::Processes | Self::Services | Self::Logs | Self::Moment)
     }
 
     fn help(self) -> &'static str {
@@ -58,6 +62,7 @@ impl Command {
             Self::About => about::HELP,
             Self::Now => now::HELP,
             Self::Processes => processes::HELP,
+            Self::Services => services::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -96,6 +101,9 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                 let by = args.next().and_then(|by| processes::By::named(by));
                 options.by = by.ok_or("--by needs cpu, memory, disk or started.")?;
             }
+            "--failed" if command == Some(Command::Services) => options.failed = true,
+            "--all" if command == Some(Command::Services) => options.all = true,
+            "--user" if command == Some(Command::Services) => options.user = true,
             "--similar" if command == Some(Command::Logs) => options.similar = true,
             word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
                 options.words.push(word.to_owned());
@@ -140,6 +148,7 @@ fn main() -> ExitCode {
                 Command::About => about::run(&options),
                 Command::Now => now::run(&options),
                 Command::Processes => processes::run(&options),
+                Command::Services => services::run(&options),
                 Command::Changes => match changes::run(&options) {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
@@ -196,7 +205,7 @@ mod tests {
 
     #[test]
     fn each_command_has_its_own_help_with_an_example() {
-        for name in ["about", "now", "processes", "changes", "logs", "moment"] {
+        for name in ["about", "now", "processes", "services", "changes", "logs", "moment"] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
             };

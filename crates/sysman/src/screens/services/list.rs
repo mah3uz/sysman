@@ -332,21 +332,6 @@ pub fn word(u: &Unit) -> (Tone, &'static str) {
     }
 }
 
-/// What the unit file's state means for when it starts.
-pub fn enabled(state: &str) -> &str {
-    match state {
-        "enabled" | "enabled-runtime" => "Yes",
-        "disabled" => "No",
-        "static" => "Static",
-        "indirect" => "Indirect",
-        "masked" | "masked-runtime" => "Masked",
-        "generated" => "Generated",
-        "transient" => "Transient",
-        "linked" | "linked-runtime" => "Linked",
-        other => other,
-    }
-}
-
 /// `.service` goes without saying, as it does for `systemctl`.
 pub fn asked_of(u: &Unit) -> (Subject, Option<u64>) {
     let (name, user) = (u.name.clone(), u.user);
@@ -588,7 +573,7 @@ impl table::Rows for UnitRows {
             Col::Cpu => u.cpu_ns.map_or_else(absent, |ns| number(cpu_time(ns as f64 / 1e9), cx)),
             Col::Memory => u.memory.map_or_else(absent, |b| number(bytes(b as f64), cx)),
             Col::Enabled => match &u.file_state {
-                Some(state) => text(enabled(state).to_owned(), t.text_secondary),
+                Some(state) => text(units::enabled(state).to_owned(), t.text_secondary),
                 None => absent(),
             },
         }

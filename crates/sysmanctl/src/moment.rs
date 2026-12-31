@@ -404,7 +404,7 @@ pub(crate) mod tests {
             crate::Command::Changes => {
                 changes::when(options.since.as_deref().unwrap(), now, &TimeZone::UTC).expect(command);
             }
-            crate::Command::Processes => {}
+            crate::Command::Processes | crate::Command::Services => {}
             _ => panic!("{command}"),
         }
     }
