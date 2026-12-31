@@ -123,6 +123,12 @@ gpui_kit_assets::icon_assets!(
         Unplug,
         Link,
         Unlink,
+        Film,
+        Image,
+        Music,
+        Archive,
+        FileCode,
+        ScrollText,
     ]
 );
 

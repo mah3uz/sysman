@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -1719,30 +1720,17 @@ impl Render for Disk {
         let map = views::current(Tab::Disk, cx) == View::DiskMap;
         let body = if map {
             let (live, feed) = (self.live.clone(), self.feed.clone());
-            self.map
-                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)))
-                .clone()
+            let map = self
+                .map
+                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
+            // most samples change nothing on it, and a map of a whole disk is not drawn again for them
+            AnyView::from(map.clone())
+                .cached(StyleRefinement::default().size_full())
                 .into_any_element()
         } else {
             self.overview(sample.as_deref(), cx).into_any_element()
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(map, |d| {
-                let t = theme(cx);
-                d.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .px(t.page_padding)
-                        .pt(t.page_padding)
-                        .child(self.view_switch(cx)),
-                )
-            })
-            .child(body)
+        div().size_full().flex().flex_col().child(body)
     }
 }
 
