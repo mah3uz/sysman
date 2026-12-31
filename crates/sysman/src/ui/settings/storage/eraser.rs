@@ -61,7 +61,6 @@ impl Eraser {
         self.last.as_ref().filter(|_| !self.running()).map(|job| job.id)
     }
 
-    /// Asks how the last delete is going, and goes on asking until it is done.
     pub fn check(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.watching, true) {
             return;
@@ -114,7 +113,6 @@ impl Eraser {
         }
     }
 
-    /// Sends the request; `done` hears whether it was taken on.
     pub fn ask(
         &mut self,
         delete: Delete,
@@ -137,7 +135,6 @@ impl Eraser {
         .detach();
     }
 
-    /// Why nothing can be deleted just now.
     pub fn blocked(&self, cx: &App) -> Option<Problem> {
         let live = self.live.read(cx);
         let history = live.meta.as_ref().map(|m| m.history.as_ref());
@@ -157,21 +154,24 @@ impl Eraser {
     }
 }
 
-/// A problem in a sentence, with the command that ends it where there is one.
-pub fn problem(problem: &Problem, cx: &App) -> Div {
-    let (text, command) = match problem {
+/// A problem in a sentence, and whether a restart of the collector ends it.
+pub fn words(problem: &Problem) -> (String, bool) {
+    match problem {
         Problem::NotRunning => (
-            "The collector is not running, so nothing can be deleted. This starts it:".to_owned(),
+            "The collector is not running, so nothing can be deleted. This starts it:".into(),
             true,
         ),
         Problem::TooOld => (needs_newer("The sizes and deleting"), true),
         Problem::Silent => (
-            "The collector gave no answer. If it did take the request, that shows here as soon as it answers."
-                .to_owned(),
+            "The collector gave no answer. If it did take the request, that shows here as soon as it answers.".into(),
             false,
         ),
         Problem::Refused(text) => (text.clone(), false),
-    };
+    }
+}
+
+pub fn problem(problem: &Problem, cx: &App) -> Div {
+    let (text, command) = words(problem);
     let t = theme(cx);
     let line = div().flex().flex_row().flex_wrap().items_center().gap(rem_px(4.));
     div()
@@ -183,7 +183,6 @@ pub fn problem(problem: &Problem, cx: &App) -> Div {
         .children(command.then(|| line.children(state::command(RESTART, cx))))
 }
 
-/// How a delete is going, or how it ended.
 pub fn progress(job: &Deletion, now: i64, cx: &App) -> Div {
     let t = theme(cx);
     let (tone, icon, title, detail) = told(job, now);

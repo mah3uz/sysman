@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -28,6 +28,7 @@ const WIDTH: f32 = 540.;
 const HEIGHT: f32 = 520.;
 const FOOTER: f32 = 44.;
 const DAYS: u32 = 30;
+const FINAL: &str = "This cannot be undone.";
 const STAYS: [&str; 3] = [
     "Open alerts and the names of programs that are running stay.",
     "The system’s own log is not touched.",
@@ -41,7 +42,6 @@ enum Which {
     Between,
 }
 
-/// What to delete, and what that means, asked before anything is sent.
 pub struct Question {
     eraser: Entity<Eraser>,
     which: Which,
@@ -53,17 +53,18 @@ pub struct Question {
     shown: Option<Plan>,
     sending: bool,
     taken: bool,
-    refused: Option<Problem>,
+    pub refused: Option<Problem>,
 }
 
-/// Asks what to delete, beginning with the time `span` where there is one.
-pub fn ask(eraser: Entity<Eraser>, span: Option<(i64, i64)>, window: &mut Window, cx: &mut App) {
+pub fn ask(eraser: Entity<Eraser>, span: Option<(i64, i64)>, window: &mut Window, cx: &mut App) -> Entity<Question> {
     eraser.update(cx, |eraser, cx| eraser.check(cx));
     let question = cx.new(|cx| Question::new(eraser, span, window, cx));
+    let shown = question.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         // Enter anywhere but on the button itself deletes nothing
-        titled(dialog, "Delete recorded history", question.clone(), WIDTH, window, cx).on_ok(|_, _, _| false)
+        titled(dialog, "Delete recorded history", shown.clone(), WIDTH, window, cx).on_ok(|_, _, _| false)
     });
+    question
 }
 
 impl Question {
@@ -75,7 +76,13 @@ impl Question {
             input
         };
         let tz = TimeZone::system();
-        let text = |t: i64| time::write(&Moment::at(t.max(0) as u64 * 1_000_000), &tz);
+        let text = |t: i64| {
+            let text = time::write(&Moment::at(t.max(0) as u64 * 1_000_000), &tz);
+            match text.ends_with('Z') {
+                true => text,
+                false => text.replace('T', " "),
+            }
+        };
         let (from, to) = span.map_or_else(Default::default, |(from, to)| (text(from), text(to)));
         Self {
             which: if span.is_some() { Which::Between } else { Which::Older },
@@ -198,12 +205,15 @@ impl Question {
                 None => String::new(),
                 Some(plan) => match (plan.applied(kind), history.and_then(|h| h.kinds.get(kind))) {
                     ((None, None), Some(kept)) => bytes(kept.bytes as f64),
-                    ((None, None), None) => "all of it".into(),
+                    ((_, Some(to)), Some(kept)) if kept.oldest.is_some_and(|oldest| to <= oldest) => {
+                        "nothing recorded".into()
+                    }
                     ((from, to), _) => span(from, to, now),
                 },
             };
             let tick = Checkbox::new(kind)
                 .small()
+                .text_size(t.panel_title)
                 .label(name(kind))
                 .checked(on)
                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -222,7 +232,7 @@ impl Question {
                 .child(div().flex_1().min_w_0().child(tick))
                 .child(
                     caption_said(goes, cx)
-                        .id(kind)
+                        .id(SharedString::from(format!("goes-{kind}")))
                         .flex_shrink_0()
                         .font_features(t.numbers.clone())
                         .when(on, |d| d.text_color(t.text)),
@@ -258,10 +268,6 @@ impl Question {
     fn facts(&self, plan: &Plan, history: Option<&History>, now: i64, cx: &App) -> Div {
         let t = theme(cx);
         let red = t.ink(Tone::Bad.colour(t));
-        let whole = (!plan.everything()).then_some(
-            "Averages, and events that lasted, go as a whole when a part of them is in this time. The times above \
-             are the real ones.",
-        );
         div()
             .flex()
             .flex_col()
@@ -274,11 +280,10 @@ impl Question {
                     .gap(rem_px(7.))
                     .text_color(red)
                     .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
-                    .child(body_said("This cannot be undone.", cx).font_weight(t.weight_semibold)),
+                    .child(body_said(FINAL, cx).font_weight(t.weight_semibold)),
             )
             .child(footnote_said(comes_back(plan, history, now), cx).text_color(t.text))
-            .children(whole.map(|text| footnote_said(text, cx)))
-            .children(STAYS.map(|text| footnote_said(text, cx)))
+            .children(sentences(plan).map(|text| footnote_said(text, cx)))
     }
 
     fn footer(&self, plan: Option<&Plan>, history: Option<&History>, now: i64, cx: &Context<Self>) -> Div {
@@ -304,7 +309,14 @@ impl Question {
     }
 }
 
-/// How much space comes back, or that this is not known.
+fn sentences(plan: &Plan) -> impl Iterator<Item = &'static str> {
+    let further = plan.kinds.iter().any(|k| plan.applied(k) != (plan.from, plan.to));
+    let averages = further
+        .then_some("Averages can only go whole, so some of the times above reach a little further than you chose.");
+    let events = (!plan.everything() && plan.has("events")).then_some("An event that lasted into this time goes too.");
+    averages.into_iter().chain(events).chain(STAYS)
+}
+
 fn comes_back(plan: &Plan, history: Option<&History>, now: i64) -> String {
     let crash_log = match plan.has(CRASH_LOG) {
         true => " The crash log keeps its size.",
@@ -324,7 +336,7 @@ fn comes_back(plan: &Plan, history: Option<&History>, now: i64) -> String {
         Room::Same => "No space comes back: the crash log keeps its size.".into(),
         Room::About(n) => format!("About {} comes back.{crash_log}", bytes(n as f64)),
         Room::AtMost(n) => format!(
-            "At most {} comes back. How much it is can only be told once it is done.{crash_log}",
+            "At most {} comes back; how much exactly is known only afterwards.{crash_log}",
             bytes(n as f64)
         ),
     }
@@ -382,9 +394,11 @@ impl Render for Question {
                 let t = theme(cx);
                 t.ink(Tone::Bad.colour(t))
             };
-            let wrong = planned.as_ref().err().map(|e| {
-                let e = e.trim_end_matches('.');
-                footnote_said(format!("{e}."), cx).text_color(red)
+            let empty = |input: &Entity<InputState>| input.read(cx).value().trim().is_empty();
+            let untouched = self.which == Which::Between && empty(&self.from) && empty(&self.to);
+            let wrong = planned.as_ref().err().map(|e| match untouched {
+                true => footnote_said("Enter both times to see what goes.", cx),
+                false => footnote_said(format!("{}.", e.trim_end_matches('.')), cx).text_color(red),
             });
             let parts = [
                 Some(div().child(which)),
@@ -414,5 +428,50 @@ impl Render for Question {
                     .children(body),
             )
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::deletion::tests::history;
+
+    const NOW: i64 = 1_798_632_000;
+
+    fn plan(kinds: &[&'static str], from: Option<i64>, to: Option<i64>) -> Plan {
+        let kinds = kinds.to_vec();
+        Plan { kinds, from, to }
+    }
+
+    #[test]
+    fn a_time_inside_an_average_is_said_to_reach_further() {
+        let said = |plan: Plan| sentences(&plan).collect::<Vec<_>>();
+        let further = |plan| said(plan).iter().any(|s| s.starts_with("Averages"));
+        assert!(further(plan(&["quarters"], Some(NOW + 60), Some(NOW + 3600))));
+        assert!(
+            !further(plan(&["quarters"], Some(NOW), Some(NOW + 3600))),
+            "it ends where it was asked to"
+        );
+        assert!(
+            !further(plan(&["points"], Some(NOW + 7), None)),
+            "a reading has one moment"
+        );
+        assert_eq!(
+            said(plan(&["events"], None, None)),
+            STAYS,
+            "with everything there is no edge to explain"
+        );
+        assert_eq!(said(plan(&["events"], None, Some(NOW))).len(), 4);
+    }
+
+    #[test]
+    fn a_number_that_is_not_known_is_not_guessed() {
+        let h = history(&[("minutes", 8 << 20, Some(NOW - 86400))]);
+        let says = |plan: Plan, h| comes_back(&plan, h, NOW);
+        assert!(says(plan(&["minutes"], None, None), None).contains("is not known"));
+        assert!(says(plan(&["minutes"], None, None), Some(&h)).starts_with("About 8.0 MB"));
+        assert!(says(plan(&["minutes"], None, Some(NOW - 60)), Some(&h)).starts_with("At most 8.0 MB"));
+        assert!(says(plan(&[CRASH_LOG], None, None), Some(&h)).starts_with("No space"));
+        assert!(says(plan(&["minutes"], None, Some(NOW - 90000)), Some(&h)).contains("nothing of this time"));
     }
 }

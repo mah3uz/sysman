@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Background, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder, px, relative,
+    AnyElement, App, Background, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div, prelude::FluentBuilder, px, relative,
 };
 use schema::history::{CRASH_LOG, History, KINDS, Kept};
 use sysman_config::{Connections, Retention};
@@ -19,6 +19,8 @@ use crate::ui::widgets::text::{caption_said, said};
 
 mod eraser;
 mod question;
+#[cfg(test)]
+mod tests;
 
 pub use eraser::Eraser;
 use eraser::{moment, problem, progress};
@@ -68,7 +70,6 @@ fn fill(kind: &str, t: &Theme) -> Background {
     }
 }
 
-/// How long the running collector keeps a kind by its settings, in seconds.
 fn kept_for(kind: &str, r: &Retention, c: &Connections) -> i64 {
     match kind {
         "points" => i64::from(r.raw_hours) * HOUR,
@@ -102,6 +103,15 @@ fn cut_short(kind: &str, kept: Kept, h: &History, r: &Retention, c: &Connections
     short.then(|| format!("Less than the {set} set, because of {limit}"))
 }
 
+/// To the minute while that can matter, then to the day.
+fn since(t: i64, now: i64) -> String {
+    if now - t < 2 * DAY {
+        return moment(t - t.rem_euclid(60), now);
+    }
+    let date = moment(t - t.rem_euclid(60), now);
+    date.rsplit_once(' ').map_or(date.clone(), |(day, _)| day.to_owned())
+}
+
 struct Part {
     kind: &'static str,
     bytes: Option<u64>,
@@ -109,7 +119,6 @@ struct Part {
     note: Option<SharedString>,
 }
 
-/// The Storage page: what is recorded, how to delete it, and the size of the system's own log.
 pub struct Storage {
     eraser: Entity<Eraser>,
     files: Option<Files>,
@@ -179,8 +188,8 @@ impl Storage {
                     kind,
                     bytes: kept.map(|k| k.bytes),
                     back: kept.map(|k| match k.oldest {
-                        Some(oldest) => format!("back to {}", moment(oldest, now)).into(),
-                        None => "nothing recorded".into(),
+                        Some(oldest) => format!("back to {}", since(oldest, now)).into(),
+                        None => "none when last counted".into(),
                     }),
                     note: kept
                         .and_then(|k| cut_short(kind, k, h, &retention, &connections, now))
@@ -218,9 +227,11 @@ impl Storage {
         if let Some(h) = &history {
             let parts = self.parts(h, now, cx);
             recorded.push(bar(h, &parts, cx));
+            recorded.push(self.delete_row(now, cx));
             recorded.extend(parts.iter().map(|part| kind_row(part, cx)));
+        } else {
+            recorded.push(self.delete_row(now, cx));
         }
-        recorded.push(self.delete_row(now, cx));
         let mut out = vec![group(recorded, cx).into_any_element()];
         out.push(
             footnote(
@@ -242,8 +253,9 @@ impl Storage {
         let says = silent.or(blocked.as_ref()).map(|p| problem(p, cx));
         let of = self.eraser.clone();
         let ask_row = blocked.is_none().then(|| {
-            let delete = button("storage-delete", "Delete…", cx)
-                .on_click(move |_, window, cx| ask(of.clone(), None, window, cx));
+            let delete = button("storage-delete", "Delete…", cx).on_click(move |_, window, cx| {
+                ask(of.clone(), None, window, cx);
+            });
             row("Delete recorded history", delete, cx)
         });
         div()
@@ -276,7 +288,7 @@ impl Storage {
             None => vec![row("Size", value("Reading…".into()), cx)],
             Some(None) => vec![row("Size", value("No system log was found".into()), cx)],
             Some(Some(journal)) => {
-                let back = journal.oldest.map_or("Not known".into(), |t| moment(t, now));
+                let back = journal.oldest.map_or("Not known".into(), |t| since(t, now));
                 let command = div()
                     .flex()
                     .flex_row()
@@ -386,6 +398,7 @@ fn bar(h: &History, parts: &[Part], cx: &App) -> AnyElement {
 fn kind_row(part: &Part, cx: &App) -> AnyElement {
     let t = theme(cx);
     div()
+        .id(part.kind)
         .px(rem_px(12.))
         .py(rem_px(6.))
         .flex()
