@@ -462,8 +462,11 @@ const POLICY_STEMS: &[&str] = &[
     "attempt",
     "tries",
     "timeout",
+    "cleanup",
+    "delegate",
+    "kerberos",
 ];
-const POLICY_PARTS: &[&str] = &["no", "use", "min", "max", "warn", "age", "len", "ttl", "auth"];
+const POLICY_PARTS: &[&str] = &["no", "use", "min", "max", "warn", "age", "len", "ttl", "auth", "log"];
 const NSS_NAMES: &[&str] = &["passwd", "shadow", "gshadow", "group"];
 const NSS_SOURCES: &[&str] = &[
     "files",
@@ -954,6 +957,10 @@ impl<'a> Found<'a> {
         if after.len() == rest.len() - name.len() || after.starts_with(['=', ':']) {
             return;
         }
+        // a service list names a port, as `kpasswd 464/tcp`
+        if after.split_whitespace().next().is_some_and(is_port) {
+            return;
+        }
         let secret = secret_name(name) && (option_name(name) || one_of(SETTING_WORDS, name));
         // a sentence in a comment starts with these words too, a value left there is one word
         if secret && !(commented && after.split_whitespace().nth(1).is_some()) {
@@ -1255,6 +1262,12 @@ fn value_at(text: &str, from: usize, whole: bool) -> Range<usize> {
             .unwrap_or(rest.len())
     };
     start..start + end
+}
+
+fn is_port(word: &str) -> bool {
+    word.split_once('/').is_some_and(|(number, protocol)| {
+        number.bytes().all(|b| b.is_ascii_digit()) && matches!(protocol, "tcp" | "udp" | "sctp" | "dccp" | "ddp")
+    })
 }
 
 fn is_encoded(value: &str) -> bool {
@@ -2127,6 +2140,10 @@ mod tests {
             "permit_empty_passwords: false",
             "PASS_MAX_DAYS 99999",
             "PASS_WARN_AGE=7",
+            "#KerberosOrLocalPasswd yes",
+            "GSSAPICleanupCredentials yes",
+            "log_passwords = true",
+            "kpasswd          464/tcp",
             "Defaults passwd_tries=3",
             "passwd: files systemd",
             "shadow:         files [SUCCESS=merge] systemd",
