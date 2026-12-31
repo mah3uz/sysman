@@ -11,6 +11,7 @@ use crate::charts::trend::clock;
 use crate::data::checks::Kind;
 use crate::data::connections::Network;
 use crate::data::logs::now_us;
+use crate::data::security::recorded::{KEY_ADDED, SECOND_ROOT};
 use crate::data::security::{Field, Group, Outcome, Part, Text, between};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
@@ -190,7 +191,14 @@ pub fn field_label(field: Field, part: Part) -> &'static str {
         Field::Change => "change",
         Field::Group => "group",
         Field::By => "by",
+        Field::Key => "key",
     }
+}
+
+/// A change worth a second look, shown with the warning's colour.
+pub fn worth_a_look(line: &Line) -> bool {
+    let change = line.get(Field::Change);
+    change.is_some_and(|c| [SECOND_ROOT, KEY_ADDED].contains(&&**c))
 }
 
 pub fn tone(o: Outcome) -> Tone {
@@ -403,7 +411,7 @@ impl List {
     }
 
     pub fn export(&self) -> Export {
-        const HEAD: [&str; 16] = [
+        const HEAD: [&str; 17] = [
             "user",
             "from",
             "how",
@@ -420,6 +428,7 @@ impl List {
             "first",
             "last",
             "part",
+            "key",
         ];
         const FIELDS: [Field; 11] = [
             Field::User,
@@ -451,7 +460,8 @@ impl List {
                 stamp(l.last_us),
                 part.to_owned(),
             ];
-            values.chain(rest).collect()
+            let key = l.get(Field::Key).map_or(String::new(), |v| v.to_string());
+            values.chain(rest).chain([key]).collect()
         };
         // the folded line is saved as what is in it
         let folded = self
@@ -538,6 +548,14 @@ impl table::Rows for List {
                 beside()
                     .child(disclosure(row, line.depth, line.open, open, cx))
                     .child(name)
+                    .into_any_element()
+            }
+            Col::Change if line.get(Field::Key).is_some() || worth_a_look(line) => {
+                let value = |f| line.get(f).map_or(String::new(), |v| v.to_string());
+                beside()
+                    .children(worth_a_look(line).then(|| dot(Tone::Warning.colour(t), 6.)))
+                    .child(div().flex_shrink_0().text_color(main).child(value(Field::Change)))
+                    .child(text(value(Field::Key), quiet))
                     .into_any_element()
             }
             col => match col.field().and_then(|f| line.get(f)) {

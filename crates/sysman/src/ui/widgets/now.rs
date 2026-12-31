@@ -5,10 +5,10 @@ use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Item, Now, Verdict};
+use crate::ui::ask;
 use crate::ui::context::Link;
-use crate::ui::shell::{Tab, navigate};
+use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views::View;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::spinner;
@@ -30,7 +30,7 @@ pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx:
         .map_or_else(|| item.text.clone(), |word| format!("{word}: {}", item.text));
     link_line(id, item.kind.icon(), tone.colour(theme(cx)), item.text.clone(), cx)
         .aria_label(name)
-        .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+        .on_click(move |_, _, cx| ask::follow((tab, link.clone()), cx))
 }
 
 /// To the screen that shows it.
@@ -40,7 +40,7 @@ pub fn seen(item: &Item) -> (Tab, Link) {
 
 /// To Help, which looks for the cause; what has none to look for goes to the screen that shows it.
 pub fn explained(item: &Item) -> (Tab, Link) {
-    item.question().map_or_else(|| item.screen(), |link| (Tab::Help, link))
+    item.question().map_or_else(|| item.screen(), ask::way)
 }
 
 pub fn lines(id: &'static str, now: &Now, to: fn(&Item) -> (Tab, Link), cx: &App) -> Div {

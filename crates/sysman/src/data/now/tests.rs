@@ -52,14 +52,18 @@ fn disks(v: Volume) -> Result<Disks, String> {
     })
 }
 
+/// A disk of 100 GB, recorded for `days` up to now.
 fn volume(days: f64, used: impl Fn(f64) -> f64) -> Volume {
     let n = (days * DAY_S / BUCKET_S) as usize;
-    let at = |i: usize| NOW - (n - i) as f64 * BUCKET_S;
+    let each = |f: &dyn Fn(f64) -> f64| {
+        let at = |i: usize| NOW - (n - i) as f64 * BUCKET_S;
+        (0..=n).map(|i| (at(i), f(i as f64 * BUCKET_S / DAY_S))).collect()
+    };
     Volume {
         mount: "/data".into(),
-        used: (0..=n).map(|i| (at(i), used(i as f64 * BUCKET_S / DAY_S))).collect(),
-        total: (0..=n).map(|i| (at(i), 100. * GB)).collect(),
-        avail: 9. * GB,
+        used: each(&used),
+        total: each(&|_| 100. * GB),
+        free: each(&|d| 100. * GB - used(d)),
     }
 }
 
@@ -291,54 +295,139 @@ fn days(v: &Volume) -> Result<Option<f64>, &'static str> {
     days_until_full(v, NOW)
 }
 
+/// Every forecast made while `used` was recorded, as `(day it was made on, days left)`.
+fn forecasts(until: f64, used: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
+    (1..=(until * 8.) as usize)
+        .map(|i| i as f64 / 8.)
+        .map(|day| (day, volume(day.min(14.), |d| used(d + (day - 14.).max(0.)))))
+        .filter_map(|(day, v)| Some((day, days(&v).ok().flatten()?)))
+        .collect()
+}
+
+/// `gb` more in use, written evenly from day `from` for `hours`.
+fn written(d: f64, gb: f64, from: f64, hours: f64) -> f64 {
+    gb * GB * ((d - from) * 24. / hours).clamp(0., 1.)
+}
+
 #[test]
-fn a_steady_rise_is_forecast_in_days() {
+fn one_large_download_restore_or_first_sync_is_not_a_rate() {
+    for hours in [1., 12., 24., 48.] {
+        for from in [0., 1., 1.5, 2., 4.3, 9.] {
+            let made = forecasts(16., |d| 10. * GB + written(d, 60., from, hours));
+            assert_eq!(made, [], "{hours} h from day {from}");
+        }
+    }
+    let mut off = volume(10., |d| if d < 5. { 10. * GB } else { 70. * GB });
+    off.free
+        .retain(|p| !(NOW - 8. * DAY_S..NOW - 2. * DAY_S).contains(&p.0));
+    assert_eq!(days(&off), Ok(None), "copied while sysmand was off");
+}
+
+#[test]
+fn a_day_of_builds_is_not_a_rate_before_or_after_it_is_deleted() {
+    for from in [1.5, 2., 6.] {
+        let made = forecasts(14., |d| {
+            let builds = if d < from + 2.5 { written(d, 60., from, 24.) } else { 0. };
+            10. * GB + builds
+        });
+        assert_eq!(made, [], "built on day {from}");
+    }
+}
+
+#[test]
+fn weekly_backups_that_replace_the_old_one_are_not_filling() {
+    let backup = |d: f64| 50. * GB + if d % 7. < 6. { 40. * GB } else { 0. };
+    assert_eq!(forecasts(28., backup), []);
+    let grows_all_week = forecasts(28., |d| 50. * GB + (d % 7.) * 6. * GB);
+    assert!(
+        grows_all_week.iter().all(|(day, _)| *day < 7.),
+        "one week has shown the clean-up: {grows_all_week:?}"
+    );
+}
+
+#[test]
+fn snapshots_and_temporary_files_that_go_the_same_day_are_not_filling() {
+    assert_eq!(forecasts(20., |d| 60. * GB + (d % 1.) * 35. * GB), []);
+}
+
+#[test]
+fn a_slow_steady_fill_is_said_in_days() {
+    let steady = |d: f64| 10. * GB + d * 5. * GB;
+    let made = forecasts(17., steady);
+    assert!(made.len() > 90, "{made:?}");
+    for (day, left) in made {
+        assert!((left - (18. - day)).abs() < 0.3, "day {day}: {left}");
+    }
     let now = assess(Inputs {
-        disks: disks(volume(5., |d| 10. * GB + d * GB)),
+        disks: disks(volume(9., steady)),
         ..quiet()
     });
     assert_eq!(texts(&now), ["/data: full in about 9 days at this rate"]);
     assert_eq!(now.items[0].target, Target::Mount("/data".into()));
-    let daily = volume(5., |d| 10. * GB + d.floor() * GB);
-    assert!(days(&daily).unwrap().is_some(), "a nightly backup is a trend");
+    let nightly = volume(9., |d| 10. * GB + d.floor() * 5. * GB);
+    assert!(days(&nightly).unwrap().is_some(), "a nightly backup that grows");
+    let download = volume(12., |d| steady(d) + written(d, 15., 10., 2.));
+    let left = days(&download).unwrap().unwrap();
+    assert!((left - 3.).abs() < 0.3, "a download hides no steady fill: {left}");
 }
 
 #[test]
-fn one_big_copy_or_two_are_not_a_rate() {
-    let one = volume(5., |d| if d < 2.5 { 10. * GB } else { 30. * GB });
-    assert_eq!(days(&one), Ok(None));
-    let two = volume(6., |d| 10. * GB + 10. * GB * ((d >= 2.) as u8 + (d >= 4.) as u8) as f64);
-    assert_eq!(days(&two), Ok(None));
-    let mut gap = volume(10., |d| if d < 5. { 10. * GB } else { 30. * GB });
-    gap.used
-        .retain(|p| !(NOW - 8. * DAY_S..NOW - 2. * DAY_S).contains(&p.0));
-    assert_eq!(days(&gap), Ok(None), "copied while the daemon was off");
+fn a_runaway_log_is_left_to_the_alert_at_first_and_said_from_its_fifth_day() {
+    let made = forecasts(16., |d| 10. * GB + (d - 9.).max(0.) * 10. * GB);
+    let (first, left) = made[0];
+    assert!((13. ..=13.5).contains(&first), "{made:?}");
+    assert!(left >= 18. - first, "never sooner than it will be: {made:?}");
+    let (last, left) = made[made.len() - 1];
+    assert!(last == 16. && (left - 2.).abs() < 0.5, "{made:?}");
 }
 
 #[test]
-fn cleanups_and_falling_use_are_not_filling() {
-    let sawtooth = volume(6., |d| 10. * GB + (d % 1.5) * 5. * GB);
-    assert_eq!(days(&sawtooth), Ok(None));
-    assert_eq!(days(&volume(5., |d| 30. * GB - d * GB)), Ok(None));
-    let stopped = volume(9., |d| 10. * GB + d.min(6.) * GB);
-    assert_eq!(days(&stopped), Ok(None), "the last third no longer rises");
+fn a_disk_that_no_longer_fills_is_not_called_filling() {
+    assert_eq!(days(&volume(5., |d| 60. * GB - d * GB)), Ok(None));
+    let stopped = volume(13., |d| 10. * GB + d.min(9.) * 9. * GB);
+    assert_eq!(days(&stopped), Ok(None), "nothing was added in the last days");
+}
+
+#[test]
+fn use_that_rises_while_the_free_space_does_not_fills_nothing() {
+    let mut v = volume(9., |d| 10. * GB + d * 5. * GB);
+    v.free.iter_mut().for_each(|p| p.1 = 45. * GB);
+    assert_eq!(days(&v), Ok(None));
 }
 
 #[test]
 fn a_slow_rise_beyond_two_weeks_is_left_out() {
-    assert_eq!(days(&volume(5., |d| 10. * GB + d * 0.1 * GB)), Ok(None));
+    assert_eq!(days(&volume(9., |d| 10. * GB + d * GB)), Ok(None));
+}
+
+#[test]
+fn days_the_computer_was_off_do_not_hide_or_hurry_a_steady_fill() {
+    let steady = |d: f64| 10. * GB + d * 5. * GB;
+    let left = |on: fn(f64) -> bool| {
+        let mut v = volume(12., steady);
+        v.free.retain(|p| on(12. - (NOW - p.0) / DAY_S));
+        days(&v)
+    };
+    let office_hours = left(|d| (0.6..=1.0).contains(&(d % 1.)) || d >= 12.).unwrap().unwrap();
+    assert!((office_hours - 6.).abs() < 0.3, "{office_hours}");
+    let holiday = left(|d| !(4. ..9.).contains(&d)).unwrap().unwrap();
+    assert!(
+        (5.9..10.).contains(&holiday),
+        "later than it will be, never sooner: {holiday}"
+    );
+    assert!(left(|d| d >= 9.).is_err(), "three days are too few to tell");
 }
 
 #[test]
 fn too_little_history_is_said_rather_than_guessed() {
-    let rise = |d: f64| 10. * GB + d * GB;
+    let rise = |d: f64| 10. * GB + d * 9. * GB;
     assert!(days(&volume(2., rise)).is_err());
-    let mut resized = volume(5., rise);
+    let mut resized = volume(8., rise);
     for p in resized.total.iter_mut().filter(|p| p.0 < NOW - DAY_S) {
         p.1 = 50. * GB;
     }
     assert!(days(&resized).is_err(), "only the time since the resize counts");
-    let mut old = volume(5., rise);
+    let mut old = volume(8., rise);
     old.total.iter_mut().for_each(|p| p.0 -= DAY_S);
     assert!(days(&old).is_err());
     let now = assess(Inputs {
@@ -346,7 +435,7 @@ fn too_little_history_is_said_rather_than_guessed() {
         ..quiet()
     });
     assert_eq!(now.items, []);
-    assert_eq!(unread(&now, Subject::Disks), Some("/data: less than 3 days of history"));
+    assert_eq!(unread(&now, Subject::Disks), Some("/data: less than 5 days of history"));
 }
 
 #[test]

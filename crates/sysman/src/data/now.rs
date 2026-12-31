@@ -36,7 +36,6 @@ const JOURNAL_BUDGET: Duration = Duration::from_secs(10);
 // Only the daemon ends an alert, so a silent one leaves them out of date.
 const RECORDING_STALE_S: i64 = 300;
 const FORECAST_WINDOW_S: i64 = 14 * 86400;
-const FORECAST_MIN_S: f64 = 3. * DAY_S;
 const FORECAST_MAX_DAYS: f64 = 14.;
 const FORECAST_STALE_S: f64 = 3600.;
 const BUCKET_S: f64 = 900.;
@@ -46,11 +45,11 @@ const PRESSURE_BUCKETS: u32 = 90;
 const PRESSURE_LASTS_S: f64 = 60.;
 // The kernel's two wordings, the summary line, the managers' report and systemd-oomd's.
 const KILL_QUERY: &str = "/out of memory.*kill|oom-kill:|killed by the oom killer|^killed .* due to memory/i";
-// Two equal jumps fit a line with R² near 0.9, hence the jump rule beside the fit.
-const FIT_R2: f64 = 0.8;
-const JUMP_WINDOW_S: f64 = 6. * 3600.;
-const JUMP_SHARE: f64 = 0.4;
-const LAST_THIRD_SHARE: f64 = 0.25;
+// Seven changes from day to day hold every weekly habit once, so a weekly clean-up cancels out.
+const RATE_DAYS: usize = 7;
+// Work that ends within two days, as a build, a restore or a first sync, shows in at most three changes.
+const FILLING_DAYS: usize = 4;
+const RECENT_DAYS: usize = 3;
 const RESIZE_TOLERANCE: f64 = 0.01;
 const CLOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const TEXT_CHARS: usize = 200;
@@ -236,7 +235,7 @@ pub struct Volume {
     pub mount: String,
     pub used: Vec<(f64, f64)>,
     pub total: Vec<(f64, f64)>,
-    pub avail: f64,
+    pub free: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -527,21 +526,7 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
     out.check(Subject::SignIns, partial.map(Into::into));
 }
 
-fn fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
-    let n = points.len() as f64;
-    let t0 = points.first()?.0;
-    let mx = points.iter().map(|p| p.0 - t0).sum::<f64>() / n;
-    let my = points.iter().map(|p| p.1).sum::<f64>() / n;
-    let (mut sxx, mut sxy, mut syy) = (0., 0., 0.);
-    for &(t, y) in points {
-        let (dx, dy) = (t - t0 - mx, y - my);
-        sxx += dx * dx;
-        sxy += dx * dy;
-        syy += dy * dy;
-    }
-    (sxx > 0.).then(|| (sxy / sxx, if syy > 0. { sxy * sxy / (sxx * syy) } else { 0. }))
-}
-
+/// At the slowest of three rates: the one that four days reached, the week's and that of the last days.
 pub fn days_until_full(v: &Volume, now: f64) -> Result<Option<f64>, &'static str> {
     let Some(&(t_last, size)) = v.total.last() else {
         return Err("no history");
@@ -557,35 +542,43 @@ pub fn days_until_full(v: &Volume, now: f64) -> Result<Option<f64>, &'static str
         .take_while(|p| (p.1 - size).abs() <= size * RESIZE_TOLERANCE)
         .last()
         .map_or(t_last, |p| p.0);
-    let used: Vec<(f64, f64)> = v.used.iter().copied().filter(|p| p.0 >= since).collect();
-    let (Some(&(first, _)), Some(&(last, _))) = (used.first(), used.last()) else {
+    let free: Vec<(f64, f64)> = v.free.iter().copied().filter(|p| p.0 >= since).collect();
+    let (Some(&(first, _)), Some(&(_, left))) = (free.first(), free.last()) else {
         return Err("no history");
     };
-    let span = last - first;
-    let mut days: Vec<u64> = used.iter().map(|p| ((p.0 - first) / DAY_S) as u64).collect();
-    days.dedup();
-    if span < FORECAST_MIN_S - BUCKET_S || days.len() < 3 {
-        return Err("less than 3 days of history");
+    let whole_days = ((now - first) / DAY_S) as u64;
+    // the most a day had free is what stays once its temporary files are gone
+    let mut most_free: BTreeMap<u64, f64> = BTreeMap::new();
+    for (t, bytes) in free {
+        let most = most_free.entry(((now - t) / DAY_S) as u64).or_insert(bytes);
+        *most = most.max(bytes);
     }
-    let Some((slope, r2)) = fit(&used) else {
-        return Ok(None);
-    };
-    if slope <= 0. || r2 < FIT_R2 {
+    let days: Vec<(u64, f64)> = most_free
+        .into_iter()
+        .take_while(|d| d.0 < whole_days)
+        .take(RATE_DAYS + 1)
+        .collect();
+    if days.len() <= FILLING_DAYS {
+        return Err("less than 5 days of history");
+    }
+    let rate = |newer: (u64, f64), older: (u64, f64)| (older.1 - newer.1) / (older.0 - newer.0) as f64;
+    let mut daily: Vec<f64> = days.windows(2).map(|w| rate(w[0], w[1])).collect();
+    daily.sort_by(|a, b| b.total_cmp(a));
+    let slowest = daily[FILLING_DAYS - 1]
+        .min(rate(days[0], days[days.len() - 1]))
+        .min(rate(days[0], days[RECENT_DAYS]));
+    if slowest <= 0. || left <= 0. {
         return Ok(None);
     }
-    let jumped = used.iter().enumerate().any(|(i, a)| {
-        used[i + 1..]
-            .iter()
-            .enumerate()
-            .take_while(|(j, b)| *j == 0 || b.0 - a.0 <= JUMP_WINDOW_S)
-            .any(|(_, b)| b.1 - a.1 > JUMP_SHARE * slope * span)
-    });
-    let third = used.partition_point(|p| p.0 < last - span / 3.);
-    let still_rising = fit(&used[third..]).is_some_and(|(s, _)| s >= slope * LAST_THIRD_SHARE);
-    if jumped || !still_rising || v.avail <= 0. {
-        return Ok(None);
+    Ok(Some(left / slowest).filter(|d| *d <= FORECAST_MAX_DAYS))
+}
+
+pub fn full_in(days: f64) -> String {
+    match days.round() {
+        _ if days < 1. => "less than a day".into(),
+        d if d <= 1. => "about 1 day".into(),
+        d => format!("about {d:.0} days"),
     }
-    Ok(Some(v.avail / slope / DAY_S).filter(|d| *d <= FORECAST_MAX_DAYS))
 }
 
 fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
@@ -600,11 +593,6 @@ fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
             for v in &disks.volumes {
                 match days_until_full(v, now) {
                     Ok(Some(days)) => {
-                        let when = match days.round() {
-                            _ if days < 1. => "less than a day".into(),
-                            d if d <= 1. => "about 1 day".into(),
-                            d => format!("about {d:.0} days"),
-                        };
                         out.item(
                             Kind::DiskFilling,
                             if days <= 2. {
@@ -612,7 +600,7 @@ fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
                             } else {
                                 Severity::Warning
                             },
-                            format!("{}: full in {when} at this rate", clean(&v.mount)),
+                            format!("{}: full in {} at this rate", clean(&v.mount), full_in(days)),
                             Target::Mount(v.mount.clone()),
                         );
                     }
@@ -800,22 +788,22 @@ pub(super) fn load_disks(h: &History, now: i64) -> Result<Disks, String> {
     let buckets = (FORECAST_WINDOW_S as f64 / BUCKET_S) as u32 + 1;
     let mut out = Vec::new();
     for mount in watched(&mountinfo, removable) {
-        let series = |field: &str, from: i64, buckets: u32| {
+        let series = |field: &str| {
             let path = format!("/fs/{}/{field}", escape(&mount));
             points(h, &path, from, to, buckets).map_err(|e| format!("History unavailable: {e}"))
         };
-        let total = series("total_bytes", from, buckets)?;
+        let total = series("total_bytes")?;
         // a filesystem of no size, as a pseudo or zero-quota one reports, can never fill
         if total.last().is_some_and(|p| p.1 <= 0.) {
             continue;
         }
-        let used = series("used_bytes", from, buckets)?;
-        let avail = series("avail_bytes", now - FORECAST_STALE_S as i64, 60)?;
+        let used = series("used_bytes")?;
+        let free = series("avail_bytes")?;
         out.push(Volume {
-            avail: avail.last().map_or(0., |p| p.1),
             mount,
             used,
             total,
+            free,
         });
     }
     let zfs = mountinfo.lines().any(|l| l.contains(" - zfs "));

@@ -720,7 +720,7 @@ impl Shell {
     fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
         // the lines that lead here are shared by screens that open a tab's main view
         let view = match link.subject {
-            Some(Subject::SignIns) => View::Security,
+            Some(Subject::SignIns | Subject::Accounts) => View::Security,
             _ => view,
         };
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
@@ -755,8 +755,16 @@ impl Shell {
             range::arrive(to.tab, to.view, times, cx);
         }
         self.tab = to.tab;
-        // Disk draws both its views itself, so going back to the overview keeps the map as it was
-        if !(same_tab && to.tab == Tab::Disk && *link == Link::default()) {
+        // Disk draws its views itself, so going from one to another keeps the map as it was
+        let stays = same_tab
+            && match (&link.subject, self.screen::<Disk>()) {
+                (Some(Subject::Folder(folder)), Some(disk)) => {
+                    disk.update(cx, |disk, cx| disk.follow(folder, cx));
+                    true
+                }
+                (_, disk) => disk.is_some() && *link == Link::default(),
+            };
+        if !stays {
             self.feed_eager = true;
             self.sync_feed(cx);
             self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
@@ -1035,7 +1043,7 @@ fn mount(
 ) -> Mounted {
     let (live, feed) = (live.clone(), feed.clone());
     match views::current(tab, cx) {
-        View::Main | View::DiskMap => {}
+        View::Main | View::DiskMap | View::Find => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Startup => return keeping(kept, cx, Startup::new),

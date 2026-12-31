@@ -8,6 +8,7 @@ use super::{Action, Evidence, Source, Thing, Try, YESTERDAY_US};
 use crate::data::changes::{self, Change, Kind as ChangeKind, Role};
 use crate::data::events::Kind as EventKind;
 use crate::data::hardware::gib;
+use crate::data::now;
 use crate::data::startup::clean;
 use crate::data::units::{Id, Verb, offered};
 
@@ -520,12 +521,10 @@ impl Scope<'_> {
         let (weight, says) = if share < 0.02 || (v.available < GB && v.total > 10 * GB) {
             (Weight::Strong, format!("{mount} is full: {left}."))
         } else if let Some(days) = v.days_until_full {
+            let when = now::full_in(days);
             (
                 Weight::Middle,
-                format!(
-                    "{mount} will be full in about {:.0} days at this rate: {left}.",
-                    days.max(1.)
-                ),
+                format!("{mount} will be full in {when} at this rate: {left}."),
             )
         } else if share < 0.05 && self.has(Symptom::Space) {
             (Weight::Middle, format!("{mount} is nearly full: {left}."))

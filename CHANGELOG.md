@@ -66,6 +66,14 @@
   earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **Pause a program, or give it less of the processor,** instead of ending it. sysman says what else it reaches, marks it while it
+  lasts, and leaves the desktop itself alone.
+- **Find in Disk:** files by name, size, age and owner, or text inside files with passwords hidden. Each search can be copied as
+  a command.
+- **Changes to accounts, administrator groups and SSH keys** are recorded, also those made while the collector was off, and listed
+  in Security → Accounts.
+- **Ask about this:** on log entries, services, processes, disks, network adapters, connections and alerts. It opens the question
+  with its details and its time filled in.
 - **What is this, and do I need it?** The details of a process and a service say what it is, which package it came from, what
   needs it, and whether the computer starts with it.
 - **Links between screens** open at the right moment: from Explorer, log entries, top processes, drives, app traffic, alerts and

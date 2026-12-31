@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -28,7 +29,8 @@ use crate::data::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
-use crate::ui::context;
+use crate::ui::ask;
+use crate::ui::context::{self, Subject};
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
@@ -1274,6 +1276,7 @@ impl Dashboard {
                     "%-d %b"
                 };
                 let (tab, link) = e.screen();
+                let (asked, at_us) = (Subject::Event(e.summary.to_string().into()), e.t_us());
                 let tint = if e.over() { t.text_secondary } else { e.kind.color(t) };
                 link_line(("recent-event", i), e.kind.icon(), tint, e.summary.clone(), cx)
                     .truncate()
@@ -1286,6 +1289,7 @@ impl Dashboard {
                             .child(clock(at, pattern)),
                     )
                     .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
             }))
             .into_any_element()
     }

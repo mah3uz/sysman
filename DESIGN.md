@@ -942,8 +942,9 @@ events_state (name PRIMARY KEY, value)
 ```
 
 - `kind`: `crash`, `oom`, `unit_failed`, `restart_loop`, `boot`,
-  `boot_end`, `suspend`, `resume`, `packages`, and `alert` (written by the
-  `alerts` thread, see Alerts, Recording). `boot_end` data: `clean`
+  `boot_end`, `suspend`, `resume`, `packages`, `account` (see Accounts and
+  keys), and `alert` (written by the `alerts` thread, see Alerts, Recording).
+  `boot_end` data: `clean`
   (true only for a clean end), `certainty` (`clean`, `confirmed`,
   `ended_while_suspended`, `unconfirmed`), `reset_reason` (the next boot's
   AMD reset reason, named, or null) and `suspended`. A boot whose start was
@@ -995,6 +996,38 @@ events_state (name PRIMARY KEY, value)
   other users' programs, units and package commands. The data folder is 0700.
 - Without journal access the thread records only what the user's journal
   holds, and says so once in `errors`.
+
+### Accounts and keys
+
+The events thread looks at `/etc/passwd`, `/etc/group` and the daemon user's
+`~/.ssh/authorized_keys` once a minute, and reads them only when a
+modification time, change time, size or inode differs. What was last seen is
+the `accounts` row of `events_state`, written only when it changes and in one
+transaction with the events, so a change made while the daemon was off is
+found at its next start, once. The first run records nothing.
+
+- Recorded: a new account that can sign in, one gone, a second UID 0, a
+  changed login shell or UID, joining or leaving `wheel`, `sudo`, `admin`,
+  `docker`, `disk`, `libvirt`, `lxd` or `incus-admin` (by membership or
+  primary group), and a new or removed key. Keys are kept as SHA-256
+  fingerprint and comment, never the key.
+- Quiet: accounts with no login shell, and new or removed ones below UID 1000
+  (packages make them), unless they have UID 0 or an administrator group. A
+  system account that gains a login shell is recorded.
+- A file written within the last 2 s, or changed while read, is left for the
+  next minute. A `passwd` or `group` file without a final newline, with a line
+  short of fields or without `root`, a key file ending in half a key, and a
+  missing or unreadable file keep what was seen before. A key file that was
+  never there counts as no keys.
+- `t` is the file's modification or change time. Data: `change` (`added`,
+  `removed`, `uid0`, `changed`, `joined`, `left`, `key_added`,
+  `key_removed`), `account`, `severity` (`warning` for `uid0` and
+  `key_added`, else `normal`), and `groups`, `what`, `fingerprint` and
+  `comment` where they apply. A new account and its groups are one event.
+- `by` is set when the account tools' or `sudo`'s journal lines within a
+  minute of `t` name exactly one person.
+- Not seen: accounts only a directory service knows, `authorized_keys2`,
+  other users' key files, and a change undone before the next look.
 
 ## Alerts
 

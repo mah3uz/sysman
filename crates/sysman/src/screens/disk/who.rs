@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
@@ -622,6 +623,26 @@ fn typed(text: &str, home: Option<&OsStr>) -> Result<PathBuf, &'static str> {
     }
 }
 
+/// What a chooser gave counts for as long as the field still shows it.
+pub(crate) fn entered(text: &str, picked: Option<&PathBuf>) -> Result<PathBuf, &'static str> {
+    let picked = picked.filter(|p| shown(p) == text).cloned();
+    picked.map_or_else(|| typed(text, std::env::var_os("HOME").as_deref()), Ok)
+}
+
+/// `Ok(None)` when the user thought better of it.
+pub(crate) fn pick(folder: bool, cx: &App) -> Task<Result<Option<PathBuf>, &'static str>> {
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: !folder,
+        directories: folder,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |_| match prompt.await {
+        Ok(Ok(paths)) => Ok(paths.and_then(|p| p.into_iter().next())),
+        _ => Err("This desktop offers no file chooser. Type the path instead."),
+    })
+}
+
 pub struct AskPath {
     who: Entity<WhoUses>,
     input: Option<Entity<InputState>>,
@@ -647,8 +668,7 @@ impl AskPath {
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
-        let picked = self.picked.clone().filter(|p| shown(p) == self.text);
-        let path = picked.map_or_else(|| typed(&self.text, std::env::var_os("HOME").as_deref()), Ok);
+        let path = entered(&self.text, self.picked.as_ref());
         self.problem = path.as_ref().err().copied();
         self.who.update(cx, |who, cx| match path {
             Ok(of) => who.ask(Question::Users { of, drive: false }, cx),
@@ -658,18 +678,13 @@ impl AskPath {
     }
 
     fn choose(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: !folder,
-            directories: folder,
-            multiple: false,
-            prompt: None,
-        });
+        let chosen = pick(folder, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = prompt.await;
+            let chosen = chosen.await;
             this.update_in(cx, |this, window, cx| {
                 match chosen {
-                    Ok(Ok(Some(paths))) => {
-                        let Some(path) = paths.into_iter().next() else { return };
+                    Ok(None) => {}
+                    Ok(Some(path)) => {
                         this.text = shown(&path);
                         this.picked = Some(path);
                         if let Some(input) = &this.input {
@@ -678,8 +693,7 @@ impl AskPath {
                         }
                         this.look(cx);
                     }
-                    Ok(Ok(None)) => {}
-                    _ => this.problem = Some("This desktop offers no file chooser. Type the path instead."),
+                    Err(problem) => this.problem = Some(problem),
                 }
                 cx.notify();
             })

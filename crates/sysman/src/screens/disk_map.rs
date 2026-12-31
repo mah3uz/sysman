@@ -26,24 +26,22 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::notification::Notification;
-use gpui_component::{Disableable, Icon, Sizable, WindowExt};
+use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::charts::bubbles::{Bubbles, Stage, Way};
 use crate::charts::format::bytes;
-use crate::data::diskmap::{self, DIR, FOLD, Kind, ROOT, Scan, Tree};
+use crate::data::diskmap::{self, DIR, FOLD, Kind, OTHER_FS, ROOT, Scan, Tree, classify};
 use crate::data::live::Live;
 use crate::data::prefs::prefs;
 use crate::data::process::ProcessFeed;
-use crate::screens::disk::{Question, WhoUses};
+use crate::screens::disk::{Question, WhoUses, item};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::theme;
 use crate::ui::views;
 use crate::ui::widgets::button::labelled;
-use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::state::{self, State};
@@ -88,7 +86,32 @@ impl Mode {
     }
 }
 
-fn now_s() -> i64 {
+/// The scan that has `folder` in it, and where.
+pub(crate) fn holding(folder: &Path) -> Option<(Arc<Tree>, u32)> {
+    folder.ancestors().find_map(|root| {
+        let tree = diskmap::cached(root)?;
+        let node = node_at(&tree, folder)?;
+        Some((tree, node))
+    })
+}
+
+fn node_at(tree: &Tree, folder: &Path) -> Option<u32> {
+    let below = folder.strip_prefix(tree.root_path()).ok()?;
+    let node = below.iter().try_fold(ROOT, |at, name| {
+        let mut children = tree.node(at).children.iter().copied();
+        children.find(|c| *tree.node(*c).name == *name)
+    })?;
+    let n = tree.node(node);
+    (n.is(DIR) && !n.is(OTHER_FS)).then_some(node)
+}
+
+/// The icon of a file or folder, in the colour of its kind.
+pub(crate) fn mark(name: &str, folder: bool, cx: &App) -> Icon {
+    let kind = if folder { Kind::Folder } else { classify(name, false) };
+    Icon::new(kinds::file_icon(kind)).text_color(page::marked(kinds::tint(Some(kind)), theme(cx)))
+}
+
+pub(crate) fn now_s() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -125,7 +148,7 @@ fn date(seconds: i64) -> String {
         .unwrap_or_else(|_| "–".into())
 }
 
-fn modified_text(seconds: i64, now: i64) -> String {
+pub(crate) fn modified_text(seconds: i64, now: i64) -> String {
     if seconds <= 0 {
         "–".into()
     } else if now - seconds < 7 * 86_400 {
@@ -624,55 +647,51 @@ impl DiskMap {
         if n.is(DIR) {
             detail.push_str(&format!(", {}", counted(n.items.saturating_sub(1))));
         }
-        let description = format!(
-            "{detail}. It goes to the Trash in your home folder, where you can restore it until the Trash is \
-             emptied; the space is freed only then."
-        );
         let this = cx.entity().downgrade();
-        Confirm {
-            title: format!("Move “{name}” to the Trash?").into(),
-            explain: description.into(),
-            action: "Move to Trash",
-            danger: true,
-        }
-        .ask(
-            move |window, cx| {
-                this.update(cx, |this, cx| this.trash(id, window, cx)).ok();
-            },
-            window,
-            cx,
-        );
+        let agreed = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.trash(id, window, cx)).ok();
+        };
+        item::ask_trash(&name, &detail, agreed, window, cx);
     }
 
     fn trash(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
         let path = tree.path(id);
         let name = tree.name(id).to_string();
-        match diskmap::trash(&path) {
-            Ok(_) => {
-                let mut patched = (*tree).clone();
-                patched.remove(id);
-                let patched = Arc::new(patched);
-                diskmap::store(patched.clone());
-                let parent = tree.node(id).parent;
-                let gone = |n: &u32| tree.lineage(*n).contains(&id);
-                if gone(&self.zoom) {
-                    self.enter(parent);
-                }
-                if self.trail.0.iter().any(gone) {
-                    self.trail = (vec![self.zoom], 0);
-                }
-                self.tree = Some(patched);
-                self.learn(cx);
-                self.select((self.mode != Mode::Map).then_some(parent), cx);
-                window.push_notification(Notification::success(format!("Moved “{name}” to the Trash")), cx);
+        if item::trash(&path, &name, window, cx) {
+            let mut patched = (*tree).clone();
+            patched.remove(id);
+            let patched = Arc::new(patched);
+            diskmap::store(patched.clone());
+            let parent = tree.node(id).parent;
+            let gone = |n: &u32| tree.lineage(*n).contains(&id);
+            if gone(&self.zoom) {
+                self.enter(parent);
             }
-            Err(e) => window.push_notification(
-                Notification::error(format!("Could not move “{name}” to the Trash: {e}")),
-                cx,
-            ),
+            if self.trail.0.iter().any(gone) {
+                self.trail = (vec![self.zoom], 0);
+            }
+            self.tree = Some(patched);
+            self.learn(cx);
+            self.select((self.mode != Mode::Map).then_some(parent), cx);
         }
         cx.notify();
+    }
+
+    pub fn show_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let own = self.tree.as_ref().and_then(|tree| node_at(tree, folder));
+        let node = own.or_else(|| {
+            let (tree, node) = holding(folder)?;
+            self.choose(tree.root_path().to_path_buf(), cx);
+            Some(node)
+        });
+        let Some(node) = node else { return };
+        self.set_mode(Mode::Map, cx);
+        if self.tree.as_ref().is_some_and(|tree| tree.openable(node)) {
+            self.zoom_to(node, cx);
+        } else if node != ROOT {
+            self.reveal(node, cx);
+        }
     }
 }
 
@@ -866,7 +885,25 @@ impl DiskMap {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::tree;
     use super::*;
+
+    #[test]
+    fn a_folder_is_offered_on_the_map_only_where_the_scan_went() {
+        let mut scanned = tree(&[
+            ("home", 0, Kind::Folder),
+            ("home/sam", 0, Kind::Folder),
+            ("home/sam/a", 5, Kind::Document),
+            ("home/sam/nas", 0, Kind::Folder),
+        ]);
+        scanned.nodes[3].flags |= OTHER_FS;
+        let at = |path: &str| node_at(&scanned, &scanned.root_path().join(path));
+        assert_eq!(at("sam"), Some(1));
+        assert_eq!(at("sam/nas"), None, "its contents were not looked at");
+        assert_eq!(at("sam/a"), None, "a file is not a folder to open");
+        assert_eq!(at("sam/new"), None, "made since the scan");
+        assert_eq!(node_at(&scanned, Path::new("/elsewhere")), None);
+    }
 
     #[test]
     fn a_long_scan_root_is_known_by_its_end() {

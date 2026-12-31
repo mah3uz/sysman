@@ -20,6 +20,7 @@ use super::model::{self, thousands};
 use super::{Chosen, Logs, inspector, only};
 use crate::data::draft::{self, Draft};
 use crate::data::logs::{Of, Read, Stop, now_us};
+use crate::ui::ask;
 use crate::ui::theme::rem_px;
 use crate::ui::widgets::inspector::{action, actions, section};
 use crate::ui::widgets::save::{ask_path, csv_cell, saved_note, share_button};
@@ -375,7 +376,12 @@ impl Logs {
         let logs = logs.clone();
         let copy = PopupMenuItem::new("Copy").icon(Icon::new(IconName::Copy));
         let reported = logs.clone();
-        menu.item(copy.on_click(move |_, window, cx| {
+        let asked = logs.clone();
+        let ask = PopupMenuItem::new(ask::LABEL).icon(Icon::new(ask::ICON));
+        menu.item(ask.on_click(move |_, _, cx| {
+            asked.update(cx, |l, cx| l.ask_row(row, cx)).ok();
+        }))
+        .item(copy.on_click(move |_, window, cx| {
             logs.update(cx, |l, cx| l.copy_rows(l.chosen_row(row), 1, window, cx))
                 .ok();
         }))

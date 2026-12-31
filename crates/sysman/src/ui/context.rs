@@ -1,10 +1,13 @@
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 use jiff::tz::TimeZone;
 
 use crate::data::logs::{Moment, Part, time, written};
 use crate::data::open_files::start_time;
+use crate::request::Text;
 use crate::ui::shell::Tab;
+use crate::ui::views::View;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Link {
@@ -26,6 +29,8 @@ pub enum Subject {
     },
     User(u32),
     Mount(String),
+    /// For Disk: where to find something, or what to show in the map.
+    Folder(PathBuf),
     Device(String),
     Series(String),
     LogQuery(String),
@@ -37,6 +42,28 @@ pub enum Subject {
     },
     /// The sign-ins that failed in the last 24 hours.
     SignIns,
+    /// A service or timer that failed.
+    Failed {
+        name: String,
+        user: bool,
+    },
+    /// A log entry, as its writer put it.
+    Entry {
+        message: Text,
+        source: Text,
+        unit: Option<(String, bool)>,
+        pid: Option<u32>,
+    },
+    /// An alert or event, as it was summed up.
+    Event(Text),
+    /// A connection that has not been made.
+    Connection {
+        comm: String,
+        instance: Option<(u32, u64)>,
+        remote: String,
+    },
+    /// The account and key changes around the link's time.
+    Accounts,
     /// For Help: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
@@ -134,6 +161,14 @@ pub fn drive_logs(disk: &str) -> (Tab, Link) {
     };
     let query = format!("unit:kernel /\\b{names}\\b/");
     (Tab::Logs, Subject::LogQuery(query).into())
+}
+
+pub fn find_in(folder: PathBuf) -> (Tab, View, Link) {
+    (Tab::Disk, View::Find, Subject::Folder(folder).into())
+}
+
+pub fn on_the_map(folder: PathBuf) -> (Tab, View, Link) {
+    (Tab::Disk, View::DiskMap, Subject::Folder(folder).into())
 }
 
 pub fn app_connections(comm: &str, instance: (u32, u64)) -> (Tab, Link) {
