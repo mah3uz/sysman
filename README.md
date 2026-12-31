@@ -278,7 +278,7 @@ days = 7                # how often each ran in an hour is kept this long
 max_mb = 200            # the oldest is removed first beyond this size
 
 [modules.processes]     # every module also accepts `enabled` and `interval`
-top_n = 20
+top_n = 10
 
 [alerts]                # desktop notifications; also in Settings, Alerts
 enabled = true          # false: none at all

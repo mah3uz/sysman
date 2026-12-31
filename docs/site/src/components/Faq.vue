@@ -22,7 +22,7 @@ enabled = true
 days = 7
 
 [modules.processes]     # every module also accepts enabled and interval
-top_n = 20`
+top_n = 10`
 
 const socket = `echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq .cpu`
 
