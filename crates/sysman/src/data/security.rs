@@ -1,6 +1,7 @@
 #[cfg(debug_assertions)]
 pub mod demo;
 mod digest;
+pub mod recorded;
 pub mod sessions;
 
 use std::sync::Arc;
@@ -48,6 +49,8 @@ pub enum Field {
     Change,
     Group,
     By,
+    /// The comment and fingerprint of an SSH key.
+    Key,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

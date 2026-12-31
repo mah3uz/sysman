@@ -720,7 +720,7 @@ impl Shell {
     fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
         // the lines that lead here are shared by screens that open a tab's main view
         let view = match link.subject {
-            Some(Subject::SignIns) => View::Security,
+            Some(Subject::SignIns | Subject::Accounts) => View::Security,
             _ => view,
         };
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {

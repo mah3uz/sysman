@@ -211,7 +211,12 @@ fn account_events(old: &Seen, new: &Seen, [passwd_t, group_t]: [i64; 2]) -> Vec<
         Some((a, b)) => (admins(was, a), admins(is, b)),
         None => (none.clone(), none),
     };
-    let names: BTreeSet<&String> = was.keys().chain(is.keys()).chain(had.keys()).chain(has.keys()).collect();
+    let names: BTreeSet<&String> = was
+        .keys()
+        .chain(is.keys())
+        .chain(had.keys())
+        .chain(has.keys())
+        .collect();
     let mut out = Vec::new();
     for name in names {
         let empty = BTreeSet::new();
@@ -357,7 +362,10 @@ impl Watch {
 /// The account of a UID, as last seen.
 pub fn name_of(saved: Option<&str>, uid: u32) -> Option<String> {
     let seen: Seen = serde_json::from_str(saved?).ok()?;
-    seen.users?.into_iter().find(|(_, u)| u.uid == uid).map(|(name, _)| name)
+    seen.users?
+        .into_iter()
+        .find(|(_, u)| u.uid == uid)
+        .map(|(name, _)| name)
 }
 
 /// Says who made a change when the journal lines around it name exactly one person.

@@ -211,6 +211,17 @@ fn the_line_about_failed_sign_ins_shows_the_days_failures_and_moves_no_range(cx:
 }
 
 #[gpui::test]
+fn a_recorded_change_opens_the_accounts_of_that_time(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    let link = Link::about(Subject::Accounts, 1_798_600_000 * SECOND);
+    go(Tab::Logs, View::Main, link, cx);
+    screen(&shell, cx).read_with(cx, |this, cx| {
+        assert_eq!(this.list.read(cx).part, Part::Accounts);
+        assert_eq!(this.since, Since::Exact(1_798_596_400, 1_798_603_600));
+    });
+}
+
+#[gpui::test]
 fn no_password_is_in_a_line_a_copy_a_file_or_a_way_to_logs(cx: &mut TestAppContext) {
     let (shell, cx) = test_window(cx);
     go(Tab::Logs, View::Security, Link::default(), cx);

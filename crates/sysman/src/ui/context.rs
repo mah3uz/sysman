@@ -37,6 +37,8 @@ pub enum Subject {
     },
     /// The sign-ins that failed in the last 24 hours.
     SignIns,
+    /// The account and key changes around the link's time.
+    Accounts,
     /// For Help: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
