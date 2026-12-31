@@ -45,7 +45,7 @@ pub struct Meta {
     pub modules: BTreeMap<String, ModuleMeta>,
     pub failed_modules: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<history::History>,
+    pub history: Option<Box<history::History>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

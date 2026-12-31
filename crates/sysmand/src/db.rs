@@ -606,7 +606,6 @@ impl Db {
         }
         let low = LOW_FREE.min(self.room.total / 20);
         let enough = low / 4 * 5;
-        let gb = |bytes: u64| bytes as f64 / 1e9;
         if !self.reduced && self.room.free < low {
             // every minute is closed, as from here on only quarters are added to
             let current = std::mem::replace(&mut self.current, i64::MAX);
@@ -619,17 +618,17 @@ impl Db {
             tx.commit()?;
             self.reduced = true;
             eprintln!(
-                "db: the disk is nearly full ({:.1} GB free); until {:.1} GB are free, only 15-minute averages, \
+                "db: the disk is nearly full ({} MB free); until {} MB are free, only 15-minute averages, \
                  events and alerts are recorded",
-                gb(self.room.free),
-                gb(enough)
+                self.room.free / 1_000_000,
+                enough / 1_000_000
             );
         } else if self.reduced && self.room.free >= enough {
             self.write_quarters(false)?;
             self.reduced = false;
             eprintln!(
-                "db: {:.1} GB are free again; everything is recorded",
-                gb(self.room.free)
+                "db: {} MB are free again; everything is recorded",
+                self.room.free / 1_000_000
             );
         } else {
             return Ok(());
