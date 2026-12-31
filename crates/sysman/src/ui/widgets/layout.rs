@@ -44,8 +44,7 @@ impl Place {
     }
 }
 
-/// Where both panels go in a window: the right one shrinks to its least width, then the left one folds, then the
-/// right one leaves the row. With nothing on its right to give way, the left one shrinks before it folds. `scale` is the text size over the default one.
+/// Where both panels go: the right one shrinks, then the left one folds, then the right one leaves the row.
 pub fn fit(window: f32, scale: f32, left: Option<Pane>, right: Option<Pane>) -> (Place, Place) {
     let main = MAIN * scale;
     let strip = left.map_or(0., |l| l.folded);
@@ -113,8 +112,7 @@ fn rail_fits(window: &Window, cx: &App) -> bool {
     f32::from(window.viewport_size().width) >= rail + MAIN * (window.rem_size() / px(16.))
 }
 
-/// A page with a rail beside its main column, or after it in one scroll where both do not fit. The two bring their
-/// ids, scroll handles and padding.
+/// A page with a rail beside its main column, or after it in one scroll where both do not fit.
 pub fn railed(main: Stateful<Div>, rail: Stateful<Div>, window: &Window, cx: &App) -> AnyElement {
     let t = theme(cx);
     if !rail_fits(window, cx) {
