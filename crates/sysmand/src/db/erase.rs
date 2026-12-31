@@ -804,7 +804,7 @@ pub(super) mod tests {
     use std::path::Path;
 
     use serde_json::json;
-    use store::{Ids, KINDS as STORED, Reader};
+    use store::KINDS as STORED;
 
     use super::super::tests::{
         NOON, conn, conns, count, event, on_disk, open, proc_row, proc_sample, readings, recorded, sample, single_rows,
@@ -1166,45 +1166,40 @@ pub(super) mod tests {
 
     #[test]
     fn what_was_deleted_does_not_come_back_from_the_crash_log_or_an_open_minute() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let mut ring = CrashLog::open(log.clone(), 1).unwrap();
-        let mut db = open(&dir);
-        let mut write = |db: &mut Db, t: i64| {
-            ring.write(&sample(t, 1.0), true).unwrap();
-            db.write(&sample(t, 1.0)).unwrap();
-        };
-        for t in (NOON..NOON + 100).step_by(10) {
-            write(&mut db, t);
-        }
-        let to = db.begin_erasure(
-            request(&["points", "minutes", "quarters"], None, None),
-            (NOON + 90) as f64,
-        );
-        let to = to.unwrap().to;
-        finish(&mut db);
-        std::mem::forget(db);
-        let mut db = open(&dir);
-        db.refill(&log).unwrap();
-        assert_eq!(
-            readings(&db.conn, Kind::Points).len(),
-            0,
-            "the crash log still has them"
-        );
-        write(&mut db, NOON + 100);
-        db.write(&sample(NOON + 180, 1.0)).unwrap();
-        let times = |db: &Db, kind| readings(&db.conn, kind).keys().iter().map(|k| k.1).collect::<Vec<_>>();
-        assert_eq!(times(&db, Kind::Points), [NOON + 100, NOON + 180]);
-        assert_eq!(times(&db, Kind::Minute), [NOON + 60]);
-        let tx = db.conn.unchecked_transaction().unwrap();
-        let minutes = Reader::default()
-            .read(&tx, Kind::Minute, Ids::All, 0, i64::MAX)
+        // with older readings left, the crash log is read again from the newest of them
+        for from in [None, Some(NOON + 50)] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let mut ring = CrashLog::open(log.clone(), 1).unwrap();
+            let mut db = open(&dir);
+            let mut write = |db: &mut Db, t: i64| {
+                ring.write(&sample(t, 1.0), true).unwrap();
+                db.write(&sample(t, 1.0)).unwrap();
+            };
+            for t in (NOON..NOON + 100).step_by(10) {
+                write(&mut db, t);
+            }
+            db.begin_erasure(
+                request(&["points", "minutes", "quarters"], from, None),
+                (NOON + 90) as f64,
+            )
             .unwrap();
-        assert_eq!(
-            minutes.int(0, store::minute::COUNT),
-            Some(1),
-            "only the sample after {to}"
-        );
+            finish(&mut db);
+            std::mem::forget(db);
+            let mut db = open(&dir);
+            db.refill(&log).unwrap();
+            let times = |db: &Db, kind| readings(&db.conn, kind).keys().iter().map(|k| k.1).collect::<Vec<_>>();
+            let mut left: Vec<i64> = from.map_or(Vec::new(), |from| (NOON..from).step_by(10).collect());
+            assert_eq!(times(&db, Kind::Points), left, "the crash log still has them");
+            write(&mut db, NOON + 100);
+            db.write(&sample(NOON + 180, 1.0)).unwrap();
+            db.flush().unwrap();
+            left.extend([NOON + 100, NOON + 180]);
+            assert_eq!(times(&db, Kind::Points), left);
+            assert_eq!(times(&db, Kind::Minute), [NOON + 60]);
+            let minutes = readings(&db.conn, Kind::Minute);
+            assert_eq!(minutes.int(0, store::minute::COUNT), Some(1), "only the later sample");
+        }
     }
 
     #[test]
