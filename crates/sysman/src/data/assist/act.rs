@@ -9,7 +9,7 @@ const COMMAND_BYTES: usize = 64 * 1024;
 const FILES: usize = 20;
 
 pub(super) const UNCLEAR: &str = "The request does not say exactly what would be done.";
-const TOO_LONG: &str = "It is too long to check.";
+pub(super) const TOO_LONG: &str = "It is too long to check.";
 const TOO_MANY: &str = "It changes too many files at once to check them.";
 const TWO_WAYS: &str = "The request says two different things about what would be done.";
 

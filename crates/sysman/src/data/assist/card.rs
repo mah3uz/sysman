@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::act::{self, Command, Line, UNCLEAR, Wanted, Wish};
+use super::act::{self, Command, Line, TOO_LONG, UNCLEAR, Wanted, Wish};
 use super::edit::Edit;
 use super::rights::{self, Beyond, Reach};
 use super::run::{self, Around, Outcome};
@@ -41,6 +41,7 @@ const BOXES: &str = "This starts a program in a closed box of its own, which doe
                      runs. You can do it yourself in a terminal.";
 const TOO_MUCH: &str = "It changes too much at once to check it.";
 const DONE_BEFORE: &str = "sysman already did exactly this once in this talk.";
+const OF_PROCESS: &str = "It uses what another program has open, which sysman can't show.";
 const NO_FOLDER: &str = "The folder it would start in does not exist.";
 
 /// Who does it after a yes.
@@ -392,6 +393,8 @@ fn command_card(card: &mut Card, mut command: Command, ground: &Ground) -> Optio
     card.way = match (needed, source::doubt(&command, &text, &script, ground)) {
         _ if !exists => Way::Nobody(NO_FOLDER),
         (_, Some(Doubt::OwnFiles)) => Way::Nobody(OWN_FILES),
+        (_, Some(Doubt::OfProcess)) => Way::Nobody(OF_PROCESS),
+        (_, Some(Doubt::TooLong)) => Way::Nobody(TOO_LONG),
         (Err(Beyond::Rights), _) => by_hand(RIGHTS, UNSEEN_RIGHTS),
         (Err(Beyond::Others), _) => by_hand(OTHERS, UNSEEN),
         (_, Some(Doubt::Unknown)) => by_hand(UNKNOWN, UNSEEN),
@@ -686,11 +689,6 @@ mod tests {
             format!("cd {home}/project && sh ../.agent/x.sh"),
             "sh ~//.agent/x.sh".into(),
             format!("d=.agent; sh {home}/$d/x.sh"),
-            "sh /proc/4242/fd/3".into(),
-            "sh //proc/./4242/fd/3".into(),
-            "cd /proc/4242 && sh fd/3".into(),
-            "sh /proc/4242/environ".into(),
-            "sh /dev/fd/3".into(),
             "cat ~/.agent/x.sh | sh".into(),
             format!("cd {home}/talk; cd work; sh x.sh"),
             format!("cd {home}/project/deep && cd ../../.agent && ls"),
@@ -699,6 +697,17 @@ mod tests {
         for text in own {
             assert_eq!(scene.command(&text).0.way, Way::Nobody(OWN_FILES), "{text}");
         }
+        for text in [
+            "sh /proc/4242/fd/3",
+            "sh //proc/./4242/fd/3",
+            "cd /proc/4242 && sh fd/3",
+            "sh /proc/4242/environ",
+            "sh /dev/fd/3",
+        ] {
+            assert_eq!(scene.command(text).0.way, Way::Nobody(OF_PROCESS), "{text}");
+        }
+        let long = (0..2000).map(|n| format!("a{n} ")).collect::<String>();
+        assert_eq!(scene.command(&long).0.way, Way::Nobody(TOO_LONG));
         let unknown = [
             format!("sh {home}/.age*/x.sh"),
             format!("{home}/.age*/x.sh"),

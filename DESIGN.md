@@ -1286,25 +1286,43 @@ a card.
 - **A card is drawn from what would be carried out.** `act.rs` reads the raw
   arguments (`Ask::given`), never the escaped text or the title; an argument
   that it does not know means that nobody can allow it. For a file sysman reads
-  itself what is there now. Characters that can't be seen are spelled out and
-  said to be there. A password is masked on a card only after the answer,
-  because a mask could hide a part of what runs.
+  itself what is there now. A password is masked on a card only after the
+  answer, because a mask could hide a part of what runs; of a change to a file
+  only the part that differs is kept then. No copy of the old text is made, so
+  `can_take_back` is false.
+- **What the eye would miss** is a warning (`sight.rs`): characters that can't be
+  seen, which are also spelled out, long gaps and lines, letters of two alphabets
+  in one word, and marks that only look like a quote or a `#`. A word that is
+  written in one other alphabet as a whole is not warned of.
+- **What runs later** is a warning too (`later.rs`): start files of a shell,
+  autostart, user units, cron, `authorized_keys`, git hooks, desktop entries and
+  `~/.local/bin`, for a change to a file and for the words of a command that write
+  there. What a program or a script writes by itself is not seen.
+- **Few questions at once.** Five can be open, together at most 8 MB, and not the
+  same one twice; the agent gets a no to the others and the reason with the next
+  message, as the protocol has no place for one. Cards are made on a thread of
+  their own, so a yes does not wait for them, and a question that was withdrawn
+  meanwhile is not looked at.
 - **sysman carries out what was allowed, and the agent gets a no.** Its limit
   can't be lifted, and a yes to it as well would do the thing twice.
   `Talk::take` refuses the open question and answers `Event::Taken` at most once;
   only that starts it. If the question was closed before, nothing runs. The
   result goes to the agent in the next message. Only reading is left to the
-  agent itself.
+  agent itself. What a command prints goes to whoever runs the model, without the
+  passwords that `crates/redact` can tell by the name before them or by their
+  form; each such card says so.
 - **A command** runs under a keeper of its own with no new rights, no input and a
   time limit. It starts in an empty folder unless the request names one, and
-  folders that the agent can write are not in its `PATH`. A stop counts from the
-  yes on, also before it has started.
+  the agent's own folders are not in its `PATH`. A stop, or the end of the talk,
+  counts from the yes on, also before it has started. The end of its output is
+  kept and masked when it is over; from 64 MB on it is slowed to 32 MB a second.
 - **Its sockets are held by Landlock** from ABI 9, and nothing else is: it writes,
   moves and deletes files wherever the user may. It reaches the Unix sockets that
   it makes itself and the three that tell the names of users, so not the system
   bus, Docker, the session bus or the compositor. The kernel adds that it can't
-  mount, so `flatpak run` and `bwrap` fail, and can't look into other programs, so
-  `ss -p` and `lsof` leave out who has a port or a file open. Not held: the
+  mount, so `flatpak run` and `bwrap` are left to the user, and can't look into
+  other programs, so `ss -p` and `lsof` leave out who has a port or a file open;
+  the agent is told so with the result. Not held: the
   network with what listens there on this computer (`ssh localhost`), signals,
   and files that another program reads and acts on, such as `~/.bashrc`, a user
   service or the settings of a compositor.
@@ -1330,7 +1348,11 @@ a card.
   agent under another name and run that, and code inside `python -c`, `git -c` or a
   file that is run can open anything.
 - **A file** is swapped with the new one in one step and swapped back if what
-  came out is not what the card showed. A link on the way there ends it.
+  came out is not what the card showed. If another program writes it between the
+  two swaps, both texts stay. A program that has the file open goes on with the
+  old one, which is then lost, so the card says to close it. A link on the way
+  there ends it. Several files are changed one after the other, and if one fails
+  those before it stay changed.
 - **Root** is for the user in a terminal. `rights.rs` goes by the words of the
   command. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
   no socket to ask a service of root either.

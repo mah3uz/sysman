@@ -8,6 +8,8 @@ use super::run;
 use super::shell::{Part, SHELLS, Script, Word};
 
 const WORDS_LOOKED_AT: usize = 1000;
+/// Options and variables name files behind their first letters.
+const ENDS_A_NAME: [char; 2] = ['=', ':'];
 const FOLDERS: usize = 16;
 const LONGEST_PATH: usize = libc::PATH_MAX as usize;
 /// They run what a file holds.
@@ -26,14 +28,24 @@ const SAID_BY_A_PROCESS: &[&str] = &["cmdline", "environ", "comm"];
 pub(super) enum Doubt {
     /// It uses a file that the agent can write, which the card can't show.
     OwnFiles,
+    /// It uses what another process has open, which can be a file that only lives in memory.
+    OfProcess,
+    /// It has more words than are looked at.
+    TooLong,
     /// It can't be told which file it would run.
     Unknown,
 }
 
 pub(super) fn doubt(command: &Command, text: &str, script: &Script, ground: &Ground) -> Option<Doubt> {
     let places = Places::of(script, command.folder.as_ref(), &ground.home);
-    if uses_own_files(command, text, script, &places, ground) {
+    let words = words(text, script);
+    let names = |word: &String| 1 + word.matches(ENDS_A_NAME).count();
+    if words.iter().map(names).sum::<usize>() > WORDS_LOOKED_AT {
+        Some(Doubt::TooLong)
+    } else if uses_own_files(command, text, &words, &places, ground) {
         Some(Doubt::OwnFiles)
+    } else if opens_process(&words, script, &places) {
+        Some(Doubt::OfProcess)
     } else if script.unclear || places.lost || script.runs.iter().any(|run| runs_unknown(run, &places)) {
         Some(Doubt::Unknown)
     } else {
@@ -149,7 +161,16 @@ fn runs_unknown(run: &Part, places: &Places) -> bool {
     }
 }
 
-fn uses_own_files(command: &Command, text: &str, script: &Script, places: &Places, ground: &Ground) -> bool {
+fn words(text: &str, script: &Script) -> BTreeSet<String> {
+    let known = script.parts.iter().chain(&script.runs).flat_map(|part| &part.words);
+    rights::parts(text)
+        .into_iter()
+        .flatten()
+        .chain(known.map(|word| word.text.clone()))
+        .collect()
+}
+
+fn uses_own_files(command: &Command, text: &str, words: &BTreeSet<String>, places: &Places, ground: &Ground) -> bool {
     let written = ground.writable.iter().chain([&ground.talk]);
     // Some systems keep the homes behind a link, and then each file has two names.
     let all: Vec<_> = written
@@ -161,16 +182,9 @@ fn uses_own_files(command: &Command, text: &str, script: &Script, places: &Place
     let names = own
         .chain([&ground.talk])
         .filter_map(|place| place.file_name()?.to_str());
-    let known = script.parts.iter().chain(&script.runs).flat_map(|part| &part.words);
-    let words: BTreeSet<_> = rights::parts(text)
-        .into_iter()
-        .flatten()
-        .chain(known.map(|word| word.text.clone()))
-        .collect();
-    // Options and variables name files behind their first letters.
     let ends = words
         .iter()
-        .flat_map(|word| word.match_indices(['=', ':']).map(|(at, _)| &word[at + 1..]));
+        .flat_map(|word| word.match_indices(ENDS_A_NAME).map(|(at, _)| &word[at + 1..]));
     let named: Vec<_> = words.iter().map(String::as_str).chain(ends).collect();
     let leads_there = |word: &&str| {
         let word = from_home(word, &ground.home);
@@ -186,9 +200,7 @@ fn uses_own_files(command: &Command, text: &str, script: &Script, places: &Place
                 .any(|program| program.exists() && run::within(&program, &all))
     };
     names.into_iter().any(|name| holds_name(&plain, name))
-        || opens_process(&words, script, places)
         || command.folder.as_ref().is_some_and(|f| run::within(f, &all))
-        || named.len() > WORDS_LOOKED_AT
         || named.iter().filter(|word| word.len() < LONGEST_PATH).any(leads_there)
 }
 
