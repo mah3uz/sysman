@@ -29,3 +29,4 @@ __sysmanctl_command connections 'who talks to whom, open ports' listening json l
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help
+__sysmanctl_command mcp 'the same as tools for AI agents' help

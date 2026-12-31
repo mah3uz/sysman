@@ -10,6 +10,7 @@ local -a table=(
     changes    'what changed, newest first'   '--since --json --limit --help'
     logs       'search the system log'        '--similar --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'
+    mcp        'the same as tools for AI agents' '--help'
 )
 local -a global=(--json --limit --help --version)
 

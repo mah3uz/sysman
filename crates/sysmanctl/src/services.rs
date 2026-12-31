@@ -14,7 +14,7 @@ WORDS: each has to be in the name or description; then stopped ones are listed t
 An exact unit name, such as sshd.service, tells more about that one. --user: only your own.
 Example: sysmanctl services --failed";
 
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 const LINES: usize = 5;
 
 #[derive(Debug, Serialize)]
@@ -315,7 +315,7 @@ fn text(data: &Data) -> String {
         for line in &d.log {
             let _ = writeln!(out, "  log {}: \"{}\"", short(&line.at), quoted(&line.quoted));
         }
-        let _ = writeln!(out, "  see: {}", d.see);
+        let _ = writeln!(out, "  {}", common::see(&d.see));
     }
     if let Some(more) = &data.more {
         let _ = writeln!(out, "{}", more.line());

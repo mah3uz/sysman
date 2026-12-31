@@ -4,6 +4,7 @@ mod common;
 mod connections;
 mod here;
 mod logs;
+mod mcp;
 mod moment;
 mod now;
 mod processes;
@@ -24,8 +25,9 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   changes      what changed, newest first         sysmanctl changes --since 2h
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
+  mcp          the same as tools for AI agents    sysmanctl mcp --help
 
-Options of every command:
+Options of every command that answers:
   --json       one JSON object instead of text
   --limit N    lines of each list
 sysmanctl <command> --help tells more. sysmanctl --version";
@@ -40,6 +42,7 @@ enum Command {
     Changes,
     Logs,
     Moment,
+    Mcp,
 }
 
 impl Command {
@@ -53,6 +56,7 @@ impl Command {
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
+            "mcp" => Some(Self::Mcp),
             _ => None,
         }
     }
@@ -74,6 +78,7 @@ impl Command {
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
+            Self::Mcp => mcp::HELP,
         }
     }
 }
@@ -138,6 +143,21 @@ fn parse(args: &[String]) -> Result<Asked, String> {
     })
 }
 
+fn answer(command: Command, mut options: Options) -> Result<Report, String> {
+    options.here = here::look();
+    match command {
+        Command::About => Ok(about::run(&options)),
+        Command::Now => Ok(now::run(&options)),
+        Command::Processes => Ok(processes::run(&options)),
+        Command::Services => Ok(services::run(&options)),
+        Command::Connections => Ok(connections::run(&options)),
+        Command::Changes => changes::run(&options),
+        Command::Logs => logs::run(&options),
+        Command::Moment => moment::run(&options),
+        Command::Mcp => Err("mcp takes no options; sysmanctl mcp --help tells more.".into()),
+    }
+}
+
 fn main() -> ExitCode {
     for (name, value) in here::missing_variables() {
         // SAFETY: nothing has started a thread yet.
@@ -153,28 +173,11 @@ fn main() -> ExitCode {
     };
     let report = match asked {
         Asked::Print(text) => Report { text, answered: true },
-        Asked::Run(command, mut options) => {
-            options.here = here::look();
-            match command {
-                Command::About => about::run(&options),
-                Command::Now => now::run(&options),
-                Command::Processes => processes::run(&options),
-                Command::Services => services::run(&options),
-                Command::Connections => connections::run(&options),
-                Command::Changes => match changes::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Logs => match logs::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Moment => match moment::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-            }
-        }
+        Asked::Run(Command::Mcp, options) if options == Options::default() => return mcp::run(),
+        Asked::Run(command, options) => match answer(command, options) {
+            Ok(report) => report,
+            Err(why) => return bad(&why),
+        },
     };
     let mut out = std::io::stdout().lock();
     match writeln!(out, "{}", report.text).and_then(|()| out.flush()) {
@@ -209,6 +212,7 @@ mod tests {
             "logs --jsno",
             "now --similar",
             "--json",
+            "mcp now",
         ] {
             let why = parsed(bad).expect_err(bad);
             assert!(!why.contains('\n') && why.ends_with('.'), "{why}");
@@ -226,6 +230,7 @@ mod tests {
             "changes",
             "logs",
             "moment",
+            "mcp",
         ] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");

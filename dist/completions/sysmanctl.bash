@@ -8,6 +8,7 @@ _sysmanctl() {
         [changes]='--since --json --limit --help'
         [logs]='--similar --json --limit --help'
         [moment]='--json --limit --help'
+        [mcp]='--help'
     )
     local global='--json --limit --help --version'
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} command='' word

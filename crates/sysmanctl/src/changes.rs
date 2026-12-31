@@ -1,5 +1,4 @@
 use std::fmt::Write;
-use std::sync::atomic::AtomicBool;
 
 use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
@@ -17,7 +16,7 @@ What changed on this computer, newest first. WHEN: 2h, 3d, yesterday, tue, 2026-
 \"2026-12-01 14:00\"; without it the last 24 hours.
 Example: sysmanctl changes --since yesterday";
 
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 const PATHS: usize = 3;
 const DAY_US: u64 = 86_400_000_000;
 // Below this the two ends are one moment to a reader.
@@ -264,7 +263,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         }
         None => now_us.saturating_sub(DAY_US),
     };
-    let read = sysman_data::changes::load(from_us, now_us, &AtomicBool::new(false));
+    let read = sysman_data::changes::load(from_us, now_us, options.stop.flag());
     Ok(report(&read, from_us, options, &command, now_us, &tz))
 }
 

@@ -9,7 +9,7 @@ use sysman_data::logs::files::{FileRead, Files};
 use sysman_data::logs::similar::Gather;
 use sysman_data::logs::{self, Query, Status};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, Stop, outside, rfc3339, short, word};
 
 pub const HELP: &str = "sysmanctl logs [QUERY] [--similar] [--limit N] [--json]
 The system log, searched as in the app. Without a time: the last hour. Newest last.
@@ -22,8 +22,8 @@ Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" around:14:00
 Package installs and removals: sysmanctl changes
 Example: sysmanctl logs unit:sshd since:1h prio:warning";
 
-const LIMIT: usize = 50;
-const GROUPS: usize = 20;
+pub const LIMIT: usize = 50;
+pub const GROUPS: usize = 20;
 const BUDGET: Duration = Duration::from_secs(10);
 const HOUR_US: u64 = 3_600_000_000;
 const WARNING: u8 = 4;
@@ -276,7 +276,7 @@ fn missing(status: &Status, journal: bool, failed: Option<String>, files: &[File
     out
 }
 
-fn text(data: &Data) -> String {
+pub fn text(data: &Data) -> String {
     let mut out = String::new();
     let period = match &data.since {
         Some(since) => format!("from {} to {}", short(since), short(&data.until)),
@@ -314,6 +314,7 @@ pub fn read(
     typed: &str,
     similar: bool,
     limit: Option<usize>,
+    stop: &Stop,
     now_us: u64,
     tz: &TimeZone,
 ) -> Result<(Data, bool), String> {
@@ -360,7 +361,7 @@ pub fn read(
         }),
         None => Ok(None),
     };
-    let late = || started.elapsed() > BUDGET;
+    let late = || stop.is_set() || started.elapsed() > BUDGET;
     let mut data = answer(&question, next, lines, late, now_us, tz).map_err(|e| format!("{e:#}"))?;
     data.not_read = missing(&status, asked.journal, failed, &files, tz);
     Ok((data, answered))
@@ -370,7 +371,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
     let now_us = common::now_us();
     let tz = TimeZone::system();
     let typed = options.words.join(" ");
-    let (data, answered) = read(&typed, options.similar, options.limit, now_us, &tz)?;
+    let (data, answered) = read(&typed, options.similar, options.limit, &options.stop, now_us, &tz)?;
     Ok(Report {
         answered,
         text: common::render(options, "logs", (now_us, &tz), &data, || text(&data)),
