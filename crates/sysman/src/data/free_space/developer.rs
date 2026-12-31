@@ -2,9 +2,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use super::super::find_files::{quoted, shown};
-use super::{Env, Group, Item, Out, Removal, measure};
+use super::super::find_files::shown;
+use super::hold::Stop;
+use super::{Env, Group, Item, Out, Place, Removal, cargo, measure};
 
 const DEPTH: usize = 12;
 const WORTH_SHOWING: u64 = 1 << 20;
@@ -17,6 +19,8 @@ struct Tool {
     var: &'static str,
     base: Base,
     parts: &'static [&'static str],
+    /// The programs that read and write it.
+    programs: &'static [&'static str],
     /// The tool's own way, when it is installed.
     command: Option<(&'static str, &'static str)>,
 }
@@ -36,6 +40,7 @@ const TOOLS: [Tool; 6] = [
         var: "PIP_CACHE_DIR",
         base: Base::Cache("pip"),
         parts: &[],
+        programs: &["pip", "pip3"],
         command: Some(("pip", "pip cache purge")),
     },
     Tool {
@@ -45,6 +50,7 @@ const TOOLS: [Tool; 6] = [
         var: "UV_CACHE_DIR",
         base: Base::Cache("uv"),
         parts: &[],
+        programs: &["uv", "uvx"],
         command: Some(("uv", "uv cache clean")),
     },
     Tool {
@@ -54,6 +60,7 @@ const TOOLS: [Tool; 6] = [
         var: "npm_config_cache",
         base: Base::Home(".npm"),
         parts: &["_cacache"],
+        programs: &["npm", "npx"],
         command: Some(("npm", "npm cache clean --force")),
     },
     Tool {
@@ -63,6 +70,7 @@ const TOOLS: [Tool; 6] = [
         var: "GOMODCACHE",
         base: Base::GoModules,
         parts: &[],
+        programs: &["go", "gopls"],
         command: Some(("go", "go clean -modcache")),
     },
     Tool {
@@ -72,6 +80,7 @@ const TOOLS: [Tool; 6] = [
         var: "GOCACHE",
         base: Base::Cache("go-build"),
         parts: &[],
+        programs: &["go", "gopls"],
         command: None,
     },
     Tool {
@@ -81,6 +90,7 @@ const TOOLS: [Tool; 6] = [
         var: "CARGO_HOME",
         base: Base::Home(".cargo"),
         parts: &["registry/cache", "registry/src", "git/checkouts"],
+        programs: &["cargo", "rustc", "rust-analyzer"],
         command: None,
     },
 ];
@@ -128,6 +138,15 @@ pub(super) fn claimed(env: &Env) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether `path` is still one that a tool keeps downloads in, and whether that tool is at work.
+pub(super) fn owner(env: &Env, path: &Path) -> Option<bool> {
+    let tool = TOOLS.iter().find(|tool| {
+        let folder = find(env, tool).ok().flatten();
+        folder.is_some_and(|f| roots(env, tool, f).iter().any(|r| r == path))
+    })?;
+    Some(tool.programs.iter().any(|p| env.programs.runs(p)))
+}
+
 pub(super) fn caches(env: &Env, out: &Out) {
     for tool in &TOOLS {
         if env.stopped() {
@@ -161,6 +180,11 @@ pub(super) fn caches(env: &Env, out: &Out) {
             _ => item,
         };
         size.fill(&mut item);
+        if item.removal == Removal::Trash {
+            item.place = Some(Place::Developer);
+            item.running = tool.programs.iter().any(|p| env.programs.runs(p));
+            item.program = Some(tool.programs[0].into());
+        }
         item.paths = paths;
         out.send(item);
     }
@@ -238,19 +262,27 @@ fn measured(env: &Env, out: &Out, Project { folder, node }: Project) {
              lock file and the internet.",
         )
     } else {
-        let manifest = project.join("Cargo.toml");
         Item::new(id, format!("Build files of {of}"), Group::LookFirst)
             .says(
                 "What was made when the project was last built.",
                 "The next build starts from the beginning and takes longer.",
             )
-            .by(Removal::Command {
-                line: format!("cargo clean --manifest-path {}", quoted(manifest.as_os_str())),
-                root: false,
+            .by(Removal::Tool {
+                program: "cargo",
+                words: cargo::words(&folder),
             })
     };
     size.fill(&mut item);
     item.running = env.programs.holds(project);
+    item.project = Some(project.to_path_buf());
+    item.place = Some(if node { Place::Libraries } else { Place::Build });
+    if !node {
+        let stop = Stop {
+            cancel: &env.cancel,
+            until: Instant::now() + env.limit,
+        };
+        item.refused = cargo::check(env, &folder, &stop).err();
+    }
     item.paths = vec![folder];
     out.send(item);
 }

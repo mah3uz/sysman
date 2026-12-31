@@ -1,7 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Env, Group, Item, Out, Removal, developer, find_files, measure};
+use super::{Env, Group, Item, Out, Place, Removal, developer, find_files, measure};
 
 /// Below this a program's cache is counted with the others.
 const OWN_ITEM: u64 = 20 << 20;
@@ -105,7 +105,22 @@ pub(super) fn thumbnails(env: &Env, out: &Out) {
     let mut item = thumbs();
     size.fill(&mut item);
     item.paths = vec![folder];
+    item.place = Some(Place::Thumbnails);
     out.send(item);
+}
+
+fn known_by(name: &str) -> Option<&'static Known> {
+    KNOWN.iter().find(|k| k.folder == name)
+}
+
+/// The program that `folder` is the cache of is running, or something has a file in it open.
+pub(super) fn running(env: &Env, folder: &Path) -> bool {
+    let name = find_files::shown(folder.file_name().unwrap_or_default());
+    env.programs.holds(folder)
+        || match known_by(&name) {
+            Some(k) => k.processes.iter().any(|p| env.programs.runs(p)),
+            None => env.programs.runs(&name.to_lowercase()),
+        }
 }
 
 fn rest() -> Item {
@@ -144,13 +159,8 @@ pub(super) fn apps(env: &Env, out: &Out) {
             continue;
         }
         let name = find_files::shown(folder.file_name().unwrap_or_default());
-        let known = KNOWN.iter().find(|k| k.folder == name);
-        let lower = name.to_lowercase();
-        let running = env.programs.holds(&folder)
-            || match known {
-                Some(k) => k.processes.iter().any(|p| env.programs.names.contains(*p)),
-                None => env.programs.names.contains(&lower),
-            };
+        let known = known_by(&name);
+        let running = running(env, &folder);
         if size.bytes() < OWN_ITEM && known.is_none() {
             // what a running program uses is never offered among the rest
             if !running {
@@ -162,17 +172,23 @@ pub(super) fn apps(env: &Env, out: &Out) {
         let mut item = one(&name, known);
         size.fill(&mut item);
         item.running = running;
+        item.program = Some(match known.map(|k| k.kind) {
+            Some(Kind::Browser(browser)) => browser.into(),
+            _ => name.clone(),
+        });
         // other tools' folders inside would go with it
         if !inside.is_empty() {
             item.removal = Removal::InProgram(name.clone());
         }
         item.paths = vec![folder];
+        item.place = (item.removal == Removal::Trash).then_some(Place::Cache);
         out.send(item);
     }
     if !small.is_empty() {
         let mut item = rest();
         others.fill(&mut item);
         item.paths = small;
+        item.place = Some(Place::Cache);
         out.send(item);
     }
 }

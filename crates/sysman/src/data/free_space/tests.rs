@@ -4,16 +4,16 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use super::*;
 
-const MB: usize = 1 << 20;
+pub(super) const MB: usize = 1 << 20;
 
-struct Fixture {
+pub(super) struct Fixture {
     dir: tempfile::TempDir,
 }
 
-type Answers = &'static [(&'static str, &'static str)];
+pub(super) type Answers = &'static [(&'static str, &'static str)];
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["home", "sys", "bin"] {
             fs::create_dir(dir.path().join(folder)).unwrap();
@@ -21,18 +21,18 @@ impl Fixture {
         Self { dir }
     }
 
-    fn path(&self, below: &str) -> PathBuf {
+    pub(super) fn path(&self, below: &str) -> PathBuf {
         fs::canonicalize(self.dir.path()).unwrap().join(below)
     }
 
-    fn write(&self, below: &str, len: usize) -> PathBuf {
+    pub(super) fn write(&self, below: &str, len: usize) -> PathBuf {
         let path = self.path(below);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, vec![7u8; len]).unwrap();
         path
     }
 
-    fn text(&self, below: &str, text: &str) {
+    pub(super) fn text(&self, below: &str, text: &str) {
         let path = self.write(below, 0);
         fs::write(path, text).unwrap();
     }
@@ -45,7 +45,7 @@ impl Fixture {
         self.write(&format!("bin/{name}"), 0);
     }
 
-    fn env(&self, answers: Answers) -> Env {
+    pub(super) fn env(&self, answers: Answers) -> Env {
         let vars = [("HOME", self.path("home")), ("PATH", self.path("bin"))];
         Env {
             root: self.path("sys"),
@@ -72,7 +72,7 @@ impl Fixture {
     }
 }
 
-fn look(env: &Env, rules: &[Rule]) -> Vec<Item> {
+pub(super) fn look(env: &Env, rules: &[Rule]) -> Vec<Item> {
     let (tx, rx) = mpsc::channel();
     for rule in rules {
         rule(
@@ -87,7 +87,7 @@ fn look(env: &Env, rules: &[Rule]) -> Vec<Item> {
     rx.iter()
         .filter_map(|e| match e {
             Event::Item(item) => Some(*item),
-            Event::Done => None,
+            Event::Home(_) | Event::Done => None,
         })
         .collect()
 }
@@ -121,11 +121,9 @@ fn a_build_folder_is_offered_only_with_its_project_file() {
     let app = format!("build:{}", f.path("home/code/app/target").display());
     let web = format!("build:{}", f.path("home/code/web/node_modules").display());
     assert_eq!(ids(&items), [app.as_str(), web.as_str()]);
-    let line = format!(
-        "cargo clean --manifest-path {}",
-        f.path("home/code/app/Cargo.toml").display()
-    );
-    assert_eq!(find(&items, &app).removal, Removal::Command { line, root: false });
+    let words = cargo::words(&f.path("home/code/app/target"));
+    let program = "cargo";
+    assert_eq!(find(&items, &app).removal, Removal::Tool { program, words });
     assert_eq!(find(&items, &web).removal, Removal::Trash);
     assert!(items.iter().all(|i| i.group == Group::LookFirst));
 }
@@ -329,7 +327,7 @@ fn on_arch_old_packages_are_the_way_back() {
     }
     let all = packaged(&f, &[]);
     assert_eq!(all[0].group, Group::LosesPast);
-    assert!(matches!(all[0].removal, Removal::ByItself(_)));
+    assert!(matches!(all[0].removal, Removal::ByItself { .. }));
     assert!(all[0].bytes.unwrap() >= 3 * MB as u64);
 
     f.tool("paccache");
@@ -380,7 +378,7 @@ fn the_running_kernel_and_the_one_before_are_never_offered() {
     )];
     let items = look(&f.env(answers), &[system::kernels]);
     assert_eq!(items[0].bytes, Some(300));
-    assert!(matches!(items[0].removal, Removal::ByItself(_)));
+    assert!(matches!(items[0].removal, Removal::ByItself { .. }));
 
     let f = Fixture::new();
     f.distribution("debian");

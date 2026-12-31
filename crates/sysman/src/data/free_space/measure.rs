@@ -11,7 +11,7 @@ use super::super::find_files::{self, Cross, Skipped, Why};
 use super::{Doubt, Env, Item};
 
 /// Files that are a program's memory of its user, never a cache.
-const PROFILE: [&str; 5] = ["cookies.sqlite", "logins.json", "key4.db", "Cookies", "Login Data"];
+pub(super) const PROFILE: [&str; 5] = ["cookies.sqlite", "logins.json", "key4.db", "Cookies", "Login Data"];
 
 #[derive(Default)]
 pub(super) struct Size {

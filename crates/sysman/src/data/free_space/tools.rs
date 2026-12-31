@@ -71,9 +71,10 @@ fn snap_item() -> Item {
             "The versions from before the last updates.",
             "You can no longer go back to them.",
         )
-        .by(Removal::ByItself(
-            "Snap keeps a set number of old versions; its refresh.retain option changes how many.".into(),
-        ))
+        .by(Removal::ByItself {
+            when: "By itself, as apps are updated".into(),
+            text: "Snap keeps a set number of old versions; its refresh.retain option changes how many.".into(),
+        })
 }
 
 pub(super) fn snap(env: &Env, out: &Out) {
