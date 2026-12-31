@@ -209,10 +209,14 @@ fn process_fact(p: &Process) -> ProcessFact {
     }
 }
 
+fn started_s() -> Option<u64> {
+    read("/proc/stat")?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())
+}
+
 fn own_processes() -> Vec<Process> {
-    let boot: u64 = read("/proc/stat")
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok()))
-        .unwrap_or(0);
+    let boot = started_s().unwrap_or(0);
     // SAFETY: sysconf has no preconditions.
     let (page, ticks) = unsafe { (libc::sysconf(libc::_SC_PAGESIZE), libc::sysconf(libc::_SC_CLK_TCK)) };
     let pids = fs::read_dir("/proc").into_iter().flatten().flatten();
@@ -856,18 +860,29 @@ impl Machine for Live {
                 }
             }
         }
-        let unread = if status.access == Access::OwnOnly {
+        let own_only = status.access == Access::OwnOnly;
+        let cut = cut && !own_only;
+        let unread = if own_only {
             Some("Only your own journal can be read".to_owned())
         } else if cut {
             Some("The journal was too large to read all of the last days".to_owned())
         } else {
             (!status.crash_reports).then(|| "Without systemd-coredump, crashes of programs are not recorded".to_owned())
         };
-        Ok(LogEnd { reached_us, unread })
+        Ok(LogEnd {
+            reached_us,
+            unread,
+            cut,
+            only_crashes: !own_only && !cut,
+        })
     }
 
     fn changes(&self, from_us: u64, to_us: u64, stop: Stop) -> Changes {
         changes::load(from_us, to_us, stop.cancel)
+    }
+
+    fn happened(&self, from_us: u64, to_us: u64, stop: Stop) -> Changes {
+        changes::happened(from_us, to_us, stop.cancel)
     }
 
     fn start_up(&self) -> Read<StartUp> {
@@ -878,6 +893,7 @@ impl Machine for Live {
         let us = |v: Option<u64>| v.unwrap_or(0) as f64 / 1e6;
         let on_path: HashSet<&str> = now.chain.iter().map(|l| l.name.as_str()).collect();
         let mut out = StartUp {
+            began_us: started_s().map(|s| s * 1_000_000),
             total_s: now.phases.iter().map(|p| us(p.length_us)).sum(),
             starts: 1,
             units: now

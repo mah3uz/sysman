@@ -41,7 +41,7 @@ use crate::data::logs::now_us;
 use crate::data::units::{ActError, Id, Verb};
 use crate::screens::processes::Icons;
 use crate::ui::context::Link;
-use crate::ui::now::{Watch, follow};
+use crate::ui::now::{Returned, Watch, cases_changed, follow, follow_cases};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
@@ -172,6 +172,7 @@ impl Asked {
 pub struct Help {
     live: Entity<Live>,
     watch: Entity<Watch>,
+    returned: Entity<Returned>,
     findings: Vec<Insight>,
     reading_findings: bool,
     more_noticed: bool,
@@ -221,6 +222,8 @@ impl Help {
         let watch = follow(cx);
         cx.observe(&watch, |this: &mut Self, _, cx| this.read_findings(cx))
             .detach();
+        let returned = follow_cases(cx, |_, cx| cx.notify());
+        cases_changed(cx);
         let assistant = assistant(cx);
         cx.observe(&assistant, |this: &mut Self, _, cx| {
             this.catch_up(cx);
@@ -239,6 +242,7 @@ impl Help {
             news: false,
             live,
             watch,
+            returned,
             findings: Vec::new(),
             reading_findings: false,
             more_noticed: false,

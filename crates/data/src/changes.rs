@@ -340,6 +340,10 @@ pub fn made(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     load_steps(&STEPS[..MADE], from_us, to_us, cancel)
 }
 
+pub(super) fn happened(from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
+    load_steps(&STEPS[MADE..], from_us, to_us, cancel)
+}
+
 fn load_steps(steps: &[(&str, &[Subject], Step)], from_us: u64, to_us: u64, cancel: &AtomicBool) -> Changes {
     let range = Range {
         from: from_us.min(to_us),

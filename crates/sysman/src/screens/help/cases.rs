@@ -20,6 +20,7 @@ use crate::data::cases::{self, Broken, Case, State as Ended};
 use crate::data::logs::names::Names;
 use crate::data::logs::now_us;
 use crate::ui::context::{Link, Subject};
+use crate::ui::now::{cases_changed, follow_cases};
 use crate::ui::places::Keep;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
@@ -45,6 +46,13 @@ pub fn ended(state: Ended) -> (Tone, &'static str) {
         Ended::Helped => (Tone::Good, "Helped"),
         Ended::DidNotHelp => (Tone::Warning, "Did not help"),
         Ended::Unknown => (Tone::Quiet, "Unknown"),
+    }
+}
+
+fn stands(case: &Case) -> (Tone, &'static str) {
+    match case.came_back() {
+        Some(_) => (Tone::Warning, "Came back"),
+        None => ended(case.state),
     }
 }
 
@@ -143,6 +151,11 @@ impl Cases {
         }
         let right = cx.new(|_| Sidebar::on_demand("cases.right", Side::Right, INSPECTOR));
         cx.observe(&right, |_, _, cx| cx.notify()).detach();
+        follow_cases(cx, |this: &mut Self, cx| {
+            if !this.writing {
+                this.reload(cx);
+            }
+        });
         let mut this = Self {
             rows: None,
             open: kept.open,
@@ -257,6 +270,7 @@ impl Cases {
                     Ok(case) => {
                         this.drafts.remove(&id);
                         this.put(case);
+                        cases_changed(cx);
                     }
                     Err((_, Some(now))) => {
                         this.put(Box::new(now));
@@ -266,6 +280,38 @@ impl Cases {
                         );
                     }
                     Err((why, None)) => this.warn("The case was not saved", why),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Works with the case as it is now, so nothing that someone else wrote is lost.
+    fn watch(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.writing, true) {
+            return;
+        }
+        self.notice = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            cases::change(&id, |case| match on {
+                true => case.watch_for_a_week(now_us()),
+                false => case.stop_watching(),
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let changed = task.await;
+            this.update(cx, |this, cx| {
+                this.writing = false;
+                this.round += 1;
+                match changed {
+                    Ok(case) => {
+                        this.put(Box::new(case));
+                        cases_changed(cx);
+                    }
+                    Err(why) => this.warn("The case was not saved", why),
                 }
                 cx.notify();
             })
@@ -300,6 +346,7 @@ impl Cases {
                     Ok(()) => {
                         this.drafts.remove(&id);
                         this.reload(cx);
+                        cases_changed(cx);
                     }
                     Err(why) => this.warn("The case was not deleted", why),
                 }
@@ -347,7 +394,7 @@ impl Cases {
                 c.things.first().map_or(IconName::LifeBuoy, question::icon),
                 quoted(&c.title, c.by.as_deref()),
                 helped(c).to_owned(),
-                ended(c.state),
+                stands(c),
             ),
             Row::Broken(b) => (
                 String::new(),

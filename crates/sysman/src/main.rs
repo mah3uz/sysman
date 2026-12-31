@@ -151,6 +151,7 @@ fn main() {
                 return;
             }
             open(message, inbox, notice, cx);
+            ui::now::watch_cases(cx);
             #[cfg(debug_assertions)]
             match std::env::var("SYSMAN_DEV_SETTINGS").as_deref() {
                 Ok("connections") => sysman::ui::settings::open_connections(cx),

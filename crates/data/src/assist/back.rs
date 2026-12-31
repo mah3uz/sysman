@@ -15,8 +15,58 @@ const KEPT_BYTES: u64 = 50 << 20;
 
 pub(super) const NOT_KEPT: &str = "sysman could not keep the old text, so the file was left as it is.";
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static KEPT_INSTEAD: std::cell::RefCell<PathBuf> = std::cell::RefCell::new("/dev/null/before-changes".into());
+}
+
 pub(super) fn folder() -> PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
+    return KEPT_INSTEAD.with(|p| p.borrow().clone());
+    #[cfg(not(any(test, feature = "test-support")))]
     sysman_config::data_dir().join("before-changes")
+}
+
+/// The changes whose old texts are kept, each with its time and folder.
+fn changes(folder: &Path) -> impl Iterator<Item = (u64, PathBuf)> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    folders.filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path())))
+}
+
+fn size(change: &Path) -> u64 {
+    let files = fs::read_dir(change).into_iter().flatten().flatten();
+    files.filter_map(|file| file.metadata().ok()).map(|m| m.len()).sum()
+}
+
+/// How many changes have their old texts kept, and the bytes of these.
+pub fn kept_texts() -> (usize, u64) {
+    let folder = folder();
+    let all = changes(&folder).map(|(_, path)| size(&path));
+    all.fold((0, 0), |(count, bytes), size| (count + 1, bytes + size))
+}
+
+/// Removes the old texts; the files that were changed stay as they are.
+pub fn forget_texts() -> Result<(), String> {
+    let folder = folder();
+    let why = |e: io::Error| format!("The old texts could not be deleted: {}", draft::why(&e));
+    let _turn = locked(&folder).map_err(why)?;
+    changes(&folder)
+        .try_for_each(|(_, path)| fs::remove_dir_all(path))
+        .map_err(why)
+}
+
+/// So that nothing is removed while it is written.
+fn locked(folder: &Path) -> io::Result<File> {
+    private(folder)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(folder.join(".lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// Of one file, before sysman changed it.
@@ -70,14 +120,7 @@ pub(super) fn keep(folder: &Path, edits: &[Edit]) -> io::Result<Kept> {
             wrote: vec![],
         });
     }
-    private(folder)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(folder.join(".lock"))?;
-    lock.lock()?;
+    let _turn = locked(folder)?;
     let mut time = now_us();
     let new = loop {
         let new = folder.join(time.to_string());
@@ -121,19 +164,11 @@ fn write(new: &Path, edits: &[Edit]) -> io::Result<Vec<Option<Old>>> {
 
 /// Removes what is too old or too much, but never the `new` one.
 fn tidy(folder: &Path, new: u64) {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-    let mut all: Vec<(u64, PathBuf)> = folders
-        .filter_map(|entry| Some((entry.file_name().to_str()?.parse().ok()?, entry.path())))
-        .collect();
+    let mut all: Vec<(u64, PathBuf)> = changes(folder).collect();
     all.sort_unstable_by_key(|(time, _)| (*time != new, Reverse(*time)));
     let mut bytes = 0;
     for (time, path) in all {
-        let files = fs::read_dir(&path).into_iter().flatten().flatten();
-        bytes += files
-            .filter_map(|file| file.metadata().ok())
-            .map(|m| m.len())
-            .sum::<u64>();
+        bytes += size(&path);
         if bytes > KEPT_BYTES || time < new.saturating_sub(KEPT_US) {
             fs::remove_dir_all(path).ok();
         }

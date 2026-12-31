@@ -205,11 +205,16 @@ pub struct Line {
 pub struct LogEnd {
     pub reached_us: u64,
     pub unread: Option<String>,
+    /// Nothing is unread but what is older than `reached_us`.
+    pub cut: bool,
+    /// Nothing is unread but the crashes of programs.
+    pub only_crashes: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StartUp {
+    pub began_us: Option<u64>,
     pub total_s: f64,
     pub usual_s: Option<f64>,
     pub longest_usual_s: Option<f64>,
@@ -247,6 +252,10 @@ pub trait Machine: Send + Sync {
     fn restart_needed(&self) -> Option<Vec<String>>;
     fn log(&self, from_us: u64, to_us: u64, stop: Stop, each: &mut dyn FnMut(Line)) -> Read<LogEnd>;
     fn changes(&self, from_us: u64, to_us: u64, stop: Stop) -> Changes;
+    /// The changes that nobody made: what failed, what went away, and what sysman recorded.
+    fn happened(&self, from_us: u64, to_us: u64, stop: Stop) -> Changes {
+        self.changes(from_us, to_us, stop)
+    }
     fn start_up(&self) -> Read<StartUp>;
     fn holders(&self, node: &str, stop: Stop) -> Read<Vec<Holder>>;
     fn about(&self, pid: u32, start_time: u64) -> Vec<String>;

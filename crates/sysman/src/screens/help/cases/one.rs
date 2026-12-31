@@ -6,11 +6,12 @@ use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 
-use super::fields::Form;
+use super::fields::{Form, WATCH};
 use super::{Cases, Row, ended, quoted};
 use crate::data::cases::{Broken, Case, Line, Note, State, Tried, date};
 use crate::data::logs::now_us;
-use crate::screens::help::question::{icon, when};
+use crate::screens::help::question::{icon, subject, when};
+use crate::ui::ask;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::confirm::Confirm;
@@ -77,6 +78,7 @@ impl Cases {
                 cx,
             ))
             .child(state_line(tone.colour(t), word, since, "", cx))
+            .children(watched(case, &tz, cx).map(|d| d.debug_selector(|| "case-watched".into())))
             .children(cause)
             .children(fix)
             .children(helped)
@@ -93,7 +95,7 @@ impl Cases {
                 let all = case.notes.iter().enumerate().map(|(i, n)| note(i, n, cx));
                 d.child(section(IconName::Pencil, "Notes", cx).gap(rem_px(12.)).children(all))
             });
-        let foot = match self.form(case.state, cx) {
+        let foot = match self.form(case, cx) {
             Some(form) => div().child(form),
             None => self.what_to_do(case, cx),
         };
@@ -110,16 +112,8 @@ impl Cases {
     fn seen(&self, case: &Case, cx: &mut Context<Self>) -> Div {
         let (own, read): (Vec<&Line>, Vec<&Line>) = case.evidence.iter().partition(|l| l.source == SYSMAN);
         let shown = if self.all_evidence { read.len() } else { FIRST };
-        let lines = read.iter().take(shown).enumerate().map(|(i, l)| {
-            let from = match l.at_us {
-                Some(us) => format!("{}, {}", l.source, when(us, now_us())),
-                None => l.source.clone(),
-            };
-            div()
-                .id(("case-evidence", i))
-                .child(caption_said(from, cx))
-                .child(mono_said(l.text.clone(), cx))
-        });
+        let lines = read.iter().take(shown).enumerate();
+        let lines = lines.map(|(i, l)| line(l, cx).id(("case-evidence", i)));
         let card = (!read.is_empty()).then(|| facts_card(cx).children(lines));
         let label = match self.all_evidence {
             true => "Show less".to_owned(),
@@ -159,10 +153,28 @@ impl Cases {
             State::Open => "Close case",
             _ => "Change how it ended",
         };
+        let id = case.id.clone();
+        let on = case.watched().is_none();
+        let watch = (!on || case.can_be_watched()).then(|| {
+            let (icon, label) = if on {
+                (IconName::Eye, WATCH)
+            } else {
+                (IconName::X, "Stop watching")
+            };
+            action("case-watch", icon, label)
+                .on_click(cx.listener(move |this, _, _, cx| this.watch(id.clone(), on, cx)))
+        });
+        let again = case.came_back().and(case.signs.first()).map(|sign| {
+            let subject = subject(&sign.thing);
+            action("case-ask", ask::ICON, "Ask again")
+                .on_click(move |_, _, cx| ask::ask_about(subject.clone(), None, cx))
+        });
         let copied = case.clone();
         let copy = action("case-copy", IconName::Copy, "Copy report")
             .on_click(cx.listener(move |this, _, _, cx| this.copy_report(&copied, cx)));
         actions()
+            .children(again)
+            .children(watch)
             .child(write("case-note", IconName::Pencil, "Add note", Form::Note, cx))
             .child(write(
                 "case-tried",
@@ -230,6 +242,38 @@ impl Cases {
         );
         [head, actions().child(delete)]
     }
+}
+
+fn line(line: &Line, cx: &App) -> Div {
+    let from = match line.at_us {
+        Some(us) => format!("{}, {}", line.source, when(us, now_us())),
+        None => line.source.clone(),
+    };
+    div()
+        .child(caption_said(from, cx))
+        .child(mono_said(line.text.clone(), cx))
+}
+
+/// Whether it came back, or how far that is known.
+fn watched(case: &Case, tz: &TimeZone, cx: &App) -> Option<Div> {
+    let (title, says) = case.watch_says(tz)?;
+    let Some((_, lines)) = case.came_back() else {
+        let says = div().child(body_said(title, cx)).child(footnote_said(says, cx));
+        return Some(section(IconName::RotateCcw, "Whether it comes back", cx).child(says));
+    };
+    let (own, read): (Vec<&Line>, Vec<&Line>) = lines.iter().partition(|l| l.source == SYSMAN);
+    let own = own.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+    let read = read.iter().enumerate();
+    let read: Vec<_> = read.map(|(i, l)| line(l, cx).id(("case-return", i))).collect();
+    let tint = Tone::Warning.colour(theme(cx));
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(8.))
+            .child(callout(IconName::RotateCcw, tint, title, own, cx))
+            .when(!read.is_empty(), |d| d.child(facts_card(cx).children(read))),
+    )
 }
 
 fn tried(i: usize, tried: &Tried, cx: &App) -> impl IntoElement + use<> {

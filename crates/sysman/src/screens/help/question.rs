@@ -172,6 +172,21 @@ pub fn screen(thing: &Thing, label: &str) -> (Tab, Link) {
     }
 }
 
+/// What to ask Ask about, to ask about this thing.
+pub fn subject(thing: &Thing) -> Subject {
+    match thing.clone() {
+        Thing::Computer => Subject::Computer,
+        Thing::Unit { name, user } => Subject::Unit { name, user },
+        Thing::Process { pid, start_time } => Subject::Process {
+            comm: format!("process {pid}"),
+            instance: Some((pid, start_time)),
+        },
+        Thing::Program(comm) => Subject::Process { comm, instance: None },
+        Thing::Device(id) => Subject::Device(id),
+        Thing::Mount(mount) => Subject::Mount(mount),
+    }
+}
+
 /// Whose card stands above an answer about it.
 pub fn who(thing: &Thing) -> Option<Who<'_>> {
     match thing {
