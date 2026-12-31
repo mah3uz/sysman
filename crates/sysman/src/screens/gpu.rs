@@ -20,13 +20,12 @@ use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::cpu_colour;
-use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, facts, proportion};
 
@@ -240,23 +239,23 @@ fn vendor_label(vendor: &str) -> &str {
 
 /// History read for one range and device; the newest end is replaced by live rings on every tick.
 struct Stored {
-    range: Range,
+    period: Period,
     pci: String,
     known: Vec<String>,
     buckets: HashMap<Field, Vec<Bucket>>,
 }
 
-fn load(range: Range, pci: String, to: i64) -> Result<Stored> {
+fn load(period: Period, pci: String, now: f64) -> Result<Stored> {
     let history = History::joined(&db_path())?;
     let known = history.paths(&device_prefix(&pci))?;
     let set: HashSet<String> = known.iter().cloned().collect();
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut buckets = HashMap::new();
     for field in Field::ALL {
         buckets.insert(field, field.source(&pci, &set).query(&history, from, to, BUCKETS)?);
     }
     Ok(Stored {
-        range,
+        period,
         pci,
         known,
         buckets,
@@ -273,12 +272,12 @@ struct Charts {
 pub struct Gpu {
     me: WeakEntity<Self>,
     live: Entity<Live>,
-    range: Range,
+    period: Period,
     pci: Option<String>,
     stored: Option<Stored>,
     loading: bool,
     /// Range, device and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, String, f64)>,
+    attempt: Option<(Period, String, f64)>,
     error: Option<SharedString>,
     known: HashSet<String>,
     merged: HashMap<Field, Rc<[Bucket]>>,
@@ -336,10 +335,11 @@ fn wall_clock() -> f64 {
 impl Gpu {
     pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
-            range: remembered(Tab::Gpu, cx),
+            period: period(Scope::Gpu, cx),
             pci: None,
             stored: None,
             loading: false,
@@ -367,19 +367,11 @@ impl Gpu {
             && self
                 .attempt
                 .as_ref()
-                .is_some_and(|(range, pci, _)| *range == self.range && Some(pci) == self.pci.as_ref())
+                .is_some_and(|(period, pci, _)| *period == self.period && Some(pci) == self.pci.as_ref())
     }
 
     fn now(&self, cx: &App) -> f64 {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Gpu, range, cx);
-            self.refresh(cx);
-        }
     }
 
     fn select(&mut self, pci: String, cx: &mut Context<Self>) {
@@ -390,6 +382,7 @@ impl Gpu {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Gpu, cx);
         if self.pci.is_none() {
             self.pci = self
                 .live
@@ -404,13 +397,8 @@ impl Gpu {
             return;
         };
         let now = self.now(cx);
-        let stale = self.attempt.as_ref().is_none_or(|(range, p, at)| {
-            *range != self.range
-                || *p != pci
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(*at, now, self.range.span_s() as f64, RELOAD_S)
+        let stale = self.attempt.as_ref().is_none_or(|(period, p, at)| {
+            *period != self.period || *p != pci || period.due(self.live.read(cx), *at, now, RELOAD_S)
         });
         if stale && !self.loading {
             self.load(now, pci.clone(), cx);
@@ -426,11 +414,9 @@ impl Gpu {
 
     fn load(&mut self, now: f64, pci: String, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, pci.clone(), now));
-        let range = self.range;
-        let task = cx
-            .background_executor()
-            .spawn(async move { load(range, pci, now as i64) });
+        self.attempt = Some((self.period, pci.clone(), now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, pci, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -458,11 +444,10 @@ impl Gpu {
                 .and_then(|m| m.modules.get("gpu")?.info.clone())
                 .and_then(|info| serde_json::from_value(info).ok());
         }
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
         let prefix = device_prefix(pci);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range && s.pci == pci);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period && s.pci == pci);
         self.known = stored
             .map(|s| s.known.clone())
             .unwrap_or_default()
@@ -475,9 +460,9 @@ impl Gpu {
                 .and_then(|s| s.buckets.get(&field))
                 .map_or(&[][..], Vec::as_slice);
             self.merged
-                .insert(field, source.top_up(history, live, from, self.width_s).into());
+                .insert(field, source.top_up(history, live, (from, to), self.width_s).into());
         }
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
     }
 
@@ -511,6 +496,8 @@ impl Gpu {
             self.width_s as f64,
             self.gap_s(cx),
         )
+        .picks(Scope::Gpu)
+        .reading(self.loading)
         .height(px(CHART_HEIGHT))
     }
 
@@ -633,7 +620,8 @@ impl Gpu {
                     .child(caption(facts.join(" · "), cx))
                     .when_some(self.error.clone(), |d, e| {
                         d.child(div().text_size(t.caption).text_color(t.orange).child(e))
-                    }),
+                    })
+                    .children(not_kept(Scope::Gpu, cx)),
             )
             .when(items.len() > 1, |d| {
                 d.child(control(
@@ -650,17 +638,7 @@ impl Gpu {
                     .into_any_element(),
                 ))
             })
-            .child(control(
-                "History",
-                range_picker(
-                    self.range,
-                    move |range, _, cx| {
-                        this.update(cx, |g, cx| g.set_range(range, cx)).ok();
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ))
+            .child(control("History", range_picker(Scope::Gpu).into_any_element()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -795,7 +773,7 @@ impl Gpu {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Gpu,
             live: self.live.clone(),
         })
     }

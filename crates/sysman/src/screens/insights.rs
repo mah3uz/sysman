@@ -465,7 +465,7 @@ impl Insights {
         self.width_s = bucket_width(from, to + 1, PRESSURE_BUCKETS);
         let stored = self.recent.as_ref().map_or(&[][..], |r| r.pressure.as_slice());
         self.pressure = insights::pressure_source()
-            .top_up(stored, live, from, self.width_s)
+            .top_up(stored, live, (from, to), self.width_s)
             .into();
         self.span = (from as f64, now);
         self.version += 1;

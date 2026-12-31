@@ -29,11 +29,10 @@ use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
-use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::count;
-use crate::ui::widgets::range::{Range, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, period};
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
@@ -143,7 +142,7 @@ pub struct Hardware {
     seeding: bool,
     charts: RefCell<HashMap<Domain, Rc<RefCell<ChartState>>>>,
     version: u64,
-    range: Range,
+    period: Period,
     view: item::ItemView,
     /// hwmon chips and file systems in the sample the outline was built from.
     chips: usize,
@@ -169,6 +168,11 @@ impl Hardware {
             this.request_seed(cx);
             #[cfg(debug_assertions)]
             this.dev_select_node();
+            this.refresh_item(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<Ranges>(|this, cx| {
             this.refresh_item(cx);
             cx.notify();
         })
@@ -211,15 +215,12 @@ impl Hardware {
             seeding: false,
             charts: RefCell::default(),
             version: 0,
-            range: remembered(Tab::Hardware, cx),
+            period: period(Scope::Hardware, cx),
             view: item::ItemView::default(),
             chips: 0,
             #[cfg(debug_assertions)]
             dev_node: dev_select.and_then(|(c, n)| Some((c, n?))),
         };
-        if !item::RANGES.contains(&this.range) {
-            this.range = Range::M30;
-        }
         if let Selection::Category(c) = selected {
             this.expanded.insert(c);
         }
@@ -1705,7 +1706,7 @@ impl Hardware {
             .map(|(domain, list)| {
                 let source = Source::new(list.iter().map(|s| s.path.clone()).collect(), Combine::Max);
                 let seed = self.seed.get(&domain).map_or(&[][..], Vec::as_slice);
-                let data: Rc<[Bucket]> = source.top_up(seed, live, from, width).into();
+                let data: Rc<[Bucket]> = source.top_up(seed, live, (from, to), width).into();
                 let peak = data.iter().map(|b| b.max).fold(list[0].value, f64::max);
                 let state = self.charts.borrow_mut().entry(domain).or_default().clone();
                 let hottest = list[0];

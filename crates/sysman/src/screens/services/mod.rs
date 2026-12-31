@@ -28,7 +28,7 @@ pub use self::startup::Startup;
 
 use self::frame::{Frame, Framed};
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
-use crate::charts::trend::{ChartState, ago_label, clock, relative_ticks};
+use crate::charts::trend::{ChartState, ago_label, clock, clock_ticks, relative_ticks};
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{self, Log, LogError};
 use crate::data::units::usage::{self, Failures, Usage, usage};
@@ -36,17 +36,15 @@ use crate::data::units::{self, ActError, Event, Handle, Id, State as Reach, Unit
 use crate::screens::processes::{ask_listeners, wall_clock};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::{Tab, paused};
+use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::range::{Range, range_picker_of, remember, remember_in, remembered, remembered_in};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
 use crate::ui::widgets::timeline::{self, Span, lane_label, spans};
 
-const INSPECTOR_RANGE: &str = "inspector";
-const RANGES: [Range; 3] = [Range::H6, Range::H24, Range::D7];
 const DRAIN_EVERY: Duration = Duration::from_millis(250);
 /// No signal announces memory and CPU time, so they are read again this often: the selected unit, then the running ones.
 const SELECTED_EVERY: Duration = Duration::from_secs(5);
@@ -97,8 +95,8 @@ struct Action {
     result: Option<Result<(), ActError>>,
 }
 
-/// What was read for a range, until the second it ended at. `None` from a collector that records no failures.
-type Recorded = (Range, i64, Result<Option<Vec<Failures>>, String>);
+/// What was read for a period, and from when until when that was. `None` from a collector that records no failures.
+type Recorded = (Period, (i64, i64), Result<Option<Vec<Failures>>, String>);
 
 pub struct Services {
     handle: Handle,
@@ -107,10 +105,10 @@ pub struct Services {
     asked: Vec<Id>,
     inspected: Option<Inspected>,
     action: Option<Action>,
-    usage_range: Range,
+    usage_period: Period,
     version: u64,
     charts: [Rc<RefCell<ChartState>>; 2],
-    range: Range,
+    period: Period,
     failures: Option<Recorded>,
     stale: bool,
     selected_at: Instant,
@@ -146,9 +144,7 @@ impl Services {
         let cursor = Rc::default();
         let mut rows = UnitRows::new(kept.filter);
         rows.selected = kept.selected;
-        let range = Some(remembered(Tab::Services, cx))
-            .filter(|r| RANGES.contains(r))
-            .unwrap_or(Range::H24);
+        cx.observe_global::<Ranges>(|this, cx| this.follow_range(cx)).detach();
         let mut this = Self {
             handle,
             events,
@@ -156,10 +152,10 @@ impl Services {
             asked: Vec::new(),
             inspected: None,
             action: None,
-            usage_range: remembered_in(Tab::Services, INSPECTOR_RANGE, cx),
+            usage_period: period(Scope::Unit, cx),
             version: 0,
             charts: std::array::from_fn(|_| ChartState::with_cursor(Rc::clone(&cursor))),
-            range,
+            period: period(Scope::Services, cx),
             failures: None,
             stale: false,
             selected_at: Instant::now(),
@@ -249,16 +245,16 @@ impl Services {
     }
 
     fn read_failures(&mut self, cx: &mut Context<Self>) {
-        let range = self.range;
-        let to = wall_clock() as i64 + 1;
+        let period = self.period;
+        let (from, to) = period.bounds(wall_clock() + 1.);
         let task = cx
             .background_executor()
-            .spawn(async move { usage::failures(to - range.span_s(), to).map_err(|e| format!("{e:#}")) });
+            .spawn(async move { usage::failures(from, to).map_err(|e| format!("{e:#}")) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.range == range {
-                    this.failures = Some((range, to, result));
+                if this.period == period {
+                    this.failures = Some((period, (from, to), result));
                     cx.notify();
                 }
             })
@@ -267,10 +263,14 @@ impl Services {
         .detach();
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        self.range = range;
-        remember(Tab::Services, range, cx);
-        self.read_failures(cx);
+    fn follow_range(&mut self, cx: &mut Context<Self>) {
+        let (failures, usage) = (period(Scope::Services, cx), period(Scope::Unit, cx));
+        if std::mem::replace(&mut self.period, failures) != failures {
+            self.read_failures(cx);
+        }
+        if std::mem::replace(&mut self.usage_period, usage) != usage {
+            self.read_usage(cx);
+        }
         cx.notify();
     }
 
@@ -366,16 +366,16 @@ impl Services {
         let Some(id) = self.inspected.as_ref().map(|i| i.id.clone()) else {
             return;
         };
-        let range = self.usage_range;
-        let to = wall_clock() as i64;
+        let period = self.usage_period;
+        let (from, to) = period.bounds(wall_clock());
         let of = id.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { usage(&of, to - range.span_s(), to).map_err(|e| format!("{e:#}")) });
+            .spawn(async move { usage(&of, from, to).map_err(|e| format!("{e:#}")) });
         cx.spawn(async move |this, cx| {
             let usage = task.await;
             this.update(cx, |this, cx| {
-                if this.usage_range == range
+                if this.usage_period == period
                     && let Some(i) = this.inspected.as_mut().filter(|i| i.id == id)
                 {
                     i.usage = Some(usage);
@@ -386,13 +386,6 @@ impl Services {
             .ok();
         })
         .detach();
-    }
-
-    fn set_usage_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        self.usage_range = range;
-        remember_in(Tab::Services, INSPECTOR_RANGE, range, cx);
-        self.read_usage(cx);
-        cx.notify();
     }
 
     fn load<T: Send + 'static>(
@@ -510,23 +503,22 @@ impl Services {
 
     /// A line per unit that failed or kept restarting, from what the collector recorded.
     fn timeline(&self, room: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
         let t = theme(cx);
-        let read = self.failures.as_ref().filter(|(range, ..)| *range == self.range);
-        let range = self.range.label();
+        let read = self.failures.as_ref().filter(|(period, ..)| *period == self.period);
+        let within = self.period.within();
         let summary = match read {
             None => "Reading what failed…".to_owned(),
             Some((.., Err(e))) => format!("Past failures could not be read: {e}"),
             Some((.., Ok(None))) => "This collector is too old to record failures; restart it after the update".into(),
             Some((.., Ok(Some(f)))) => match f.len() {
-                0 => format!("No unit failed in the last {range}"),
-                1 => format!("1 unit failed in the last {range}"),
-                n if n > LANES => format!("{n} units failed in the last {range}, the latest {LANES} shown"),
-                n => format!("{n} units failed in the last {range}"),
+                0 => format!("No unit failed {within}"),
+                1 => format!("1 unit failed {within}"),
+                n if n > LANES => format!("{n} units failed {within}, the latest {LANES} shown"),
+                n => format!("{n} units failed {within}"),
             },
         };
         let failures = match read {
-            Some((_, to, Ok(Some(f)))) if !f.is_empty() => Some((*to, f)),
+            Some((_, span, Ok(Some(f)))) if !f.is_empty() => Some((*span, f)),
             _ => None,
         };
         let head = div()
@@ -535,14 +527,7 @@ impl Services {
             .items_center()
             .gap(rem_px(12.))
             .h(rem_px(38.))
-            .child(range_picker_of(
-                &RANGES,
-                self.range,
-                move |range, _, cx| {
-                    this.update(cx, |this, cx| this.set_range(range, cx)).ok();
-                },
-                cx,
-            ))
+            .child(range_picker(Scope::Services))
             .child(
                 div()
                     .flex_1()
@@ -552,11 +537,12 @@ impl Services {
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
                     .child(summary),
-            );
+            )
+            .children(not_kept(Scope::Services, cx).map(|d| d.flex_shrink_0()));
         let labels = LANE_LABELS.min(room * 0.45);
-        let lanes = failures.map(|(to, failures)| {
-            let length = self.range.span_s() as f32;
-            let at = |s: i64| 1. - ((to - s) as f32 / length).clamp(0., 1.);
+        let lanes = failures.map(|((from, to), failures)| {
+            let length = (to - from) as f32;
+            let at = |s: i64| ((s - from) as f32 / length).clamp(0., 1.);
             let rows = failures.iter().take(LANES).enumerate().map(|(i, f)| {
                 let colour = if f.loops { Tone::Warning } else { Tone::Bad }.colour(t);
                 let what = if f.loops { "kept restarting" } else { "failed" };
@@ -593,11 +579,16 @@ impl Services {
                         }
                     }))
             });
-            let ticks = relative_ticks(self.range.span_s() as f64, ((room - labels) / TICK_ROOM) as usize + 1)
-                .into_iter()
-                .map(|ago| (1. - ago as f32 / length, ago_label(ago)));
+            let most = ((room - labels) / TICK_ROOM) as usize + 1;
+            let ticks: Vec<(f32, String)> = if self.period.live() {
+                let ago = relative_ticks(f64::from(length), most).into_iter();
+                ago.map(|ago| (1. - ago as f32 / length, ago_label(ago))).collect()
+            } else {
+                let times = clock_ticks(from as f64, to as f64, most).into_iter();
+                times.map(|(t, label)| (at(t as i64), label)).collect()
+            };
             div().pb(rem_px(6.)).flex().flex_col().children(rows).child(
-                timeline::ticks(ticks.filter(|(f, _)| *f > 0.02), cx)
+                timeline::ticks(ticks.into_iter().filter(|(f, _)| *f > 0.02), cx)
                     .ml(rem_px(labels))
                     .mt(rem_px(2.)),
             )

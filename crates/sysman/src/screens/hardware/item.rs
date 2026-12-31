@@ -16,20 +16,19 @@ use schema::hwmon::HwmonMeta;
 use super::{Hardware, Selection, capacity_bar, category_icon, module, props_table, ring};
 use crate::charts::format::{self, TempUnit, Unit, bytes};
 use crate::charts::stacked_bar::{Segment, stacked_bar};
-use crate::charts::trend::{ChartState, TrendChart, YScale};
+use crate::charts::trend::{ChartState, TrendChart, YScale, nothing};
 use crate::data::hardware::item::{
     Reading, aspect_label, chip_readings, core_path, disk_of, item_chips, nvme_chip, path, pci_related, ppi, usb_parent,
 };
 use crate::data::hardware::{Category, Item, Node, gib, temp_axis_top, threads_per_core};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::source::{Combine, Source};
-use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::panel::{frame, heading};
-use crate::ui::widgets::range::{Range, range_picker_of, remember};
+use crate::ui::widgets::range::{Period, Scope, not_kept, period, range_picker};
+use crate::ui::widgets::text::caption;
 
-pub(super) const RANGES: [Range; 5] = [Range::M5, Range::M30, Range::H1, Range::H6, Range::H24];
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const CHART_HEIGHT: f32 = 130.;
@@ -40,8 +39,8 @@ const STRIP_ROW: f32 = 9.;
 pub(super) struct ItemView {
     item: Option<Item>,
     paths: Vec<String>,
-    stored: Option<(Item, Range, HashMap<String, Vec<Bucket>>)>,
-    attempt: Option<(Item, Range, f64)>,
+    stored: Option<(Item, Period, HashMap<String, Vec<Bucket>>)>,
+    attempt: Option<(Item, Period, f64)>,
     loading: bool,
     merged: HashMap<String, Rc<[Bucket]>>,
     span: (f64, f64),
@@ -51,9 +50,8 @@ pub(super) struct ItemView {
     cursor: Rc<Cell<Option<f64>>>,
 }
 
-fn load(paths: Vec<String>, range: Range, to: i64) -> anyhow::Result<HashMap<String, Vec<Bucket>>> {
+fn load(paths: Vec<String>, (from, to): (i64, i64)) -> anyhow::Result<HashMap<String, Vec<Bucket>>> {
     let history = History::joined(&db_path())?;
-    let from = to - range.span_s();
     let mut out = HashMap::new();
     for p in paths {
         let buckets = history.series(&p, from, to, BUCKETS)?;
@@ -269,17 +267,9 @@ impl Hardware {
             .any(|s| s.nodes.iter().any(|n| n.item.as_ref() == Some(item)))
     }
 
-    pub(super) fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Hardware, range, cx);
-            self.refresh_item(cx);
-            cx.notify();
-        }
-    }
-
     /// Follows the selection: re-reads history when the item, range or schedule asks, and tops it up from the rings.
     pub(super) fn refresh_item(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Hardware, cx);
         let item = self.selected_node().and_then(|(_, _, n)| n.item.clone());
         if item != self.view.item {
             self.view.item = item.clone();
@@ -301,26 +291,28 @@ impl Hardware {
         let mine = item_chips(&item, &chips, nets);
         let paths = crate::data::hardware::item::charted(&item, &mine, live.paths());
         let now = live.latest.as_ref().map_or_else(crate::data::hardware::now_s, |s| s.t);
-        let stale = self.view.attempt.as_ref().is_none_or(|(i, r, at)| {
-            *i != item || *r != self.range || live.reload_due(*at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let stale = self
+            .view
+            .attempt
+            .as_ref()
+            .is_none_or(|(i, p, at)| *i != item || *p != self.period || p.due(live, *at, now, RELOAD_S));
         self.view.paths = paths;
         if self.view.paths.is_empty() {
             return;
         }
         if stale && !self.view.loading {
             self.view.loading = true;
-            self.view.attempt = Some((item.clone(), self.range, now));
-            let (paths, range) = (self.view.paths.clone(), self.range);
+            self.view.attempt = Some((item.clone(), self.period, now));
+            let (paths, period) = (self.view.paths.clone(), self.period);
             let task = cx
                 .background_executor()
-                .spawn(async move { load(paths, range, now as i64) });
+                .spawn(async move { load(paths, period.bounds(now)) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
                     this.view.loading = false;
                     if let Ok(stored) = result {
-                        this.view.stored = Some((item, range, stored));
+                        this.view.stored = Some((item, period, stored));
                     }
                     this.merge_item(cx);
                     cx.notify();
@@ -338,14 +330,13 @@ impl Hardware {
         };
         let live = self.live.read(cx);
         let now = live.latest.as_ref().map_or_else(crate::data::hardware::now_s, |s| s.t);
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         let width = bucket_width(from, to, BUCKETS);
         let stored = self
             .view
             .stored
             .as_ref()
-            .filter(|(i, r, _)| *i == item && *r == self.range)
+            .filter(|(i, r, _)| *i == item && *r == self.period)
             .map(|(_, _, s)| s);
         let merged = self
             .view
@@ -354,13 +345,13 @@ impl Hardware {
             .map(|p| {
                 let seed = stored.and_then(|s| s.get(p)).map_or(&[][..], Vec::as_slice);
                 let data: Rc<[Bucket]> = Source::new(vec![p.clone()], Combine::Max)
-                    .top_up(seed, live, from, width)
+                    .top_up(seed, live, (from, to), width)
                     .into();
                 (p.clone(), data)
             })
             .collect();
         self.view.merged = merged;
-        self.view.span = (from as f64, now);
+        self.view.span = self.period.span(now);
         self.view.width_s = width;
         self.view.version += 1;
     }
@@ -400,6 +391,7 @@ impl Hardware {
             .or_insert_with(|| ChartState::with_cursor(self.view.cursor.clone()))
             .clone();
         let mut chart = TrendChart::new(state, self.view.version, self.view.span, self.view.width_s as f64, gap)
+            .picks(Scope::Hardware)
             .unit(spec.unit)
             .y(spec.y)
             .height(px(spec.height));
@@ -481,8 +473,8 @@ impl Hardware {
             None => Page::default(),
         };
         let charts = !self.view.paths.is_empty();
+        let bare = charts && self.view.merged.values().all(|data| data.is_empty());
         let copy_text = super::node_text(c, node);
-        let this = cx.entity().downgrade();
         let header = frame(cx)
             .flex_row()
             .items_start()
@@ -537,16 +529,7 @@ impl Hardware {
                     .items_center()
                     .gap(rem_px(8.))
                     .flex_shrink_0()
-                    .when(charts, |d| {
-                        d.child(range_picker_of(
-                            &RANGES,
-                            self.range,
-                            move |range, _, cx| {
-                                this.update(cx, |this, cx| this.set_range(range, cx)).ok();
-                            },
-                            cx,
-                        ))
-                    })
+                    .when(charts, |d| d.child(range_picker(Scope::Hardware)))
                     .child(
                         Button::new("hw-copy")
                             .small()
@@ -571,6 +554,8 @@ impl Hardware {
             .gap(t.gap)
             .child(crumbs)
             .child(header)
+            .when(charts, |d| d.children(not_kept(Scope::Hardware, cx)))
+            .when(bare, |d| d.child(caption(nothing(self.view.loading), cx)))
             .children(wide)
             .child(grid(body, t.gap))
             .child(props)
@@ -651,7 +636,7 @@ impl Hardware {
         let strip = pane(
             IconName::LayoutGrid,
             "Load by core",
-            Some(format!("{}, {} buckets", self.range.label(), BUCKETS)),
+            Some(format!("{}, {} buckets", self.period.label(), BUCKETS)),
             cx,
         )
         .children(groups.iter().map(|(i, cpus, l3)| {
@@ -2099,7 +2084,7 @@ impl Hardware {
         let all = pane(
             IconName::Thermometer,
             "Readings",
-            Some(format!("{} · dashed lines mark the chip's limits", self.range.label())),
+            Some(format!("{} · dashed lines mark the chip's limits", self.period.label())),
             cx,
         )
         .child(grid_rows)
