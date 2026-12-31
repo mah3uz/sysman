@@ -1267,12 +1267,16 @@ impl table::Rows for ProcessRows {
 }
 
 fn change_text(by: Col, d: f64) -> String {
-    let sign = if d < 0. { "−" } else { "+" };
     let amount = match by {
         Col::Cpu => format!("{:.1}%", d.abs()),
         _ => bytes(d.abs()),
     };
-    format!("{sign}{amount}")
+    // a change too small to show has no direction
+    match d.abs() < if by == Col::Cpu { 0.05 } else { 1. } {
+        true => amount,
+        false if d < 0. => format!("−{amount}"),
+        false => format!("+{amount}"),
+    }
 }
 
 fn asked_of(p: &Process) -> Subject {
@@ -1725,6 +1729,10 @@ impl Processes {
         }
         this.on_feed(cx);
         this.refresh(cx);
+        #[cfg(debug_assertions)]
+        if let Ok(asked) = std::env::var("SYSMAN_DEV_PROC_CHANGE") {
+            this.set_compare(past::Compare::from_env(&asked), cx);
+        }
         this
     }
 

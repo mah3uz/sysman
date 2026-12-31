@@ -46,6 +46,16 @@ impl Compare {
     const fn new(by: Col, since: Since) -> Self {
         Self { by, since }
     }
+
+    /// Development aid: `cpu` or `memory`, since an hour before.
+    #[cfg(debug_assertions)]
+    pub fn from_env(asked: &str) -> Option<Self> {
+        match asked {
+            "cpu" => Some(Self::new(Col::Cpu, Since::Hour)),
+            "memory" => Some(Self::new(Col::Memory, Since::Hour)),
+            _ => None,
+        }
+    }
 }
 
 pub struct Past {
