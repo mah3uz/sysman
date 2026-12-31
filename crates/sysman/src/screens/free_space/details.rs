@@ -1,16 +1,19 @@
 use std::path::Path;
 
-use gpui::{App, Context, Div, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use gpui::{App, Context, Div, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::who;
 use super::{FreeSpace, changed, colour, kind, size, way_icon};
 use crate::data::diskmap::show_in_file_manager;
 use crate::data::free_space::{Item, Way};
+use crate::screens::processes::Icons;
 use crate::ui::context::on_the_map;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::{self, known_icon};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, title};
@@ -76,8 +79,9 @@ impl FreeSpace {
             .size(rem_px(18.))
             .flex_shrink_0()
             .text_color(t.ink(colour(item.group, t)));
+        let card = who(item).and_then(|who| known_icon(who, &Icons::index(cx), app_icon::TITLE));
         let head = title(
-            icon,
+            card.unwrap_or_else(|| icon.into_any_element()),
             item.name.clone(),
             format!("{} · {}", size(item), of.name),
             move |_, cx| {

@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use super::rank::Text;
 use crate::data::activity::Subject as Whose;
+use crate::data::desktop::Behind;
 use crate::data::live::{Live, socket_path};
 use crate::data::logs::{Part, open_journal, written};
 use crate::data::prefs::Prefs;
@@ -80,6 +81,8 @@ pub struct Entry {
     /// The kind in a word, at the end of the row.
     pub word: &'static str,
     pub icon: IconName,
+    /// Whose card stands there instead of the icon.
+    pub behind: Option<Behind>,
     pub name: SharedString,
     pub detail: SharedString,
     pub keys: SharedString,
@@ -117,6 +120,7 @@ impl Entry {
             kind,
             word,
             icon,
+            behind: None,
             text: Text::new(&name),
             beside: Text::new(&detail),
             name: name.into(),
@@ -498,6 +502,7 @@ pub fn units(units: &[Unit]) -> Vec<Entry> {
             );
             let mut entry = Entry::new(kind, IconName::Layers, &unescape(&u.name), &detail.join(" · "), go);
             entry.id = format!("{}:{}", if u.user { "user-unit" } else { "unit" }, u.name);
+            entry.behind = Some(Behind::Unit(u.name.clone()));
             entry.word = match u.kind.as_str() {
                 "service" => "Service",
                 "timer" => "Timer",
@@ -541,13 +546,11 @@ pub fn processes(table: &[Process]) -> Vec<Entry> {
                 comm: comm.to_owned(),
                 instance: one.map(|p| (p.pid, p.start_time)),
             };
-            Entry::new(
-                Kind::Process,
-                IconName::AppWindow,
-                comm,
-                &detail,
-                Go::Link(Tab::Processes, View::Main, subject),
-            )
+            let go = Go::Link(Tab::Processes, View::Main, subject);
+            Entry {
+                behind: Some(Behind::program(all[0].into())),
+                ..Entry::new(Kind::Process, IconName::AppWindow, comm, &detail, go)
+            }
         })
         .collect()
 }
@@ -572,6 +575,7 @@ pub fn pids(table: &[Process]) -> Vec<Entry> {
             );
             entry.id = format!("pid:{}:{}", p.pid, p.start_time);
             entry.number = Some(p.pid);
+            entry.behind = Some(Behind::program(p.into()));
             entry
         })
         .collect()

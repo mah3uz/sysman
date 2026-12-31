@@ -25,11 +25,14 @@ use gpui_kit_assets::IconName;
 pub(crate) use self::foot::foot;
 use self::store::{Look, Store, store};
 use crate::charts::format::bytes;
+use crate::data::desktop::{Program, Who};
 use crate::data::free_space::{self, Group, Item, Removal, Way, item_at, projects, totals};
 use crate::screens::disk_map::{modified_text, now_s};
+use crate::screens::processes::Icons;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
+use crate::ui::widgets::app_icon::{self, known_icon};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
@@ -56,6 +59,8 @@ const WITH_HOW: f32 = 600.;
 const GROUPS: [Group; 3] = [Group::ComesBack, Group::LosesPast, Group::LookFirst];
 /// Several build folders stand under one line.
 const SEVERAL: usize = 2;
+
+const CARD: f32 = 22.;
 
 struct Kind {
     icon: IconName,
@@ -103,6 +108,12 @@ fn way_icon(item: &Item) -> IconName {
         Way::Program => IconName::AppWindow,
         Way::ByItself => IconName::Clock,
     }
+}
+
+/// The program or tool whose card stands beside it.
+fn who(item: &Item) -> Option<Who<'_>> {
+    let runs = item.runs.as_deref()?;
+    Some(Who::Program(Program::new(runs, "")))
 }
 
 fn up_to(n: u64) -> String {
@@ -207,6 +218,7 @@ impl Focusable for FreeSpace {
 
 impl FreeSpace {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         let store = store(cx);
         cx.observe(&store, |this: &mut Self, store, cx| {
             let work = store.read(cx).work.is_some();
@@ -823,6 +835,18 @@ impl FreeSpace {
             id: id.to_owned(),
             inside,
         };
+        let icons = Icons::index(cx);
+        let card = match who(item).and_then(|who| known_icon(who, &icons, CARD)) {
+            None if store.items.iter().any(|i| i.runs.is_some()) => Some(app_icon::room(CARD).into_any_element()),
+            card => card,
+        };
+        let words = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(10.))
+            .children(card)
+            .child(words.flex_1().min_w_0());
         self.row(line, label, front, words, how, age, of, room, cx)
             .test_support()
             .into_any_element()

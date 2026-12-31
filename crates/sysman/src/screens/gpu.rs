@@ -17,11 +17,14 @@ use schema::series::escape;
 use crate::charts::format::{self, Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale};
+use crate::data::desktop::Program;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::cpu_colour;
+use crate::screens::processes::Icons;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::layout;
@@ -336,6 +339,7 @@ fn wall_clock() -> f64 {
 
 impl Gpu {
     pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
@@ -1148,8 +1152,14 @@ impl Gpu {
             .child(caption(explain, cx))
     }
 
+    fn program<'a>(&'a self, p: &'a Process) -> Program<'a> {
+        let cmdline = self.cmdlines.get(&p.pid).and_then(Option::as_deref);
+        Program::new(&p.comm, cmdline.unwrap_or_default())
+    }
+
     fn process_panel(&self, procs: &[(&Process, Category)], cx: &App) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let body = if procs.is_empty() {
             caption("No processes on this GPU", cx).into_any_element()
         } else {
@@ -1161,9 +1171,10 @@ impl Gpu {
                     div()
                         .flex()
                         .flex_row()
-                        .items_start()
+                        .items_center()
                         .gap(rem_px(8.))
-                        .child(div().mt(rem_px(5.)).size(rem_px(6.)).rounded_full().bg(c.colour(t)))
+                        .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(c.colour(t)))
+                        .child(app_icon(self.program(p), &icons, 22.))
                         .child(
                             div()
                                 .flex_1()

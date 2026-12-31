@@ -32,11 +32,13 @@ use schema::system::SystemMeta;
 use crate::charts::format::{bytes, thousands};
 use crate::charts::trend::{ChartState, GUTTER, TrendChart, clock};
 use crate::data::activity::Subject as Whose;
+use crate::data::desktop::{IconIndex, Program};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
+use crate::screens::processes::Icons;
 use crate::ui::actions::GoToTime;
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::did;
@@ -45,6 +47,7 @@ use crate::ui::settings;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View as Screen;
+use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::link_line::link_line;
@@ -317,8 +320,13 @@ impl Keep for Explorer {
     }
 }
 
+fn program_icon(p: &Proc, icons: &IconIndex) -> AnyElement {
+    app_icon(Program::recorded(&p.comm, p.cmdline.as_deref()), icons, 16.)
+}
+
 impl Explorer {
     pub fn new(live: Entity<Live>, kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         cx.observe(&live, |this, _, cx| this.tick(cx)).detach();
         #[cfg(debug_assertions)]
         let dev = |name: &str| std::env::var(format!("SYSMAN_DEV_EXPLORER_{name}")).ok();
@@ -1341,6 +1349,7 @@ impl Explorer {
 
     fn process_sources(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let now = self.now(cx);
         let full = self.selected.len() >= MAX_PROCESSES;
         div()
@@ -1457,7 +1466,16 @@ impl Explorer {
                                     .flex_col()
                                     .min_w_0()
                                     .gap(px(1.))
-                                    .child(div().text_size(rem_px(12.)).truncate().child(p.comm.clone()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(rem_px(6.))
+                                            .text_size(rem_px(12.))
+                                            .child(program_icon(p, &icons))
+                                            .child(div().min_w_0().truncate().child(p.comm.clone())),
+                                    )
                                     .child(
                                         div()
                                             .text_size(t.small_caption)
@@ -2110,6 +2128,7 @@ impl Explorer {
 
     fn top_processes(&self, now: f64, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let at = self.pin.get().unwrap_or_else(|| self.view.range(now).1);
         let full = self.selected.len() >= MAX_PROCESSES;
         div()
@@ -2158,7 +2177,8 @@ impl Explorer {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(rem_px(6.))
+                            .child(program_icon(p, &icons))
                             .child(
                                 div()
                                     .flex_1()
