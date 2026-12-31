@@ -8,7 +8,7 @@ use schema::{Meta, Record};
 use serde_json::{Value, json};
 use sysman_config::{Connections, Retention};
 
-use super::asks::ask as ask_to_remove;
+use super::asks::{about as about_asks, ask as ask_to_remove, question as remove_question};
 use super::before::ask as ask_to_forget;
 use super::cases::{Use, ask as cases_dialog};
 use super::eraser::words;
@@ -515,4 +515,19 @@ fn conversations_go_only_after_a_yes_and_turning_them_off_keeps_them(cx: &mut Te
         !labels(cx).iter().any(|l| l == "Delete…"),
         "nothing is left to delete here"
     );
+}
+
+// Who turns it off to be rid of them must not think that they stay for ever, nor that all is gone after a deletion.
+#[test]
+fn what_is_kept_of_conversations_and_for_how_long_is_told_as_it_is() {
+    let about = about_asks();
+    for told in [
+        "What is there goes after its 30 days, or when you delete it.",
+        "lines of the log that an answer shows are kept",
+        "as far as sysman recognises them",
+    ] {
+        assert!(about.contains(told), "{about}");
+    }
+    let explain = remove_question().explain;
+    assert!(explain.contains("cases and the old texts of files"), "{explain}");
 }

@@ -45,14 +45,7 @@ impl Storage {
                 .text_color(t.ink(Tone::Bad.colour(t)))
                 .into_any_element()
         }));
-        let about = format!(
-            "What you ask, and what sysman and an assistant answered, is kept on this computer only, so that you can \
-             open it again. The lines of the log that an answer shows are kept with it. Of what a command printed, only \
-             the first line is. Passwords and keys are taken out. Each goes by itself after {DAYS_MAX} days without a \
-             new question. Turned off, nothing new is kept. What is there goes after its {DAYS_MAX} days, or when you \
-             delete it."
-        );
-        out.push(footnote(about, cx).into_any_element());
+        out.push(footnote(about(), cx).into_any_element());
         out
     }
 
@@ -78,16 +71,29 @@ impl Storage {
     }
 }
 
-pub(super) fn ask(storage: WeakEntity<Storage>, window: &mut Window, cx: &mut App) {
-    let question = Confirm {
+pub(super) fn about() -> String {
+    format!(
+        "What you ask, and what sysman and an assistant answered, is kept on this computer only, so that you can open it \
+         again. The lines of the log that an answer shows are kept with it. Of what a command printed, only the first \
+         line is. Passwords and keys are taken out, as far as sysman recognises them. Each goes by itself after \
+         {DAYS_MAX} days without a new question. Turned off, nothing new is kept. What is there goes after its \
+         {DAYS_MAX} days, or when you delete it."
+    )
+}
+
+pub(super) fn question() -> Confirm {
+    Confirm {
         title: "Delete all conversations?".into(),
         explain: "Every conversation kept from Ask is removed. Your cases and the old texts of files that Ask changed \
                   stay. It cannot be undone."
             .into(),
         action: "Delete conversations",
         danger: true,
-    };
-    question.ask(
+    }
+}
+
+pub(super) fn ask(storage: WeakEntity<Storage>, window: &mut Window, cx: &mut App) {
+    question().ask(
         move |_, cx| drop(storage.update(cx, |this, cx| this.remove_asks(cx))),
         window,
         cx,

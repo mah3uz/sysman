@@ -137,6 +137,20 @@ pub struct History {
 
 impl EventEmitter<Chosen> for History {}
 
+fn delete_question(title: &str, works: bool) -> Confirm {
+    let what = match works {
+        true => "The assistant that works in it is stopped.",
+        false => "Its questions and answers are deleted.",
+    };
+    let stays = "Your cases and the old texts of files that Ask changed stay. This can't be undone.";
+    Confirm {
+        title: format!("Delete “{title}”?").into(),
+        explain: format!("{what} {stays}").into(),
+        action: "Delete",
+        danger: true,
+    }
+}
+
 impl History {
     pub fn new(small: bool, cx: &mut Context<Self>) -> Self {
         let sidebar = cx.new(|_| match small {
@@ -347,22 +361,7 @@ impl History {
         let Some(line) = self.line_of(Some(id)) else { return };
         let Some(talk) = self.talk(line) else { return };
         let works = self.seen.at_work.as_ref().is_some_and(|(at, _)| at == id);
-        let question = Confirm {
-            title: format!("Delete “{}”?", talk.title).into(),
-            explain: match works {
-                true => {
-                    "The assistant that works in it is stopped. Your cases and the old texts of files that Ask changed \
-                         stay. This can't be undone."
-                }
-                false => {
-                    "Its questions and answers are deleted. Your cases and the old texts of files that Ask changed \
-                          stay. This can't be undone."
-                }
-            }
-            .into(),
-            action: "Delete",
-            danger: true,
-        };
+        let question = delete_question(&talk.title, works);
         let (this, id) = (cx.entity().downgrade(), id.to_owned());
         question.ask(
             move |_, cx| {
