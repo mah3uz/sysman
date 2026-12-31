@@ -198,7 +198,7 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
 
 /// The columns of `all` that have room, given up from the end of `needed`, of which the first `least` always stay.
 pub fn fitting<C: Col>(all: &[C], needed: &[C], least: usize, room: f32) -> Vec<C> {
-    let mut left = room;
+    let mut left = room - SCROLLBAR;
     let kept: Vec<C> = needed
         .iter()
         .enumerate()

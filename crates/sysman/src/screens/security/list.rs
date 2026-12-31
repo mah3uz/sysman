@@ -62,6 +62,26 @@ impl Col {
     }
 }
 
+/// The first to stay when there is no room for all.
+const NEEDED: [Col; 16] = [
+    Col::User,
+    Col::Who,
+    Col::Account,
+    Col::From,
+    Col::Command,
+    Col::Change,
+    Col::Result,
+    Col::Count,
+    Col::Last,
+    Col::How,
+    Col::As,
+    Col::Group,
+    Col::By,
+    Col::First,
+    Col::Terminal,
+    Col::Through,
+];
+
 impl table::Col for Col {
     fn key(self) -> &'static str {
         self.label()
@@ -300,11 +320,13 @@ pub struct List {
 
 impl List {
     pub fn cols(&self, room: f32) -> Vec<Col> {
-        match self.part {
+        let all = match self.part {
             Part::SignIns => signins::cols(room),
             Part::Rights => privileges::rights_cols(room),
             Part::Accounts => privileges::account_cols(room),
-        }
+        };
+        let needed: Vec<Col> = NEEDED.into_iter().filter(|c| all.contains(c)).collect();
+        table::fitting(&all, &needed, 2, room)
     }
 
     fn found(&self, g: &Group) -> bool {

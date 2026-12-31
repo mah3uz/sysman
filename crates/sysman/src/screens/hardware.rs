@@ -39,7 +39,7 @@ use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
 /// Narrower than this, a card beside another breaks its values into single words.
-const TWO_CARDS: f32 = 38.;
+const TWO_CARDS: f32 = 42.;
 const OUTLINE: Widths = Widths::new(300., 240., 440.);
 const CHART_SPAN_S: f64 = 300.;
 const CHART_BUCKETS: u32 = 120;
@@ -489,8 +489,10 @@ impl Hardware {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(rem_px(14.))
+            .gap_x(rem_px(14.))
+            .gap_y(rem_px(8.))
             .px(t.page_padding)
             .py(rem_px(12.))
             .bg(t.card.opacity(0.6))
@@ -502,7 +504,7 @@ impl Hardware {
                     .flex_col()
                     .gap(px(3.))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(180.))
                     .child(
                         div()
                             .text_size(rem_px(17.))

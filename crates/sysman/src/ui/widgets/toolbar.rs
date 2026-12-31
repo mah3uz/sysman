@@ -24,6 +24,7 @@ pub fn toolbar(cx: &App) -> Div {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .flex_shrink_0()
             .min_h(rem_px(HEIGHT))

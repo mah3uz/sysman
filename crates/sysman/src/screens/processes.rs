@@ -53,6 +53,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets;
 use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::button;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
@@ -83,6 +84,8 @@ const QUICK_AFTER: Duration = Duration::from_millis(150);
 /// A `port:` search asks the daemon once typing pauses, not per keystroke.
 const PORT_DEBOUNCE: Duration = Duration::from_millis(300);
 const TOOLBAR_HEIGHT: f32 = 46.;
+/// Narrower than this, the toolbar's buttons show their icons alone.
+const TOOLBAR_LABELS: f32 = 35.;
 const CHART_HEIGHT: f32 = 110.;
 const TRAIL_S: f64 = 30. * 60.;
 /// The daemon records processes every 10 s.
@@ -160,6 +163,19 @@ impl Col {
         Self::Fds,
         Self::User,
         Self::Pid,
+    ];
+
+    /// The first to stay when there is no room for all.
+    const NEEDED: [Col; 9] = [
+        Self::Process,
+        Self::Memory,
+        Self::Cpu,
+        Self::Pid,
+        Self::Threads,
+        Self::NetRx,
+        Self::NetTx,
+        Self::User,
+        Self::Fds,
     ];
 
     /// The default columns, with the Net pair when the helper reports per-process traffic.
@@ -1541,8 +1557,21 @@ impl Processes {
         }
     }
 
-    fn shown<'a>(&self, cx: &'a App) -> &'a [Col] {
-        self.table.as_ref().map_or(&[], |t| t.read(cx).delegate().cols())
+    /// The columns asked for, which a narrow window may not have room for.
+    fn picked(&self, cx: &App) -> Vec<Col> {
+        let helper = helper::running(self.live.read(cx).latest.as_deref());
+        let net = || helper::net_columns(&self.rows(cx).model.table, helper);
+        self.columns.clone().unwrap_or_else(|| Col::defaults(net()))
+    }
+
+    fn cols(&self, room: f32, cx: &App) -> Vec<Col> {
+        let picked = self.picked(cx);
+        // columns the user chose are scrolled to rather than left out
+        if self.columns.is_some() {
+            return picked;
+        }
+        let needed: Vec<Col> = Col::NEEDED.into_iter().filter(|c| picked.contains(c)).collect();
+        table::fitting(&picked, &needed, 1, room)
     }
 
     fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProcessRows) -> R) -> R {
@@ -1882,7 +1911,7 @@ impl Processes {
     }
 
     fn set_column(&mut self, col: Col, cx: &mut Context<Self>) {
-        let cols = toggle_column(self.shown(cx), col);
+        let cols = toggle_column(&self.picked(cx), col);
         store(|p| save_columns(p, Some(&cols)));
         self.columns = Some(cols);
         cx.notify();
@@ -2270,7 +2299,7 @@ impl Processes {
             )
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, tight: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let hierarchy = self.rows(cx).model.hierarchy;
         let (selected, open) = (self.inspected.is_some(), self.inspector_open());
@@ -2296,8 +2325,13 @@ impl Processes {
                 )
                 .child(field_ring(search, rem_px(8.)))
         });
+        let labelled = |b: Button, name: &'static str| match tight {
+            true => button::named(b, name).w(CONTROL_HEIGHT),
+            false => b.px(rem_px(12.)).label(name),
+        };
         let button = |id: &'static str| pill(Button::new(id).ghost().small(), t).font_weight(t.weight_medium);
         toolbar(cx)
+            .flex_nowrap()
             .h(rem_px(TOOLBAR_HEIGHT))
             .px(rem_px(12.))
             .bg(t.panel)
@@ -2307,23 +2341,21 @@ impl Processes {
             .child(div().flex_1())
             .child(
                 button("hierarchy")
-                    .px(rem_px(12.))
                     .icon(Icon::new(IconName::ListTree))
-                    .label("Hierarchy")
+                    .map(|b| labelled(b, "Hierarchy"))
                     .when(hierarchy, |b| b.bg(t.strip_active).border_color(t.strip_border))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_hierarchy(cx))),
             )
             .child(
                 button("columns")
-                    .px(rem_px(12.))
                     .icon(Icon::new(IconName::Columns3))
-                    .label("Columns")
-                    .dropdown_caret(true)
+                    .map(|b| labelled(b, "Columns"))
+                    .dropdown_caret(!tight)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
                         let Some(screen) = this.upgrade() else {
                             return menu;
                         };
-                        let shown = screen.read(cx).shown(cx).to_vec();
+                        let shown = screen.read(cx).picked(cx);
                         for col in Col::ALL {
                             let screen = screen.downgrade();
                             menu = menu.item(
@@ -2727,12 +2759,8 @@ impl Render for Processes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         let sample = self.live.read(cx).latest.clone();
-        let helper_running = helper::running(sample.as_deref());
-        let cols = self
-            .columns
-            .clone()
-            .unwrap_or_else(|| Col::defaults(helper::net_columns(&self.rows(cx).model.table, helper_running)));
         let room = layout::place(None, Some(&self.inspector), window, cx);
+        let cols = self.cols(room / window.rem_size() * 16., cx);
         let mem_total = sample.as_ref().and_then(|s| s.memory.as_ref()).map(|m| m.total_bytes);
         if let Some(table) = &self.table {
             if table.read(cx).delegate().rows.mem_total != mem_total {
@@ -2740,7 +2768,9 @@ impl Render for Processes {
             }
             table::fit(table, cols, room, window, cx);
         }
-        let toolbar = self.toolbar(cx).into_any_element();
+        let toolbar = self
+            .toolbar(room < window.rem_size() * TOOLBAR_LABELS, cx)
+            .into_any_element();
         let inspector = sidebar::showing(&self.inspector, cx).then(|| {
             inspector("process-inspector", cx)
                 .child(self.inspector(cx))
@@ -2803,7 +2833,7 @@ impl Render for Processes {
                             Some((line, false)) => strip.child(caption(line.clone(), cx)),
                         }
                     }))
-                    .when(!helper_running, |d| {
+                    .when(!helper::running(sample.as_deref()), |d| {
                         d.child(
                             div()
                                 .px(rem_px(12.))

@@ -45,18 +45,16 @@ impl Place {
 }
 
 /// Where both panels go in a window: the right one shrinks to its least width, then the left one folds, then the
-/// right one leaves the row. `scale` is the text size over the default one.
+/// right one leaves the row. With nothing on its right to give way, the left one shrinks before it folds. `scale` is the text size over the default one.
 pub fn fit(window: f32, scale: f32, left: Option<Pane>, right: Option<Pane>) -> (Place, Place) {
     let main = MAIN * scale;
     let strip = left.map_or(0., |l| l.folded);
     let wide = left.map_or(0., |l| if l.open { l.width } else { l.folded });
-    let beside = if wide > strip {
-        Place::Beside(wide)
-    } else {
-        Place::Folded
-    };
     let holds = |taken: f32| window - taken >= main;
-    let alone = |taken: f32| if holds(wide + taken) { beside } else { Place::Folded };
+    let alone = |taken: f32| match left {
+        Some(l) if l.open && holds(l.min + taken) => Place::Beside(wide.min(window - taken - main)),
+        _ => Place::Folded,
+    };
     let Some(r) = right else {
         return (alone(0.), Place::Folded);
     };
@@ -68,7 +66,8 @@ pub fn fit(window: f32, scale: f32, left: Option<Pane>, right: Option<Pane>) -> 
     }
     let shrunk = |taken: f32| Place::Beside(r.width.min(window - taken - main));
     if holds(wide + r.min) {
-        (beside, shrunk(wide))
+        let beside = left.is_some_and(|l| l.open).then_some(Place::Beside(wide));
+        (beside.unwrap_or(Place::Folded), shrunk(wide))
     } else if holds(strip + r.min) {
         (Place::Folded, shrunk(strip))
     } else if r.on_demand {
@@ -237,6 +236,22 @@ mod tests {
     }
 
     #[test]
+    fn a_left_panel_with_no_details_beside_it_shrinks_before_it_folds() {
+        // the list of groups is the page: gone for the lack of a few pixels, nothing would be left to choose from
+        let at = |window| fit(window, 1., Some(left(460.)), None).0;
+        assert_eq!(
+            (at(880.), at(860.), at(640.)),
+            (Place::Beside(460.), Place::Beside(440.), Place::Beside(220.))
+        );
+        assert_eq!(at(639.), Place::Folded);
+        let closed = Pane {
+            open: false,
+            ..details(480.)
+        };
+        assert_eq!(fit(860., 1., Some(left(460.)), Some(closed)).0, Place::Beside(440.));
+    }
+
+    #[test]
     fn larger_text_needs_a_wider_main_column() {
         let at = |scale| fit(1030., scale, Some(left(324.)), Some(details(280.))).0;
         assert_eq!((at(1.), at(1.15)), (Place::Beside(324.), Place::Folded));
@@ -262,7 +277,8 @@ mod tests {
         let at = |window| fit(window, 1., Some(left(320.)), Some(logs));
         assert_eq!(at(999.), (Place::Beside(320.), Place::Under));
         assert_eq!(at(1200.).1, Place::Beside(460.));
-        assert_eq!(at(700.), (Place::Folded, Place::Under));
+        assert_eq!(at(700.), (Place::Beside(280.), Place::Under));
+        assert_eq!(at(639.), (Place::Folded, Place::Under));
     }
 
     #[test]

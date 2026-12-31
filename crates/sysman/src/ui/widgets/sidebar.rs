@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Context, CursorStyle, Entity, EntityId, EventEmitter, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
     deferred, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::tooltip::Tooltip;
@@ -487,6 +487,10 @@ fn strip(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> A
     let expand = state.downgrade();
     let mut d = div()
         .id(key)
+        .role(Role::Button)
+        .aria_label("Show sidebar")
+        .tab_index(0)
+        .focus_visible(|d| d.border_1().border_color(t.blue))
         .flex_shrink_0()
         .h_full()
         .w(px(STRIP))
