@@ -638,6 +638,18 @@ what sysman recorded at the same moment. Reading and the index live in
      folded row counts as all its lines. The selection is ranges of rows, not
      a list of them, so selecting two million costs nothing; new lines do not
      disturb it and another filter drops it.
+- *Similar messages* (Lines · Similar, over the list): messages that differ
+  only in their numbers, names and paths as one row, the parts that differ
+  dimmed, with a count, bars over the range, the source and the first and last
+  time. Read newest first, for the filter and range on screen, once, with
+  progress and Cancel; "Read again" when more has come in. What is of more
+  kinds than are told apart is counted as "Everything else". A click opens the
+  lines with a filter chip, and a bar above them leads back; Only and Hide are
+  in the row's menu. **New since…** the previous boot, yesterday, the last
+  package update or a chosen time sets the range and lists only the kinds of
+  warnings and errors that the journal before it does not have, each under the
+  package change it was first seen after. It always says what it compared with
+  and, where that may have lost some, that the list may not be complete.
 - *Copy and save* (the button beside the inspector's, a row's menu, the
   inspector of several rows): what is selected, else all the list shows, as
   text, JSON lines or CSV. Recognised passwords and keys leave as `***`. A

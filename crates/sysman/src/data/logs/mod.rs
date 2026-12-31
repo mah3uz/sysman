@@ -11,6 +11,7 @@ pub mod names;
 mod query;
 mod scan;
 pub mod session;
+pub mod similar;
 pub mod time;
 mod walk;
 
@@ -90,6 +91,23 @@ pub fn open_journal() -> Result<Journal> {
         return Journal::open_files(std::slice::from_ref(&demo.journal));
     }
     Journal::open()
+}
+
+/// The message without terminal colour codes, which some programs write into the journal.
+pub fn plain(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while chars.next().is_some_and(|c| !c.is_ascii_alphabetic()) {}
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The journal permission; `SYSMAN_DEV_LOGS_ACCESS=own` pretends only the user's own journal is readable.
