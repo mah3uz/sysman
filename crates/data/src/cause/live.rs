@@ -218,7 +218,7 @@ fn own_processes() -> Vec<Process> {
     let pids = fs::read_dir("/proc").into_iter().flatten().flatten();
     pids.filter_map(|e| {
         let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-        let stat = fs::read_to_string(e.path().join("stat")).ok()?;
+        let stat = open_files::proc_text(Path::new("/proc"), pid, "stat").ok()?;
         let (head, tail) = stat.rsplit_once(')')?;
         let fields: Vec<&str> = tail.split_whitespace().collect();
         Some(Process {

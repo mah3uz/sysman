@@ -174,12 +174,18 @@ pub fn open_of(pid: u32, start_time: u64, cancel: &Cancel) -> Result<Found<Answe
     Ok(Found { answer, others: None })
 }
 
+/// A program can put bytes into its name and command line that are not text, and must not be hidden by them.
+pub fn proc_text(proc_root: &Path, pid: u32, file: &str) -> std::io::Result<String> {
+    let bytes = std::fs::read(proc_root.join(pid.to_string()).join(file))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn start_time(pid: u32) -> Option<u64> {
     started_at(ticks(pid)?)
 }
 
 fn ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = proc_text(Path::new("/proc"), pid, "stat").ok()?;
     // comm may contain spaces and parentheses, so fields are counted from the last ")"
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }

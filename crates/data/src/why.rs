@@ -16,6 +16,7 @@ use schema::processes::Process;
 
 use super::desktop::data_dirs;
 use super::history::{History, Origin, Proc};
+use crate::open_files::proc_text;
 use crate::units::restartable_unit;
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -652,7 +653,7 @@ impl Probe for Live {
     }
 
     fn proc_file(&self, pid: u32, name: &str) -> io::Result<String> {
-        std::fs::read_to_string(self.proc_root.join(pid.to_string()).join(name))
+        proc_text(&self.proc_root, pid, name)
     }
 
     fn read(&self, path: &Path) -> io::Result<String> {

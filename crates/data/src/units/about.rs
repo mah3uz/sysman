@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::bus::finished_starting;
 use super::{Id, Manager, ReadError, connect, get};
-use crate::open_files::started_at;
+use crate::open_files::{proc_text, started_at};
 use crate::why::Props;
 
 const FILE_LIMIT: usize = 1 << 20;
@@ -127,7 +127,7 @@ fn cuts_off(props: &Props) -> Option<CutsOff> {
 }
 
 fn main_process(pid: u32) -> Option<Main> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = proc_text(Path::new("/proc"), pid, "stat").ok()?;
     // comm may contain spaces and parentheses, so it runs to the last ")"
     let (head, rest) = stat.rsplit_once(')')?;
     let ticks = rest.split_whitespace().nth(19)?.parse().ok()?;

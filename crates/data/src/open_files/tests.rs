@@ -301,3 +301,30 @@ fn a_short_list_says_so_and_offers_the_helper_only_where_it_would_help() {
         "hidepid hides even their number"
     );
 }
+
+#[test]
+fn a_running_program_whose_name_is_no_text_is_not_said_to_have_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join(OsStr::from_bytes(b"\xff\xfehidden"));
+    std::fs::write(&program, "#!/bin/sh\necho up\nread end\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new(&program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut up = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut up).unwrap();
+    let name = std::fs::read(format!("/proc/{}/comm", child.id())).unwrap();
+    let (started, answer) = (start_time(child.id()), {
+        let since = start_time(child.id()).unwrap_or(0);
+        open_of(child.id(), since, &go())
+    });
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert!(std::str::from_utf8(&name).is_err(), "{name:?}");
+    assert!(started.is_some());
+    assert_eq!(answer.map(|a| a.answer.processes.len()), Ok(1));
+}

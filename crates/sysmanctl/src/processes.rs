@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use schema::processes::Process;
 use serde::Serialize;
 use sysman_data::format::bytes;
+use sysman_data::open_files::proc_text;
 
 use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, shorten, word};
 use crate::here::{REFUSED, UNITS_UNSEEN};
@@ -127,9 +128,8 @@ fn look(proc_root: &Path) -> std::io::Result<Look> {
         .flatten()
         .filter_map(|entry| {
             let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-            let dir = entry.path();
-            let stat = stat(&fs::read_to_string(dir.join("stat")).ok()?)?;
-            let io = fs::read_to_string(dir.join("io")).ok();
+            let stat = stat(&proc_text(proc_root, pid, "stat").ok()?)?;
+            let io = fs::read_to_string(entry.path().join("io")).ok();
             Some((pid, stat, io.and_then(|io| disk_bytes(&io))))
         })
         .collect())
@@ -171,7 +171,7 @@ fn read_proc(proc_root: &Path, between: Duration) -> std::io::Result<Vec<Process
                 read_bps: traffic.map(|t| t.0),
                 write_bps: traffic.map(|t| t.1),
                 user: uid.map(|uid| sysman_data::logs::user_name(uid).unwrap_or_else(|| uid.to_string())),
-                cmdline: command_line(&fs::read_to_string(dir.join("cmdline")).unwrap_or_default()),
+                cmdline: command_line(&proc_text(proc_root, pid, "cmdline").unwrap_or_default()),
                 start_time: if boot == 0 {
                     0
                 } else {
@@ -513,21 +513,27 @@ mod tests {
     #[test]
     fn without_a_collector_proc_is_read_twice_and_hidden_users_are_said() {
         let proc_root = tempfile::tempdir().unwrap();
-        let put = |name: &str, text: &str| {
+        let put = |name: &str, text: &[u8]| {
             let path = proc_root.path().join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        put("stat", "btime 1767000000\n");
+        put("stat", b"btime 1767000000\n");
         let fields = "S 1 1 1 0 -1 0 0 0 0 0 100 50 0 0 20 0 1 0 200 4096 3";
-        put("42/stat", &format!("42 (a) (b) {fields}\n"));
-        put("42/cmdline", "tool\0--token\0s3cretvalue123\0");
-        put("42/io", "read_bytes: 10\nwrite_bytes: 20\n");
-        let found = find(Some(proc_root.path().join("no.sock")), proc_root.path(), Duration::ZERO);
+        put("42/stat", format!("42 (a) (b) {fields}\n").as_bytes());
+        put("42/cmdline", b"tool\0--token\0s3cretvalue123\0");
+        put("42/io", b"read_bytes: 10\nwrite_bytes: 20\n");
+        // a program can call itself anything, and must not get out of the list that way
+        put("43/stat", &[b"43 (\xffhidden) ", fields.as_bytes()].concat());
+        put("43/cmdline", b"\xfftool\0--fast\0");
+        let mut found = find(Some(proc_root.path().join("no.sock")), proc_root.path(), Duration::ZERO);
+        found.rows.sort_by_key(|p| p.pid);
         assert_eq!(found.source, Source::Proc);
-        let [p] = &found.rows[..] else {
+        let [p, hiding] = &found.rows[..] else {
             panic!("{}", found.rows.len())
         };
+        assert_eq!((hiding.pid, hiding.comm.as_str()), (43, "\u{fffd}hidden"));
+        assert_eq!(hiding.cmdline, "\u{fffd}tool --fast");
         assert_eq!((p.pid, p.comm.as_str(), p.cpu_pct), (42, "a) (b", 0.0));
         assert_eq!(p.rss_bytes, 3 * rustix::param::page_size() as u64);
         assert!(!p.cmdline.contains("s3cret"), "{}", p.cmdline);
