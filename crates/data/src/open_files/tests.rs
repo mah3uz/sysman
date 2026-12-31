@@ -1,6 +1,6 @@
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::symlink;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use schema::open_files::{Held, Process};
 use serde_json::json;

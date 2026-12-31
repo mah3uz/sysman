@@ -17,7 +17,7 @@ pub enum Format {
     Json,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Options {
     pub format: Format,
     pub limit: Option<usize>,

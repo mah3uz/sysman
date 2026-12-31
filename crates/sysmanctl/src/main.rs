@@ -16,8 +16,15 @@ mod why;
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
-use common::{Format, Options, Report};
+use common::{Format, NotRead, Options, Report};
+use jiff::tz::TimeZone;
+use serde::Serialize;
+
+const LIMIT: Duration = Duration::from_secs(20);
 
 const HELP: &str = "sysmanctl - the state of this computer. It reads only, with two exceptions:
 `case` keeps its own notes, and `agent` writes its own skill files when you agree.
@@ -59,23 +66,47 @@ enum Command {
 }
 
 impl Command {
-    fn named(word: &str) -> Option<Self> {
-        match word {
-            "about" => Some(Self::About),
-            "now" => Some(Self::Now),
-            "processes" => Some(Self::Processes),
-            "services" => Some(Self::Services),
-            "connections" => Some(Self::Connections),
-            "files" => Some(Self::Files),
-            "boot" => Some(Self::Boot),
-            "why" => Some(Self::Why),
-            "changes" => Some(Self::Changes),
-            "logs" => Some(Self::Logs),
-            "moment" => Some(Self::Moment),
-            "case" => Some(Self::Case),
-            "agent" => Some(Self::Agent),
-            _ => None,
+    const ALL: [Self; 13] = [
+        Self::About,
+        Self::Now,
+        Self::Processes,
+        Self::Services,
+        Self::Connections,
+        Self::Files,
+        Self::Boot,
+        Self::Why,
+        Self::Changes,
+        Self::Logs,
+        Self::Moment,
+        Self::Case,
+        Self::Agent,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::About => "about",
+            Self::Now => "now",
+            Self::Processes => "processes",
+            Self::Services => "services",
+            Self::Connections => "connections",
+            Self::Files => "files",
+            Self::Boot => "boot",
+            Self::Why => "why",
+            Self::Changes => "changes",
+            Self::Logs => "logs",
+            Self::Moment => "moment",
+            Self::Case => "case",
+            Self::Agent => "agent",
         }
+    }
+
+    fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == word)
+    }
+
+    /// `None` for what must not be cut off: it writes, or waits for a person.
+    fn limit(self) -> Option<Duration> {
+        (!matches!(self, Self::Case | Self::Agent)).then_some(LIMIT)
     }
 
     fn takes_words(self) -> bool {
@@ -210,40 +241,17 @@ fn main() -> ExitCode {
     }
     let report = match asked {
         Asked::Print(text) => Report { text, answered: true },
-        Asked::Run(command, mut options) => {
-            options.here = here::look();
-            match command {
-                Command::Agent => unreachable!("answered above"),
-                Command::About => about::run(&options),
-                Command::Now => now::run(&options),
-                Command::Processes => processes::run(&options),
-                Command::Services => services::run(&options),
-                Command::Connections => connections::run(&options),
-                Command::Files => match files::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Boot => boot::run(&options),
-                Command::Why => match why::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Changes => match changes::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Logs => match logs::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Moment => match moment::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
-                Command::Case => match case::run(&options) {
-                    Ok(report) => report,
-                    Err(why) => return bad(&why),
-                },
+        Asked::Run(command, options) => {
+            let said = match command.limit() {
+                None => answer(command, options),
+                Some(limit) => {
+                    let work = options.clone();
+                    within(limit, move || answer(command, work)).unwrap_or_else(|| Ok(late(command, &options, limit)))
+                }
+            };
+            match said {
+                Ok(report) => report,
+                Err(why) => return bad(&why),
             }
         }
     };
@@ -252,6 +260,65 @@ fn main() -> ExitCode {
         Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
         _ if report.answered => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
+    }
+}
+
+fn answer(command: Command, mut options: Options) -> Result<Report, String> {
+    options.here = here::look();
+    match command {
+        Command::Agent => unreachable!("answered above"),
+        Command::About => Ok(about::run(&options)),
+        Command::Now => Ok(now::run(&options)),
+        Command::Processes => Ok(processes::run(&options)),
+        Command::Services => Ok(services::run(&options)),
+        Command::Connections => Ok(connections::run(&options)),
+        Command::Files => files::run(&options),
+        Command::Boot => Ok(boot::run(&options)),
+        Command::Why => why::run(&options),
+        Command::Changes => changes::run(&options),
+        Command::Logs => logs::run(&options),
+        Command::Moment => moment::run(&options),
+        Command::Case => case::run(&options),
+    }
+}
+
+/// `None` when the time ran out; `work` then goes on until the program ends.
+fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || drop(tx.send(work())));
+    match rx.recv_timeout(limit) {
+        Ok(done) => Some(done),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => {
+            std::panic::resume_unwind(worker.join().expect_err("it ended without an answer"))
+        }
+    }
+}
+
+fn late(command: Command, options: &Options, limit: Duration) -> Report {
+    #[derive(Serialize)]
+    struct Late {
+        complete: bool,
+        not_read: Vec<NotRead>,
+    }
+    let name = command.name();
+    let why = format!(
+        "no answer within {} seconds, so nothing of it is shown",
+        limit.as_secs()
+    );
+    let data = Late {
+        complete: false,
+        not_read: vec![NotRead::new(name, why)],
+    };
+    let at = (common::now_us(), &TimeZone::system());
+    let text = || {
+        let mut out = "Not all could be read in time.\n".to_owned();
+        common::not_read_text(&mut out, &data.not_read);
+        out
+    };
+    Report {
+        text: common::render(options, name, at, &data, text),
+        answered: false,
     }
 }
 
@@ -307,6 +374,32 @@ mod tests {
             };
             assert!(help.contains(&format!("Example: sysmanctl {name}")), "{help}");
         }
+    }
+
+    #[test]
+    fn what_never_answers_is_given_up_and_said_except_where_it_would_be_cut_while_writing() {
+        let short = Duration::from_millis(20);
+        assert_eq!(within(short, || thread::sleep(Duration::from_secs(60))), None);
+        assert_eq!(within(LIMIT, || 5), Some(5));
+        for command in Command::ALL {
+            let writes = matches!(command, Command::Case | Command::Agent);
+            assert_eq!(command.limit().is_none(), writes, "{command:?}");
+        }
+        let said = |format| {
+            let options = Options {
+                format,
+                ..Options::default()
+            };
+            late(Command::Why, &options, LIMIT)
+        };
+        let text = said(Format::Text);
+        assert!(
+            text.text
+                .starts_with("Not all could be read in time.\nNot read:\n  why: no answer within 20 seconds")
+        );
+        assert!(!text.answered);
+        let json: serde_json::Value = serde_json::from_str(&said(Format::Json).text).unwrap();
+        assert_eq!((&json["complete"], &json["command"]), (&false.into(), &"why".into()));
     }
 
     #[test]

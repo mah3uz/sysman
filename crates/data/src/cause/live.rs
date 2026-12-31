@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::CString;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -603,27 +604,30 @@ impl Machine for Live {
     }
 
     fn processes(&self) -> (Vec<ProcessFact>, Option<String>) {
-        let asked = socket_path()
-            .ok_or_else(|| "no session folder".to_owned())
-            .and_then(|p| process::table(&p).map_err(|e| e.to_string()));
-        let live = asked.is_ok();
+        let asked = socket_path().ok_or("is not running").and_then(|p| {
+            process::table(&p).map_err(|e| match e.downcast_ref().map(std::io::Error::kind) {
+                Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => "is not running",
+                _ => "did not answer",
+            })
+        });
+        let silent = asked.as_ref().err().copied();
         let rows = asked.map_or_else(|_| own_processes(), |t| t.rows);
         let programs = rows
             .iter()
             .filter(|p| p.pid != 2 && p.ppid != 2 && p.pid != std::process::id());
         let mut facts: Vec<ProcessFact> = programs.map(process_fact).collect();
-        if !live {
+        if silent.is_some() {
             facts.iter_mut().for_each(|p| p.cpu_pct = None);
         }
-        let unread = if !live {
-            Some("How much each program uses is not known: sysmand is not running")
+        let unread = if let Some(why) = silent {
+            Some(format!("How much each program uses is not known: sysmand {why}"))
         } else if facts.iter().all(|p| p.net_bps.is_none()) {
-            Some("What each program sends and receives is only known with the helper")
+            Some("What each program sends and receives is only known with the helper".into())
         } else {
             None
         };
         *self.table.lock().unwrap_or_else(PoisonError::into_inner) = rows;
-        (facts, unread.map(Into::into))
+        (facts, unread)
     }
 
     fn devices(&self) -> Read<Vec<DeviceFact>> {
