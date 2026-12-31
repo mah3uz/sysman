@@ -36,7 +36,7 @@ use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{fact, facts_card, state_line};
 use crate::ui::widgets::legend::series;
 use crate::ui::widgets::mark::{Tone, dot, status};
-use crate::ui::widgets::range::Range;
+use crate::ui::widgets::range::{self, Range, Scope, go_live, pick, picked, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{RESTART, State, banner, command, needs_newer, reading, spinner, state};
 use crate::ui::widgets::table::Held;
@@ -57,6 +57,8 @@ pub enum When {
     #[default]
     Now,
     Last(Range),
+    /// Unix seconds.
+    Exact(i64, i64),
     All,
 }
 
@@ -70,6 +72,20 @@ impl When {
         (Self::All, "All"),
     ];
 
+    /// What to show once the shared range is `shared`: a preset is for looking back, and leaves Now live.
+    pub(super) fn following(self, shared: Option<range::Period>) -> Self {
+        match shared {
+            Some(range::Period::Exact(from, to)) => Self::Exact(from, to),
+            Some(range::Period::Last(range)) if self != Self::Now => Self::Last(if range.span_s() < HOUR {
+                Range::H1
+            } else {
+                range
+            }),
+            None if matches!(self, Self::Exact(..)) => Self::Now,
+            _ => self,
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub fn named(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|(_, l)| *l == label).map(|(when, _)| when)
@@ -81,6 +97,7 @@ impl When {
             Self::Last(Range::H6) => "in the last 6 hours",
             Self::Last(Range::H24) => "in the last 24 hours",
             Self::Last(Range::D7) => "in the last 7 days",
+            Self::Exact(..) => "in that time",
             _ => "",
         }
     }
@@ -217,6 +234,29 @@ impl Connections {
     }
 
     pub(super) fn set_when(&mut self, when: When, cx: &mut Context<Self>) {
+        match when {
+            When::Now => go_live(Scope::Connections, cx),
+            When::Last(range) => pick(Scope::Connections, range::Period::Last(range), cx),
+            When::Exact(..) | When::All => {}
+        }
+        self.seen = picked(Scope::Connections, cx);
+        self.show_when(when, cx);
+    }
+
+    pub(super) fn follow_range(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let shared = picked(Scope::Connections, cx);
+        if shared == self.seen {
+            return;
+        }
+        self.seen = shared;
+        let when = self.history.when.following(shared);
+        if when != self.history.when {
+            self.show_when(when, cx);
+        }
+    }
+
+    fn show_when(&mut self, when: When, cx: &mut Context<Self>) {
         let model = &self.current().read(cx).model;
         let (query, grouped) = (model.query.clone(), model.grouped);
         let controls = Controls {
@@ -280,6 +320,7 @@ impl Connections {
                 let (bar_s, range) = match (drawn, when) {
                     (Some(drawn), _) => drawn,
                     (None, When::Last(range)) => conn_history::bars((now - range.span_s(), now), offset()),
+                    (None, When::Exact(from, to)) => conn_history::bars((from, to), offset()),
                     (None, _) => {
                         let from = conn_history::oldest(&path)?.unwrap_or(now - HOUR);
                         conn_history::bars((from.min(now - HOUR), now), offset())
@@ -419,16 +460,26 @@ impl Connections {
 
     pub(super) fn when_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        segmented(
+        let when = self.history.when;
+        let presets = segmented(
             "connections-when",
             When::ALL,
-            &self.history.when,
+            &when,
             move |when, _, cx| {
                 this.update(cx, |this, cx| this.set_when(when, cx)).ok();
             },
             cx,
-        )
-        .flex_shrink_0()
+        );
+        let short = (when == When::Last(Range::H1)).then(|| shortest(Scope::Connections, Range::H1, cx));
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(rem_px(8.))
+            .child(range_picker(Scope::Connections).bare(matches!(when, When::Exact(..))))
+            .child(presets)
+            .children(short.flatten())
     }
 
     pub(super) fn window_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -723,7 +774,7 @@ impl Connections {
             (_, Some(_)) => (Tone::Bad, "Not reading".to_owned()),
             (Some(since), _) => {
                 let kept = shown.map_or(0, |s| s.recording.days);
-                let short = matches!(self.history.when, When::Last(_))
+                let short = matches!(self.history.when, When::Last(_) | When::Exact(..))
                     && self.history.chart().is_some_and(|c| since > c.period.0);
                 let part = if short { ", which is not all of this time" } else { "" };
                 let days = plural(kept as usize, "day", "days");

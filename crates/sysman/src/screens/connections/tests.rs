@@ -5,7 +5,7 @@ use super::*;
 use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
-use crate::ui::widgets::range::Range;
+use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
 use crate::ui::widgets::timeline::Brushed;
 
 thread_local! {
@@ -236,4 +236,26 @@ fn a_filter_looks_through_more_than_the_list_can_hold_and_gives_it_back(cx: &mut
     s.update(cx, |this, cx| this.filter(String::new(), cx));
     wait(cx);
     assert_eq!(remotes(&s, cx).len(), 100);
+}
+
+#[gpui::test]
+fn a_range_from_another_screen_is_what_looking_back_shows_and_now_stays_live(cx: &mut TestAppContext) {
+    let (_db, now) = recorded();
+    cx.update(|cx| pick(Scope::Dashboard, Period::Last(Range::H6), cx));
+    let (s, cx) = look_back(cx, When::Now);
+    let when = |cx: &VisualTestContext| s.read_with(cx, |this, _| this.history.when);
+    assert_eq!(when(cx), When::Now, "a live preset does not hide what is connected now");
+    s.update(cx, |this, cx| this.set_when(When::Last(Range::H24), cx));
+    wait(cx);
+    cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::H24)));
+    cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::M5), cx));
+    wait(cx);
+    assert_eq!(when(cx), When::Last(Range::H1), "the shortest it has");
+    cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+    let earlier = Period::Exact(now - 8000, now - 7000);
+    cx.update(|_, cx| pick(Scope::Dashboard, earlier, cx));
+    wait(cx);
+    assert_eq!(remotes(&s, cx), ["192.0.2.7"], "only what talked then");
+    s.update(cx, |this, cx| this.set_when(When::Now, cx));
+    cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
 }

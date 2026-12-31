@@ -24,6 +24,7 @@ use gpui_kit_assets::IconName;
 use schema::connections::{Direction, Proto};
 
 use self::history::{History, When};
+use crate::ui::widgets::range::{self, Ranges, Scope, picked};
 use self::inspector::Inspected;
 use self::model::{Controls, Id, Key, Phase, PortControls, PortKey, Query, Reach, direction_label};
 use self::table::{Col, Listening, PortCol, Talking, plural};
@@ -93,10 +94,24 @@ pub struct Kept {
     port: Option<PortKey>,
     when: When,
     window: Option<Period>,
+    /// The shared range as last followed or set here.
+    seen: Option<range::Period>,
     past_sort: Option<(Col, bool)>,
 }
 
 impl Kept {
+    /// A range picked elsewhere since this was left takes the place of the one kept here.
+    fn following(mut self, shared: Option<range::Period>) -> Self {
+        if shared != self.seen {
+            self.seen = shared;
+            let when = self.when.following(shared);
+            if when != self.when {
+                (self.when, self.window) = (when, None);
+            }
+        }
+        self
+    }
+
     /// A link drops the old filters, which could hide what it points at.
     fn at(self, link: &Link) -> Self {
         let mut controls = Controls::default();
@@ -133,6 +148,7 @@ pub struct Connections {
     talking: Held<Talking>,
     past: Held<Talking>,
     history: History,
+    seen: Option<range::Period>,
     listening: Held<Listening>,
     show: Show,
     page: Page,
@@ -178,6 +194,7 @@ impl Keep for Connections {
             past_sort: Some(self.past.read(cx).model.sort),
             when: self.history.when,
             window: self.history.window,
+            seen: self.seen,
             port_sort: Some(ports.sort),
             toggled: model.toggled.clone(),
             selected: model.selected,
@@ -189,7 +206,8 @@ impl Keep for Connections {
 impl Connections {
     pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         #[allow(unused_mut)]
-        let mut kept = kept.unwrap_or_default().at(link);
+        let shared = picked(Scope::Connections, cx);
+        let mut kept = kept.unwrap_or_default().at(link).following(shared);
         #[cfg(debug_assertions)]
         {
             let var = |name: &str| std::env::var(format!("SYSMAN_DEV_CONNECTIONS_{name}")).ok();
@@ -232,6 +250,7 @@ impl Connections {
             talking: Held::new(talking),
             past: Held::new(past),
             history: History::at(kept.when, kept.window),
+            seen: kept.seen,
             listening: Held::new(listening),
             show: kept.show,
             page: Page::Reading,
@@ -256,6 +275,7 @@ impl Connections {
             _poll: Self::poll(cx),
             _owners: Task::ready(()),
         };
+        cx.observe_global::<Ranges>(Self::follow_range).detach();
         this.load_icons(cx);
         this.load_owners(cx);
         cx.observe_global::<settings::NetworkOwners>(Self::load_owners).detach();
