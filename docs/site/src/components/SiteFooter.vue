@@ -2,10 +2,12 @@
 import Icon from './Icon.vue'
 import banner from '@repo/assets/banner.svg'
 import logo from '@repo/assets/logo.svg'
+
+defineProps({ plain: Boolean })
 </script>
 
 <template>
-  <section class="relative overflow-hidden py-20 sm:py-28">
+  <section v-if="!plain" class="relative overflow-hidden py-20 sm:py-28">
     <div class="wrap">
       <div v-reveal class="relative mx-auto max-w-5xl">
         <div class="pointer-events-none absolute -inset-10 -z-10 rounded-[3rem] bg-accent/10 blur-3xl" aria-hidden="true" />
@@ -20,7 +22,7 @@ import logo from '@repo/assets/logo.svg'
       </div>
       <div v-reveal="80" class="mt-12 flex flex-wrap items-center justify-center gap-3">
         <a
-          href="#install"
+          href="/#install"
           class="inline-flex h-11 items-center gap-2 rounded-xl bg-accent-solid px-5 font-medium text-white shadow-[0_8px_30px_-8px_rgb(10_132_255/0.7),0_0_0_1px_rgb(255_255_255/0.14)_inset] transition hover:brightness-110"
         >
           Install sysman <Icon name="arrow" :size="17" />
@@ -44,6 +46,7 @@ import logo from '@repo/assets/logo.svg'
         </p>
       </div>
       <ul class="flex flex-wrap gap-x-5 gap-y-2">
+        <li><a href="/manual" class="hover:text-ink">Manual</a></li>
         <li><a href="https://github.com/mah3uz/sysman" class="inline-flex items-center gap-1.5 hover:text-ink"><Icon name="github" :size="16" /> GitHub</a></li>
         <li><a href="https://github.com/mah3uz/sysman/releases/latest" class="hover:text-ink">Releases</a></li>
         <li><a href="https://github.com/mah3uz/sysman/blob/main/CHANGELOG.md" class="hover:text-ink">Changelog</a></li>

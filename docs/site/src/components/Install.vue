@@ -102,7 +102,9 @@ const helper = `sudo systemctl enable --now sysman-helper`
           </p>
           <CodeBlock class="mt-5" :code="current.code" />
           <p class="mt-5 text-sm text-subtle">
-            Then open <span class="font-medium text-ink">sysman</span> from your application menu. To check on the collector:
+            Then open <span class="font-medium text-ink">sysman</span> from your application menu.
+            <a href="/manual#start" class="font-medium text-accent underline-offset-4 hover:underline">Read the manual</a>
+            for the first steps. To check on the collector:
           </p>
           <CodeBlock class="mt-3" :code="check" />
         </div>
