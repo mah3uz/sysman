@@ -22,6 +22,7 @@ mod developer;
 mod handling;
 mod hold;
 #[cfg(any(test, debug_assertions))]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod made_up;
 mod measure;
 mod own;

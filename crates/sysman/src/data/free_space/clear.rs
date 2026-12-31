@@ -11,6 +11,7 @@ use super::hold::{self, Bin, Found, Held, Refused, STOPPED, Seen, Stop};
 use super::{Disk, Doubt, Env, Item, Level, Place, Removal, Space, caches, cargo, developer, find_files, own, trash};
 
 #[cfg(any(test, debug_assertions))]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod made_up;
 #[cfg(test)]
 mod tests;

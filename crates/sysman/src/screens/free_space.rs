@@ -902,7 +902,7 @@ impl Render for FreeSpace {
                 .child(details)
                 .into_any_element(),
         };
-        let foot = foot(cx).map_or_else(|| self.status(nothing, whole, cx).into_any_element(), |f| f);
+        let foot = foot(cx).unwrap_or_else(|| self.status(nothing, whole, cx).into_any_element());
         div()
             .size_full()
             .flex()
