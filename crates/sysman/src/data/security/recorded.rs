@@ -1,5 +1,3 @@
-//! The account and key changes `sysmand` recorded, put beside what the journal says.
-
 use serde_json::Value;
 
 use super::{Book, Field, Group, Outcome, Part, SECOND, Scope, Span, Text, Time};

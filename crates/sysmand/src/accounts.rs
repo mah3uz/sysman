@@ -301,8 +301,7 @@ impl Watch {
         }
     }
 
-    /// The changes since `saved`, which is brought up to date. A file written in the last moments is left for the next
-    /// call, as is one that changes while it is read.
+    /// Updates `saved`; a file just written, or changed while read, waits for the next call.
     pub fn poll(&mut self, saved: &mut Option<String>, now: SystemTime) -> Vec<Event> {
         let stamps = self.files.each_ref().map(|f| stamp(f));
         if self.stamps == Some(stamps) {

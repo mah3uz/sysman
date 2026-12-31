@@ -1,5 +1,4 @@
-//! The events thread: crashes, OOM kills, failed units, restart loops, boots, sleep, package transactions and account
-//! changes, read from the journal, the package logs and the account files into `history.db`.
+//! The events thread: what the journal, package logs and account files tell, written to `history.db`.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
