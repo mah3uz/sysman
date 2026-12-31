@@ -180,15 +180,6 @@ fn section() -> Div {
 
 impl Help {
     pub(super) fn start(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let t = theme(cx);
-        let ask = section()
-            .child(
-                div()
-                    .text_size(t.card_value)
-                    .font_weight(t.weight_semibold)
-                    .child(said("What's wrong?")),
-            )
-            .child(self.question_field(cx));
         let lately = section()
             .child(part_title("Did it start not long ago?", cx))
             .child(
@@ -210,7 +201,6 @@ impl Help {
             .flex()
             .flex_col()
             .gap(rem_px(28.))
-            .child(ask)
             .child(self.known(cx))
             .child(
                 section()
@@ -218,6 +208,18 @@ impl Help {
                     .child(self.often(window, cx)),
             )
             .child(lately)
+    }
+
+    pub(super) fn first_question(&self, cx: &mut Context<Self>) -> Div {
+        let t = theme(cx);
+        section()
+            .child(
+                div()
+                    .text_size(t.card_value)
+                    .font_weight(t.weight_semibold)
+                    .child(said("What's wrong?")),
+            )
+            .child(self.question_field(cx))
     }
 
     fn lately(

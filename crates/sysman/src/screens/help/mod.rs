@@ -701,15 +701,16 @@ impl Render for Help {
             });
         let assistant = self.assistant.read(cx);
         let foot = if assistant.offer.is_some() {
-            Some(self.offer_foot(cx))
+            self.offer_foot(cx)
         } else if assistant.talking.is_some() {
             // after the end only a new question can follow, or a new start
-            self.write_foot(window, cx).or_else(|| Some(self.question_field(cx)))
+            self.write_foot(window, cx).unwrap_or_else(|| self.question_field(cx))
+        } else if started {
+            self.question_field(cx)
         } else {
-            started.then(|| self.question_field(cx))
+            self.first_question(cx)
         };
-        let foot = foot
-            .map(|foot| hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot)));
+        let foot = hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot));
         let rows = cx.processor(|this, i, window, cx| this.row(i, window, cx));
         div()
             .id("help")
@@ -743,7 +744,7 @@ impl Render for Help {
                     .child(list(self.page.list.clone(), rows).size_full())
                     .vertical_scrollbar(&self.page.list),
             )
-            .children(foot)
+            .child(foot)
             .child(self.drop_area(cx))
     }
 }
