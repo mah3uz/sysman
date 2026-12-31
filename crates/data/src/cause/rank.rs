@@ -131,6 +131,7 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
         let chain = scope.world.path(from, s.node).into_iter();
         out.push(Cause {
             thing: node.thing.clone(),
+            problem: s.problem,
             label: clean(&node.label),
             sentence: s.says,
             sure,

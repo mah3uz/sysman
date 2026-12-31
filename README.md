@@ -157,13 +157,14 @@ can be undone.
 
 ## In the terminal
 
-`sysmanctl` answers in a terminal, also on a server without a display. It only
-reads.
+`sysmanctl` answers in a terminal, also on a server without a display. It changes
+nothing on the computer; `case` keeps its own notes.
 
 ```bash
 sysmanctl now                        # what needs attention
 sysmanctl changes --since yesterday  # what changed
 sysmanctl logs unit:sshd since:1h    # search the system log
+sysmanctl case list                  # problems kept, and what helped
 ```
 
 ```

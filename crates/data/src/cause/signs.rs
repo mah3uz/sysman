@@ -5,7 +5,7 @@ use super::facts::*;
 use super::failed::{ended, looping};
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
-use super::{Action, Evidence, Source, Thing, Try, YESTERDAY_US};
+use super::{Action, Evidence, Problem, Source, Thing, Try, YESTERDAY_US};
 use crate::changes::{self, Change, Kind as ChangeKind, Role};
 use crate::events::Kind as EventKind;
 use crate::hardware::gib;
@@ -32,6 +32,7 @@ pub enum Weight {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sign {
     pub node: usize,
+    pub problem: Problem,
     pub weight: Weight,
     pub at_us: Option<u64>,
     pub says: String,
@@ -86,9 +87,10 @@ pub fn plain(name: &str) -> bool {
 }
 
 impl Scope<'_> {
-    pub fn sign(&self, node: usize, weight: Weight, at_us: Option<u64>, says: String) -> Sign {
+    pub fn sign(&self, node: usize, problem: Problem, weight: Weight, at_us: Option<u64>, says: String) -> Sign {
         Sign {
             node,
+            problem,
             weight,
             at_us,
             says,
@@ -146,21 +148,25 @@ impl Scope<'_> {
     // What is over by now, such as a service that failed and runs again, is only known from the changes.
     fn around(&self, out: &mut Vec<Sign>) {
         for c in self.changes().filter(|c| self.near_moment(c.when.to_us)) {
-            let (node, says) = match c.kind {
+            let (node, problem, says) = match c.kind {
                 ChangeKind::BeganFailing => {
                     let unit = self.world.nodes.iter().position(|n| Self::touches(c, n));
                     if unit.is_some_and(|i| out.iter().any(|s| s.node == i && s.began.is_some())) {
                         continue;
                     }
-                    (unit.unwrap_or(0), format!("{} failed.", clean(&c.name)))
+                    (
+                        unit.unwrap_or(0),
+                        Problem::Failed,
+                        format!("{} failed.", clean(&c.name)),
+                    )
                 }
-                ChangeKind::LinkLost => (0, format!("{} lost its connection.", clean(&c.name))),
+                ChangeKind::LinkLost => (0, Problem::LinkLost, format!("{} lost its connection.", clean(&c.name))),
                 ChangeKind::Event(EventKind::Alert | EventKind::CriticalAlert) => {
-                    (0, format!("sysman warned: {}.", clean(&c.name)))
+                    (0, Problem::Alert, format!("sysman warned: {}.", clean(&c.name)))
                 }
                 _ => continue,
             };
-            let mut sign = self.sign(node, Weight::Strong, Some(c.when.to_us), says);
+            let mut sign = self.sign(node, problem, Weight::Strong, Some(c.when.to_us), says);
             sign.outside = c.kind == ChangeKind::LinkLost;
             sign.evidence.push(Evidence {
                 source: Source::Changes,
@@ -190,6 +196,7 @@ impl Scope<'_> {
         let weight = if waits { Weight::Strong } else { return };
         let mut sign = self.sign(
             i,
+            Problem::RestartNeeded,
             weight,
             None,
             "The computer must restart to finish an update; until then a device may get no driver.".into(),
@@ -293,26 +300,37 @@ impl Scope<'_> {
             |f| self.how_it_ended(u, f),
         );
         let mut start = false;
-        let (mut weight, says) = if looping && self.moment.is_none() {
+        let (problem, mut weight, says) = if looping && self.moment.is_none() {
             let why = how.strip_prefix("failed: ").filter(|_| is_told);
             let why = why.map_or_else(String::new, |why| format!(": {why}"));
             (
+                Problem::RestartLoop,
                 Weight::Strong,
                 format!("{what} keeps ending and starting again ({} times){why}.", u.restarts),
             )
         } else if u.active == "failed" && !held || failed.is_some() {
-            (Weight::Strong, format!("{what} {how}."))
+            (Problem::Failed, Weight::Strong, format!("{what} {how}."))
         } else if direct && u.load == "not-found" {
-            (Weight::Strong, format!("{} is not installed.", u.name))
+            (
+                Problem::NotInstalled,
+                Weight::Strong,
+                format!("{} is not installed.", u.name),
+            )
         } else if direct && u.load == "masked" {
-            (Weight::Strong, format!("{what} is forbidden to start."))
+            (
+                Problem::Forbidden,
+                Weight::Strong,
+                format!("{what} is forbidden to start."),
+            )
         } else if direct && (result == "dependency" || held) {
             (
+                Problem::Dependency,
                 Weight::Middle,
                 format!("{what} was not started because something it needs did not start."),
             )
         } else if direct && u.active == "inactive" && u.skipped {
             (
+                Problem::Condition,
                 Weight::Middle,
                 format!("{what} was not started because a condition it sets was not met."),
             )
@@ -323,7 +341,11 @@ impl Scope<'_> {
             } else {
                 ""
             };
-            (Weight::Strong, format!("{what} is not running{by_itself}."))
+            (
+                Problem::NotRunning,
+                Weight::Strong,
+                format!("{what} is not running{by_itself}."),
+            )
         } else {
             return None;
         };
@@ -343,7 +365,7 @@ impl Scope<'_> {
             .filter(|_| self.moment.is_some())
             .map(|f| f.end_us)
             .or(u.since_us);
-        let mut sign = self.sign(i, weight, at_us, says);
+        let mut sign = self.sign(i, problem, weight, at_us, says);
         sign.evidence.push(Evidence {
             source,
             at_us: u.since_us,
@@ -389,8 +411,8 @@ impl Scope<'_> {
 
     fn device(&self, i: usize, node: &Node, d: &DeviceFact, out: &mut Vec<Sign>) {
         let label = clean(&node.label);
-        let mut found = |weight, says: String, tries| {
-            let mut sign = self.sign(i, weight, None, says.clone());
+        let mut found = |problem, says: String, tries| {
+            let mut sign = self.sign(i, problem, Weight::Strong, None, says.clone());
             sign.evidence.push(Evidence {
                 source: if d.kind == "sound output" {
                     Source::Sound
@@ -418,14 +440,14 @@ impl Scope<'_> {
                     "Turn it on with the switch or key on the computer, or in its settings.",
                 )],
             };
-            found(Weight::Strong, format!("{label}: {off}."), tries);
+            found(Problem::SwitchedOff, format!("{label}: {off}."), tries);
         } else if d.needs_driver && d.driver.is_none() {
             let tries = vec![
                 say("Install your system's updates and its package of device firmware, then restart the computer."),
                 say("If the device is new, look whether its maker or your system offers a driver for it."),
             ];
             found(
-                Weight::Strong,
+                Problem::NoDriver,
                 format!("{label} has no driver, so the system cannot use it."),
                 tries,
             );
@@ -436,7 +458,13 @@ impl Scope<'_> {
                 o != i && matches!(&self.world.nodes[o].body, Body::Device(o) if o.down.is_none() && o.off.is_none())
             });
             if !another || self.asked.len() == 1 {
-                let mut sign = self.sign(i, Weight::Middle, None, format!("{label}: {down}."));
+                let mut sign = self.sign(
+                    i,
+                    Problem::NotConnected,
+                    Weight::Middle,
+                    None,
+                    format!("{label}: {down}."),
+                );
                 sign.tries.push(say(if d.kind.contains("wireless") {
                     "Choose a network in the network settings, then look again."
                 } else {
@@ -448,8 +476,9 @@ impl Scope<'_> {
         }
         for m in self.measures(&node.thing) {
             let usual = m.usual;
-            let (weight, says, tries) = match m.what {
+            let (problem, weight, says, tries) = match m.what {
                 What::LinkSpeed if usual.is_some_and(|u| m.now > 0. && m.now < u.typical * 0.6) => (
+                    Problem::SlowLink,
                     Weight::Strong,
                     format!(
                         "{label} is connected at {:.0} Mbit/s; usually it is {:.0} Mbit/s.",
@@ -461,6 +490,7 @@ impl Scope<'_> {
                     )],
                 ),
                 What::Signal if usual.is_some_and(|u| m.now < u.low - 8.) && m.now < -70. => (
+                    Problem::WeakSignal,
                     Weight::Strong,
                     format!(
                         "{label}: the signal is much weaker than usual ({:.0} dBm, usually {:.0}).",
@@ -470,13 +500,14 @@ impl Scope<'_> {
                     vec![say("Move nearer to the router, or move what stands between.")],
                 ),
                 What::Signal if usual.is_none() && m.now < -80. => (
+                    Problem::WeakSignal,
                     Weight::Middle,
                     format!("{label}: the signal is weak ({:.0} dBm).", m.now),
                     vec![say("Move nearer to the router, or move what stands between.")],
                 ),
                 _ => continue,
             };
-            let mut sign = self.sign(i, weight, None, says);
+            let mut sign = self.sign(i, problem, weight, None, says);
             sign.evidence.push(measured(m, self.facts.now_us));
             sign.why.extend(usual.map(|u| compared(u.days)));
             sign.tries = tries;
@@ -490,6 +521,7 @@ impl Scope<'_> {
                 };
                 let mut sign = self.sign(
                     p,
+                    Problem::DeviceBusy,
                     Weight::Middle,
                     None,
                     format!(
@@ -519,6 +551,7 @@ impl Scope<'_> {
         let label = clean(&node.label);
         let mut sign = self.sign(
             i,
+            Problem::Gone,
             Weight::Middle,
             Some(us),
             format!(
@@ -559,7 +592,7 @@ impl Scope<'_> {
         } else {
             return None;
         };
-        let mut sign = self.sign(i, weight, None, says);
+        let mut sign = self.sign(i, Problem::DiskFull, weight, None, says);
         sign.evidence.push(Evidence {
             source: Source::Disks,
             at_us: Some(self.facts.now_us),
@@ -622,7 +655,13 @@ impl Scope<'_> {
             } else {
                 format!("{label} crashed {}.", ago(last.t_us, self.facts.now_us))
             };
-            let mut sign = self.sign(i, Weight::Strong, Some(last.t_us), says);
+            let mut sign = self.sign(
+                i,
+                if memory { Problem::OutOfMemory } else { Problem::Crashed },
+                Weight::Strong,
+                Some(last.t_us),
+                says,
+            );
             if ends.len() > 1 {
                 sign.why
                     .push(format!("It happened {} times in the log that was read.", ends.len()));
@@ -648,6 +687,7 @@ impl Scope<'_> {
         if direct && p.all.iter().any(|p| p.state == "T") {
             let mut sign = self.sign(
                 i,
+                Problem::Paused,
                 Weight::Strong,
                 None,
                 format!("{label} is paused, so it does nothing."),
@@ -660,6 +700,7 @@ impl Scope<'_> {
         if direct && !p.all.is_empty() && p.all.iter().all(|p| p.replaced) {
             let mut sign = self.sign(
                 i,
+                Problem::OldVersion,
                 Weight::Weak,
                 None,
                 format!("{label} still runs the version from before an update."),
@@ -741,7 +782,8 @@ impl Scope<'_> {
             ),
             None => (Weight::Weak, format!("{label} uses much of the {what}: {}.", show(now))),
         };
-        let mut sign = self.sign(i, weight, None, says);
+        let problem = if memory { Problem::HighMemory } else { Problem::HighCpu };
+        let mut sign = self.sign(i, problem, weight, None, says);
         sign.why.push(match usual {
             Some(u) => format!(
                 "Its usual use is {}, seldom above {}. {}",
@@ -768,7 +810,7 @@ impl Scope<'_> {
         let used = p.cpu_pct.filter(|c| *c >= 50.)? / f64::from(self.facts.cores.max(1));
         let label = clean(&node.label);
         let says = format!("{label} uses {used:.0} % of the processor, as it often does.");
-        let mut sign = self.sign(i, Weight::Weak, None, says);
+        let mut sign = self.sign(i, Problem::HighCpu, Weight::Weak, None, says);
         sign.tries
             .push(say("Wait until it is done, or close it if you do not need it now."));
         Some(sign)
@@ -828,7 +870,12 @@ impl Scope<'_> {
                 } else {
                     "The processor is busy, but with many programs and not one."
                 };
-                let mut sign = self.sign(0, Weight::Middle, None, what.into());
+                let problem = if r.what == What::Temperature {
+                    Problem::Hot
+                } else {
+                    Problem::HighCpu
+                };
+                let mut sign = self.sign(0, problem, Weight::Middle, None, what.into());
                 sign.why.push(format!("{}.", reading(r)));
                 sign.evidence.push(measured(r, self.facts.now_us));
                 sign.tries.push(say(if r.what == What::Temperature {
@@ -855,7 +902,7 @@ impl Scope<'_> {
                     ),
                     None => (0, "Programs wait for the disk.".into()),
                 };
-                let mut sign = self.sign(i, Weight::Middle, None, says);
+                let mut sign = self.sign(i, Problem::DiskWait, Weight::Middle, None, says);
                 sign.evidence.push(measured(stall, self.facts.now_us));
                 sign.tries
                     .push(say("Wait for a copy, backup or update to finish, then look again."));
@@ -879,6 +926,7 @@ impl Scope<'_> {
         let last = *ends.first()?;
         let mut sign = self.sign(
             0,
+            Problem::PowerLoss,
             Weight::Strong,
             Some(last.when.to_us),
             format!(
@@ -942,6 +990,7 @@ impl Scope<'_> {
             }
             None => self.sign(
                 0,
+                Problem::LowMemory,
                 Weight::Middle,
                 None,
                 "Memory is nearly used up, by several programs together.".into(),
@@ -1015,6 +1064,7 @@ impl Scope<'_> {
                 };
                 let mut sign = self.sign(
                     node,
+                    Problem::SlowStart,
                     weight,
                     None,
                     format!("Start-up waited {:.0} s for {}.", u.took_s, clean(&u.name)),
@@ -1029,6 +1079,7 @@ impl Scope<'_> {
             }
             None => self.sign(
                 0,
+                Problem::SlowStart,
                 Weight::Middle,
                 None,
                 "Start-up took longer than usual, and no single service explains it.".into(),
@@ -1086,7 +1137,7 @@ impl Scope<'_> {
                     format!("{label} writes {what} to the log far more often than in the {days} before.")
                 }
             };
-            let mut sign = self.sign(node, weight, Some(n.first_us), says);
+            let mut sign = self.sign(node, Problem::LogErrors, weight, Some(n.first_us), says);
             sign.why.push(format!(
                 "It was written {}, first {}.",
                 times(n.count),
@@ -1253,6 +1304,7 @@ impl Scope<'_> {
             if let Some(c) = own.filter(|c| self.concerns(c, i)).max_by_key(|c| c.when.to_us) {
                 let mut sign = self.sign(
                     i,
+                    Problem::Changed,
                     Weight::Weak,
                     None,
                     format!("{}, and nothing else about it is unusual.", self.change_text(c)),

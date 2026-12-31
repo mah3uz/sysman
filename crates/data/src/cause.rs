@@ -49,7 +49,8 @@ const QUICK: [Source; 5] = [
     Source::Sound,
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Thing {
     Computer,
     Unit { name: String, user: bool },
@@ -165,9 +166,87 @@ pub enum Try {
     Say(String),
 }
 
+/// What kind of trouble a cause is, apart from the words that tell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Problem {
+    Failed,
+    RestartLoop,
+    NotInstalled,
+    Forbidden,
+    Dependency,
+    Condition,
+    NotRunning,
+    RestartNeeded,
+    LinkLost,
+    Alert,
+    SwitchedOff,
+    NoDriver,
+    NotConnected,
+    SlowLink,
+    WeakSignal,
+    DeviceBusy,
+    Gone,
+    DiskFull,
+    Crashed,
+    OutOfMemory,
+    Paused,
+    OldVersion,
+    HighCpu,
+    HighMemory,
+    LowMemory,
+    Hot,
+    DiskWait,
+    PowerLoss,
+    SlowStart,
+    LogErrors,
+    Message,
+    Changed,
+}
+
+impl Problem {
+    /// Kept in files: a name is never given to another kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::RestartLoop => "restart-loop",
+            Self::NotInstalled => "not-installed",
+            Self::Forbidden => "forbidden",
+            Self::Dependency => "dependency",
+            Self::Condition => "condition",
+            Self::NotRunning => "not-running",
+            Self::RestartNeeded => "restart-needed",
+            Self::LinkLost => "link-lost",
+            Self::Alert => "alert",
+            Self::SwitchedOff => "switched-off",
+            Self::NoDriver => "no-driver",
+            Self::NotConnected => "not-connected",
+            Self::SlowLink => "slow-link",
+            Self::WeakSignal => "weak-signal",
+            Self::DeviceBusy => "device-busy",
+            Self::Gone => "gone",
+            Self::DiskFull => "disk-full",
+            Self::Crashed => "crashed",
+            Self::OutOfMemory => "out-of-memory",
+            Self::Paused => "paused",
+            Self::OldVersion => "old-version",
+            Self::HighCpu => "high-cpu",
+            Self::HighMemory => "high-memory",
+            Self::LowMemory => "low-memory",
+            Self::Hot => "hot",
+            Self::DiskWait => "disk-wait",
+            Self::PowerLoss => "power-loss",
+            Self::SlowStart => "slow-start",
+            Self::LogErrors => "log-errors",
+            Self::Message => "message",
+            Self::Changed => "changed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cause {
     pub thing: Thing,
+    pub problem: Problem,
     pub label: String,
     pub sentence: String,
     pub sure: Sure,

@@ -1,5 +1,6 @@
 mod about;
 mod boot;
+mod case;
 mod changes;
 mod common;
 mod connections;
@@ -17,7 +18,8 @@ use std::process::ExitCode;
 
 use common::{Format, Options, Report};
 
-const HELP: &str = "sysmanctl - the state of this computer, read only.
+const HELP: &str = "sysmanctl - the state of this computer.
+It changes nothing on the computer; `case` keeps its own notes.
 
   about        what this computer is              sysmanctl about
   now          what needs attention now           sysmanctl now
@@ -30,6 +32,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   changes      what changed, newest first         sysmanctl changes --since 2h
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
+  case         problems and what helped          sysmanctl case list
 
 Options of every command:
   --json       one JSON object instead of text
@@ -49,6 +52,7 @@ enum Command {
     Changes,
     Logs,
     Moment,
+    Case,
 }
 
 impl Command {
@@ -65,6 +69,7 @@ impl Command {
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
+            "case" => Some(Self::Case),
             _ => None,
         }
     }
@@ -89,6 +94,7 @@ impl Command {
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
+            Self::Case => case::HELP,
         }
     }
 }
@@ -113,6 +119,8 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
                 options.limit = Some(n.ok_or("--limit needs a number above 0.")?);
             }
+            // it reads its own options
+            word if command == Some(Command::Case) => options.words.push(word.to_owned()),
             "--since" if command == Some(Command::Changes) => {
                 options.since = Some(
                     args.next()
@@ -199,6 +207,10 @@ fn main() -> ExitCode {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
                 },
+                Command::Case => match case::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
             }
         }
     };
@@ -255,6 +267,7 @@ mod tests {
             "changes",
             "logs",
             "moment",
+            "case",
         ] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
