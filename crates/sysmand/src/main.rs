@@ -246,6 +246,7 @@ fn run() -> Result<()> {
     let mut first = true;
     let mut trimmed = 0;
     let mut danger = Danger::default();
+    let mut meta = serde_json::Value::Null;
     let mut log = CrashLog::open(data.join("log"), log_days)?;
     loop {
         let now = unix_now();
@@ -254,12 +255,16 @@ fn run() -> Result<()> {
         let today = local_date(now);
         if log.day() != Some(today) {
             log.start_day(today);
-            let meta = daemon.meta_record();
+            meta = daemon.meta_record();
+            meta["history"] = serde_json::json!(history.status().latest());
             log.write(&meta, general.fsync)?;
             danger.set_meta(&meta);
             hub.publish(&meta);
             alerts.set_meta(&meta);
-            history.send(meta);
+            history.send(meta.clone());
+        } else if let Some(changed) = history.status().changed() {
+            meta["history"] = serde_json::json!(changed);
+            hub.publish(&meta);
         }
         let tick = (now / base as f64).round() as u64;
         let due = if first { None } else { Some(tick) };
