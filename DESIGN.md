@@ -624,7 +624,7 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 | `{"cmd":"quiet","rule":…,"entity":…,"for":"today"}` | `{"type":"quiet","id":1,…}`, the entry as `quiet_list` gives it, once it is saved; `for` is `today` or `good`, and no `entity` means the whole rule; see [What is quiet](#what-is-quiet) |
-| `{"cmd":"quiet_list"}` | `{"type":"quiet_list","quiet":[…]}`, what sends no notification now |
+| `{"cmd":"quiet_list"}` | `{"type":"quiet_list","quiet":[…],"app_crash":{"state":…,"by":…,"why":…}}`, what sends no notification now, and whether [crashed apps](#crashed-apps) are told |
 | `{"cmd":"unquiet","id":1}` | `{"type":"unquiet","id":1}` once the undo is saved |
 | `{"cmd":"delete","kinds":[…],"from":…,"to":…}` | `{"type":"delete","id":1,"state":"deleting",…}` at once, else an error saying why not; see [Deleting what was recorded](#deleting-what-was-recorded) |
 | `{"cmd":"delete_status","id":1}` | `{"type":"delete_status",…}` with the same fields, for the last delete when `id` is left out |
@@ -1030,7 +1030,8 @@ events_state (name PRIMARY KEY, value)
   `key` makes a re-read idempotent: the cursor of the event's first journal
   entry, the comm for `crash`, the boot id for `boot` and `boot_end`, the
   transaction's start (µs) for packages. `t` is that first entry's time (a boot's last entry for
-  `boot_end`). `data` holds the fields the app shows (pid, comm, signal,
+  `boot_end`). A `crash` that can be told also has `app`, `program`, `exe` and
+  `died`. `data` holds the fields the app shows (pid, comm, signal,
   unit, result, count, n_restarts, command and changes); `boot_id` is null
   for packages.
 - A row is written as soon as its rule fires and updated in place as it
@@ -1150,6 +1151,8 @@ On by default except `new_port`. "Held" means every reading over that time met t
 | `drive_health` | SMART `passed` is false or lists a warning other than `temperature`; `media_errors` or a btrfs error counter rises; a btrfs device is missing | the verdict is good again; a risen counter is an event | critical |
 | `drive_temp` | an `nvme` or `drivetemp` sensor is at or above its own `max`; held 60 s | 5 °C under it for 2 min | normal |
 | `new_port` (off by default) | the events thread records a `port` event | at once (it is an event) | normal |
+| `app_crash` | an app of this user crashed ([Crashed apps](#crashed-apps)) | at once (it is an event) | normal |
+| `power_loss` | the boot before this one ended without a shutdown ([Went off](#went-off)) | at once (it is an event) | normal |
 
 - Both disk conditions must hold: 90% of a 4 TB drive leaves 400 GB, and a
   small `/boot` is always under 20 GiB. Mounts under `/run/media` and `/media`
@@ -1165,10 +1168,72 @@ On by default except `new_port`. "Held" means every reading over that time met t
   A custom rule covers them.
 - *Other chips' limits.* DDR5 modules report a `max` of 55 °C, and Super I/O
   chips report register defaults for inputs that aren't connected.
-- *Crashes and failed units.* The development machine recorded 293 crash and
-  348 failed-unit rows in three months, some folding hundreds of repeats. Logs
-  and Recent events show them.
+- *Failed units, and crashes of what is no app.* The development machine
+  recorded 293 crash and 348 failed-unit rows in three months, some folding
+  hundreds of repeats. Logs and Recent events show them.
 - *Battery low.* Most desktops already warn. A custom rule covers the rest.
+
+### Crashed apps
+
+"Firefox crashed", "At 14:50. It is running again." The journal entry of
+`systemd-coredump` is read with the others the events thread follows; the core
+dump is never opened. Of 205 crashes in 30 days on the development machine this
+leaves five.
+
+- **An app** is a program with an entry in the menu of applications: a
+  `.desktop` file that is not `Hidden`, `NoDisplay` or `Terminal` (the terminal
+  shows a crash itself). The entry's program is the crashed file, or a script
+  that is called like the crashed process or that names the crashed file. A
+  Flatpak app is known by its scope's id. An entry with an argument that is no
+  option, such as `sh -c …`, counts only when it is called what its program is.
+- **Not told:** programs of other users; those in `/tmp`, `/var/tmp`, `/dev/shm`
+  and `/run`; those in the home folder below a `.git` or a `CACHEDIR.TAG`; a
+  process whose parent is the same program and still runs, such as a browser's
+  tab; an entry not written from `systemd-coredump@…`, which journald sets
+  itself; a crash more than 2 min from now by the clock, either way; and one
+  within 15 s of a kill for lack of memory, which has its own alert.
+- A crash waits 10 s. More of the same program in that time are one
+  notification, "3 times, last at 14:50.", which does not say that it runs. "It
+  is running again" needs a process of that program started after the crash whose
+  parent is not that program.
+- **Once a day** for each program, by its file and not its PID: until the next
+  midnight, but at least six hours. `crashes_told` in `events_state` holds a
+  checksum of the program and the two times, written once the notification was
+  accepted.
+- A crash recorded but not told when the collector stops is told by the next run
+  while it is news.
+- **Another reporter.** With `app_crash = true` nothing is told where another
+  program tells this user of crashes; it is looked for at each crash:
+  `core_pattern` names one (Apport, ABRT); a socket, path or service unit of the
+  user's systemd that is waiting or running has `crash`, `coredump`, `drkonqi`,
+  `apport` or `abrt` as a word of its name; ABRT's applet is on the session bus;
+  or a process of the user is a `journalctl` that follows core dumps. When it
+  cannot be known, the crash is told. `app_crash = "always"` tells anyway.
+- `app_crash` in the answer to `quiet_list` says which it is: `state` is `told`,
+  `quiet` (`by` tells already), `off`, or `unseen` (the kernel does not give
+  crashes to `systemd-coredump`, so the journal has none); `by` is the other
+  reporter's name and `why` how it is known.
+
+### Went off
+
+"The computer went off without shutting down", "It was last on at about 14:50."
+It says nothing of a cause, since a held power button looks the same.
+
+- Told when the `boot_end` of the boot right before the running one is
+  `confirmed` (see [Events in `sysmand`](#events-in-sysmand)). `data.last_on` is
+  the later of the journal's last entry and the last sample, and is only there
+  for an end that is told.
+- **Not told:** an end during sleep, as an empty battery cannot be told from a
+  power cut; an end nothing in the next boot confirms; a boot whose start is not
+  in the journal; when samples go on for more than 10 min after the journal
+  ends, since another start may lie between; the first run of the collector; and
+  in a container or virtual machine, by the `Virtualization` property of the
+  user's systemd. A kernel panic is told, as it has no event of its own.
+- **Once.** `power_loss` in `events_state` holds the boot that ended and the one
+  that found it, is saved in one transaction with the event, and is removed once
+  the notification was accepted. A restart of the collector in between tells it;
+  another start of the computer does not. It is retried without an end, since a
+  collector can run long before anyone signs in.
 
 ### Custom rules
 
@@ -1183,6 +1248,8 @@ oom = true
 drive_health = true
 drive_temp = true
 new_port = false
+app_crash = true      # "always": also where another program tells of crashes
+power_loss = true
 mute = ["/mnt/archive"]            # mount points or block devices
 
 [alerts.custom.cpu-hot]
@@ -1222,7 +1289,7 @@ Each alert is an `events` row of kind `alert`: `t` is when it fired, `key` is
 `ended` (null while active; equal to `t` for a risen counter) and `body`. An
 escalation or an end updates the row. `quiet` is true when its last change was
 held back because the user silenced it ([What is quiet](#what-is-quiet)); an
-`oom` or `port` row has it as well. What one sample record changes, counters
+`oom`, `port`, `crash` or `boot_end` row has it as well. What one sample record changes, counters
 included, is one transaction, so a counter is never saved without its alert.
 Chart markers and Recent events take it as they take other kinds. An OOM kill
 already has its own row, so it is notified without a second one.
@@ -1257,6 +1324,8 @@ What `entity` is, which must match exactly:
 | `drive_health` | the drive's serial number for its verdict, `<serial>/media_errors` for its error counter; `btrfs/<uuid>/<device>` for a missing device, with `/errors` after it for its counters |
 | `drive_temp` | `<serial>/<sensor>`; `drivetemp/<address>/<sensor>` for a SATA drive, whose sensor does not say which drive it is in |
 | `new_port` | the event's `key`: `tcp:8080:/usr/bin/web`, with the program as in [Opened ports](#opened-ports), empty when unknown |
+| `app_crash` | the event's `data.program`: the program's file, with the version numbers in its path as in [Opened ports](#opened-ports), or `flatpak:<id>` |
+| `power_loss` | none: it is about the whole computer |
 | `custom.<name>` | the rule's series |
 
 - **Today** ends at the next local midnight, but at least six hours on. When the
@@ -1304,13 +1373,14 @@ What `entity` is, which must match exactly:
   then dropped. An OOM kill or a risen counter, with nothing left active, is
   retried for 10 min. The last failure is listed in `errors` as `alerts`, once
   until it changes or a send works. An alert recorded but not yet sent when the
-  daemon stops is not sent by the next run.
+  daemon stops is not sent by the next run, except for a
+  [crash](#crashed-apps) and a [power loss](#went-off).
 - One button, **Show**, also the action for clicking the notification. It opens
   the app on the screen for the rule: Disk for disk and drive rules, Processes
-  for `memory`, Logs for `oom`, Explorer for a custom rule. There is no Mute
-  button, since an alert notifies once; muting is in Settings. When the server
-  has no `actions` capability the button is not sent, so the text always
-  stands alone: "/ is almost full. 4.2 GiB left (97% used)."
+  for `memory`, Logs for `oom`, `app_crash` and `power_loss`, Explorer for a
+  custom rule. There is no Mute button, since an alert notifies once; muting is
+  in Settings. When the server has no `actions` capability the button is not
+  sent, so the text always stands alone: "/ is almost full. 4.2 GiB left (97% used)."
 - Show runs `sysman --open <screen>` through `systemd-run --user --collect`.
   The app then is not in `sysmand`'s cgroup, so restarting the collector does
   not close it, and it gets the session's display variables, which `sysmand`
