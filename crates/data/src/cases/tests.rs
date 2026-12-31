@@ -99,7 +99,7 @@ fn a_power_cut_before_the_rename_leaves_the_case_as_it_was_for_its_owner_alone()
     let (_dir, path) = folder();
     let case = add(made("freeze")).unwrap();
     fs::write(path.join(".sysman-1-0.part"), "{\"version\":1,\"tit").unwrap();
-    assert_eq!(list().unwrap().cases, [case.clone()]);
+    assert_eq!(list().unwrap().cases, std::slice::from_ref(&case));
     assert!(list().unwrap().broken.is_empty());
     change(&case.id, |c| note(c, "after")).unwrap();
     assert_eq!(read(&case.id).unwrap().title, "freeze");

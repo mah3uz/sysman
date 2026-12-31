@@ -9,7 +9,7 @@ use crate::logs::names::Names;
 
 // Device paths spell an address with underscores, which the names of a report do not look for.
 static HARDWARE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)([0-9a-f]{2}[_:-]){5}[0-9a-f]{2}").expect("a fixed pattern"));
+    LazyLock::new(|| Regex::new(r"(?i)([0-9a-f]{2}[_:-]){5,}[0-9a-f]{2}").expect("a fixed pattern"));
 
 fn at(us: u64, tz: &TimeZone) -> String {
     let time: Zoned = i64::try_from(us)
@@ -51,7 +51,7 @@ pub fn report(case: &Case, names: &mut Names, tz: &TimeZone) -> String {
     }
     all.extend(case.cause.as_deref().into_iter().chain(case.fix.as_deref()));
     all.into_iter().for_each(|text| names.learn(text));
-    let mut hide = |text: &str| names.hide(&HARDWARE.replace_all(text, "address"));
+    let mut hide = |text: &str| HARDWARE.replace_all(&names.hide(text), "address").into_owned();
 
     let mut out = vec![format!("# {}", markdown(&hide(&case.title))), String::new()];
     out.push(format!("- **State:** {}", case.state.words()));
