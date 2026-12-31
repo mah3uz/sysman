@@ -56,8 +56,12 @@ pub struct Row {
 
 #[derive(Debug, Serialize)]
 pub struct Data {
-    pub failed: usize,
-    pub running: usize,
+    pub failed: Option<usize>,
+    pub running: Option<usize>,
+    /// False when one of the service managers could not be asked.
+    pub complete: bool,
+    #[serde(skip)]
+    pub nothing: Option<&'static str>,
     pub services: Vec<Row>,
     pub more: Option<More>,
     pub not_read: Vec<NotRead>,
@@ -209,8 +213,10 @@ fn data(source: &dyn Source, options: &Options, tz: &TimeZone) -> (Data, bool) {
     }
     all.sort_by(units::order);
     let services = || all.iter().filter(|u| u.kind == "service");
-    let failed = services().filter(|u| units::rank(u) == 0).count();
-    let running = services().filter(|u| u.sub == "running").count();
+    let count = |of: fn(&Unit) -> bool| answered.then(|| services().filter(|u| of(u)).count());
+    let failed = count(|u| units::rank(u) == 0);
+    let running = count(|u| u.sub == "running");
+    let complete = not_read.is_empty();
 
     let exact: Vec<&Unit> = match &options.words[..] {
         [name] => all.iter().filter(|u| u.name == *name).collect(),
@@ -233,6 +239,13 @@ fn data(source: &dyn Source, options: &Options, tz: &TimeZone) -> (Data, bool) {
             })
             .collect()
     };
+    let nothing =
+        (answered && !options.words.is_empty() && listed.is_empty()).then_some(match (options.failed, complete) {
+            (false, true) => "No service matches.",
+            (true, true) => "No failed service matches.",
+            (false, false) => "No service matches in what could be read.",
+            (true, false) => "No failed service matches in what could be read.",
+        });
     let more = common::cut(
         &mut listed,
         options.limit.unwrap_or(LIMIT),
@@ -262,6 +275,8 @@ fn data(source: &dyn Source, options: &Options, tz: &TimeZone) -> (Data, bool) {
     let data = Data {
         failed,
         running,
+        complete,
+        nothing,
         services: rows,
         more,
         not_read,
@@ -270,7 +285,16 @@ fn data(source: &dyn Source, options: &Options, tz: &TimeZone) -> (Data, bool) {
 }
 
 fn text(data: &Data) -> String {
-    let mut out = format!("{} services failed, {} running.\n", data.failed, data.running);
+    let mut out = match (data.failed, data.running) {
+        (Some(failed), Some(running)) => {
+            let part = if data.complete { "" } else { " in what could be read" };
+            format!("{failed} services failed, {running} running{part}.\n")
+        }
+        _ => "Services could not be read.\n".into(),
+    };
+    if let Some(nothing) = data.nothing {
+        let _ = writeln!(out, "{nothing}");
+    }
     let quoted = |text: &str| text.replace('"', "'");
     for s in &data.services {
         let _ = write!(out, "{} ({}): {}", s.name, s.scope, s.state);
@@ -346,17 +370,13 @@ mod tests {
     use crate::moment::tests::understood;
 
     struct Fake {
-        system: Vec<Unit>,
+        system: Result<Vec<Unit>, String>,
         user: Result<Vec<Unit>, String>,
     }
 
     impl Source for Fake {
         fn list(&self, user: bool) -> Result<Vec<Unit>, String> {
-            if user {
-                self.user.clone()
-            } else {
-                Ok(self.system.clone())
-            }
+            if user { self.user.clone() } else { self.system.clone() }
         }
 
         fn read(&self, unit: &Unit) -> Result<Unit, String> {
@@ -394,7 +414,7 @@ mod tests {
         (web.result, web.exit) = (Some("exit-code".into()), Some(Exit { code: 1, status: 203 }));
         web.drop_ins = vec!["/etc/systemd/system/web.service.d/a.conf".into()];
         Fake {
-            system: vec![
+            system: Ok(vec![
                 unit("idle.service", false, "inactive", "dead"),
                 unit("web.service", false, "active", "running"),
                 unit("db.service", false, "failed", "failed"),
@@ -402,7 +422,7 @@ mod tests {
             ]
             .into_iter()
             .map(|u| if u.name == "web.service" { web.clone() } else { u })
-            .collect(),
+            .collect()),
             user: Ok(vec![unit("sync.service", true, "active", "running")]),
         }
     }
@@ -470,6 +490,45 @@ mod tests {
         assert_eq!(detail["see"], see);
         let quoted = detail["log"][4]["quoted"].as_str().unwrap();
         assert!(text.contains(&quoted.replace('"', "'")), "{text}");
+    }
+
+    #[test]
+    fn a_service_that_is_not_there_is_said_to_be_absent_only_where_all_were_read() {
+        // the counts alone would leave open whether the word was looked for at all
+        let nothing = |source: &Fake| shown(source, Format::Text, |o| o.words = vec!["nosuch".into()]);
+        assert_eq!(nothing(&some()), "2 services failed, 2 running.\nNo service matches.");
+        let failed = shown(&some(), Format::Text, |o| {
+            (o.words, o.failed) = (vec!["net".into()], true)
+        });
+        assert!(failed.contains("No failed service matches."), "{failed}");
+        let fake = Fake {
+            user: Err("no bus".into()),
+            ..some()
+        };
+        assert!(nothing(&fake).contains("\nNo service matches in what could be read.\n"));
+    }
+
+    #[test]
+    fn no_service_is_counted_where_none_could_be_read() {
+        // "0 failed" is taken as good news
+        let fake = Fake {
+            system: Err("no bus".into()),
+            user: Err("no bus".into()),
+        };
+        let text = shown(&fake, Format::Text, |o| o.words = vec!["web".into()]);
+        assert!(text.starts_with("Services could not be read.\nNot read:\n"), "{text}");
+        let json: serde_json::Value = serde_json::from_str(&shown(&fake, Format::Json, |_| {})).unwrap();
+        assert!(json["failed"].is_null() && json["running"].is_null(), "{json}");
+        assert_eq!(json["complete"], false);
+        let half = Fake {
+            user: some().user,
+            ..fake
+        };
+        let text = shown(&half, Format::Text, |_| {});
+        assert!(
+            text.starts_with("0 services failed, 1 running in what could be read.\n"),
+            "{text}"
+        );
     }
 
     #[test]
