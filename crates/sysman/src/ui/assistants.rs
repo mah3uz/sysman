@@ -7,7 +7,7 @@ use crate::data::logs::now_us;
 use crate::data::prefs::{Prefs, default_path};
 
 mod connect;
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub mod scene;
 #[cfg(test)]
 pub mod tests;
