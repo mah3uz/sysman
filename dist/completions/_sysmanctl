@@ -8,6 +8,7 @@ local -a table=(
     services   'services, failed ones first' '--failed --all --user --json --limit --help'
     connections 'who talks to whom, open ports' '--listening --json --limit --help'
     files      'who uses a file, what is open' '--deleted --json --limit --help'
+    boot       'how the last start went'  '--compare --json --limit --help'
     changes    'what changed, newest first'   '--since --json --limit --help'
     logs       'search the system log'        '--similar --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'

@@ -31,6 +31,7 @@ pub struct Options {
     pub user: bool,
     pub listening: bool,
     pub deleted: bool,
+    pub compare: bool,
     pub here: Here,
 }
 

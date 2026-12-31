@@ -5,6 +5,8 @@ use std::thread;
 use journal::reader::{Access, Fields, Filter, Journal, Seek};
 
 use super::*;
+use crate::boot::said::{is_last, usual_ones};
+use crate::boot::{Boot, Recorded};
 use crate::changes::{self, Stop, kernel};
 use crate::logs::{access, current_boot_id, open_journal};
 
@@ -44,6 +46,53 @@ pub enum With {
     /// The first of these with the kernel that runs now, else the first.
     Usual(Vec<String>),
     Before,
+}
+
+/// The starts there are to compare this one with: all but the one that is this one.
+pub fn before<'a>(boots: &'a [Recorded], boot: Option<&Boot>, this: &str) -> &'a [Recorded] {
+    match boots.split_last() {
+        Some((last, before)) if last.id == this || boot.is_some_and(|b| is_last(boots, b)) => before,
+        _ => boots,
+    }
+}
+
+/// A usual start when enough were recorded, else the one before.
+pub fn with(before: &[Recorded]) -> With {
+    match (usual_ones(before), before.last()) {
+        (ids, _) if !ids.is_empty() => With::Usual(ids),
+        (_, Some(last)) => With::Start(last.id.clone()),
+        (_, None) => With::Before,
+    }
+}
+
+/// The units that failed while this computer started.
+pub fn failed_at_start() -> Result<Vec<Failed>, String> {
+    if access() == Access::OwnOnly {
+        return Err("What failed at start is in the system journal, which this user may not read.".into());
+    }
+    let id = current_boot_id();
+    let cancel = AtomicBool::new(false);
+    let mut side = Side::default();
+    open_journal()
+        .and_then(|mut journal| read_units(&mut journal, &id, &Stop::new(&cancel), &mut side))
+        .map_err(unreadable)?;
+    let mut failed: Vec<Failed> = side
+        .units
+        .iter()
+        .filter_map(|(key, ran)| {
+            let (since, at_us, why) = ran.failed.as_ref()?;
+            let end = if key.user { side.user_finished } else { side.finished };
+            end.is_none_or(|end| *since <= end).then(|| Failed {
+                name: ran.name.clone(),
+                which: Which::This,
+                why: why.clone(),
+                recovered: ran.recovered,
+                at_us: *at_us,
+            })
+        })
+        .collect();
+    failed.sort_by_key(|f| (f.recovered, f.at_us));
+    Ok(failed)
 }
 
 /// Lets go of the journal as soon as nobody waits for the answer.

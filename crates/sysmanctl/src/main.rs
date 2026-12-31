@@ -1,4 +1,5 @@
 mod about;
+mod boot;
 mod changes;
 mod common;
 mod connections;
@@ -23,6 +24,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   services     services, failed ones first        sysmanctl services --failed
   connections  who talks to whom, open ports      sysmanctl connections --listening
   files        who uses a file, what is open      sysmanctl files /mnt
+  boot         how the last start went            sysmanctl boot --compare
   changes      what changed, newest first         sysmanctl changes --since 2h
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
@@ -40,6 +42,7 @@ enum Command {
     Services,
     Connections,
     Files,
+    Boot,
     Changes,
     Logs,
     Moment,
@@ -54,6 +57,7 @@ impl Command {
             "services" => Some(Self::Services),
             "connections" => Some(Self::Connections),
             "files" => Some(Self::Files),
+            "boot" => Some(Self::Boot),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -76,6 +80,7 @@ impl Command {
             Self::Services => services::HELP,
             Self::Connections => connections::HELP,
             Self::Files => files::HELP,
+            Self::Boot => boot::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -118,6 +123,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             "--all" if command == Some(Command::Services) => options.all = true,
             "--user" if command == Some(Command::Services) => options.user = true,
             "--listening" if command == Some(Command::Connections) => options.listening = true,
+            "--compare" if command == Some(Command::Boot) => options.compare = true,
             "--deleted" if command == Some(Command::Files) => options.deleted = true,
             "--similar" if command == Some(Command::Logs) => options.similar = true,
             word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
@@ -171,6 +177,7 @@ fn main() -> ExitCode {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
                 },
+                Command::Boot => boot::run(&options),
                 Command::Changes => match changes::run(&options) {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
@@ -234,6 +241,7 @@ mod tests {
             "services",
             "connections",
             "files",
+            "boot",
             "changes",
             "logs",
             "moment",

@@ -28,6 +28,7 @@ __sysmanctl_command processes 'what is running and what it uses' by json limit h
 __sysmanctl_command services 'services, failed ones first' failed all user json limit help
 __sysmanctl_command connections 'who talks to whom, open ports' listening json limit help
 __sysmanctl_command files 'who uses a file, what is open' deleted json limit help
+__sysmanctl_command boot 'how the last start went' compare json limit help
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help

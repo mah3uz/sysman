@@ -3,6 +3,7 @@ use gpui::TestAppContext;
 use super::super::tests::{machine, open, recorded};
 use super::*;
 use crate::data::boot::compare::made_up::case;
+use crate::data::boot::said::usual_ones;
 use crate::ui::places::Keep;
 use crate::ui::shell::settle;
 

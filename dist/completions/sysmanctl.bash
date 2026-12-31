@@ -6,6 +6,7 @@ _sysmanctl() {
         [services]='--failed --all --user --json --limit --help'
         [connections]='--listening --json --limit --help'
         [files]='--deleted --json --limit --help'
+        [boot]='--compare --json --limit --help'
         [changes]='--since --json --limit --help'
         [logs]='--similar --json --limit --help'
         [moment]='--json --limit --help'
