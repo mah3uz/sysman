@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod diskmap;
 pub mod draft;
 pub mod events;
+pub mod find_files;
 pub mod groups;
 pub mod hardware;
 pub mod helper;
