@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use super::card::{Act, Card, FileChange, Ground, card};
+use super::card::{Act, Card, FileChange, Ground, card, still_as_shown};
 use super::own::{self, OwnFiles};
-use super::run::{self, Outcome, Running};
+use super::run::{self, Around, Outcome, Running};
 use super::text::{Masker, masked_end};
 use super::words::{self, Notice};
 use crate::data::agent::message::masked;
@@ -97,6 +98,20 @@ pub(super) enum News {
     Ended(Option<Notice>, bool, OwnFiles),
 }
 
+/// Cards whose command the user stopped, which may be before it runs.
+#[derive(Clone, Default)]
+pub(super) struct Stops(Arc<Mutex<HashSet<u64>>>);
+
+impl Stops {
+    pub fn add(&self, id: u64) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(id);
+    }
+
+    pub fn has(&self, id: u64) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+    }
+}
+
 type Open = Box<dyn FnOnce() -> Result<(Talk, Receiver<Event>), Trouble> + Send>;
 
 pub(super) struct Begin {
@@ -110,7 +125,7 @@ pub(super) struct Begin {
 }
 
 /// Holds what a yes would do, so that the screen has nothing to run but the number of a card.
-pub(super) fn serve(begin: Begin, news: &SyncSender<News>) {
+pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
     let gone = |notice| News::Ended(Some(notice), true, OwnFiles::default());
     if begin.needs_network && !(begin.online)() {
         news.send(gone(words::no_network(&begin.name))).ok();
@@ -130,13 +145,14 @@ pub(super) fn serve(begin: Begin, news: &SyncSender<News>) {
     let mut desk = Desk {
         ground: Ground {
             talk: talk.folder().to_owned(),
-            folders: run::folders(&writable),
+            around: Around::here(&writable),
             writable,
             home: home.clone(),
         },
         name: begin.name.clone(),
         longest: begin.longest,
         news: news.clone(),
+        stops,
         acts: HashMap::new(),
         done: vec![],
         paragraph: 0,
@@ -184,6 +200,7 @@ struct Desk {
     name: String,
     longest: Duration,
     news: SyncSender<News>,
+    stops: Stops,
     /// What a yes to each open card would do. Taken out before it is done, so none is done twice.
     acts: HashMap<u64, Act>,
     done: Vec<Act>,
@@ -238,12 +255,27 @@ impl Desk {
     }
 
     fn carry_out(&mut self, id: u64, act: Act) -> Option<News> {
+        if let Act::Command { command, .. } = &act {
+            let why = if self.stops.has(id) {
+                Some("you stopped it before that")
+            } else if !still_as_shown(command, &self.ground) {
+                Some("the files that it uses are not the same any more")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Some(News::Done(id, Outcome::not_started(why)));
+            }
+        }
         self.done.push(act.clone());
         match act {
-            Act::Command { command, asks_system } => {
+            Act::Command { command, reach } => {
                 let news = self.news.clone();
                 let done = move |outcome| _ = news.send(News::Done(id, outcome));
-                let running = run::start(&command, &self.ground.folders, asks_system, self.longest, done)?;
+                let running = run::start(&command, reach, &self.ground.around, self.longest, done)?;
+                if self.stops.has(id) {
+                    running.stop();
+                }
                 Some(News::Running(id, running))
             }
             Act::Files(edits) => {

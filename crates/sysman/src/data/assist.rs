@@ -6,6 +6,8 @@ mod first;
 mod own;
 mod rights;
 mod run;
+mod shell;
+mod source;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -22,7 +24,7 @@ use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use card::{Card, CardState, FileChange, Way, What};
 pub use desk::StepItem;
-use desk::{Begin, News};
+use desk::{Begin, News, Stops};
 pub use first::{Shared, first_message};
 pub use own::{How, OwnFiles, Written};
 use run::Running;
@@ -209,6 +211,7 @@ pub struct Assist {
     /// For its next message.
     untold: Vec<(String, Vec<Quote>)>,
     runs: HashMap<u64, Running>,
+    stops: Stops,
     /// Steps that were asked about in a card.
     carded: HashSet<String>,
     about: Start,
@@ -252,6 +255,7 @@ impl Assist {
             stopped: false,
             untold: vec![],
             runs: HashMap::new(),
+            stops: Stops::default(),
             carded: HashSet::new(),
             about,
             look,
@@ -262,7 +266,8 @@ impl Assist {
             by_user: true,
         });
         assist.first = Some(first);
-        thread::spawn(move || desk::serve(begin, &teller));
+        let stops = assist.stops.clone();
+        thread::spawn(move || desk::serve(begin, stops, &teller));
         assist
     }
 
@@ -367,8 +372,12 @@ impl Assist {
         }
     }
 
-    /// Ends the command of this card.
+    /// Ends the command of this card. Right after the yes too, when it may not have started yet.
     pub fn stop_command(&mut self, id: u64) {
+        let state = card_of(&mut self.items, id).map(|card| &card.state);
+        if matches!(state, Some(CardState::Taking | CardState::Running)) {
+            self.stops.add(id);
+        }
         if let Some(run) = self.runs.get(&id) {
             run.stop();
         }
@@ -500,12 +509,20 @@ impl Assist {
             News::Running(id, running) => {
                 let runs = card_of(&mut self.items, id).is_some_and(|card| card.state == CardState::Running);
                 if runs && !self.closed {
+                    if self.stops.has(id) {
+                        running.stop();
+                    }
                     self.runs.insert(id, running);
                 }
             }
             News::Done(id, outcome) => {
                 self.runs.remove(&id);
-                let text = format!("{DONE} {}", words::outcome(&outcome));
+                let text = match outcome.end {
+                    End::NotStarted(_) => {
+                        format!("The user allowed it, but it did not run. {}", words::outcome(&outcome))
+                    }
+                    _ => format!("{DONE} {}", words::outcome(&outcome)),
+                };
                 let output = Quote {
                     from: "what the command printed".to_owned(),
                     text: outcome.output.clone(),

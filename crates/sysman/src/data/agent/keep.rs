@@ -31,9 +31,17 @@ pub(in crate::data) struct Job {
     /// All of it; nothing is inherited.
     pub env: BTreeMap<String, String>,
     pub folder: PathBuf,
-    pub writable: Vec<PathBuf>,
-    /// The child does not start if this is asked for and the kernel then refuses.
-    pub hold: bool,
+    pub hold: Hold,
+}
+
+/// The child does not start if one is asked for and the kernel then refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::data) enum Hold {
+    Nothing,
+    /// All that the kernel can hold. Only these places may be written to.
+    All(Vec<PathBuf>),
+    /// Only the way to sockets of others, except these.
+    Sockets(Vec<PathBuf>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +202,11 @@ fn read_job(control: &mut File) -> io::Result<Job> {
 }
 
 fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Child, Option<Group>)> {
-    let rules = if job.hold {
-        Some(limit::ruleset(&job.writable)?.ok_or_else(|| io::Error::other("the kernel does not hold it"))?)
-    } else {
-        None
+    let needed = |rules: Option<_>| rules.ok_or_else(|| io::Error::other("the kernel does not hold it"));
+    let rules = match &job.hold {
+        Hold::Nothing => None,
+        Hold::All(writable) => Some(needed(limit::ruleset(writable)?)?),
+        Hold::Sockets(open) => Some(needed(limit::sockets(open)?)?),
     };
     #[cfg(test)]
     let group = (!job.env.contains_key(super::tests::NO_GROUP))

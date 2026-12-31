@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const VERSION: libc::c_ulong = 1;
@@ -134,15 +134,45 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
         | MAKE_FIFO
         | MAKE_BLOCK
         | MAKE_SYM;
-    let attributes = Ruleset {
-        fs: all | ask,
-        net: 0,
-        scoped: if abi >= 6 {
-            SCOPE_SIGNAL | SCOPE_ABSTRACT_SOCKET
-        } else {
-            0
-        },
+    let scoped = if abi >= 6 {
+        SCOPE_SIGNAL | SCOPE_ABSTRACT_SOCKET
+    } else {
+        0
     };
+    let rules = create(all | ask, scoped)?;
+    for path in allowed.iter().map(PathBuf::as_path).chain(DEVICES.map(Path::new)) {
+        let Some(place) = find(path) else {
+            continue;
+        };
+        let access = if place.metadata()?.is_dir() { all } else { file };
+        allow(&rules, &place, access)?;
+    }
+    Ok(Some(rules))
+}
+
+/// Holds nothing but the way to sockets that others made, except `open`. `None` where the kernel can't.
+pub(super) fn sockets(open: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
+    if abi() < WHOLE {
+        return Ok(None);
+    }
+    // Every rule set stops moving files between folders unless it says otherwise.
+    let rules = create(RESOLVE_UNIX | REFER, SCOPE_ABSTRACT_SOCKET)?;
+    let root = File::open("/")?;
+    allow(&rules, &root, REFER)?;
+    for socket in open.iter().filter_map(|path| find(path)) {
+        if socket.metadata()?.file_type().is_socket() {
+            allow(&rules, &socket, RESOLVE_UNIX)?;
+        }
+    }
+    Ok(Some(rules))
+}
+
+fn find(path: &Path) -> Option<File> {
+    OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path).ok()
+}
+
+fn create(fs: u64, scoped: u64) -> io::Result<OwnedFd> {
+    let attributes = Ruleset { fs, net: 0, scoped };
     // SAFETY: the pointer and size describe `attributes`; fields a kernel does not know are zero for it.
     let fd = unsafe {
         libc::syscall(
@@ -156,15 +186,7 @@ fn build(abi: i64, allowed: &[PathBuf]) -> io::Result<Option<OwnedFd>> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the kernel just gave this descriptor to us alone.
-    let rules = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    for path in allowed.iter().map(PathBuf::as_path).chain(DEVICES.map(Path::new)) {
-        let Ok(place) = OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path) else {
-            continue;
-        };
-        let access = if place.metadata()?.is_dir() { all } else { file };
-        allow(&rules, &place, access)?;
-    }
-    Ok(Some(rules))
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
 fn allow(rules: &OwnedFd, place: &File, access: u64) -> io::Result<()> {

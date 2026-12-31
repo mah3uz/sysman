@@ -13,7 +13,7 @@ use sysman_config::xdg;
 
 use super::find::{Launch, SETTINGS, TEMPORARY, environment};
 use super::group::Group;
-use super::keep::{self, Job, KEEPER_TAKES, Kept, Word};
+use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
 use super::limit::{self, Held, Power};
 use super::message::{Message, last_words, plain};
 use super::step::{Fields, Given, Kind, Step, begins};
@@ -324,8 +324,11 @@ fn job(launch: &Launch, place: &Place) -> Job {
         args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
         env,
         folder: place.work.clone(),
-        writable,
-        hold: limit::helps(),
+        hold: if limit::helps() {
+            Hold::All(writable)
+        } else {
+            Hold::Nothing
+        },
     }
 }
 

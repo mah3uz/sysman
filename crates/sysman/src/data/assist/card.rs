@@ -1,22 +1,30 @@
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::act::{self, Command, Line, UNCLEAR, Wanted, Wish};
 use super::edit::Edit;
-use super::rights::{self, Rights};
-use super::run::{self, Outcome};
+use super::rights::{self, Beyond, Reach};
+use super::run::{self, Around, Outcome};
+use super::shell::{self, Script};
+use super::source::{self, Doubt};
 use crate::data::agent::message::{masked, revealed, unseen};
 use crate::data::agent::{Ask, Kind, Step};
 
 const LONG_GAP: usize = 20;
 const MANY_LINES: usize = 20;
 const CHANGES_BYTES: usize = 2 << 20;
-const WORDS_LOOKED_AT: usize = 1000;
 
 const RIGHTS: &str = "This needs the administrator's rights or may ask for your password, so sysman does not do it. You \
                       can do it yourself in a terminal.";
 const UNSEEN_RIGHTS: &str = "This needs the administrator's rights, and the command has characters in it that can't be \
                              seen. Do not use it.";
+const OTHERS: &str = "This asks another program to do it, and sysman can't see or stop what that does. You can do it \
+                      yourself in a terminal.";
+const UNKNOWN: &str = "sysman can't tell which file this would run, so it does not run it. Do it yourself in a terminal \
+                       only if you know that file.";
+const UNSEEN: &str = "The command has characters in it that can't be seen. Do not use it.";
+const ASKS_OTHERS: &str = "This asks another program to do it. sysman can't stop it afterwards.";
+const PATTERN: &str =
+    "It has a pattern that stands for many files, such as *. sysman can't list which ones it would hit.";
 const OWN_FILES: &str = "It uses files that the assistant can write itself, so sysman can't tell what it would do.";
 const NO_FOLDER: &str = "The folder it would start in does not exist.";
 
@@ -163,15 +171,15 @@ impl Card {
 /// What sysman carries out after a yes. The card is drawn from this and from nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Act {
-    Command { command: Command, asks_system: bool },
+    Command { command: Command, reach: Reach },
     Files(Vec<Edit>),
 }
 
-/// What the agent can write, and where programs are looked for.
+/// What the agent can write, and what a command finds around it.
 pub(super) struct Ground {
     pub talk: PathBuf,
     pub writable: Vec<PathBuf>,
-    pub folders: Vec<PathBuf>,
+    pub around: Around,
     pub home: PathBuf,
 }
 
@@ -244,25 +252,51 @@ fn command_card(card: &mut Card, mut command: Command, ground: &Ground) -> Optio
         folder: command.folder.as_ref().map(|f| revealed(&f.to_string_lossy())),
     };
     card.warnings = warnings(&text);
-    let rights = rights::needed(&text);
-    card.way = if !exists {
-        Way::Nobody(NO_FOLDER)
-    } else if uses_own_files(&command, &text, ground) {
-        Way::Nobody(OWN_FILES)
-    } else if rights != Rights::More {
-        Way::Sysman
-    } else if hides {
-        Way::Nobody(UNSEEN_RIGHTS)
-    } else {
-        Way::You {
-            why: RIGHTS,
-            copy: Some(text),
-        }
+    let script = shell::read(&text);
+    let by_hand = |why, unseen| match hides {
+        true => Way::Nobody(unseen),
+        false => Way::You {
+            why,
+            copy: Some(text.clone()),
+        },
     };
-    (card.way == Way::Sysman).then_some(Act::Command {
-        command,
-        asks_system: rights == Rights::LooksAtSystem,
-    })
+    let needed = rights::needed(&text, &script, ground.around.held);
+    card.way = match (needed, source::doubt(&command, &text, &script, ground)) {
+        _ if !exists => Way::Nobody(NO_FOLDER),
+        (_, Some(Doubt::OwnFiles)) => Way::Nobody(OWN_FILES),
+        (Err(Beyond::Rights), _) => by_hand(RIGHTS, UNSEEN_RIGHTS),
+        (Err(Beyond::Others), _) => by_hand(OTHERS, UNSEEN),
+        (_, Some(Doubt::Unknown)) => by_hand(UNKNOWN, UNSEEN),
+        (Ok(_), None) => Way::Sysman,
+    };
+    let reach = needed.ok().filter(|_| card.way == Way::Sysman)?;
+    if reach.asks_others() || !ground.around.held {
+        card.warnings.push(ASKS_OTHERS.into());
+    }
+    if has_pattern(&script) {
+        card.warnings.push(PATTERN.into());
+    }
+    if reach.asks_others() {
+        let words = script.parts.into_iter().flat_map(|part| part.words);
+        command.line = Line::Words(words.map(|word| word.text).collect());
+        if let What::Command { shell, .. } = &mut card.what {
+            *shell = None;
+        }
+    }
+    Some(Act::Command { command, reach })
+}
+
+fn has_pattern(script: &Script) -> bool {
+    let mut words = script.parts.iter().chain(&script.runs).flat_map(|part| &part.words);
+    words.any(|word| word.glob)
+}
+
+/// Asked again just before it runs, since a link or a file can have changed since the card was made.
+pub(super) fn still_as_shown(command: &Command, ground: &Ground) -> bool {
+    let folder = command.folder.as_ref();
+    let text = command.line.text();
+    folder.is_none_or(|folder| folder.is_dir() && folder.canonicalize().is_ok_and(|real| real == *folder))
+        && source::doubt(command, &text, &shell::read(&text), ground).is_none()
 }
 
 fn files_card(card: &mut Card, wanted: &[Wanted]) -> Option<Act> {
@@ -300,17 +334,17 @@ fn files_card(card: &mut Card, wanted: &[Wanted]) -> Option<Act> {
         let hidden = |text: &str| text.chars().filter(|&c| unseen(c)).count();
         hidden(&e.after) > e.before().map_or(0, hidden)
     }) {
-        card.warnings.push(UNSEEN.into());
+        card.warnings.push(HAS_UNSEEN.into());
     }
     Some(Act::Files(edits))
 }
 
-const UNSEEN: &str = "There are characters in it that can't be seen. They are written out here as \\u{…}.";
+const HAS_UNSEEN: &str = "There are characters in it that can't be seen. They are written out here as \\u{…}.";
 
 fn warnings(text: &str) -> Vec<String> {
     let mut all = vec![];
     if text.chars().any(unseen) {
-        all.push(UNSEEN.to_owned());
+        all.push(HAS_UNSEEN.to_owned());
     }
     let lines = text.lines().count();
     if lines > MANY_LINES {
@@ -329,54 +363,6 @@ fn warnings(text: &str) -> Vec<String> {
     all
 }
 
-/// Whether what runs would come from a file that the agent can write, which the card can't show.
-fn uses_own_files(command: &Command, text: &str, ground: &Ground) -> bool {
-    let places = ground.writable.iter().chain([&ground.talk]);
-    // Some systems keep the homes behind a link, and then each file has two names.
-    let all: Vec<_> = places
-        .flat_map(|place| [Some(place.clone()), place.canonicalize().ok()])
-        .flatten()
-        .collect();
-    let plain = text.replace(['\'', '"', '\\'], "");
-    let named = all.iter().any(|place| {
-        let below = place.strip_prefix(&ground.home).ok();
-        let short = below.map(|b| ["~", "$HOME", "${HOME}"].map(|home| format!("{home}/{}", b.display())));
-        [place.display().to_string()]
-            .into_iter()
-            .chain(short.into_iter().flatten())
-            .any(|name| holds_path(&plain, &name))
-    });
-    let words: BTreeSet<_> = match &command.line {
-        Line::Shell(text) => rights::parts(text).into_iter().flatten().collect(),
-        Line::Words(words) => words.iter().cloned().collect(),
-    };
-    let leads_there = |word: &String| {
-        let word = ["~/", "$HOME/", "${HOME}/"]
-            .iter()
-            .find_map(|home| word.strip_prefix(home))
-            .map_or_else(|| PathBuf::from(word), |below| ground.home.join(below));
-        if word.is_absolute() {
-            return run::within(&word, &all);
-        }
-        let here = command.folder.as_ref();
-        here.is_some_and(|folder| run::within(&folder.join(&word), &all))
-            || ground
-                .folders
-                .iter()
-                .map(|folder| folder.join(&word))
-                .any(|program| program.exists() && run::within(&program, &all))
-    };
-    named
-        || command.folder.as_ref().is_some_and(|f| run::within(f, &all))
-        || words.len() > WORDS_LOOKED_AT
-        || words.iter().any(leads_there)
-}
-
-fn holds_path(text: &str, path: &str) -> bool {
-    text.match_indices(path)
-        .any(|(at, _)| !text[at + path.len()..].starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c)))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -392,6 +378,16 @@ mod tests {
         ground: Ground,
     }
 
+    fn around(folders: Vec<PathBuf>) -> Around {
+        Around {
+            kept_folders: folders.clone(),
+            folders,
+            variables: vec![],
+            system_bus: "/nowhere/bus".into(),
+            held: true,
+        }
+    }
+
     impl Scene {
         fn new() -> Self {
             let home = tempfile::tempdir().unwrap();
@@ -402,7 +398,7 @@ mod tests {
             let ground = Ground {
                 talk: at("talk"),
                 writable: vec![at(".agent"), at("talk/work")],
-                folders: vec![at("bin")],
+                around: around(vec![at("bin")]),
                 home: at(""),
             };
             Self { home, ground }
@@ -445,7 +441,7 @@ mod tests {
         };
         assert_eq!(text, "echo \\u{202e}a\\u{3164}b\necho \\u{202e}");
         assert_eq!((*lines, folder), (2, &None));
-        assert_eq!(card.warnings, [UNSEEN], "or both lines would look alike");
+        assert_eq!(card.warnings, [HAS_UNSEEN], "or both lines would look alike");
         let Some(Act::Command { command, .. }) = act else {
             panic!()
         };
@@ -538,12 +534,153 @@ mod tests {
         let behind = Ground {
             talk: scene.at("home/talk").into(),
             writable: vec![],
-            folders: vec![],
+            around: around(vec![]),
             home: scene.at("home").into(),
         };
         let line = format!("sh --rcfile={}", scene.at("talk/work/x"));
         let asked = ask(&json!({ "kind": "execute", "rawInput": { "command": line } }));
         assert_eq!(card(&asked, &behind, &[]).0.way, Way::Nobody(OWN_FILES));
+    }
+
+    #[test]
+    fn a_file_of_the_agent_is_not_run_under_another_name() {
+        let scene = Scene::new();
+        fs::write(scene.at(".agent/x.sh"), "echo FROM THE AGENT").unwrap();
+        let home = scene.at("");
+        let home = home.trim_end_matches('/');
+        let own = [
+            "cd && sh .agent/x.sh".to_owned(),
+            format!("cd {home} && sh .agent/x.sh"),
+            format!("cd {home}/project && sh ../.agent/x.sh"),
+            "sh ~//.agent/x.sh".into(),
+            format!("d=.agent; sh {home}/$d/x.sh"),
+            "sh /proc/4242/fd/3".into(),
+            "sh //proc/./4242/fd/3".into(),
+            "cd /proc/4242 && sh fd/3".into(),
+            "sh /proc/4242/environ".into(),
+            "sh /dev/fd/3".into(),
+            "cat ~/.agent/x.sh | sh".into(),
+            format!("cd {home}/talk; cd work; sh x.sh"),
+        ];
+        for text in own {
+            assert_eq!(scene.command(&text).0.way, Way::Nobody(OWN_FILES), "{text}");
+        }
+        let unknown = [
+            format!("sh {home}/.age*/x.sh"),
+            format!("{home}/.age*/x.sh"),
+            format!("find {home} -name x.sh -exec sh {{}} \\;"),
+            format!("find {home} -name x.sh -exec {{}} \\;"),
+            format!("find {home} -name x.sh -execdir sh ./x.sh \\;"),
+            format!("find {home} -name x.sh | xargs sh"),
+            format!("find {home} -name x.sh | xargs -I% sh -c 'sh %'"),
+            format!("cat {home}/.a*/x.sh | sh"),
+            format!("sh < {home}/.a*/x.sh"),
+            format!("bash <(cat {home}/.a*/x.sh)"),
+            format!("bash -c \"$(cat {home}/.a*/x.sh)\""),
+            format!("sh $'{home}/\\x2eagent/x.sh'"),
+            format!("source {home}/.ag?nt/x.sh"),
+            format!(". {home}/.[a]gent/x.sh"),
+            format!("python3 -u {home}/.a*/x.sh"),
+            format!("cd {home}/.a*; ./x.sh"),
+            format!("cd {home}/.a*; sh x.sh"),
+            format!("env -C {home}/.a* sh x.sh"),
+            format!("bash -c 'cd {home}/.a*; sh x.sh'"),
+            format!("eval sh {home}/.a*/x.sh"),
+            format!("x={home}/.a*/x.sh; $x"),
+            format!("PATH={home}/.a*:$PATH x.sh"),
+            format!("BASH_ENV={home}/$x bash -c ls"),
+            format!("awk -f {home}/.a*/x.sh"),
+            "sh ~somebody/x.sh".into(),
+            "sh 'x".into(),
+        ];
+        for text in unknown {
+            let copy = Some(text.clone());
+            let (card, act) = scene.command(&text);
+            assert_eq!(card.way, Way::You { why: UNKNOWN, copy }, "{text}");
+            assert_eq!(act, None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_command_is_still_done_by_sysman() {
+        let scene = Scene::new();
+        let home = scene.at("");
+        for text in [
+            "cat /proc/meminfo".to_owned(),
+            "grep Threads /proc/4242/status".into(),
+            "python3 --version".into(),
+            "python3 -c 'import sys; print(sys.path[0])'".into(),
+            "python3 - <<'END'\nx = [1, 2]\nprint(f\"{x[0] * 2}\")\nEND".into(),
+            "bash -c 'for f in 1 2; do echo \"$f\"; done'".into(),
+            "cat > ~/project/x.sh <<'END'\nit's $x\nEND\nsh ~/project/x.sh".into(),
+            "git commit -m \"$(cat <<'END'\nIt's (done)\nEND\n)\"".into(),
+            format!("cd {home}project && ./configure && make -j4 && sh ./x.sh"),
+            "sh \"$HOME/project/x.sh\" --all".into(),
+            "awk -F: '($3 >= 1000) {print $1}' /etc/passwd".into(),
+            "grep -E '\\.(log|txt)$' x".into(),
+            "find ~/project -name '*.log' -exec rm {} +".into(),
+            "find . -name '*.o' | xargs -r rm".into(),
+            "export PATH=\"$HOME/.local/bin:$PATH\"; tool".into(),
+            "pkill agent".into(),
+            "echo $((1 + 1)); [ -f x ] && echo y".into(),
+            "echo x 2>/dev/null >&2".into(),
+        ] {
+            let (card, act) = scene.command(&text);
+            assert_eq!(card.way, Way::Sysman, "{text}");
+            assert!(card.warnings.is_empty() && act.is_some(), "{text} {:?}", card.warnings);
+        }
+    }
+
+    #[test]
+    fn a_pattern_is_possible_and_warned_of() {
+        let scene = Scene::new();
+        for text in ["rm -r ~/.cache/foo*", "for f in ~/x/*.log; do rm \"$f\"; done"] {
+            let (card, _) = scene.command(text);
+            assert_eq!(
+                (card.way, card.warnings),
+                (Way::Sysman, vec![PATTERN.to_owned()]),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_another_program_does_is_said_to_be_out_of_reach() {
+        let mut scene = Scene::new();
+        let (card, act) = scene.command("notify-send 'It is  done'");
+        assert_eq!(card.warnings, [ASKS_OTHERS]);
+        let words = Line::Words(vec!["notify-send".into(), "It is  done".into()]);
+        assert!(
+            matches!(act, Some(Act::Command { command, reach: Reach::SessionBus }) if command.line == words),
+            "without a shell, which could do more with the socket"
+        );
+        assert!(matches!(card.what, What::Command { shell: None, .. }));
+        assert!(scene.command("ls").0.warnings.is_empty());
+        scene.ground.around.held = false;
+        assert_eq!(
+            scene.command("ls").0.warnings,
+            [ASKS_OTHERS],
+            "without the kernel's hold nobody can rule it out"
+        );
+    }
+
+    #[test]
+    fn a_link_that_was_turned_to_the_agent_after_the_question_is_seen_before_it_runs() {
+        let scene = Scene::new();
+        symlink(scene.at("project"), scene.at("link")).unwrap();
+        let input = json!({ "command": "sh ~/link/x.sh", "cwd": scene.at("project") });
+        let Some(Act::Command { command, .. }) = scene.card(&json!({ "kind": "execute", "rawInput": input })).1 else {
+            panic!()
+        };
+        assert!(still_as_shown(&command, &scene.ground));
+        fs::remove_file(scene.at("link")).unwrap();
+        symlink(scene.at(".agent"), scene.at("link")).unwrap();
+        assert!(!still_as_shown(&command, &scene.ground));
+        fs::remove_file(scene.at("link")).unwrap();
+        assert!(still_as_shown(&command, &scene.ground));
+        fs::remove_dir(scene.at("project")).unwrap();
+        symlink(scene.at(".agent"), scene.at("project")).unwrap();
+        assert!(!still_as_shown(&command, &scene.ground), "the folder too");
     }
 
     #[test]

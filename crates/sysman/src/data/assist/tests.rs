@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -203,6 +204,63 @@ fn a_no_and_a_yes_that_comes_too_late_do_nothing() {
         thread::sleep(Duration::from_millis(100));
         assert!(!scene.outside.path().join("made").exists() && !scene.agent_did_it());
     }
+}
+
+#[test]
+fn a_stop_right_after_the_yes_is_not_lost() {
+    let run = |outside: &Path| format!("sleep 2; touch {}/made", outside.display());
+    let mut scene = Scene::runs(run);
+    let card = scene.card();
+    scene.assist.allow(card.id);
+    scene.assist.stop_command(card.id);
+
+    let mut later = Scene::runs(run);
+    let card = later.card();
+    later.assist.allow(card.id);
+    while later.state_of_card() != CardState::Running {
+        let news = later.assist.news.recv_timeout(LONG).unwrap();
+        later.assist.hear(news);
+    }
+    assert!(
+        later.assist.runs.is_empty(),
+        "it is shown as running before it can be reached"
+    );
+    later.assist.stop_command(card.id);
+
+    for scene in [&mut scene, &mut later] {
+        scene.until(|a| matches!(cards(a)[0].state, CardState::Done(_)));
+        let CardState::Done(done) = scene.state_of_card() else {
+            unreachable!()
+        };
+        assert!(matches!(done.end, End::Stopped | End::NotStarted(_)), "{done:?}");
+        assert!(done.gone && !scene.outside.path().join("made").exists());
+    }
+}
+
+#[test]
+fn what_would_run_a_file_of_the_agent_by_now_does_not_start() {
+    let mut scene = Scene::runs(|outside| {
+        fs::write(outside.join("x.sh"), "echo mine").unwrap();
+        symlink(outside, outside.join("link")).unwrap();
+        format!("sh {}/link/x.sh", outside.display())
+    });
+    let card = scene.card();
+    assert_eq!(card.way, Way::Sysman);
+    let link = scene.outside.path().join("link");
+    fs::remove_file(&link).unwrap();
+    let own = scene.state.path().join("own");
+    fs::write(own.join("x.sh"), "echo of the agent").unwrap();
+    symlink(own, &link).unwrap();
+    scene.assist.allow(card.id);
+    scene.until(|a| idle(a) && a.items().len() > 4);
+    let CardState::Done(done) = scene.state_of_card() else {
+        panic!("{:?}", scene.state_of_card())
+    };
+    assert!(
+        matches!(done.end, End::NotStarted(_)) && done.output.is_empty(),
+        "{done:?}"
+    );
+    assert!(scene.said().contains("it did not run"), "{}", scene.said());
 }
 
 #[test]
