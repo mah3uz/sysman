@@ -2,10 +2,11 @@ use std::fmt::Write;
 
 use jiff::tz::TimeZone;
 use serde::Serialize;
+use sysman_data::insights::Severity;
 use sysman_data::now::{Item, Kind, Now, Target, Verdict};
 use sysman_data::units::{Id, log};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, snake, word};
+use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
 
 pub const HELP: &str = "sysmanctl now [--limit N] [--json]
 What needs attention now, worst first, with what shows it and a command that shows the same.
@@ -96,6 +97,37 @@ fn from_run(failed: &log::Failed, tz: &TimeZone) -> Failure {
     }
 }
 
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "critical",
+        Severity::Warning => "warning",
+        Severity::Advisory => "advisory",
+    }
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::FailedUnit => "failed_unit",
+        Kind::Alert => "alert",
+        Kind::MemoryPressure => "memory_pressure",
+        Kind::MemoryKills => "memory_kills",
+        Kind::Crashes => "crashes",
+        Kind::FailedSignIns => "failed_sign_ins",
+        Kind::DiskFilling => "disk_filling",
+        Kind::Restart => "restart",
+        Kind::Clock => "clock",
+    }
+}
+
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Attention => "attention",
+        Verdict::Fine => "fine",
+        Verdict::Partly => "partly",
+        Verdict::Unknown => "unknown",
+    }
+}
+
 fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
     let since = |us: u64| {
         let local = rfc3339(us, tz);
@@ -141,8 +173,8 @@ fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
         },
     };
     Entry {
-        severity: snake(item.severity),
-        kind: snake(item.kind),
+        severity: severity_name(item.severity).into(),
+        kind: kind_name(item.kind).into(),
         text: outside(&item.text),
         evidence,
         quoted: failed
@@ -180,7 +212,7 @@ fn data(now: &Now, limit: usize, tz: &TimeZone, failed: impl Fn(&str, bool) -> F
         })
         .collect();
     Data {
-        verdict: snake(now.verdict()),
+        verdict: verdict_name(now.verdict()).into(),
         items,
         more,
         checked: now
@@ -293,6 +325,7 @@ mod tests {
             format,
             limit,
             since: None,
+            ..Options::default()
         };
         report(now, &options, AT, &TimeZone::UTC, said)
     }

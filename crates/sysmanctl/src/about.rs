@@ -50,9 +50,13 @@ pub struct Disk {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Interface {
-    pub name: String,
+    /// Left out where one line stands for several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub kind: String,
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -191,11 +195,12 @@ fn interfaces(net: &Path) -> Vec<Interface> {
                 "virtual"
             };
             (name != "lo").then(|| Interface {
-                name: interface_name(&name),
+                name: Some(interface_name(&name)),
                 kind: kind.to_owned(),
                 state: fs::read_to_string(path.join("operstate"))
                     .ok()
                     .map(|s| s.trim().to_owned()),
+                count: None,
             })
         })
         .collect();
@@ -206,6 +211,28 @@ fn interfaces(net: &Path) -> Vec<Interface> {
         )
     };
     out.sort_by(|a, b| (rank(a), &a.name).cmp(&(rank(b), &b.name)));
+    folded(out, |name| !net.join(name).join("device").exists())
+}
+
+/// Containers make dozens of virtual interfaces, which say no more one by one than as a number.
+fn folded(all: Vec<Interface>, is_virtual: impl Fn(&str) -> bool) -> Vec<Interface> {
+    let mut out: Vec<Interface> = Vec::new();
+    for one in all {
+        let folds = |i: &Interface| {
+            !matches!(i.kind.as_str(), "wired" | "wireless" | "bridge" | "tunnel")
+                && i.name.as_deref().is_none_or(&is_virtual)
+        };
+        let same = out
+            .iter_mut()
+            .find(|i| folds(&one) && folds(i) && (&i.kind, &i.state) == (&one.kind, &one.state));
+        match same {
+            Some(same) => {
+                same.name = None;
+                same.count = Some(same.count.unwrap_or(1) + 1);
+            }
+            None => out.push(one),
+        }
+    }
     out
 }
 
@@ -404,7 +431,11 @@ fn text(data: &Data) -> String {
     }
     for i in &data.network {
         let state = i.state.as_ref().map_or_else(String::new, |s| format!(", {s}"));
-        line("Network", Some(format!("{} {}{state}", i.kind, i.name)));
+        let which = match (&i.name, i.count) {
+            (Some(name), _) => format!(" {name}"),
+            (None, count) => format!(", {} of them", count.unwrap_or(1)),
+        };
+        line("Network", Some(format!("{}{which}{state}", i.kind)));
     }
     let managers = data.package_managers.join(", ");
     line("Packages", (!managers.is_empty()).then_some(managers));
@@ -471,6 +502,7 @@ mod tests {
             format,
             limit: Some(limit),
             since: None,
+            ..Options::default()
         };
         report(made_up(), &options, 0).text
     }
@@ -494,6 +526,39 @@ mod tests {
         assert_eq!(json["disks"].as_array().unwrap().len(), 1);
         assert_eq!(json["user_notes"][0], "the backup disk is in the drawer");
         assert_eq!(json["not_read"][0]["why"], "no systemd");
+    }
+
+    #[test]
+    fn dozens_of_container_interfaces_are_one_line_and_real_ones_stay_named() {
+        let one = |name: &str, kind: &str| Interface {
+            name: Some(name.into()),
+            kind: kind.into(),
+            state: Some("up".into()),
+            count: None,
+        };
+        let all = vec![
+            one("enp3s0", "wired"),
+            one("br-a", "bridge"),
+            one("br-b", "bridge"),
+            one("veth1", "virtual"),
+            one("veth2", "virtual"),
+            one("veth3", "virtual"),
+        ];
+        let data = Data {
+            network: folded(all, |name| name.starts_with("veth")),
+            ..made_up()
+        };
+        let options = Options {
+            format: Format::Text,
+            limit: None,
+            since: None,
+            ..Options::default()
+        };
+        let text = report(data, &options, 0).text;
+        assert!(
+            text.contains("Network: wired enp3s0, up\nNetwork: bridge br-a, up\nNetwork: bridge br-b, up\nNetwork: virtual, 3 of them, up\n"),
+            "{text}"
+        );
     }
 
     #[test]

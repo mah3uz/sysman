@@ -107,7 +107,7 @@ impl Timeline {
         let mut first = i64::MAX;
         for kind in [Kind::ProcPoints, Kind::ProcMinute] {
             // a history from before packed readings cannot say, so all of it is read
-            let oldest = store::oldest_time(history.conn(), kind).unwrap_or(Some(i64::MIN));
+            let oldest = store::oldest_time(history.conn(), kind).unwrap_or(Some(0));
             first = first.min(oldest.unwrap_or(i64::MAX));
         }
         let mut reach = FIRST_REACH_S;
@@ -528,6 +528,16 @@ pub mod tests {
         );
         assert_eq!(gap(&deleted, T + 500), Gap::Deleted);
         assert_eq!(gap(&deleted, T + 900), Gap::NoCollector, "after what was deleted");
+    }
+
+    #[test]
+    fn a_time_before_everything_in_an_older_history_is_answered() {
+        // the search for a moment before it once widened for ever
+        let (_dir, path) = history(
+            &[((1, 1, T - 500, "init"), scans(T, T + 30), vec![])],
+            "DROP TABLE recent",
+        );
+        assert!(at(&path, T - 3600).found.is_err());
     }
 
     #[test]

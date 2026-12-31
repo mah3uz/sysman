@@ -5,6 +5,8 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 
 const TEXT_CHARS: usize = 300;
+// Redaction comes before the cut, so this only bounds its cost.
+const REDACT_CHARS: usize = 4000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Format {
@@ -18,6 +20,9 @@ pub struct Options {
     pub format: Format,
     pub limit: Option<usize>,
     pub since: Option<String>,
+    /// The query of `logs`, or the time of `moment`.
+    pub words: Vec<String>,
+    pub similar: bool,
 }
 
 pub struct Report {
@@ -136,13 +141,13 @@ fn outside_of(text: &str, home: Option<&str>) -> String {
         .filter(|c| {
             !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-        .take(TEXT_CHARS)
+        .take(REDACT_CHARS)
         .collect();
-    let hidden = redact::line(&flat);
-    match home.filter(|h| h.len() > 1) {
-        Some(home) => hidden.replace(home, "~"),
-        None => hidden,
+    let mut hidden = redact::line(&flat);
+    if let Some(home) = home.filter(|h| h.len() > 1) {
+        hidden = hidden.replace(home, "~");
     }
+    hidden.chars().take(TEXT_CHARS).collect()
 }
 
 /// One word of a command line, quoted where a shell would take it apart.
@@ -153,21 +158,6 @@ pub fn word(text: &str) -> String {
     } else {
         format!("'{}'", text.replace('\'', r"'\''"))
     }
-}
-
-pub fn snake(value: impl std::fmt::Debug) -> String {
-    let mut out = String::new();
-    for c in format!("{value:?}").chars() {
-        if c.is_uppercase() {
-            if !out.is_empty() && !out.ends_with('_') {
-                out.push('_');
-            }
-            out.extend(c.to_lowercase());
-        } else if c.is_alphanumeric() {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -181,6 +171,14 @@ mod tests {
         assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'), "{shown:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.starts_with("failed") && shown.contains("~/x"), "{shown}");
+    }
+
+    #[test]
+    fn a_password_across_the_cut_is_hidden_though_its_shape_would_be_cut_in_two() {
+        let line = format!("{} https://bob:s3cretpassword@example.org/", "a".repeat(280));
+        let shown = outside_of(&line, None);
+        assert!(!shown.contains("s3cr"), "{shown}");
+        assert_eq!(shown.chars().count(), TEXT_CHARS);
     }
 
     #[test]

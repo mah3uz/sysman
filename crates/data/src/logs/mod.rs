@@ -8,6 +8,7 @@ pub mod files;
 mod index;
 mod journalctl;
 pub mod names;
+mod newest;
 mod query;
 mod scan;
 pub mod session;
@@ -28,6 +29,7 @@ pub use index::{
     Top, Visible, bucket_span, buckets_in, end_note, same_value,
 };
 pub use journalctl::{Command, journalctl};
+pub use newest::{boots_asked, fields, file_lines, narrowed, newest_first};
 pub use query::{
     BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
     without_times, written,

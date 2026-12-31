@@ -31,7 +31,12 @@ fn a_bare_session_without_a_collector_still_gets_an_answer_and_is_told_what_is_m
 
 #[test]
 fn what_is_not_known_ends_with_2_and_one_sentence() {
-    for args in [&["reboot"][..], &["now", "--fix"], &["changes", "--since", "soon"]] {
+    for args in [
+        &["reboot"][..],
+        &["now", "--fix"],
+        &["changes", "--since", "soon"],
+        &["logs", "untt:sshd"],
+    ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");

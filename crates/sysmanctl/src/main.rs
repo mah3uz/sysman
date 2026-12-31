@@ -1,6 +1,8 @@
 mod about;
 mod changes;
 mod common;
+mod logs;
+mod moment;
 mod now;
 
 use std::io::Write;
@@ -13,6 +15,8 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   about     what this computer is            sysmanctl about
   now       what needs attention now         sysmanctl now
   changes   what changed, newest first       sysmanctl changes --since 2h
+  logs      search the system log            sysmanctl logs unit:sshd since:1h
+  moment    what went on at one time         sysmanctl moment 19:40
 
 Options of every command:
   --json       one JSON object instead of text
@@ -24,6 +28,8 @@ enum Command {
     About,
     Now,
     Changes,
+    Logs,
+    Moment,
 }
 
 impl Command {
@@ -32,6 +38,8 @@ impl Command {
             "about" => Some(Self::About),
             "now" => Some(Self::Now),
             "changes" => Some(Self::Changes),
+            "logs" => Some(Self::Logs),
+            "moment" => Some(Self::Moment),
             _ => None,
         }
     }
@@ -41,6 +49,8 @@ impl Command {
             Self::About => about::HELP,
             Self::Now => now::HELP,
             Self::Changes => changes::HELP,
+            Self::Logs => logs::HELP,
+            Self::Moment => moment::HELP,
         }
     }
 }
@@ -71,6 +81,10 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                         .ok_or("--since needs a time, such as 2h or yesterday.")?
                         .clone(),
                 );
+            }
+            "--similar" if command == Some(Command::Logs) => options.similar = true,
+            word if matches!(command, Some(Command::Logs | Command::Moment)) && !word.starts_with("--") => {
+                options.words.push(word.to_owned());
             }
             word if command.is_none() && !word.starts_with('-') => {
                 command = Some(
@@ -111,6 +125,14 @@ fn main() -> ExitCode {
                 Ok(report) => report,
                 Err(why) => return bad(&why),
             },
+            Command::Logs => match logs::run(&options) {
+                Ok(report) => report,
+                Err(why) => return bad(&why),
+            },
+            Command::Moment => match moment::run(&options) {
+                Ok(report) => report,
+                Err(why) => return bad(&why),
+            },
         },
     };
     let mut out = std::io::stdout().lock();
@@ -143,6 +165,8 @@ mod tests {
             "now --since 2h",
             "changes --limit 0",
             "changes --since",
+            "logs --jsno",
+            "now --similar",
             "--json",
         ] {
             let why = parsed(bad).expect_err(bad);
@@ -152,7 +176,7 @@ mod tests {
 
     #[test]
     fn each_command_has_its_own_help_with_an_example() {
-        for name in ["about", "now", "changes"] {
+        for name in ["about", "now", "changes", "logs", "moment"] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
             };
