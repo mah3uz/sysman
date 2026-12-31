@@ -12,7 +12,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict};
-use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::text::{footnote, footnote_said, said};
 
 const HEIGHT: f32 = 36.;
@@ -129,6 +129,7 @@ fn all(now: &Now, cx: &App) -> impl IntoElement + use<> {
         .content(move |_, _, cx| {
             div()
                 .w(rem_px(420.))
+                .key_context(PRESSING)
                 .flex()
                 .flex_col()
                 .gap(rem_px(10.))
@@ -153,7 +154,7 @@ mod tests {
     use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
     use crate::screens::help::Help;
     use crate::ui::shell::{settle, test_window};
-    use crate::ui::widgets::{met, nameless};
+    use crate::ui::widgets::{met, nameless, press};
 
     fn items(n: usize) -> Now {
         let item = |i| Item {
@@ -209,6 +210,24 @@ mod tests {
             strip.origin + point(px(40.), strip.size.height / 2.),
             Modifiers::default(),
         );
+        settle(cx);
+        assert!(shell.read_with(cx, |shell, _| shell.screen::<Help>().is_some()));
+    }
+
+    #[gpui::test]
+    fn a_line_of_the_whole_list_is_pressed_by_enter(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        cx.update(|window, _| window.activate_window());
+        strip(Some(items(12)), cx);
+        let all = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("All 12"))
+            .expect("a button");
+        cx.simulate_click(all.bounds().center(), Modifiers::default());
+        settle(cx);
+        press("tab", cx);
+        press("enter", cx);
         settle(cx);
         assert!(shell.read_with(cx, |shell, _| shell.screen::<Help>().is_some()));
     }

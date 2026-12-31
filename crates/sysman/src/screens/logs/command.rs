@@ -1,5 +1,5 @@
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Anchor, AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui::{Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -8,7 +8,7 @@ use super::Logs;
 use super::model::Span;
 use crate::data::logs::{Command, Moment, journalctl, now_us};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::state::command;
 
 const WIDTH: f32 = 400.;
@@ -58,6 +58,7 @@ fn command_panel(asked: Command, cx: &gpui::App) -> AnyElement {
     let left = (!asked.leaves_out.is_empty()).then(|| format!("Leaves out {}.", asked.leaves_out.join(", ")));
     div()
         .w(rem_px(WIDTH))
+        .key_context(PRESSING)
         .flex()
         .flex_col()
         .gap(rem_px(8.))
@@ -90,4 +91,32 @@ fn command_panel(asked: Command, cx: &gpui::App) -> AnyElement {
                 .children(asked.notes),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::screens::logs::testing::{entries, open};
+    use crate::ui::shell::settle;
+    use crate::ui::widgets::{met, press};
+
+    #[gpui::test]
+    fn the_command_is_copied_by_keys_alone(cx: &mut TestAppContext) {
+        let (_, cx) = open(entries(), cx);
+        cx.update(|window, _| window.activate_window());
+        let button = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("Copy as journalctl"))
+            .expect("the button is named");
+        cx.simulate_click(button.bounds().center(), gpui::Modifiers::default());
+        settle(cx);
+        press("tab", cx);
+        press("enter", cx);
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert!(
+            copied.is_some_and(|c| c.starts_with("journalctl")),
+            "Enter only closed the panel"
+        );
+    }
 }

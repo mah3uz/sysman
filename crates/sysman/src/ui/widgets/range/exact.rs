@@ -16,6 +16,7 @@ use crate::charts::trend::clock;
 use crate::data::logs::{now_us, time};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::popover::PRESSING;
 
 const WIDTH: f32 = 300.;
 const HINT: &str = "03:00, yesterday 22:00, 2026-12-29 03:00, a pasted timestamp or 2h for two hours ago. \
@@ -207,6 +208,7 @@ impl Render for Form {
         };
         div()
             .w(rem_px(WIDTH))
+            .key_context(PRESSING)
             .flex()
             .flex_col()
             .gap(rem_px(10.))
@@ -292,5 +294,44 @@ mod tests {
         ] {
             assert_eq!(read(from, to), Err(why.into()), "{from} to {to}");
         }
+    }
+
+    #[gpui::test]
+    fn a_shortcut_of_the_form_is_pressed_by_enter_and_picks_its_range(cx: &mut gpui::TestAppContext) {
+        use crate::ui::widgets::press;
+        use crate::ui::widgets::range::{period, range_picker};
+
+        struct Shown;
+        impl Render for Shown {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(range_picker(Scope::Dashboard))
+            }
+        }
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::ui::theme::install(Default::default(), Default::default(), cx);
+            crate::ui::actions::install(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Shown);
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        // Tab only moves from something that has the keys
+        cx.update(|window, cx| window.focus_next(cx));
+        // the link toggle and the six presets stand before the button that opens the form
+        for _ in 0..7 {
+            press("tab", cx);
+        }
+        press("enter", cx);
+        // the form opens in its first field, after the two shortcuts
+        press("shift-tab", cx);
+        press("enter", cx);
+        let picked = cx.update(|_, cx| period(Scope::Dashboard, cx));
+        assert!(
+            matches!(picked, Period::Exact(..)),
+            "Enter only closed the form: {picked:?}"
+        );
     }
 }
