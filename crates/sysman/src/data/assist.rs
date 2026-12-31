@@ -1,9 +1,11 @@
 mod act;
+mod attach;
 mod card;
 mod desk;
 mod edit;
 mod first;
 mod own;
+mod portal;
 mod rights;
 mod run;
 mod shell;
@@ -22,11 +24,13 @@ use std::thread;
 use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
+pub use attach::{Attachment, Attachments};
 pub use card::{Card, CardState, FileChange, Way, What};
 pub use desk::StepItem;
 use desk::{Begin, News, Stops};
 pub use first::{Shared, first_message};
 pub use own::{How, OwnFiles, Written};
+pub use portal::{DesktopPortal, Portal, Shot, take_screenshot};
 use run::Running;
 pub use run::{End, Outcome};
 pub use words::{Limit, Notice, limits, outcome};
@@ -36,6 +40,8 @@ const NEWS_AT_ONCE: usize = 512;
 const KEPT_BYTES: usize = 8 << 20;
 const KEPT_ITEMS: usize = 2000;
 const WORDS_BYTES: usize = 256 * 1024;
+/// Of all messages that wait or came back: two of the largest.
+const ATTACHED_BYTES: usize = 32 << 20;
 
 /// An assistant that is on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +115,8 @@ pub enum Body {
     Sent {
         text: String,
         by_user: bool,
+        /// Went along, and is no longer kept here.
+        attached: Vec<Attached>,
     },
     Words(Words),
     Step(StepItem),
@@ -116,6 +124,21 @@ pub enum Body {
     /// What sysman found when it looked again.
     Found(Box<Answer>),
     Notice(Notice),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub name: String,
+    pub size: String,
+    pub is_picture: bool,
+}
+
+/// A message as the user wrote it, to be changed and sent again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    pub attached: Attachments,
+    untold: Vec<(String, Vec<Quote>)>,
 }
 
 /// What the assistant writes. Only text: a picture or a link in it is not to be loaded.
@@ -203,9 +226,10 @@ pub struct Assist {
     news: Receiver<News>,
     teller: SyncSender<News>,
     /// To be sent as soon as the assistant runs.
-    first: Option<Message>,
-    /// Messages that it has not finished with.
-    ahead: usize,
+    first: Option<(Message, Option<Draft>)>,
+    /// One for each message that it has not finished with; what is attached stays here until it has.
+    ahead: VecDeque<Option<Draft>>,
+    returned: Vec<Draft>,
     /// The user stopped it, so sysman does not set it going again by itself.
     stopped: bool,
     /// For its next message.
@@ -236,6 +260,30 @@ impl Assist {
         Ok(Self::begin(begin, first, about, look))
     }
 
+    /// As [`Assist::start`]. Whether it takes pictures is not known yet: if not, the message comes back.
+    pub fn start_with(choice: &Choice, first: &str, attached: Attachments, about: Start) -> Result<Self, Notice> {
+        let mut assist = Self::start(choice, first, about)?;
+        assist.attach_to_first(first, attached);
+        Ok(assist)
+    }
+
+    fn attach_to_first(&mut self, text: &str, attached: Attachments) {
+        if attached.is_empty() {
+            return;
+        }
+        if let Some(Body::Sent { attached: shown, .. }) = self.items.front_mut().map(|item| &mut item.body) {
+            *shown = names(&attached);
+        }
+        self.first = self.first.take().map(|(message, _)| {
+            let draft = Draft {
+                text: text.to_owned(),
+                attached,
+                untold: vec![],
+            };
+            (message.with_parts(draft.attached.parts()), Some(draft))
+        });
+    }
+
     fn begin(begin: Begin, first: &str, about: Start, look: Look) -> Self {
         let (teller, news) = mpsc::sync_channel(NEWS_AHEAD);
         let first = Message::new(first);
@@ -251,7 +299,8 @@ impl Assist {
             news,
             teller: teller.clone(),
             first: None,
-            ahead: 0,
+            ahead: VecDeque::new(),
+            returned: vec![],
             stopped: false,
             untold: vec![],
             runs: HashMap::new(),
@@ -264,8 +313,9 @@ impl Assist {
         assist.push(Body::Sent {
             text: first.as_str().to_owned(),
             by_user: true,
+            attached: vec![],
         });
-        assist.first = Some(first);
+        assist.first = Some((first, None));
         let stops = assist.stops.clone();
         thread::spawn(move || desk::serve(begin, stops, &teller));
         assist
@@ -321,7 +371,49 @@ impl Assist {
             return;
         }
         self.stopped = false;
-        self.send(Some(text));
+        self.send(Some(text), Attachments::default());
+    }
+
+    /// `None` until the assistant has said it.
+    pub fn takes_pictures(&self) -> Option<bool> {
+        self.talk.as_ref().and_then(Talk::takes_pictures)
+    }
+
+    /// Sends all of it or nothing: what is not sent is given back with the reason.
+    pub fn say_with(&mut self, text: &str, attached: Attachments) -> Result<(), (Attachments, Notice)> {
+        let not_sent = |text: &str| Notice::new("Your message was not sent", text);
+        let notice = if self.talk.is_none() || matches!(self.state, State::Ended(_)) {
+            not_sent(&format!("{} is not running.", self.name))
+        } else if attached.has_pictures() && self.takes_pictures() == Some(false) {
+            no_pictures(&self.name)
+        } else if self.attached_bytes() + attached.bytes() > ATTACHED_BYTES {
+            not_sent("The files of the messages before it are still waiting. Try again when they have been answered.")
+        } else {
+            if attached.is_empty() {
+                self.say(text);
+            } else {
+                self.stopped = false;
+                self.send(Some(text), attached);
+            }
+            return Ok(());
+        };
+        Err((attached, notice))
+    }
+
+    /// A message with files that failed, or that waited when the assistant broke down; the oldest first.
+    pub fn take_back(&mut self) -> Option<Draft> {
+        if self.returned.is_empty() {
+            return None;
+        }
+        let mut draft = self.returned.remove(0);
+        // Told with the next message of the user, which may be this one.
+        self.untold.splice(..0, std::mem::take(&mut draft.untold));
+        Some(draft)
+    }
+
+    fn attached_bytes(&self) -> usize {
+        let waiting = self.ahead.iter().flatten().chain(&self.returned);
+        waiting.map(|draft| draft.attached.bytes()).sum()
     }
 
     /// Only for a card that is open. A second yes to it does nothing.
@@ -390,11 +482,7 @@ impl Assist {
         };
         talk.stop();
         self.stopped = true;
-        self.ahead = if self.state == State::Starting {
-            0
-        } else {
-            self.ahead.min(1)
-        };
+        self.ahead.truncate(usize::from(self.state != State::Starting));
     }
 
     /// sysman answers the question once more, as things are now.
@@ -415,6 +503,8 @@ impl Assist {
         self.first = None;
         self.runs.clear();
         self.untold.clear();
+        self.ahead.clear();
+        self.returned.clear();
         if let Some(looking) = self.looking.take() {
             looking.store(true, Ordering::Relaxed);
         }
@@ -426,23 +516,31 @@ impl Assist {
         self.items.push_back(Item { key, body });
     }
 
-    fn send(&mut self, by_user: Option<&str>) {
+    fn send(&mut self, by_user: Option<&str>, attached: Attachments) {
         let Some(talk) = &self.talk else {
             return;
         };
         let untold = std::mem::take(&mut self.untold);
+        let shown = names(&attached);
+        let parts = attached.parts();
+        let draft = (!attached.is_empty()).then(|| Draft {
+            text: by_user.unwrap_or_default().to_owned(),
+            attached,
+            untold: untold.clone(),
+        });
         let (texts, quotes): (Vec<_>, Vec<_>) = untold.into_iter().unzip();
         let text = by_user.map(str::to_owned).into_iter().chain(texts).collect::<Vec<_>>();
         let message = Message::with_quotes(&text.join("\n\n"), &quotes.concat());
         let text = message.as_str().to_owned();
-        talk.say(message);
-        self.ahead += 1;
+        talk.say(message.with_parts(parts));
+        self.ahead.push_back(draft);
         if self.state == State::Idle {
             self.state = State::Working;
         }
         self.push(Body::Sent {
             text,
             by_user: by_user.is_some(),
+            attached: shown,
         });
     }
 
@@ -453,29 +551,38 @@ impl Assist {
                 |item| matches!(&item.body, Body::Card(c) if matches!(c.state, CardState::Taking | CardState::Running)),
             );
         if self.state == State::Idle && !self.stopped && !waits && !self.untold.is_empty() {
-            self.send(None);
+            self.send(None, Attachments::default());
         }
     }
 
-    fn turn_over(&mut self) {
-        self.ahead = self.ahead.saturating_sub(1);
-        self.state = if self.ahead > 0 { State::Working } else { State::Idle };
+    fn turn_over(&mut self) -> Option<Draft> {
+        let draft = self.ahead.pop_front().flatten();
+        self.state = self.awake();
+        draft
+    }
+
+    fn awake(&self) -> State {
+        if self.ahead.is_empty() {
+            State::Idle
+        } else {
+            State::Working
+        }
     }
 
     fn hear(&mut self, news: News) {
         match news {
             News::Started(talk) => {
                 if !self.closed {
-                    if let Some(first) = self.first.take() {
+                    if let Some((first, draft)) = self.first.take() {
                         talk.say(first);
-                        self.ahead += 1;
+                        self.ahead.push_back(draft);
                     }
                     self.talk = Some(talk);
                 }
             }
             News::Ready(held) => {
                 self.held = Some(held);
-                self.state = if self.ahead > 0 { State::Working } else { State::Idle };
+                self.state = self.awake();
             }
             News::Text { paragraph, sure, rest } => self.words(paragraph, &sure, &rest),
             News::Step(step) => self.step(step),
@@ -560,8 +667,21 @@ impl Assist {
                 self.push(Body::Notice(notice));
             }
             News::TurnFailed(notice) => {
-                self.turn_over();
-                self.push(Body::Notice(notice));
+                let draft = self.turn_over();
+                let blind = self.takes_pictures() == Some(false);
+                match draft {
+                    None => self.push(Body::Notice(notice)),
+                    Some(draft) => {
+                        if blind && draft.attached.has_pictures() {
+                            self.push(Body::Notice(no_pictures(&self.name)));
+                        } else {
+                            self.push(Body::Notice(notice));
+                            self.push(Body::Notice(came_back(&self.name, draft.attached.has_pictures())));
+                        }
+                        self.returned.push(draft);
+                        self.stopped = true;
+                    }
+                }
             }
             News::Looked(answer) => {
                 if self.looking.take().is_none() {
@@ -573,6 +693,11 @@ impl Assist {
             News::Ended(notice, gone, own) => {
                 self.talk = None;
                 self.untold.clear();
+                let first = self.first.take().and_then(|(_, draft)| draft);
+                let waiting = self.ahead.drain(..).flatten().chain(first);
+                if notice.is_some() {
+                    self.returned.extend(waiting);
+                }
                 for item in &mut self.items {
                     if let Body::Card(card) = &mut item.body
                         && matches!(card.state, CardState::Open | CardState::Taking)
@@ -647,6 +772,31 @@ impl Assist {
 
 const DONE: &str = "The user allowed it, and sysman did it once. You were told no only so that it is not done twice: do \
                     not do it again.";
+
+fn names(attached: &Attachments) -> Vec<Attached> {
+    let name = |a: &Attachment| Attached {
+        name: a.name().to_owned(),
+        size: a.size().to_owned(),
+        is_picture: a.is_picture(),
+    };
+    attached.iter().map(name).collect()
+}
+
+fn no_pictures(name: &str) -> Notice {
+    Notice::new(
+        format!("{name} can't look at pictures"),
+        "Your message was not sent. Send it without the picture and write what is on it instead.",
+    )
+}
+
+fn came_back(name: &str, pictures: bool) -> Notice {
+    let text = if pictures {
+        "You can send it again. If it fails again, leave out the pictures: not every model can look at them."
+    } else {
+        "You can send it again, or leave out a file."
+    };
+    Notice::new(format!("{name} did not answer your message with the files"), text)
+}
 
 impl Drop for Assist {
     fn drop(&mut self) {
