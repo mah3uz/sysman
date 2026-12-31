@@ -592,13 +592,20 @@ impl Db {
         if !*unread_dropped {
             *unread_dropped = !self.drop_unread_snapshots()?;
         } else if store::converting(&self.conn)? {
-            self.room_for(LOW_DISK)?;
+            self.room_for(self.step_needs()?)?;
             let (retention, now) = (self.retention.clone(), crate::daemon::unix_now() as i64);
             store::convert_step(&mut self.conn, |kind| kept_from(&retention, kind, now))?;
         } else {
             *converted = self.shrink(read_ahead)?;
         }
         Ok(Some(CONVERT_EVERY))
+    }
+
+    /// Blocks go into the database's free pages, of which a nearly full disk may have the only room left.
+    fn step_needs(&self) -> Result<u64> {
+        let free = self.pages("freelist_count")? * self.pages("page_size")?;
+        // the write-ahead log cannot use them
+        Ok(LOW_DISK.saturating_sub(free).max(WAL_LIMIT as u64))
     }
 
     fn room_for(&self, bytes: u64) -> Result<()> {
@@ -1947,6 +1954,28 @@ mod tests {
             assert!(db.step().is_some(), "{:?}", db.upkeep.convert.said);
         }
         assert_eq!(db.pages("freelist_count").unwrap(), 0);
+    }
+
+    #[test]
+    fn free_pages_in_the_database_let_the_conversion_go_on_when_the_disk_is_nearly_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let leave = |bytes: u64| {
+            db.conn
+                .execute_batch(&format!(
+                    "CREATE TABLE gone (b); INSERT INTO gone VALUES (zeroblob({bytes})); DROP TABLE gone"
+                ))
+                .unwrap();
+            db.step_needs().unwrap()
+        };
+        assert_eq!(db.step_needs().unwrap(), LOW_DISK, "none are free in a full database");
+        let needs = leave(100_000_000);
+        assert!(needs <= LOW_DISK - 100_000_000, "{needs}");
+        assert_eq!(
+            leave(300_000_000),
+            WAL_LIMIT as u64,
+            "new readings still need room in the log"
+        );
     }
 
     #[test]
