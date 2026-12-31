@@ -90,6 +90,8 @@ pub struct Data {
     pub processes: Vec<Row>,
     pub rest: Option<Rest>,
     pub more: Option<More>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub see: Option<String>,
     pub not_read: Vec<NotRead>,
 }
 
@@ -290,6 +292,12 @@ fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, b
         not_read.push(NotRead::new(&format!("disk traffic of {unseen} processes"), why));
     }
     let matched = rows.len();
+    let see = match (&options.words[..], &rows[..]) {
+        ([word], [row]) if *word == row.pid.to_string() && !options.here.own_processes => {
+            Some(format!("sysmanctl why {word}"))
+        }
+        _ => None,
+    };
     let limit = options.limit.unwrap_or(LIMIT);
     let rest = (matched > limit).then(|| {
         let left = &rows[limit..];
@@ -306,6 +314,7 @@ fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, b
         processes: rows,
         rest,
         more,
+        see,
         not_read,
     }
 }
@@ -354,6 +363,9 @@ fn text(data: &Data) -> String {
             bytes(rest.memory_bytes as f64)
         );
         let _ = writeln!(out, "{}", more.line());
+    }
+    if let Some(see) = &data.see {
+        let _ = writeln!(out, "see: {see}");
     }
     common::not_read_text(&mut out, &data.not_read);
     out

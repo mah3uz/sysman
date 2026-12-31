@@ -10,6 +10,7 @@ mod moment;
 mod now;
 mod processes;
 mod services;
+mod why;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -25,6 +26,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   connections  who talks to whom, open ports      sysmanctl connections --listening
   files        who uses a file, what is open      sysmanctl files /mnt
   boot         how the last start went            sysmanctl boot --compare
+  why          why it runs, or what is wrong      sysmanctl why slow
   changes      what changed, newest first         sysmanctl changes --since 2h
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
@@ -43,6 +45,7 @@ enum Command {
     Connections,
     Files,
     Boot,
+    Why,
     Changes,
     Logs,
     Moment,
@@ -58,6 +61,7 @@ impl Command {
             "connections" => Some(Self::Connections),
             "files" => Some(Self::Files),
             "boot" => Some(Self::Boot),
+            "why" => Some(Self::Why),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -68,7 +72,7 @@ impl Command {
     fn takes_words(self) -> bool {
         matches!(
             self,
-            Self::Processes | Self::Services | Self::Connections | Self::Files | Self::Logs | Self::Moment
+            Self::Processes | Self::Services | Self::Connections | Self::Files | Self::Why | Self::Logs | Self::Moment
         )
     }
 
@@ -81,6 +85,7 @@ impl Command {
             Self::Connections => connections::HELP,
             Self::Files => files::HELP,
             Self::Boot => boot::HELP,
+            Self::Why => why::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -178,6 +183,10 @@ fn main() -> ExitCode {
                     Err(why) => return bad(&why),
                 },
                 Command::Boot => boot::run(&options),
+                Command::Why => match why::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
                 Command::Changes => match changes::run(&options) {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
@@ -242,6 +251,7 @@ mod tests {
             "connections",
             "files",
             "boot",
+            "why",
             "changes",
             "logs",
             "moment",

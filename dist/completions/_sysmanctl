@@ -9,6 +9,7 @@ local -a table=(
     connections 'who talks to whom, open ports' '--listening --json --limit --help'
     files      'who uses a file, what is open' '--deleted --json --limit --help'
     boot       'how the last start went'  '--compare --json --limit --help'
+    why        'why it runs, or what is wrong' '--json --limit --help'
     changes    'what changed, newest first'   '--since --json --limit --help'
     logs       'search the system log'        '--similar --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'

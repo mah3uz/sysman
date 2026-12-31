@@ -1,14 +1,13 @@
 use gpui_kit_assets::IconName;
 
 use crate::charts::trend::clock;
-use crate::data::cause::{Answer, AskedLine, Cause, Outcome, Source, Start, Sure, Thing, Unread};
+use crate::data::cause::{Answer, AskedLine, Cause, Outcome, Source, Start, Sure, Thing, Unread, summed_up};
 use crate::data::desktop::{Program, Who};
 use crate::data::why::unescape;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::widgets::mark::Tone;
 
-const LONG: usize = 120;
 const QUOTED: usize = 160;
 
 /// The question a link from another screen asks, and how the user would have put it.
@@ -203,99 +202,23 @@ pub struct Said {
     pub detail: String,
 }
 
-/// A few folders are closed to everyone but root on every computer, which says little about this answer.
-pub fn matters(answer: &Answer, unread: &Unread) -> bool {
-    unread.source != Source::Changes || !answer.read.contains(&unread.source)
-}
+pub use crate::data::cause::matters;
 
 /// The whole answer in a sentence or two, when it is not a cause.
 pub fn said(answer: &Answer) -> Said {
-    let say = |icon, tone, title: &str, detail: &str| Said {
+    let whole = !answer.unread.iter().any(|u| matters(answer, u));
+    let (icon, tone) = match &answer.outcome {
+        _ if !answer.reading.is_empty() => (IconName::Search, Tone::Quiet),
+        Outcome::Found | Outcome::NothingUnusual => {
+            (IconName::CircleCheck, if whole { Tone::Good } else { Tone::Quiet })
+        }
+        Outcome::NotPresent(_) | Outcome::NotRead(_) => (IconName::CircleSlash, Tone::Quiet),
+        Outcome::NotExplained | Outcome::NotKnown(_) => (IconName::Search, Tone::Quiet),
+    };
+    let (title, detail) = summed_up(answer);
+    Said {
         icon,
         tone,
-        title: title.into(),
-        detail: detail.into(),
-    };
-    if !answer.reading.is_empty() {
-        return say(IconName::Search, Tone::Quiet, "Nothing unusual so far", "");
-    }
-    let whole = !answer.unread.iter().any(|u| matters(answer, u));
-    match &answer.outcome {
-        Outcome::Found | Outcome::NothingUnusual if whole => say(
-            IconName::CircleCheck,
-            Tone::Good,
-            if answer.about.is_empty() {
-                "Nothing wrong was found on this computer"
-            } else {
-                "Nothing unusual about it"
-            },
-            "",
-        ),
-        Outcome::Found | Outcome::NothingUnusual => say(
-            IconName::CircleCheck,
-            Tone::Quiet,
-            "Nothing wrong was found, but not everything could be read",
-            "",
-        ),
-        Outcome::NotPresent(what) => missing(what),
-        Outcome::NotExplained => say(
-            IconName::Search,
-            Tone::Quiet,
-            "sysman does not know what this message means",
-            "",
-        ),
-        Outcome::NotRead(_) => say(
-            IconName::CircleSlash,
-            Tone::Quiet,
-            "sysman could not read what it needs to answer this",
-            "",
-        ),
-        Outcome::NotKnown(words) => {
-            let title = if words.is_empty() {
-                "sysman did not understand the question".to_owned()
-            } else if words.len() > LONG {
-                "sysman knows none of the names in this text".to_owned()
-            } else {
-                format!("Nothing on this computer is called “{words}”")
-            };
-            say(
-                IconName::Search,
-                Tone::Quiet,
-                &title,
-                "The name of a program, service or device works best. Everyday words are only understood in English.",
-            )
-        }
-    }
-}
-
-fn missing(what: &str) -> Said {
-    let known = match what {
-        "sound" => "This computer has no sound hardware",
-        "bluetooth" => "This computer has no Bluetooth adapter",
-        "wireless" => "This computer has no Wi-Fi adapter",
-        "network" => "This computer has no network adapter",
-        "graphics" => "This computer has no graphics card",
-        "battery" => "This computer has no battery",
-        "display" => "No screen is connected",
-        "camera" => "No camera is connected",
-        "printer" => "No printer is connected by cable",
-        _ => "",
-    };
-    let (title, detail) = match what {
-        _ if known.is_empty() => (
-            format!("“{what}” is not here any more"),
-            "It may have ended, or been removed or renamed.",
-        ),
-        "printer" => (known.into(), "A printer in the network is not seen by sysman."),
-        _ => (
-            known.into(),
-            "That is what the system reports. A part that is broken, unplugged or switched off in the computer's \
-             firmware looks the same.",
-        ),
-    };
-    Said {
-        icon: IconName::CircleSlash,
-        tone: Tone::Quiet,
         title,
         detail: detail.into(),
     }

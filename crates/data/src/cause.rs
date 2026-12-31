@@ -38,6 +38,8 @@ const YESTERDAY_US: u64 = 36 * 3_600_000_000;
 const LOOKED_AT_MOST: usize = 40;
 const CHANGES_TOLD: usize = 12;
 const TRAFFIC_LEAST: u64 = 1_000;
+// Longer words than this are not a name somebody typed.
+const LONG_NAMES: usize = 120;
 // Without these an early answer would only say that nothing was found.
 const QUICK: [Source; 5] = [
     Source::SystemServices,
@@ -247,6 +249,73 @@ pub fn act(verb: Verb, id: &Id) -> Result<(), ActError> {
         units::act(verb, id)
     } else {
         Err(ActError::Protected)
+    }
+}
+
+/// A few folders are closed to everyone but root on every computer, which says little about this answer.
+pub fn matters(answer: &Answer, unread: &Unread) -> bool {
+    unread.source != Source::Changes || !answer.read.contains(&unread.source)
+}
+
+/// The whole answer in a sentence, when it is not a cause, and what may follow it.
+pub fn summed_up(answer: &Answer) -> (String, &'static str) {
+    if !answer.reading.is_empty() {
+        return ("Nothing unusual so far".into(), "");
+    }
+    let whole = !answer.unread.iter().any(|u| matters(answer, u));
+    let title = match &answer.outcome {
+        Outcome::Found | Outcome::NothingUnusual if whole => {
+            if answer.about.is_empty() {
+                "Nothing wrong was found on this computer"
+            } else {
+                "Nothing unusual about it"
+            }
+        }
+        Outcome::Found | Outcome::NothingUnusual => "Nothing wrong was found, but not everything could be read",
+        Outcome::NotPresent(what) => return missing(what),
+        Outcome::NotExplained => "sysman does not know what this message means",
+        Outcome::NotRead(_) => "sysman could not read what it needs to answer this",
+        Outcome::NotKnown(words) => {
+            let title = if words.is_empty() {
+                "sysman did not understand the question".to_owned()
+            } else if words.len() > LONG_NAMES {
+                "sysman knows none of the names in this text".to_owned()
+            } else {
+                format!("Nothing on this computer is called “{words}”")
+            };
+            return (
+                title,
+                "The name of a program, service or device works best. Everyday words are only understood in English.",
+            );
+        }
+    };
+    (title.into(), "")
+}
+
+fn missing(what: &str) -> (String, &'static str) {
+    let known = match what {
+        "sound" => "This computer has no sound hardware",
+        "bluetooth" => "This computer has no Bluetooth adapter",
+        "wireless" => "This computer has no Wi-Fi adapter",
+        "network" => "This computer has no network adapter",
+        "graphics" => "This computer has no graphics card",
+        "battery" => "This computer has no battery",
+        "display" => "No screen is connected",
+        "camera" => "No camera is connected",
+        "printer" => "No printer is connected by cable",
+        _ => "",
+    };
+    match what {
+        _ if known.is_empty() => (
+            format!("“{what}” is not here any more"),
+            "It may have ended, or been removed or renamed.",
+        ),
+        "printer" => (known.into(), "A printer in the network is not seen by sysman."),
+        _ => (
+            known.into(),
+            "That is what the system reports. A part that is broken, unplugged or switched off in the computer's \
+             firmware looks the same.",
+        ),
     }
 }
 

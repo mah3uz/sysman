@@ -7,6 +7,7 @@ _sysmanctl() {
         [connections]='--listening --json --limit --help'
         [files]='--deleted --json --limit --help'
         [boot]='--compare --json --limit --help'
+        [why]='--json --limit --help'
         [changes]='--since --json --limit --help'
         [logs]='--similar --json --limit --help'
         [moment]='--json --limit --help'

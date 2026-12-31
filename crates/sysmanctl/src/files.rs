@@ -73,6 +73,7 @@ pub struct Data {
     pub deleted_files: Vec<Gone>,
     pub deleted_bytes: Option<u64>,
     pub mounts_inside: Vec<String>,
+    pub see: Option<String>,
     pub more: Option<More>,
     pub not_read: Vec<NotRead>,
 }
@@ -242,6 +243,7 @@ fn users(source: &dyn Source, typed: &str, limit: usize, data: &mut Data) -> boo
         .iter()
         .map(|m| outside(&m.to_string_lossy()))
         .collect();
+    data.see = data.programs.first().map(|p| format!("sysmanctl why {}", p.pid));
     short(data, &answer.missed, users.found.others.as_deref());
     true
 }
@@ -292,6 +294,7 @@ fn of_process(source: &dyn Source, pid: u32, limit: Option<usize>, data: &mut Da
             plural(count, "file", "files")
         );
         data.programs.push(shown);
+        data.see = Some(format!("sysmanctl why {pid}"));
     } else {
         data.summary = format!("Process {pid} has no file open.");
     }
@@ -420,6 +423,9 @@ fn text(data: &Data) -> String {
     }
     if let Some(more) = &data.more {
         let _ = writeln!(out, "{}", more.line());
+    }
+    if let Some(see) = &data.see {
+        let _ = writeln!(out, "see: {see}");
     }
     common::not_read_text(&mut out, &data.not_read);
     out
@@ -617,6 +623,7 @@ mod tests {
         assert_eq!(json["complete"], true);
         let command = json["programs"][0]["command"].as_str().unwrap();
         assert!(text.contains(command), "text and JSON say the same: {command}");
+        understood(json["see"].as_str().unwrap());
     }
 
     #[test]

@@ -407,6 +407,7 @@ pub(crate) mod tests {
             crate::Command::Processes | crate::Command::Services | crate::Command::Connections => {}
             crate::Command::Files => assert!(!options.words.is_empty() || options.deleted, "{command}"),
             crate::Command::Boot => {}
+            crate::Command::Why => assert!(!options.words.is_empty(), "{command}"),
             _ => panic!("{command}"),
         }
     }

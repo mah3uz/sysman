@@ -47,6 +47,17 @@ up, and what failed.
 sets it beside earlier starts: what got slower and what changed before it.
 Needs systemd.
 .TP
+\fBwhy\fR \fITHING\fR|\fIWORDS\fR
+For a PID or the name of a running program, why it runs and what would start it
+again. For a unit, a mount point or words such as
+.I slow
+or
+.IR "disk full" ,
+the likely causes, each with its evidence and how sure it is. Repairs are only
+named;
+.B sysmanctl why \-\-help
+lists the words.
+.TP
 \fBchanges\fR [\fB\-\-since\fR \fIWHEN\fR]
 What changed, newest first; without a time, the last 24 hours.
 \fIWHEN\fR is such as 2h, 3d, yesterday, tue or 2026\-12\-01.
