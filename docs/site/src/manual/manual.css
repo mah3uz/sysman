@@ -1,0 +1,532 @@
+html {
+  scroll-behavior: auto;
+}
+/* these stay in view, so focus must not scroll the page to get them out of the scroll padding */
+:is(header:has(> nav), .side, .fold) :is(a, button, summary) {
+  scroll-margin-top: -8rem;
+}
+
+.manual-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 6rem;
+}
+.side {
+  display: none;
+}
+
+.fold {
+  position: sticky;
+  top: 4rem;
+  z-index: 30;
+  margin-inline: -1rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+.fold summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 550;
+  cursor: pointer;
+  list-style: none;
+}
+.fold summary:focus-visible {
+  outline-offset: -3px;
+}
+.fold summary::-webkit-details-marker {
+  display: none;
+}
+.fold summary svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.fold summary::after {
+  content: '';
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: 0 0.25rem 0.2rem auto;
+  border-right: 1.8px solid var(--muted);
+  border-bottom: 1.8px solid var(--muted);
+  transform: rotate(45deg);
+}
+.fold[open] summary::after {
+  margin-bottom: -0.2rem;
+  transform: rotate(-135deg);
+}
+.fold nav {
+  position: absolute;
+  inset: 100% 0 auto;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--canvas);
+  max-height: calc(100dvh - 8rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0.5rem 1rem;
+}
+
+@media (min-width: 640px) {
+  .fold {
+    margin-inline: -1.5rem;
+  }
+  .fold summary {
+    padding-inline: 1.5rem;
+  }
+  .fold nav {
+    padding-inline: 1rem;
+  }
+}
+@media (max-width: 1023px) {
+  html {
+    scroll-padding-top: 8rem;
+  }
+}
+@media (min-width: 1024px) {
+  .manual-page {
+    grid-template-columns: 17rem minmax(0, 43rem);
+    column-gap: clamp(3rem, 7vw, 6.5rem);
+  }
+  .fold {
+    display: none;
+  }
+  .side {
+    display: block;
+    position: sticky;
+    top: 4rem;
+    align-self: start;
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-left: -0.75rem;
+    padding: 2.75rem 0.25rem 2rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+}
+
+.contents {
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+.contents a {
+  display: flex;
+  gap: 0.6rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: 0.5rem;
+  color: var(--muted);
+  transition: color 0.15s ease;
+}
+.contents a:hover {
+  color: var(--text);
+  background: var(--line);
+}
+.contents a:focus-visible {
+  outline-offset: -2px;
+}
+.contents a.here {
+  color: var(--text);
+  font-weight: 550;
+}
+.contents a[aria-current] {
+  color: var(--blue);
+}
+.contents .number {
+  width: 1.15rem;
+  flex-shrink: 0;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--subtle);
+}
+.contents ol {
+  margin: 0.15rem 0 0.5rem 1.3rem;
+  border-left: 1px solid var(--line-strong);
+  padding-left: 0.45rem;
+}
+.contents ol a {
+  padding-block: 0.3rem;
+}
+@media (pointer: coarse) {
+  .contents a,
+  .contents ol a {
+    padding-block: 0.6rem;
+  }
+}
+
+.manual {
+  color: var(--muted);
+  line-height: 1.7;
+}
+.manual > header {
+  padding: 2.5rem 0 1rem;
+}
+.manual h1,
+.manual h2,
+.manual h3,
+.manual b,
+.manual dt,
+.manual th {
+  color: var(--text);
+}
+.manual h1 {
+  margin-top: 0.6rem;
+  font-size: clamp(2rem, 1.5rem + 2vw, 3rem);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+.manual .lead {
+  margin-top: 1.1rem;
+  font-size: 1.125rem;
+}
+.manual .chapter {
+  margin-top: 3rem;
+  border-top: 1px solid var(--line);
+  padding-top: 2.75rem;
+}
+.manual .chapter:last-of-type {
+  min-height: calc(100dvh - 9rem);
+}
+.manual h2 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.manual h2 .number {
+  margin-right: 0.8rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--subtle);
+}
+.manual h3 {
+  margin-top: 2.5rem;
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+.manual .heading::after {
+  content: '#';
+  margin-left: 0.4em;
+  font-weight: 400;
+  color: var(--blue);
+  opacity: 0;
+}
+.manual .heading:hover::after,
+.manual .heading:focus-visible::after {
+  opacity: 1;
+}
+
+.manual p,
+.manual ul,
+.manual .do,
+.manual dl,
+.manual table,
+.manual figure,
+.manual .chapter .relative {
+  margin-top: 1rem;
+}
+.manual h3 + * {
+  margin-top: 0.6rem;
+}
+.manual b {
+  font-weight: 550;
+}
+.manual p a,
+.manual li a,
+.manual dd a,
+.manual td a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--blue) 45%, transparent);
+  text-underline-offset: 0.2em;
+}
+.manual :is(p, li, dd, td) a:hover {
+  text-decoration-color: currentColor;
+}
+.manual :is(p, li, dd, td, th, dt, figcaption) code {
+  padding: 0.1em 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 0.35em;
+  font-size: 0.85em;
+  color: var(--text);
+  background: var(--canvas-2);
+  overflow-wrap: anywhere;
+}
+.manual kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0.05em 0.45em;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 0.4em;
+  font-size: 0.8em;
+  line-height: 1.5;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.manual ul {
+  padding-left: 1.15rem;
+  list-style: disc;
+}
+.manual ul li::marker {
+  color: var(--subtle);
+}
+.manual ul li + li {
+  margin-top: 0.4rem;
+}
+.manual .do {
+  counter-reset: step;
+}
+.manual .do > li {
+  position: relative;
+  padding-left: 2.4rem;
+  counter-increment: step;
+}
+.manual .do > li + li {
+  margin-top: 0.75rem;
+}
+.manual .do > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.1rem;
+  display: grid;
+  place-items: center;
+  width: 1.55rem;
+  height: 1.55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.manual dl > div + div {
+  margin-top: 0.9rem;
+}
+.manual dt {
+  font-weight: 550;
+}
+.manual .screens > div {
+  border-top: 1px solid var(--line);
+  padding-top: 0.9rem;
+}
+.manual .screens dt kbd {
+  margin-left: 0.6rem;
+  font-weight: 400;
+}
+
+.manual .example {
+  margin-top: 0.4rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+.manual .example code {
+  padding: 0;
+  border: 0;
+  font-size: 1em;
+  background: none;
+}
+.manual .example code::before {
+  content: '$ ';
+  color: var(--blue);
+}
+.manual .options {
+  margin-top: 0.4rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.925rem;
+}
+.manual .options li {
+  display: grid;
+  gap: 0 1rem;
+}
+.manual .options li + li {
+  margin-top: 0.3rem;
+}
+.manual .options code {
+  justify-self: start;
+}
+@media (min-width: 640px) {
+  .manual .options li {
+    grid-template-columns: 15.5rem minmax(0, 1fr);
+  }
+}
+
+.manual .note {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--surface);
+}
+
+.manual table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.925rem;
+  line-height: 1.55;
+}
+.manual th {
+  font-weight: 550;
+  text-align: left;
+}
+.manual thead th {
+  padding-bottom: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--subtle);
+}
+.manual :is(tbody th, td) {
+  border-top: 1px solid var(--line);
+  padding-block: 0.55rem;
+  vertical-align: top;
+}
+.manual :is(th, td):not(:last-child) {
+  padding-right: 1rem;
+}
+.manual tbody th code {
+  white-space: nowrap;
+}
+.manual .group th {
+  padding-top: 1.5rem;
+  border-top: 0;
+}
+.manual .group code {
+  margin-right: 0.35rem;
+}
+.manual .group + tr > * {
+  border-color: var(--line-strong);
+}
+.manual .keys td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+@media (max-width: 639px) {
+  .manual :is(th, td):not(:last-child) {
+    padding-right: 0.6rem;
+  }
+  .manual table {
+    font-size: 0.875rem;
+  }
+  .manual .stack :is(tbody, tr, th, td) {
+    display: block;
+  }
+  .manual .stack thead {
+    display: none;
+  }
+  .manual .stack tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.15rem 1rem;
+    border-top: 1px solid var(--line);
+    padding-block: 0.6rem;
+  }
+  .manual .stack tbody tr > * {
+    border: 0;
+    padding: 0;
+  }
+  .manual .stack tr > :nth-child(3) {
+    width: 100%;
+  }
+  .manual .stack tr.group {
+    border: 0;
+    padding-top: 1.4rem;
+  }
+}
+
+.manual figure {
+  margin-block: 1.75rem;
+}
+.manual figure button {
+  border-radius: 0.875rem;
+}
+.manual figcaption {
+  margin-top: 0.8rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--subtle);
+}
+
+.manual .steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin-top: 2.75rem;
+  font-size: 0.875rem;
+}
+.manual .steps a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding-block: 0.25rem;
+  color: var(--muted);
+}
+.manual .steps a:hover {
+  color: var(--text);
+}
+
+@media print {
+  :root,
+  :root[data-theme] {
+    color-scheme: light !important;
+    --canvas: #fff;
+    --canvas-2: #f3f4f7;
+    --surface: #fff;
+    --line: #d5d8e0;
+    --line-strong: #aeb3c0;
+    --text: #000;
+    --muted: #222;
+    --subtle: #555;
+    --blue: #0050a8;
+    --shot-shadow: 0 0 0 1px #aeb3c0;
+  }
+  header:has(> nav),
+  footer,
+  .side,
+  .fold,
+  .manual .steps,
+  .manual .relative > button {
+    display: none !important;
+  }
+  .manual-page {
+    display: block;
+    max-width: none;
+    padding: 0;
+  }
+  .manual {
+    font-size: 10.5pt;
+    line-height: 1.5;
+  }
+  .manual .chapter:last-of-type {
+    min-height: 0;
+  }
+  .manual :is(h2, h3) {
+    break-after: avoid;
+  }
+  .manual :is(figure, tr, .do > li, dl > div, .relative) {
+    break-inside: avoid;
+  }
+  .manual figure {
+    max-width: 12cm;
+  }
+  .manual .relative,
+  .manual .relative * {
+    color: #000 !important;
+    background: #f3f4f7 !important;
+    box-shadow: none !important;
+  }
+  .manual pre {
+    white-space: pre-wrap;
+  }
+}
