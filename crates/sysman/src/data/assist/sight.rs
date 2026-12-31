@@ -54,6 +54,10 @@ pub(super) fn of_change(file: &str, before: Option<&str>, after: &str) -> Vec<St
     all
 }
 
+pub(super) fn of_host(host: &str) -> Option<String> {
+    mixed(host).as_deref().map(two_alphabets)
+}
+
 fn long_line(text: &str) -> Option<String> {
     let longest = text.lines().map(|line| line.chars().count()).max()?;
     (longest > LONG_LINE)

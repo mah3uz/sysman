@@ -531,7 +531,7 @@ pub(super) fn starts(script: &Script, places: &Places, ground: &Ground) -> Start
         }
     }
     for (_, value) in script.sets.iter().filter(|(_, value)| !value.open) {
-        for part in value.text.split([':', ' ']) {
+        for part in value.text.split([':', ' ', '|']) {
             if look.is_program(part) {
                 all.add(part, How::Can, look.makes(part));
             }
@@ -583,9 +583,7 @@ impl Look<'_> {
             return;
         }
         if program.text.contains('/') {
-            if self.outside(&program.text) {
-                all.add(&program.text, how, self.makes(&program.text));
-            }
+            self.started(&program.text, how, all);
         } else {
             self.by_name(&program.text, how, all);
         }
@@ -595,8 +593,11 @@ impl Look<'_> {
         }
         if let Some(interpreter) = of(program) {
             for file in its_files(interpreter, args) {
-                if self.outside(&file) {
-                    all.add(&file, how, self.makes(&file));
+                self.started(&file, how, all);
+            }
+            if !SHELLS.contains(&program) {
+                for text in args.iter().skip(1).chain(&run.fed).filter(|word| !word.glob) {
+                    self.in_code(&text.text, all);
                 }
             }
             if let Some((module, rest)) = module(program, args) {
@@ -617,8 +618,10 @@ impl Look<'_> {
         let packages =
             rights::PACKAGES.contains(&program) && !rights::reads(program, args.first().map(|word| word.text.as_str()));
         for word in args.iter().filter(|word| !word.open && !word.glob) {
-            let text = word.text.split_once('=').map_or(word.text.as_str(), |(_, value)| value);
-            let starts = if packages {
+            let (option, text) = word.text.split_once('=').unwrap_or(("", &word.text));
+            let starts = if option.contains("script") && has_end(text, SCRIPTS) {
+                self.outside(text)
+            } else if packages {
                 has_end(text, PACKAGE_FILES) && self.outside(text)
             } else {
                 !is_quiet(program) && self.is_program(text)
@@ -626,6 +629,24 @@ impl Look<'_> {
             if starts {
                 all.add(text, How::Can, self.makes(text));
             }
+        }
+    }
+
+    fn started(&self, file: &str, how: How, all: &mut Starts) {
+        let made = self.makes(file);
+        if made || self.outside(file) {
+            all.add(file, how, made);
+        }
+    }
+
+    /// Scripts that are named in a text that is code itself, as in `python3 -c "exec(open('/x.py').read())"`.
+    fn in_code(&self, code: &str, all: &mut Starts) {
+        if !code.contains(['(', '\n', ';', ' ']) {
+            return;
+        }
+        let names = code.split(|c: char| c.is_whitespace() || "'\"()[],;`".contains(c));
+        for name in names.filter(|name| name.contains('/') && has_end(name, SCRIPTS)) {
+            self.started(name, How::Can, all);
         }
     }
 
@@ -638,7 +659,7 @@ impl Look<'_> {
             if !made && !file.is_file() {
                 continue;
             }
-            if of_root(&file) {
+            if !made && of_root(&file) {
                 return;
             }
             let hides_another = is_quiet(program) || RAISERS.contains(&program) || SHELLS.contains(&program);
@@ -729,6 +750,7 @@ impl Look<'_> {
                 let may_run = about.permissions().mode() & 0o111 != 0;
                 about.is_file() && (has_end(text, PROGRAMS) || may_run && plain || starts_as_program(path))
             }
+            None if text.contains(char::is_whitespace) => false,
             None => has_end(text, PROGRAMS) || plain && paths.iter().any(|path| self.made.contains(path)),
         };
         is_one && self.outside(text)

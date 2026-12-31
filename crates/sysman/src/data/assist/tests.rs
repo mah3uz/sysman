@@ -461,6 +461,25 @@ fn a_no_and_a_yes_that_comes_too_late_do_nothing() {
 }
 
 #[test]
+fn a_look_at_a_file_that_never_ends_holds_up_neither_a_stop_nor_the_next_yes() {
+    let stops = Stops::default();
+    let (_open, never) = mpsc::channel::<()>();
+    let presses = stops.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        presses.add(7);
+    });
+    let start = Instant::now();
+    assert_eq!(desk::in_time(&stops, 7, move || never.recv().is_ok()), None);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(desk::in_time(&stops, 8, || true), Some(true));
+    assert_eq!(
+        desk::in_time(&stops, 8, || -> bool { panic!("as a check could") }),
+        None
+    );
+}
+
+#[test]
 fn a_stop_right_after_the_yes_is_not_lost() {
     let run = |outside: &Path| format!("sleep 2; touch {}/made", outside.display());
     let mut scene = Scene::runs(run);

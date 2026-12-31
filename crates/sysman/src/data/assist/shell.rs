@@ -1,3 +1,4 @@
+use super::later::GIT_RUNS;
 use super::programs::{RAISERS, SCRIPTS, SHELLS, interprets, is_quiet, looks_run, takes_texts};
 use super::rights::{self, name};
 
@@ -59,6 +60,14 @@ const LONG_WITH_VALUE: &[&str] = &[
 const READ_AGAIN: &[&str] = &["eval", "trap", "watch"];
 /// With `-c` they are given a text that a shell reads.
 const TOLD_COMMANDS: &[&str] = &["su", "runuser", "script"];
+/// The value of this option of theirs is a command.
+const TAKE_COMMANDS: &[(&str, &str)] = &[
+    ("tar", "-I"),
+    ("tar", "-F"),
+    ("rsync", "-e"),
+    ("man", "-P"),
+    ("man", "-H"),
+];
 /// The value of an option with such a name is a command.
 const NAMES_A_COMMAND: &[&str] = &[
     "program", "command", "exec", "askpass", "rsh", "action", "pager", "editor",
@@ -290,10 +299,21 @@ impl Script {
         while let Some((at, word)) = words.next() {
             let text = word.text.as_str();
             let (option, value) = text.split_once('=').unwrap_or((text, ""));
-            let code = if TOLD_COMMANDS.contains(&program)
-                && !text.starts_with("--")
-                && text.starts_with('-')
-                && text.ends_with('c')
+            if program == "git" && text == "-c" {
+                if let Some((_, setting)) = words.next()
+                    && let Some((key, value)) = setting.text.split_once('=')
+                    && GIT_RUNS.iter().any(|name| key.to_lowercase().contains(name))
+                {
+                    self.unclear |= setting.open || setting.glob;
+                    self.take(value.trim_start_matches('!'), depth + 1);
+                }
+                continue;
+            }
+            let code = if TAKE_COMMANDS.contains(&(program, text))
+                || TOLD_COMMANDS.contains(&program)
+                    && !text.starts_with("--")
+                    && text.starts_with('-')
+                    && text.ends_with('c')
                 || text.starts_with("--")
                     && !text.starts_with("--no-")
                     && option.split('-').any(|part| NAMES_A_COMMAND.contains(&part))

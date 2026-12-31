@@ -173,7 +173,7 @@ const HARMLESS: &[&str] = &[
     "journalctl",
 ];
 /// Settings of git that name a program.
-const GIT_RUNS: &[&str] = &[
+pub(super) const GIT_RUNS: &[&str] = &[
     "alias.",
     "hookspath",
     "pager",
