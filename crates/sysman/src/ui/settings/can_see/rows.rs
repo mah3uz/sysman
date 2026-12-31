@@ -3,7 +3,7 @@ use schema::activity::{ActivityMode, ActivityState};
 use super::facts::{Desktop, Facts, Join, Set, Systemd};
 use crate::charts::format::{bytes, plural};
 use crate::data::agent::{Agent, Missing};
-use crate::data::assist::{Choice, none_found};
+use crate::data::assist::Choice;
 use crate::data::deletion::{Problem, length};
 use crate::data::helper;
 use crate::ui::widgets::state::RESTART;
@@ -61,6 +61,7 @@ pub enum Place {
     Modules,
     Alerts,
     Helper,
+    Assistants,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -544,6 +545,8 @@ fn others(f: &Facts) -> Row {
     }
 }
 
+const ADD: Step = Step::Open("Show the assistants", Place::Assistants);
+
 fn assistant(found: Option<&[Agent]>) -> Row {
     let about = "A program of another maker that Ask can hand a question to. It is optional, and starts only when you \
                  press Send.";
@@ -558,7 +561,7 @@ fn assistant(found: Option<&[Agent]>) -> Row {
     let unasked = |a: &&Agent| a.hosting == Err(Missing::Unasked);
     let Some(first) = found.iter().find(unasked).or(found.first()) else {
         let without = "Ask still answers from what sysman finds itself.";
-        return row.lacks(State::NotInstalled, without, [say(none_found().text)]);
+        return row.lacks(State::NotInstalled, without, [ADD]);
     };
     row.known_as = first.name;
     let state = match &first.hosting {
@@ -568,7 +571,7 @@ fn assistant(found: Option<&[Agent]>) -> Row {
     let choice = Choice::of(first.clone());
     let problem = choice.problem().map(|p| (p.title.clone(), p.text.clone()));
     let (title, text) = problem.unwrap_or_default();
-    row.lacks(state, format!("{title}."), [say(text)])
+    row.lacks(state, format!("{title}."), [say(text), ADD])
 }
 
 #[derive(Debug, Clone, PartialEq)]

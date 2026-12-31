@@ -11,6 +11,7 @@ use crate::ui::closing::{self, Loss};
 use crate::ui::widgets::confirm::Confirm;
 
 mod drawn;
+mod line;
 #[cfg(debug_assertions)]
 pub mod scene;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub mod tests;
 mod words;
 
 pub use drawn::{next_step, progress};
+pub use line::{Line, line};
 pub use words::{came_of_it, fetches, removing, state};
 
 const POLL: Duration = Duration::from_millis(150);
