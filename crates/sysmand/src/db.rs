@@ -2324,20 +2324,30 @@ mod tests {
 
     #[test]
     fn the_vacuum_finds_every_page_it_needs_already_read() {
+        // all connections of a process share one page cache, so the other tests would push pages out of it
+        if std::env::var_os("ONE_TEST").is_none() {
+            let name = "db::tests::the_vacuum_finds_every_page_it_needs_already_read";
+            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+            let alone = alone.args(["--exact", name]).env("ONE_TEST", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&alone.stdout);
+            assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = packed_with_gaps(&dir);
         // room for all of it, so that each page counts once
         db.conn.pragma_update(None, "cache_size", -200_000).unwrap();
-        db.conn.execute_batch("PRAGMA shrink_memory").unwrap();
         let (all, free) = (db.pages("page_count").unwrap(), db.pages("freelist_count").unwrap());
         assert!(free > 100, "{free} free pages");
+        // after the counts, which read the first page
+        db.conn.execute_batch("PRAGMA shrink_memory").unwrap();
         pages_read(&db);
         let mut at = ReadAhead::default();
         while db.read_some(&mut at).unwrap() {}
         let (read, used) = (pages_read(&db), all - free);
-        assert!(
-            (used..used + 10).contains(&read),
-            "{read} of {used}: a hard disk takes 10 ms for each page left out, while no sample is written"
+        assert_eq!(
+            read, used,
+            "a hard disk takes 10 ms for each page left out, while no sample is written"
         );
     }
 
