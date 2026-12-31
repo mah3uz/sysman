@@ -527,6 +527,7 @@ pub mod tests {
         conn: Connection,
     }
 
+    #[allow(clippy::new_without_default)]
     impl Recorded {
         pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();

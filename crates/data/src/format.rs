@@ -192,7 +192,6 @@ pub fn clock(t: f64, pattern: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
 /// why.rs words its notes as clauses; they stand alone here.
 pub fn sentence_case(s: &str) -> String {
     let mut chars = s.chars();

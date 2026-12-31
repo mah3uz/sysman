@@ -41,8 +41,7 @@ const SESSION_UNITS: &[&str] = &[
     "dbus-broker",
 ];
 
-/// A unit name that is safe to hand to `systemctl restart`: well formed, a service, socket or mount, and not one
-/// whose restart takes the session down. Transient D-Bus activated services come and go on their own.
+/// Safe to hand to `systemctl restart`: a well formed service, socket or mount that the session does not hang on.
 pub fn restartable_unit(name: &str) -> bool {
     let Some(stem) = [".service", ".socket", ".mount"]
         .into_iter()

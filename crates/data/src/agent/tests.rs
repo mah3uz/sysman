@@ -206,6 +206,7 @@ impl Fake {
         }
     }
 
+    #[allow(clippy::explicit_write)]
     fn turn(&mut self, manner: &str, request: &Value) -> &'static str {
         let once = json!({ "optionId": "once", "name": "Allow", "kind": "allow_once" });
         let always = json!({ "optionId": "always", "name": "Always", "kind": "allow_always" });

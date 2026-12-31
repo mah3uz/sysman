@@ -2400,6 +2400,7 @@ impl Processes {
     }
 }
 
+/// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
 fn value_row(value: String, detail: Option<String>, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div()
