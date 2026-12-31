@@ -1014,7 +1014,7 @@ impl Explorer {
                     .small()
                     .icon(Icon::new(if live { IconName::Pause } else { IconName::Play }))
                     .label(if live { "Live" } else { "Resume live" })
-                    .when(live, |b| b.text_color(t.green).bg(t.green.opacity(0.12)))
+                    .when(live, |b| b.text_color(t.ink(t.green)).bg(t.green.opacity(0.12)))
                     .tooltip(if live {
                         "Pause at the current window"
                     } else {
@@ -1319,7 +1319,9 @@ impl Explorer {
                                 })
                                 .size_3p5()
                                 .mt(px(1.))
-                                .text_color(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                .text_color(
+                                    t.ink(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                ),
                             )
                             .child(
                                 div()
@@ -1636,11 +1638,13 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(
-                self.error
-                    .clone()
-                    .map(|e| div().p(rem_px(14.)).text_size(t.caption).text_color(t.orange).child(e)),
-            )
+            .children(self.error.clone().map(|e| {
+                div()
+                    .p(rem_px(14.))
+                    .text_size(t.caption)
+                    .text_color(t.ink(t.orange))
+                    .child(e)
+            }))
             .children(rows)
             .when(count == 0, |d| {
                 d.child(
@@ -1978,7 +1982,7 @@ impl Explorer {
                                             IconName::Plus
                                         })
                                         .text_color(
-                                            chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t)),
+                                            chosen.map_or(t.text_secondary, |s| t.ink(Hue::PROCESSES[s.slot].color(t))),
                                         ),
                                     )
                                     .disabled(chosen.is_none() && full)

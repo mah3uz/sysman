@@ -692,7 +692,7 @@ impl Settings {
             State::Error(_) => t.red,
             State::Off | State::NotInstalled => t.text_tertiary,
         };
-        let (green, dim) = (t.green, t.text_tertiary);
+        let (green, dim) = (t.ink(t.green), t.text_tertiary);
         let label = match (&state, module.as_ref().and_then(|m| m.version.as_deref())) {
             (State::Running, Some(v)) => format!("Running · {v}"),
             _ => state.label().to_owned(),
@@ -773,7 +773,7 @@ fn error_row(text: SharedString, cx: &App) -> AnyElement {
         .flex_row()
         .gap(rem_px(7.))
         .text_size(t.caption)
-        .text_color(t.red)
+        .text_color(t.ink(t.red))
         .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
         .child(div().min_w_0().child(text))
         .into_any_element()

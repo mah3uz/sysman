@@ -606,7 +606,7 @@ fn peer(id: (&'static str, usize), remote: String, value: String, here: bool, cx
         .text_size(t.caption)
         .font_features(t.numbers.clone())
         .when(here, |d| d.font_weight(t.weight_semibold))
-        .hover(|d| d.text_color(t.blue))
+        .hover(|d| d.text_color(t.ink(t.blue)))
         .child(div().flex_1().min_w_0().truncate().child(remote))
         .child(div().flex_shrink_0().text_color(t.text_secondary).child(value))
 }

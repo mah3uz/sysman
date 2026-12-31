@@ -387,7 +387,7 @@ fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) 
                 .flex_row()
                 .items_center()
                 .gap(rem_px(5.))
-                .child(Icon::new(arrow).small().text_color(color))
+                .child(Icon::new(arrow).small().text_color(t.ink(color)))
                 .child(
                     div()
                         .text_size(HEADER_VALUE)
@@ -412,7 +412,7 @@ fn stat(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElement +
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -505,7 +505,7 @@ impl Network {
                     .children(views::switch(Tab::Network, cx))
                     .child(div().text_size(t.caption).text_color(t.text_secondary).child(summary))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.small_caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.small_caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(big_rate(
@@ -597,7 +597,7 @@ impl Network {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .child(Icon::new(arrow).xsmall().text_color(color))
+                    .child(Icon::new(arrow).xsmall().text_color(t.ink(color)))
                     .child(
                         div()
                             .font_features(t.numbers.clone())
@@ -730,7 +730,7 @@ impl Network {
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .child(Icon::new(arrow).xsmall().text_color(colour))
+                .child(Icon::new(arrow).xsmall().text_color(t.ink(colour)))
                 .child(value)
         };
         let right = div()
@@ -788,14 +788,14 @@ impl Network {
             .gap(rem_px(12.))
             .py(rem_px(9.))
             .cursor_pointer()
-            .when(!a.connected, |d| d.opacity(0.55))
+            .when(!a.connected, |d| d.text_color(t.text_secondary))
             .child(
                 div()
                     .w(rem_px(22.))
                     .pt(rem_px(2.))
                     .flex()
                     .justify_center()
-                    .child(Icon::new(glyph).small().text_color(glyph_colour)),
+                    .child(Icon::new(glyph).small().text_color(t.ink(glyph_colour))),
             )
             .child(
                 div()

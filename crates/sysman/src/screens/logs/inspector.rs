@@ -226,7 +226,7 @@ impl Logs {
                             div()
                                 .pt(px(2.))
                                 .text_size(t.small_caption)
-                                .text_color(t.blue)
+                                .text_color(t.ink(t.blue))
                                 .child(if shown {
                                     "Showing its entries · click to show all".to_string()
                                 } else if card.count > 1 {

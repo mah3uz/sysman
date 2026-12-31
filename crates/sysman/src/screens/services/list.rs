@@ -534,7 +534,9 @@ impl table::Rows for UnitRows {
                     Tone::Quiet => t.text_secondary,
                     _ => t.text,
                 };
-                status(tone.colour(t), word).text_color(colour).into_any_element()
+                status(tone.colour(t), word)
+                    .text_color(t.ink(colour))
+                    .into_any_element()
             }
             Col::Name => div()
                 .flex()

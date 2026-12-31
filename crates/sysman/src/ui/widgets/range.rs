@@ -455,7 +455,7 @@ pub fn not_kept(scope: Scope, cx: &App) -> Option<Div> {
     let now = now_s();
     let text = too_old(scope.kept(limits), period(scope, cx).bounds(now as f64), now)?;
     let t = theme(cx);
-    Some(caption(text, cx).text_color(t.orange))
+    Some(caption(text, cx).text_color(t.ink(t.orange)))
 }
 
 fn too_old((what, days): (&str, u32), (from, to): (i64, i64), now: i64) -> Option<String> {

@@ -44,7 +44,7 @@ pub fn state(state: State, title: impl Into<SharedString>, detail: impl Into<Sha
     panel()
         .flex_col()
         .px(rem_px(24.))
-        .child(Icon::new(state.icon()).size_6().text_color(t.text_tertiary))
+        .child(Icon::new(state.icon()).size_6().text_color(t.faint))
         .child(
             div()
                 .text_center()
@@ -101,7 +101,7 @@ pub fn banner(icon: IconName, text: impl Into<SharedString>, cx: &App) -> Div {
             .text_size(t.caption),
         t,
     )
-    .child(Icon::new(icon).small().text_color(t.orange).flex_shrink_0())
+    .child(Icon::new(icon).small().text_color(t.ink(t.orange)).flex_shrink_0())
     .child(div().min_w_0().child(text.into()))
 }
 

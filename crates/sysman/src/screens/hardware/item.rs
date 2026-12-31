@@ -143,7 +143,7 @@ fn status_chip(t: &Theme, text: impl Into<SharedString>, colour: Hsla) -> Div {
         .px(rem_px(8.))
         .rounded_full()
         .bg(colour.opacity(0.14))
-        .text_color(colour)
+        .text_color(t.ink(colour))
         .text_size(t.caption)
         .font_weight(t.weight_medium)
         .whitespace_nowrap()
@@ -214,7 +214,7 @@ fn big(value: String, label: &str, colour: Hsla, t: &Theme) -> Div {
             div()
                 .text_size(rem_px(20.))
                 .font_weight(t.weight_semibold)
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .font_features(t.numbers.clone())
                 .child(value),
         )
@@ -571,7 +571,7 @@ impl Hardware {
             .items_center()
             .gap(px(4.))
             .text_size(rem_px(12.))
-            .text_color(t.blue)
+            .text_color(t.ink(t.blue))
             .cursor_pointer()
             .hover(|d| d.opacity(0.75))
             .child(label)
@@ -721,7 +721,7 @@ impl Hardware {
                                 .justify_end()
                                 .text_size(t.axis)
                                 .line_height(rem_px(STRIP_ROW))
-                                .text_color(now.map_or(t.text_tertiary, |l| load_colour(l.max(30.), t)))
+                                .text_color(now.map_or(t.text_tertiary, |l| t.ink(load_colour(l, t))))
                                 .font_features(t.numbers.clone())
                                 .child(now.map_or("–".into(), |l| format!("{l:.0}%"))),
                         )
@@ -855,7 +855,7 @@ impl Hardware {
                                         .bg(if preferred { t.orange.opacity(0.18) } else { t.card })
                                         .text_size(t.small_caption)
                                         .font_features(t.numbers.clone())
-                                        .text_color(if preferred { t.orange } else { t.text_secondary })
+                                        .text_color(if preferred { t.ink(t.orange) } else { t.text_secondary })
                                         .child(threads.iter().map(u32::to_string).collect::<Vec<_>>().join("/"))
                                 })),
                         )
@@ -2033,16 +2033,13 @@ impl Hardware {
                                     .font_weight(t.weight_semibold)
                                     .child(r.label.clone()),
                             )
-                            .child(
-                                div()
-                                    .font_features(t.numbers.clone())
-                                    .text_color(colour)
-                                    .child(if unplugged {
-                                        "No probe".into()
-                                    } else {
-                                        r.value.map_or("–".into(), fmt)
-                                    }),
-                            ),
+                            .child(div().font_features(t.numbers.clone()).text_color(t.ink(colour)).child(
+                                if unplugged {
+                                    "No probe".into()
+                                } else {
+                                    r.value.map_or("–".into(), fmt)
+                                },
+                            )),
                     )
                     .child(
                         match self

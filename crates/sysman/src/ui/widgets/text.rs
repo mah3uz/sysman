@@ -47,7 +47,7 @@ pub fn key_value(label: impl Into<SharedString>, value: impl Into<SharedString>,
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(color)
+                .text_color(t.ink(color))
                 .font_features(t.numbers.clone())
                 .child(value.into()),
         )

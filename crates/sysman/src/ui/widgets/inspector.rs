@@ -113,7 +113,7 @@ pub fn state_line(
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .font_weight(t.weight_semibold)
                 .child(word.into()),
         )
@@ -249,14 +249,19 @@ pub fn outcome(outcome: Outcome, cx: &App) -> Div {
     match outcome {
         Outcome::Running(text) => line.text_color(t.text_secondary).child(text),
         Outcome::Done(text) => line
-            .text_color(t.green)
+            .text_color(t.ink(t.green))
             .child(Icon::new(IconName::Check).xsmall())
             .child(text),
         Outcome::Failed { title, error } => line
             .flex_col()
             .items_start()
             .gap(rem_px(2.))
-            .child(div().text_color(t.red).font_weight(t.weight_semibold).child(title))
+            .child(
+                div()
+                    .text_color(t.ink(t.red))
+                    .font_weight(t.weight_semibold)
+                    .child(title),
+            )
             .child(caption(error, cx)),
         Outcome::NoAgent { title, command } => line
             .flex_col()

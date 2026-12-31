@@ -2236,7 +2236,9 @@ impl Processes {
             .child(
                 caption(count.map_or(String::new(), |c| format!("{c} processes")), cx)
                     .font_features(t.numbers.clone())
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(t.orange).child(e))),
+                    .when_some(self.error.clone(), |d, e| {
+                        d.child(div().text_color(t.ink(t.orange)).child(e))
+                    }),
             )
     }
 
@@ -2591,7 +2593,7 @@ impl Processes {
         .child(details)
         .children(self.listening_section(p, cx))
         .child(self.files.clone())
-        .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.orange)))
+        .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.ink(t.orange))))
         .child(div().flex().child(range_picker(Scope::Process)))
         .children(not_kept(Scope::Process, cx))
         .when(runs > 0, |d| {

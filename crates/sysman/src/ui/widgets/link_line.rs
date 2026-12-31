@@ -31,6 +31,6 @@ pub fn link_line(
         .tab_index(0)
         .hover(|d| d.bg(t.card_hover))
         .focus_visible(|d| d.border_color(t.blue))
-        .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(tint))
+        .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(t.ink(tint)))
         .child(div().flex_1().min_w_0().overflow_hidden().child(text.into()))
 }

@@ -313,7 +313,7 @@ impl CollectorForm {
             Test::Sent => Some(
                 div()
                     .text_size(t.caption)
-                    .text_color(t.green)
+                    .text_color(t.ink(t.green))
                     .child("Sent")
                     .into_any_element(),
             ),

@@ -669,8 +669,8 @@ impl CollectorForm {
             let restart = match &self.restart {
                 Restart::Idle => None,
                 Restart::Running => Some(Spinner::new().small().into_any_element()),
-                Restart::Done => Some(div().text_color(t.green).child("Restarted").into_any_element()),
-                Restart::Failed(e) => Some(div().text_color(t.red).child(e.clone()).into_any_element()),
+                Restart::Done => Some(div().text_color(t.ink(t.green)).child("Restarted").into_any_element()),
+                Restart::Failed(e) => Some(div().text_color(t.ink(t.red)).child(e.clone()).into_any_element()),
             };
             bar = bar.child(
                 notice(t.blue, "Saved. Changes apply after the collector restarts.", cx)

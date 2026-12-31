@@ -120,7 +120,7 @@ impl Logs {
                     .bottom(rem_px(14.))
                     .left(rem_px(8. + RAIL / 2.))
                     .w(px(1.))
-                    .bg(t.text_tertiary.opacity(0.3)),
+                    .bg(t.faint.opacity(0.3)),
             )
             .children(rows);
         let hidden = boots.len() - shown;
@@ -257,7 +257,7 @@ impl Logs {
                     )))
                     .children(state.map(|s| {
                         div()
-                            .text_color(state_colour)
+                            .text_color(t.ink(state_colour))
                             .when(abrupt, |d| d.font_weight(t.weight_medium))
                             .child(s)
                     }))
@@ -423,7 +423,7 @@ fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElem
             div().w(rem_px(RAIL)).flex_shrink_0().flex().justify_center().child(
                 Icon::new(if lost { IconName::TriangleAlert } else { IconName::Pause })
                     .xsmall()
-                    .text_color(colour),
+                    .text_color(t.ink(colour)),
             ),
         )
         .child(
@@ -431,7 +431,7 @@ fn gap_row(older: &BootSummary, newer: &BootSummary, t: &Theme) -> impl IntoElem
                 .min_w_0()
                 .truncate()
                 .text_size(t.small_caption)
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .font_features(t.numbers.clone())
                 .child(model::off_time(older, newer)),
         )

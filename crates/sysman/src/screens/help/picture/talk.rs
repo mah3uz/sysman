@@ -254,7 +254,12 @@ impl Help {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(10.))
-                            .child(Icon::new(icon).small().text_color(tone.colour(t)).flex_shrink_0())
+                            .child(
+                                Icon::new(icon)
+                                    .small()
+                                    .text_color(t.ink(tone.colour(t)))
+                                    .flex_shrink_0(),
+                            )
                             .child(
                                 div()
                                     .flex_1()

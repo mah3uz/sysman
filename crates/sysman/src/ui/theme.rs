@@ -151,7 +151,6 @@ pub struct Theme {
     pub pink: Hsla,
     pub indigo: Hsla,
 
-    /// The accents to write in, see [`Theme::ink`].
     pub green_text: Hsla,
     pub orange_text: Hsla,
     pub red_text: Hsla,
@@ -160,8 +159,6 @@ pub struct Theme {
     pub purple_text: Hsla,
     pub pink_text: Hsla,
     pub indigo_text: Hsla,
-    /// The lightness at which any other hue can be read.
-    pub hue_text: f32,
 
     pub font: SharedString,
     pub mono: SharedString,
@@ -234,7 +231,6 @@ impl Theme {
         ]
     }
 
-    /// The accents as fills and lines, each with the one to write in.
     fn accents(&self) -> [(Hsla, Hsla); 8] {
         [
             (self.green, self.green_text),
@@ -248,16 +244,19 @@ impl Theme {
         ]
     }
 
-    /// `colour` as text: an accent is too weak on some surfaces to be read. Greys come back as they are.
+    /// `colour` as text, which is the readable form of the accent nearest to it in hue; greys come back as they are.
     pub fn ink(&self, colour: Hsla) -> Hsla {
-        match self.accents().into_iter().find(|(fill, _)| *fill == colour) {
-            Some((_, text)) => text,
-            None if colour.s > 0. => Hsla {
-                l: self.hue_text,
-                ..colour
-            },
-            None => colour,
+        if colour.s == 0. {
+            return colour;
         }
+        let apart = |fill: Hsla| {
+            let turn = (fill.h - colour.h).abs();
+            turn.min(1. - turn)
+        };
+        let accents = self.accents().into_iter();
+        accents
+            .min_by(|a, b| apart(a.0).total_cmp(&apart(b.0)))
+            .map_or(colour, |(_, text)| text)
     }
 
     /// Sizes a screen's right rail with its gutters: a share of the row it ends, between `rail_width` and
@@ -325,7 +324,6 @@ impl Theme {
             purple_text: rgb(0xD899F7).into(),
             pink_text: rgb(0xFF8EA4).into(),
             indigo_text: rgb(0xAAA9F2).into(),
-            hue_text: 0.78,
 
             font: system_fonts().0.clone(),
             mono: system_fonts().1.clone(),
@@ -397,7 +395,6 @@ impl Theme {
             purple_text: rgb(0x8E2BC8).into(),
             pink_text: rgb(0xB9174B).into(),
             indigo_text: rgb(0x4E4AD7).into(),
-            hue_text: 0.23,
             ..Self::dark_at(text_size)
         }
     }
@@ -807,10 +804,6 @@ mod tests {
             for (name, fill) in &accents {
                 check(name, t.ink(*fill), &surfaces);
             }
-            for degrees in [0., 30., 60., 90., 135.] {
-                let heat = gpui::hsla(degrees / 360., 0.68, 0.56, 1.);
-                check(&format!("heat {degrees}"), t.ink(heat), &surfaces);
-            }
             println!("in a badge of its own colour");
             let badge = |fill: Hsla, on: &[&str]| -> Vec<_> {
                 let on = surfaces.iter().filter(|(name, _)| on.contains(name));
@@ -826,6 +819,19 @@ mod tests {
             }
         }
         assert!(weak.is_empty(), "below {READABLE}:1\n{}", weak.join("\n"));
+    }
+
+    #[test]
+    fn writing_in_a_colour_keeps_its_hue_and_leaves_greys_alone() {
+        for t in [Theme::dark(), Theme::light_at(TextSize::Regular)] {
+            for (fill, text) in t.accents() {
+                assert_eq!(t.ink(fill), text);
+                assert_eq!(t.ink(fill.opacity(0.2)), text, "a pale fill is still written in full");
+            }
+            let heat = |degrees: f32| t.ink(gpui::hsla(degrees / 360., 0.68, 0.56, 1.));
+            assert_eq!([0., 45., 135.].map(heat), [t.red_text, t.orange_text, t.green_text]);
+            assert_eq!(t.ink(t.text_secondary), t.text_secondary);
+        }
     }
 
     #[test]

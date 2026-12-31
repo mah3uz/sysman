@@ -434,7 +434,7 @@ impl EnergyFlow {
                         cx,
                         &ink.bold,
                         caption.clone(),
-                        (ink.small, *caption_color),
+                        (ink.small, theme(cx).ink(*caption_color)),
                         p((at.0, at.1 + 13.)),
                         TextAlign::Center,
                     );

@@ -115,7 +115,7 @@ impl Category {
             Self::Ai => t.purple,
             Self::Display => t.blue,
             Self::Media => t.teal,
-            Self::Other => t.text_tertiary,
+            Self::Other => t.faint,
         }
     }
 }
@@ -558,7 +558,7 @@ fn readout(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElemen
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -622,7 +622,7 @@ impl Gpu {
                     )
                     .child(caption(facts.join(" · "), cx))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     })
                     .children(not_kept(Scope::Gpu, cx)),
             )
@@ -1067,7 +1067,7 @@ impl Gpu {
                                 .py(rem_px(2.))
                                 .rounded_full()
                                 .bg(t.orange.opacity(0.16))
-                                .text_color(t.orange)
+                                .text_color(t.ink(t.orange))
                                 .text_size(t.small_caption)
                                 .font_weight(t.weight_medium)
                                 .child(label)

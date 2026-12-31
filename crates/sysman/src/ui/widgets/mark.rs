@@ -52,7 +52,7 @@ pub fn badge(text: impl Into<SharedString>, colour: Hsla, cx: &App) -> Div {
         .px(rem_px(6.))
         .rounded_full()
         .bg(colour.opacity(0.16))
-        .text_color(colour)
+        .text_color(t.ink(colour))
         .text_size(t.small_caption)
         .font_weight(t.weight_medium)
         .child(text.into())
