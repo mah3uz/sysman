@@ -506,6 +506,8 @@ mod tests {
             "login of 'x: Permission denied' was not possible",
             "unknown command \"open /etc/shadow: permission denied\"",
             "user agent “Address already in use”",
+            "unknown command \"open /etc/shadow failed (13: Permission denied)\"",
+            "login failed (13: Permission denied) for user root",
             "If you see \"Address already in use\", change the port",
             "address already in use is handled by trying the next port",
             "/etc/x: No such file or directory, using the defaults",
