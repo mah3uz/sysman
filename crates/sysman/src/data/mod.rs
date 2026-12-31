@@ -3,6 +3,7 @@ pub mod agent;
 pub mod asn;
 pub mod bookmarks;
 pub mod boot;
+pub mod calm;
 pub mod cause;
 pub mod changes;
 pub mod checks;
