@@ -31,10 +31,11 @@ const facts = [
     <div class="wrap">
       <div class="max-w-2xl">
         <p v-reveal class="eyebrow">How it works</p>
-        <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Three small programs, one job each.</h2>
+        <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Small programs, one job each.</h2>
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
           A collector that records, an app that shows, and an optional helper for the few readings Linux
-          keeps behind root.
+          keeps behind root. In a terminal,
+          <span class="inline-code">sysmanctl</span> answers too, and only reads.
         </p>
       </div>
 

@@ -37,7 +37,8 @@ cp dist/sysmand.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now sysmand
 cargo build --release -p sysman
-./target/release/sysman`,
+./target/release/sysman
+cargo install --path crates/sysmanctl`,
   },
 ]
 
@@ -67,7 +68,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
         <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Up and recording in a minute.</h2>
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
           Packages for Arch and Debian-based systems, a script for everything else. Each one installs the
-          collector, the app with its desktop entry, and the helper, which stays off until you turn it on.
+          collector, the app with its desktop entry, sysmanctl for the terminal, and the helper, which stays off until you turn it on.
         </p>
       </div>
 

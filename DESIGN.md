@@ -44,7 +44,10 @@ crates/sysmand             daemon: config, collectors, scheduler, crash log, SQL
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
 crates/data                what the app reads of the system and the history; knows nothing of windows
 crates/sysman              GPUI app
+crates/sysmanctl           the same questions answered in a terminal; reads only
 dist/sysmand.service       systemd user unit
+dist/completions/          shell completion for sysmanctl
+dist/sysmanctl.1           manual page
 dist/sysman-helper.service systemd system unit for the helper (not enabled)
 dist/arch, dist/deb        Arch and Debian packaging; dist/install.sh for other distributions
 ```

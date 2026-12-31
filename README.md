@@ -42,9 +42,9 @@ systemctl --user enable --now sysmand
 ```
 
 From a checkout, `just install` builds the package from the committed state,
-installs it and starts the collector. The package installs the three binaries,
-the systemd user unit, the helper's system unit (not enabled), a desktop entry
-and hicolor icons. `sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
+installs it and starts the collector. The package installs the four binaries,
+the systemd user unit, the helper's system unit (not enabled), a desktop entry,
+hicolor icons, and the manual page and shell completion of `sysmanctl`. `sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
 
 ### Debian and Ubuntu
 
@@ -109,6 +109,9 @@ systemctl --user enable --now sysmand
 # app
 cargo build --release -p sysman
 ./target/release/sysman
+
+# terminal program
+cargo install --path crates/sysmanctl
 ```
 
 Check the collector:
@@ -151,6 +154,31 @@ is up to the desktop; one that refuses marks it as asking for attention.
 A notification of sysman has the buttons **Ask**, **Show** and **Don't tell me
 again**, where your desktop offers buttons. The last one is for today only and
 can be undone.
+
+## In the terminal
+
+`sysmanctl` answers in a terminal, also on a server without a display. It only
+reads.
+
+```bash
+sysmanctl now                        # what needs attention
+sysmanctl changes --since yesterday  # what changed
+sysmanctl logs unit:sshd since:1h    # search the system log
+```
+
+```
+$ sysmanctl now
+2 things need attention.
+- critical: backup.service has failed
+  ended with exit-code (status 1) at Dec 30 02:00
+  log: "rsync: write failed: No space left on device (28)"
+  see: systemctl status backup.service
+- warning: /srv: full in about 3 days at this rate
+  see: df -h /srv
+Checked: system services, your own services, alerts, disks filling up.
+```
+
+`--json` gives the same as one object; `man sysmanctl` tells the rest.
 
 ## Where things live
 
@@ -351,7 +379,8 @@ crates/sysmand   the collector daemon
 crates/sysman-helper  the optional privileged helper (builds an eBPF program; needs clang)
 crates/data      what the app reads of the system and the history, without windows
 crates/sysman    the GPUI app
-dist/            systemd units, desktop entry, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
+crates/sysmanctl the terminal program
+dist/            systemd units, desktop entry, completions, manual page, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
 docs/            app design
 ```
 
