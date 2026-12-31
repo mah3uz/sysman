@@ -95,8 +95,7 @@ Add yourself to that group if you are not in it, and log in again.
 ### From source
 
 Requires Linux, a recent stable Rust (edition 2024) and, for the app, a Wayland
-or X11 session with Vulkan. The app draws programs with the `appmarks` crate,
-whose source has to be in a folder named `appmarks` beside this one.
+or X11 session with Vulkan.
 
 ```bash
 git clone <this repository> sysman && cd sysman

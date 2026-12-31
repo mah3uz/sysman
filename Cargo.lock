@@ -234,6 +234,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "appmarks"
 version = "0.1.0"
+source = "git+https://github.com/mah3uz/appmarks?rev=5865e6c8d5e66c68a3a1c028880ed55e9094eccf#5865e6c8d5e66c68a3a1c028880ed55e9094eccf"
 dependencies = [
  "resvg 0.46.0",
  "serde_json",
