@@ -8,12 +8,10 @@ pub use live::Live;
 
 use super::why::{SHELLS, app_desktop_id, desktop_candidates, desktop_name, is_terminal, unescape};
 
-/// Against the usual 100, so a fifth of what other programs get while the processor is busy.
 const LOW: u64 = 20;
 const NORMAL: u64 = 100;
 /// systemd's own name for what was set while a unit runs; a weight without it is the unit's usual one.
 const SET_BY_HAND: &str = "50-CPUWeight.conf";
-/// Slices that hold apps which have nothing to do with each other.
 const COMMON_SLICES: [&str; 4] = [
     "app.slice",
     "app-graphical.slice",
@@ -112,7 +110,6 @@ const DESKTOP_PROGRAMS: &[&str] = &[
     "systemd",
 ];
 
-/// Names on the session bus that the desktop and other apps call and wait for.
 const DESKTOP_NAMES: &[&str] = &[
     "org.freedesktop.",
     "org.a11y.",
@@ -143,19 +140,17 @@ const APP_NAMES: [&str; 2] = ["org.freedesktop.FileManager1", "org.freedesktop.P
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
     pub control_group: String,
-    /// `PartOf`, `Requisite`, `WantedBy`, `OnSuccess` and `OnFailure`.
     pub ties: Vec<String>,
-    /// `RequiredBy`, `BoundBy` and `RequisiteOf`: what stops with it.
     pub needed_by: Vec<String>,
     pub triggered_by: Vec<String>,
     pub bus_name: String,
     /// `None` on a systemd too old to pause anything.
     pub can_freeze: Option<bool>,
     pub freezer: String,
-    /// `None` when none is set.
     pub weight: Option<u64>,
     pub drop_ins: Vec<String>,
     pub transient: bool,
+    pub watchdog: bool,
 }
 
 impl Facts {
@@ -174,15 +169,12 @@ pub struct Member {
     pub cgroup: String,
     /// It runs as this user in every way, so it is not under `sudo`.
     pub own: bool,
-    /// Names of the libraries it has loaded; `None` when they can't be read.
     pub libraries: Option<Vec<String>>,
-    /// The Unix sockets it answers on, by path.
     pub sockets: Vec<String>,
     /// It reads a keyboard or mouse itself, as a program that remaps keys does.
     pub reads_keys: bool,
 }
 
-/// A group of processes that is not as usual, as the kernel shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unusual {
     pub cgroup: String,
@@ -190,21 +182,17 @@ pub struct Unusual {
     pub low: bool,
 }
 
-/// The user's service manager and the processes in its units; tests put a fake in its place.
 pub trait Desk {
     fn uid(&self) -> u32;
     fn cgroup(&self, pid: u32) -> Option<String>;
     /// Unix seconds.
     fn started(&self, pid: u32) -> Option<u64>;
-    /// This program and everything it was started by.
     fn ancestry(&self) -> Vec<u32>;
     fn facts(&self, unit: &str) -> Result<Facts, String>;
     fn members(&self, cgroup: &str) -> Result<Vec<Member>, String>;
-    /// The units and slices directly in a slice.
     fn inside(&self, cgroup: &str) -> Vec<String>;
     fn shares_processor(&self, cgroup: &str) -> bool;
     fn bus_names(&self) -> Result<Vec<(String, u32)>, String>;
-    /// The text of an app's `.desktop` file.
     fn entry(&self, id: &str) -> Option<String>;
     fn unusual(&self) -> Vec<Unusual>;
     /// The weight a unit had before it was given less, for as long as the user is logged in.
@@ -215,14 +203,11 @@ pub trait Desk {
     fn weigh(&self, unit: &str, weight: Option<u64>) -> Result<(), String>;
 }
 
-/// What pausing or slowing one process reaches: everything in its unit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub unit: String,
     pub name: String,
-    /// The process that was picked, when the group is another program's.
     pub picked: Option<String>,
-    /// The rest, by name and how often, the most frequent first.
     pub others: Vec<(String, usize)>,
     /// They are not all parts of one program, so each is named.
     pub mixed: bool,
@@ -238,21 +223,18 @@ pub enum Kind {
     Slowed,
 }
 
-/// A program that is paused or gets less, whoever did it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     pub kind: Kind,
     pub unit: String,
     pub name: String,
     pub pids: Vec<u32>,
-    /// It is over once the program closes, not only at the log out.
     pub until_closed: bool,
 }
 
 struct Place<'a> {
     slices: Vec<&'a str>,
     unit: &'a str,
-    /// The path up to and with the user's service manager.
     manager: &'a str,
 }
 
@@ -424,7 +406,6 @@ fn is_root(m: &Member, members: &[Member]) -> bool {
     members.iter().all(|p| p.pid != m.ppid)
 }
 
-/// The program that was started first in a group.
 fn main(members: &[Member]) -> Option<&Member> {
     let roots = members.iter().filter(|m| is_root(m, members));
     roots.min_by_key(|m| (m.start_ticks, m.pid))
@@ -466,7 +447,6 @@ fn count(names: impl Iterator<Item = String>) -> Vec<(String, usize)> {
     out
 }
 
-/// The unit or slice whose weight decides what the app gets, or why there is none.
 fn weighed(desk: &dyn Desk, place: &Place) -> Result<String, String> {
     let mut target = place.unit;
     for (depth, slice) in place.slices.iter().enumerate().rev() {
@@ -496,7 +476,6 @@ fn same_instance(desk: &dyn Desk, pid: u32, start_time: u64) -> bool {
     desk.started(pid).is_some_and(|s| s.abs_diff(start_time) <= 1)
 }
 
-/// What pausing or slowing this process would reach and whether it may be done; an error when it has no unit.
 pub fn look(desk: &dyn Desk, pid: u32, start_time: u64) -> Result<Group, String> {
     if !same_instance(desk, pid, start_time) {
         return Err("It has already exited.".into());
@@ -533,6 +512,7 @@ pub fn look(desk: &dyn Desk, pid: u32, start_time: u64) -> Result<Group, String>
     let may = refused.map_or(Ok(()), Err);
     let pause = may.clone().and(match facts.can_freeze {
         _ if paused => Err("It is paused already.".into()),
+        _ if facts.watchdog => Err("Your system could take it for hung and end it.".into()),
         Some(true) => Ok(()),
         Some(false) => Err("Your system can't pause programs; it needs version 2 of control groups.".into()),
         None => Err("Your system can't pause programs; it needs systemd 246 or newer.".into()),
@@ -558,7 +538,6 @@ pub fn look(desk: &dyn Desk, pid: u32, start_time: u64) -> Result<Group, String>
     })
 }
 
-/// The same process in the same unit, checked again right before anything is done to it.
 fn again(desk: &dyn Desk, (pid, start_time): (u32, u64), unit: &str) -> Result<Group, String> {
     let group = look(desk, pid, start_time)?;
     if group.unit != unit {
@@ -612,7 +591,6 @@ pub fn continue_to_end(desk: &dyn Desk, unit: &str, end: impl FnOnce() -> Result
     end()
 }
 
-/// Every program of this user that is paused or gets less now.
 pub fn marks(desk: &dyn Desk) -> Vec<Mark> {
     let mut out = Vec::new();
     for seen in desk.unusual() {
@@ -663,7 +641,6 @@ fn list(names: &[(String, usize)]) -> String {
 }
 
 impl Group {
-    /// Everything the group reaches, as the subject of a sentence.
     pub fn reach(&self) -> String {
         let n: usize = self.others.iter().map(|(_, n)| n).sum();
         match n {

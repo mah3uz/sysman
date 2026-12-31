@@ -388,6 +388,15 @@ fn a_system_that_cannot_do_it_says_what_is_missing() {
 }
 
 #[test]
+fn a_service_that_must_report_in_is_slowed_but_not_paused_as_that_would_end_it() {
+    let desk = Fake::with("app.slice/indexer.service", &[(30, 1, "indexer")]);
+    desk.unit("indexer.service", |f| f.watchdog = true);
+    let group = desk.look();
+    assert!(group.pause.unwrap_err().contains("end it"));
+    assert_eq!(group.slow, Ok(()));
+}
+
+#[test]
 fn a_reused_pid_or_another_unit_is_never_touched() {
     let desk = firefox();
     let unit = "app-gnome-firefox-3422.scope";

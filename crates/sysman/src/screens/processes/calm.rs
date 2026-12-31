@@ -71,7 +71,6 @@ pub fn marks_of(marks: &[Mark], pid: u32) -> Vec<&Mark> {
     of
 }
 
-/// Pausing and slowing programs: what the selected one offers, and which ones are paused or slowed now.
 pub struct Calm {
     selected: Option<Key>,
     group: Option<Result<Group, String>>,
@@ -287,7 +286,6 @@ pub fn strip(calm: &Entity<Calm>, cx: &App) -> Option<Div> {
     (!this.marks.is_empty()).then(|| div().flex().flex_row().flex_wrap().gap_x(rem_px(16.)).children(lines))
 }
 
-/// The mark beside a name in the list, with the way back.
 pub fn cell(row: usize, mark: &Mark, calm: &Entity<Calm>, cx: &App) -> Div {
     let (this, of) = (calm.clone(), mark.clone());
     div()

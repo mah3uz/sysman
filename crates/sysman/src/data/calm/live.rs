@@ -22,7 +22,6 @@ const MANAGER_PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER: &str = "org.freedesktop.systemd1.Manager";
 const DBUS: &str = "org.freedesktop.DBus";
 
-/// This user's service manager over the session bus, asked for once per piece of work.
 #[derive(Default)]
 pub struct Live {
     bus: OnceCell<Result<Connection, String>>,
@@ -80,7 +79,6 @@ fn sockets() -> HashMap<u64, String> {
         .collect()
 }
 
-/// Device numbers of the keyboards and mice.
 fn keyboards() -> BTreeSet<u64> {
     let links = fs::read_dir("/dev/input/by-path").into_iter().flatten().flatten();
     links
@@ -220,6 +218,7 @@ impl Desk for Live {
             weight: take(&mut own, "CPUWeight").filter(|w| *w != u64::MAX),
             drop_ins: all(&mut u, &["DropInPaths"]),
             transient: take(&mut u, "Transient").unwrap_or_default(),
+            watchdog: take(&mut own, "WatchdogUSec").is_some_and(|w: u64| w != 0 && w != u64::MAX),
         })
     }
 
