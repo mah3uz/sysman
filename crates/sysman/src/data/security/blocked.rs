@@ -33,13 +33,11 @@ const NAME_CHARS: usize = 96;
 const PATH_CHARS: usize = 240;
 const LINE_CHARS: usize = 1000;
 
-/// What was looked at for the blocked list, and what could have stopped anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Looked {
     pub lines: u64,
     pub from_us: u64,
     pub short: Option<Short>,
-    /// Stops of causes past the most that are listed.
     pub left_out: u64,
     pub guards: Guards,
 }
@@ -152,7 +150,6 @@ fn selinux_wanted(s: &SeLinux) -> String {
     }
 }
 
-/// Where the profile of this name is, under `root`.
 fn profile_file(root: &Path, profile: &str) -> Option<String> {
     let name = profile.split("//").next()?.trim_start_matches('/').replace('/', ".");
     if name.is_empty() || name == "." || name == ".." {
@@ -257,7 +254,6 @@ type Key = (Outcome, Vec<(Field, Text)>);
 #[derive(Default)]
 struct Shelf {
     groups: Vec<Group>,
-    /// Per cause, the group of each other side.
     causes: HashMap<Key, HashMap<Option<Text>, usize>>,
     left_out: u64,
 }

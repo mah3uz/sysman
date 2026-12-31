@@ -115,7 +115,6 @@ fn walls(m: &Machine) -> Vec<Wall> {
     [ufw(m), firewalld, nft, iptables].into_iter().flatten().collect()
 }
 
-/// Whether the firewall called `name` is set to log what it blocks; `None` when that can't be read.
 fn logs(m: &Machine, name: &str) -> Option<bool> {
     let lines = |file: &str| -> Option<Vec<String>> {
         let text = m.text(file).ok()?;

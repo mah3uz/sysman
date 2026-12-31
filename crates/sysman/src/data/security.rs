@@ -54,15 +54,11 @@ pub enum Field {
     By,
     /// The comment and fingerprint of an SSH key.
     Key,
-    /// What stopped it: AppArmor, SELinux or the firewall.
     Guard,
     Program,
-    /// The profile, the SELinux type or the firewall's log prefix.
     Rule,
-    /// What it wanted, in words.
     Wanted,
     Operation,
-    /// The SELinux type of what was wanted.
     Object,
     Mask,
     RuleFile,
@@ -96,7 +92,6 @@ pub struct Group {
     pub times: Vec<Time>,
     /// Finds its lines in Logs, without the times.
     pub query: String,
-    /// The newest of its lines, where the words are made from one.
     pub line: Option<Text>,
 }
 
@@ -203,7 +198,6 @@ fn read(scope: &Scope, stop: &AtomicBool, lines: &AtomicU64) -> Result<Book> {
     Ok(book)
 }
 
-/// The entries of `filter` back to `from`; `capped` is set when there were more than are read at once.
 #[allow(clippy::too_many_arguments)]
 fn newest_first<'a>(
     j: &'a mut Journal,
@@ -236,7 +230,6 @@ fn newest_first<'a>(
     }))
 }
 
-/// Where what is shown starts, and why that is later than what was asked for.
 fn reach(scope: &Scope, reached: u64, too_many: bool, oldest: Option<u64>) -> (u64, Option<Short>) {
     let from = match scope.span {
         Span::Range { from_us, .. } => from_us,

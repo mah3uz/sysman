@@ -63,7 +63,6 @@ pub fn merge(lines: Vec<Line>) -> Vec<Line> {
     out
 }
 
-/// The other sides of a firewall line, and whether they are addresses it came from or went to.
 fn sides<'a>(line: &Line, groups: &'a [Group]) -> (&'static str, HashSet<&'a str>) {
     let mut word = "from";
     let mut out = HashSet::new();
@@ -156,7 +155,6 @@ pub fn row(line: &Line, groups: &[Group], stamp: impl Fn(u64) -> String) -> Vec<
     ]
 }
 
-/// The newest of the lines behind this one.
 fn raw(line: &Line, groups: &[Group]) -> String {
     let newest = line
         .groups
@@ -215,7 +213,6 @@ fn mac(guards: &Guards) -> bool {
     guards.apparmor || guards.selinux.is_some()
 }
 
-/// What keeps the list from being all there was.
 fn gaps(guards: &Guards, firewall_listed: bool) -> Vec<String> {
     let mut out = vec![];
     match guards.firewall {
@@ -241,7 +238,6 @@ fn gaps(guards: &Guards, firewall_listed: bool) -> Vec<String> {
     out
 }
 
-/// The title and the words of an empty list.
 fn nothing(guards: &Guards, read: &str) -> (&'static str, String) {
     if !mac(guards) && guards.firewall == Guard::Off {
         let none = "AppArmor and SELinux are not on, and no firewall was found.";

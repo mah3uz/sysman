@@ -1,5 +1,3 @@
-//! What AppArmor, SELinux and netfilter said they stopped. Only the kernel's and the audit daemon's lines count.
-
 use std::net::IpAddr;
 
 use crate::entry::Entry;
@@ -50,7 +48,6 @@ pub struct SeLinux {
     pub target: String,
     pub class: String,
     pub name: Option<String>,
-    /// The port of `name_connect` and `name_bind`.
     pub port: Option<u16>,
 }
 
@@ -123,11 +120,9 @@ fn unhex(value: &str) -> Option<String> {
         .chunks(2)
         .map(|p| digit(p[0]) << 4 | digit(p[1]))
         .collect();
-    // proctitle parts its arguments with NUL
     Some(String::from_utf8_lossy(&bytes).replace('\0', " "))
 }
 
-/// `key=value` pairs; a quoted value is one piece whatever it holds.
 struct Pairs<'a>(&'a str);
 
 impl<'a> Iterator for Pairs<'a> {
@@ -210,7 +205,6 @@ fn apparmor(text: &str) -> Option<(Verdict, AppArmor)> {
     Some((verdict?, out))
 }
 
-/// `u:r:httpd_t:s0` is the type `httpd_t`.
 fn kind_of(context: &str) -> &str {
     context.split(':').nth(2).unwrap_or(context)
 }
@@ -260,7 +254,6 @@ impl SeLinux {
     }
 }
 
-/// netfilter's log format, whatever the tool that made the rule put before it.
 fn packet(line: &str) -> Option<Stop> {
     let at = line.find("IN=")?;
     let (prefix, rest) = line.split_at(at);
@@ -417,7 +410,6 @@ mod tests {
         assert_eq!(armor(audited(quoted)).1.name.as_deref(), Some("CAFE"));
     }
 
-    // Fedora, RHEL and openSUSE Tumbleweed
     #[test]
     fn selinux_denials_give_domain_port_and_mode() {
         let line = r#"audit: type=1400 audit(1735600001.456:512): avc:  denied  { name_connect } for  pid=1201 comm="httpd" dest=8080 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:http_cache_port_t:s0 tclass=tcp_socket permissive=0"#;

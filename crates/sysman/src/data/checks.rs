@@ -360,16 +360,13 @@ pub enum Guard {
     Unknown,
     On {
         name: &'static str,
-        /// Whether it is set to log what it blocks; `None` when that can't be read.
         logging: Option<bool>,
     },
 }
 
-/// What could stop a program or a connection here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Guards {
     pub apparmor: bool,
-    /// Whether it enforces, when it is on.
     pub selinux: Option<bool>,
     pub firewall: Guard,
     /// It takes the audit messages into a file only an administrator can read.
