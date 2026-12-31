@@ -100,7 +100,7 @@ impl Kept {
     }
 
     #[cfg(debug_assertions)]
-    pub fn from_env(self) -> Self {
+    pub fn with_env(self) -> Self {
         let var = |name: &str| std::env::var(format!("SYSMAN_DEV_ACTIVITY{name}")).ok();
         let Some(asked) = var("") else { return self };
         let (kind, of) = asked.split_once(':').unwrap_or((&asked, ""));

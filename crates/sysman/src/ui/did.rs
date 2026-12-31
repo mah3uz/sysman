@@ -13,7 +13,6 @@ use crate::ui::views::View;
 use crate::ui::widgets::inspector;
 
 pub const LABEL: &str = "What it did";
-/// For a person.
 pub const THEIRS: &str = "What they did";
 pub const ICON: IconName = IconName::ChartGantt;
 

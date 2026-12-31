@@ -788,14 +788,13 @@ impl Activity {
         };
         let programs = self.read.as_ref().map(|r| r.lane(LaneKind::Programs));
         let since = programs.and_then(|p| p.since);
-        let recorded = match since {
+        let limits = match since {
             Some(since) => format!(
-                "Programs are recorded since {}",
+                "Programs are recorded since {}; one that ends at once can be missed",
                 super::super::list::when((since * US) as u64)
             ),
             None => "No programs are recorded".into(),
         };
-        let limits = format!("{recorded}; one that ends at once can be missed");
         status_bar(cx)
             .child(status(tone.colour(t), text).flex_shrink_0())
             .child(div().flex_1())

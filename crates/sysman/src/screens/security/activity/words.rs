@@ -106,7 +106,6 @@ pub fn why(why: &Why, of: &Whose) -> String {
     }
 }
 
-/// The one line of a lane that has nothing to draw.
 pub fn nothing(lane: &Lane, of: &Whose) -> String {
     match &lane.limit {
         None => "Nothing in this time".into(),
@@ -117,7 +116,6 @@ pub fn nothing(lane: &Lane, of: &Whose) -> String {
     }
 }
 
-/// What has to be known of a lane that has something.
 pub fn notes(lane: &Lane, of: &Whose, from: i64) -> Option<String> {
     let mut notes: Vec<String> = lane.limit.iter().map(|l| why(l, of)).collect();
     if let Some(since) = lane.since.filter(|since| *since > from + 60) {

@@ -300,7 +300,7 @@ impl Security {
                 Some("checks") => kept.on_checks = true,
                 Some("activity") => {
                     let own = activity::Kept::new(crate::data::activity::Subject::Everything, cx);
-                    (kept.activity, kept.on_activity) = (Some(own.from_env()), true);
+                    (kept.activity, kept.on_activity) = (Some(own.with_env()), true);
                 }
                 _ => {}
             }
@@ -1221,7 +1221,6 @@ enum Page {
     Activity,
 }
 
-/// The switch between the parts of Security, which Activity draws in a toolbar of its own.
 fn parts(shown: Page, security: WeakEntity<Security>, cx: &App) -> impl IntoElement + use<> {
     let parts = [
         (Page::Part(Part::SignIns), "Sign-ins"),
