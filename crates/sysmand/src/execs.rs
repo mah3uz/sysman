@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use schema::cgroups::cgroup_path;
 
 use crate::connections::{u16_at, u32_at, u64_at, unit_name};
+use crate::daemon::until_tick;
 use crate::sys::Sys;
 
 /// Takes the arguments one by one, since once joined a password with spaces in it has no visible end.
@@ -20,7 +21,8 @@ pub type Redact = fn(&[&str]) -> String;
 
 /// A burst of thousands a second fills two between two looks at the queue.
 pub const QUEUE: usize = 4;
-const BATCH_EVERY: Duration = Duration::from_secs(5);
+/// The database looks for a batch with each sample, every 2 s, so one that comes with a sample waits for nothing.
+const BATCH_EVERY: Duration = Duration::from_secs(6);
 const BATCH_MAX: usize = 5000;
 const LONG_NS: i64 = 10 * SEC;
 const SWEEP_NS: i64 = 300 * SEC;
@@ -210,7 +212,7 @@ fn serve<P: Procs>(
     batches: SyncSender<Batch>,
 ) -> Option<Batch> {
     short_slice();
-    let mut due = Instant::now() + BATCH_EVERY;
+    let mut due = Instant::now() + until_tick(BATCH_EVERY);
     let mut stop_ns = None;
     loop {
         let asked = clock(libc::CLOCK_MONOTONIC);
@@ -237,7 +239,7 @@ fn serve<P: Procs>(
         let tick = Instant::now() >= due;
         if tick {
             tracker.tick(listener.dropped(), clock(libc::CLOCK_THREAD_CPUTIME_ID));
-            due = Instant::now() + BATCH_EVERY;
+            due = Instant::now() + until_tick(BATCH_EVERY);
         }
         if tick || tracker.full() {
             tracker.give(&batches);

@@ -163,6 +163,21 @@ pub fn unix_now() -> f64 {
         .as_secs_f64()
 }
 
+/// `pause`, cut to end on an even second, when a sample is taken anyway: an idle processor is then woken once for both.
+pub fn until_tick(pause: Duration) -> Duration {
+    cut_to_tick(unix_now(), pause)
+}
+
+fn cut_to_tick(now: f64, pause: Duration) -> Duration {
+    const TICK: f64 = 2.0;
+    let left = ((now + pause.as_secs_f64()) / TICK).floor() * TICK - now;
+    if left > 0.0 {
+        Duration::from_secs_f64(left)
+    } else {
+        pause
+    }
+}
+
 fn zoned(t: f64) -> jiff::Zoned {
     Timestamp::from_millisecond((t * 1000.0) as i64)
         .expect("time in range")
@@ -231,6 +246,21 @@ mod tests {
             let typed: schema::Record = serde_json::from_value(record.clone()).unwrap();
             assert_eq!(serde_json::to_value(typed).unwrap(), record);
         }
+    }
+
+    #[test]
+    fn a_pause_ends_with_a_sample_and_never_later_than_asked() {
+        let left = |now, s| cut_to_tick(now, Duration::from_secs(s)).as_secs_f64();
+        for (now, pause, end) in [
+            (100.0, 2, 102.0),
+            (100.01, 2, 102.0),
+            (101.75, 2, 102.0),
+            (101.75, 10, 110.0),
+            (110.01, 10, 120.0),
+        ] {
+            assert!((now + left(now, pause) - end).abs() < 1e-6, "{pause} s from {now}");
+        }
+        assert_eq!(left(100.5, 1), 1.0, "too short to reach the next one");
     }
 
     #[test]

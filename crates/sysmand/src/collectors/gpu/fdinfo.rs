@@ -183,11 +183,21 @@ impl Scanner {
             }
         }
         for &pid in &pids {
+            let its_turn = u64::from(pid) % ROTATION == tick % ROTATION;
+            // most processes never use a GPU; one that took over such a PID is found in its turn, as any new use is
+            if let Some(c) = self.cache.get_mut(&pid)
+                && c.fds.is_empty()
+                && !c.rescan
+                && !its_turn
+            {
+                c.seen = tick;
+                continue;
+            }
             let start = self.bufs.start_time(sys, pid);
             match self.cache.get_mut(&pid) {
                 Some(c) if c.start == start => {
                     c.seen = tick;
-                    if c.rescan || u64::from(pid) % ROTATION == tick % ROTATION {
+                    if c.rescan || its_turn {
                         *c = self.bufs.list_fds(sys, pid, start, tick);
                     }
                 }
@@ -470,6 +480,21 @@ mod tests {
         fd(&f, 10, 3, "renderD128", &client_info(7));
         let seen = ticks(&mut s, &f, t0, ROTATION);
         assert!(seen[0].is_empty(), "served from the cache between rotations");
+        assert!(!seen.last().unwrap().is_empty(), "never found: {seen:?}");
+    }
+
+    #[test]
+    fn a_process_without_a_gpu_costs_nothing_until_its_turn() {
+        let f = Fixture::new();
+        stat(&f, 10, 100);
+        std::fs::create_dir_all(f.path().join("proc/10/fd")).unwrap();
+        let mut s = Scanner::default();
+        let t0 = Instant::now();
+        assert!(ticks(&mut s, &f, t0, 1)[0].is_empty());
+        stat(&f, 10, 200);
+        fd(&f, 10, 3, "renderD128", &client_info(7));
+        let seen = ticks(&mut s, &f, t0, ROTATION);
+        assert!(seen[0].is_empty(), "every process was opened on every tick");
         assert!(!seen.last().unwrap().is_empty(), "never found: {seen:?}");
     }
 

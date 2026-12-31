@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{self, Watch};
 use crate::crashes::{self, App, Crashes};
-use crate::daemon::unix_now;
+use crate::daemon::{unix_now, until_tick};
 use crate::db::Forget;
 use crate::notify::{Handle, POWER_LOSS};
 use crate::ports;
@@ -102,6 +102,16 @@ impl State {
         }
     }
 
+    /// Up to when the journal has been read; `None` before the first run.
+    fn read_to_us(&self) -> Option<u64> {
+        self.since_us.or_else(|| cursor_us(self.cursor.as_deref()?))
+    }
+
+    /// The time from which the journal is needed again: also how the newest boot recorded went on and ended.
+    fn needed_from_us(&self) -> Option<u64> {
+        Some(self.read_to_us()?.min(self.boot_us?))
+    }
+
     /// Goes on as if nothing from before `to` had been read, so that what a deleted event began is not taken up again.
     fn forget(&mut self, to: i64) {
         let us = to.max(0) as u64 * 1_000_000;
@@ -125,6 +135,12 @@ impl State {
         }
         rows
     }
+}
+
+/// The time of the entry a cursor stands for.
+fn cursor_us(cursor: &str) -> Option<u64> {
+    let t = cursor.split(';').find_map(|field| field.strip_prefix("t="))?;
+    u64::from_str_radix(t, 16).ok()
 }
 
 /// The record the database writer turns into `events` rows and the resume point; the JSONL log never sees it.
@@ -854,10 +870,15 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
         )?;
         out.said_own_only = true;
     }
-    let mut src = Live::open()?;
+    // looking for boots reads from every file there is, which can be gigabytes at each login
+    let mut src = match out.saved.needed_from_us() {
+        Some(us) => Live::open_growing(us)?,
+        None => Live::open()?,
+    };
     let from_us = now_us().saturating_sub(u64::from(events_days) * DAY_US);
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut rec = Recorder::new(out.saved.clone(), unsafe { libc::geteuid() });
+    rec.read_us = out.saved.read_to_us().unwrap_or_default();
     rec.kernel_error = out.kernel_error.clone();
     rec.crashes = out.tell.crashes.as_ref().map(|_| Crashes::of_user(Sys::host()));
     // without boot records the other events still matter; a later start tries the boots again
@@ -941,7 +962,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
                     libc::malloc_trim(0);
                 }
             }
-            change = src.j.wait(POLL)?;
+            change = src.j.wait(until_tick(POLL))?;
         }
     }
 }
@@ -1712,6 +1733,33 @@ mod tests {
         run(&mut db, &mut src, 10_000);
         let data: Value = serde_json::from_str(&rows(&db)[0].4).unwrap();
         assert_eq!(data["count"], 11);
+    }
+
+    #[test]
+    fn a_restart_needs_the_journal_from_the_newest_boot_or_what_was_not_read_yet() {
+        let needed = |rows: &[(&str, &str)]| {
+            let rows = rows.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            State::from_rows(&rows).needed_from_us()
+        };
+        // t= is 1798732180693690 in hexadecimal
+        let cursor = ("cursor", "s=3b7c;i=709d99;b=9ccb;m=54d4c90d2;t=663eff8ad22ba;x=737a");
+        let boot = ("boot_us", "1798709419210225");
+        assert_eq!(
+            needed(&[cursor, boot]),
+            Some(1_798_709_419_210_225),
+            "how this boot ends"
+        );
+        let later = ("boot_us", "1798732200000000");
+        assert_eq!(needed(&[cursor, later]), Some(1_798_732_180_693_690), "the unread rest");
+        let open = ("since_us", "1798709400000000");
+        assert_eq!(
+            needed(&[cursor, boot, open]),
+            Some(1_798_709_400_000_000),
+            "an open rule"
+        );
+        assert_eq!(needed(&[]), None, "a first run needs all of it");
+        assert_eq!(needed(&[cursor]), None, "no boot was recorded yet");
+        assert_eq!(needed(&[("cursor", "of another form"), boot]), None);
     }
 
     #[test]
