@@ -1126,6 +1126,7 @@ mod tests {
     #[test]
     fn an_update_stands_once_above_what_was_first_seen_after_it() {
         let group = |first_us: u64| Group {
+            unchecked: false,
             text: first_us.to_string(),
             marks: vec![],
             source: "app".into(),
