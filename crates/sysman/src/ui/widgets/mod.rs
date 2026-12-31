@@ -38,6 +38,7 @@ pub mod table;
 pub mod tally;
 pub mod text;
 pub mod text_sheet;
+pub mod tick;
 pub mod timeline;
 pub mod toolbar;
 

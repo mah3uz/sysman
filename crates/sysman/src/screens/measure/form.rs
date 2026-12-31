@@ -1,10 +1,11 @@
 use gpui::{
     Context, Div, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, Textarea};
 use gpui_component::notification::Notification;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
@@ -16,11 +17,15 @@ use crate::ui::widgets::button::{labelled, named};
 use crate::ui::widgets::keys::keys;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::warning;
-use crate::ui::widgets::ring::{field_ring, tab_leaves};
+use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::start_card::start_card;
 use crate::ui::widgets::text::{body_said, footnote, footnote_said};
+use crate::ui::widgets::tick::tick;
 use crate::ui::widgets::toolbar::field;
+
+const WARM_UP: &str =
+    "The first run is often slower, as Linux has to read from the disk what the others find in memory";
 
 fn line() -> Div {
     div()
@@ -115,16 +120,17 @@ impl Measure {
             .child(footnote("How often", cx))
             .child(often.flex_shrink_0())
             .children(typed);
-        let warm_up = Checkbox::new("measure-warm-up")
-            .small()
-            .text_size(t.caption)
-            .label("One run first that isn't counted")
-            .tooltip("The first run is often slower, as Linux has to read from the disk what the others find in memory")
-            .checked(form.warm_up)
-            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                let on = *on;
-                this.edit(|desk| desk.form.warm_up = on, cx);
-            }));
+        let warm_up = form.warm_up;
+        let label = "One run first that isn't counted";
+        let warm_up = ring(tick("measure-warm-up", label, warm_up, cx), t.blue)
+            .w_auto()
+            .gap(rem_px(6.))
+            .px(rem_px(4.))
+            .rounded(rem_px(6.))
+            .child(footnote(label, cx))
+            .tooltip(|window, cx| Tooltip::new(WARM_UP).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.edit(|desk| desk.form.warm_up = !warm_up, cx)))
+            .test_support();
         let ready = !form.empty();
         let copy = labelled(
             Button::new("measure-copy-command").ghost().small(),

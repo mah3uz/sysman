@@ -1,9 +1,9 @@
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use jiff::Zoned;
@@ -20,7 +20,9 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::panel::{frame, section};
 use crate::ui::widgets::permission::note;
+use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono, proportion, said};
+use crate::ui::widgets::tick::tick;
 
 const FEW: usize = 6;
 
@@ -72,13 +74,13 @@ impl Measure {
             (_, 1) => "Tick another one to compare the two.",
             _ => "Tick two to see them side by side.",
         };
-        let group = |title: &'static str, kept: Vec<&Kept>, with_command: bool| {
+        let group = |title: Option<&'static str>, kept: Vec<&Kept>, with_command: bool| {
             (!kept.is_empty()).then(|| {
                 let rows = kept.into_iter().take(few);
                 div()
                     .flex()
                     .flex_col()
-                    .child(caption_said(title, cx).pb(rem_px(2.)))
+                    .children(title.map(|title| caption_said(title, cx).pb(rem_px(2.))))
                     .children(rows.map(|kept| self.run_row(kept, with_command, &now, cx)))
             })
         };
@@ -88,8 +90,8 @@ impl Measure {
             .child(footnote_said(hint, cx))
             .children(trouble.map(|why| note(IconName::TriangleAlert, Some(theme(cx).orange), why, cx)))
             .children(undo)
-            .children(group("The same command", same, false))
-            .children(group(if alone { "Commands" } else { "Other commands" }, others, true))
+            .children(group(Some("The same command"), same, false))
+            .children(group((!alone).then_some("Other commands"), others, true))
             .when(all > 0, |d| {
                 d.child(
                     div()
@@ -137,14 +139,11 @@ impl Measure {
         } else {
             format!("{at}, {took}")
         };
-        let tick = Checkbox::new(("measure-compare", id))
-            .small()
-            .accessibility_label(format!("Compare {of}"))
-            .checked(desk.chosen.contains(&id))
-            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                let on = *on;
-                this.desk.update(cx, |desk, cx| desk.choose(id, on, cx));
-            }));
+        let on = desk.chosen.contains(&id);
+        let tick = ring(tick(("measure-compare", id), format!("Compare {of}"), on, cx), t.blue)
+            .rounded(rem_px(6.))
+            .on_click(cx.listener(move |this, _, _, cx| this.desk.update(cx, |desk, cx| desk.choose(id, !on, cx))))
+            .test_support();
         let free = desk.going.is_none();
         let again = named(
             Button::new(("measure-again", id)),
@@ -203,7 +202,7 @@ impl Measure {
             .items_start()
             .gap(rem_px(8.))
             .py(rem_px(7.))
-            .child(div().pt(rem_px(1.)).child(tick))
+            .child(div().child(tick))
             .child(what)
             .child(div().flex().flex_row().flex_shrink_0().child(again).child(delete))
     }

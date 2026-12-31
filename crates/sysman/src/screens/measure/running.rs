@@ -90,11 +90,18 @@ impl Measure {
         let figure = pair("Time", &time)
             .flex_shrink_0()
             .min_w(rem_px(150.))
-            .text_size(t.figure)
-            .line_height(gpui::relative(1.1))
-            .font_weight(t.weight_semibold)
-            .font_features(t.numbers.clone())
-            .child(time);
+            .flex()
+            .flex_col()
+            .gap(rem_px(2.))
+            .child(caption_label("Time", cx))
+            .child(
+                div()
+                    .text_size(t.figure)
+                    .line_height(gpui::relative(1.1))
+                    .font_weight(t.weight_semibold)
+                    .font_features(t.numbers.clone())
+                    .child(time),
+            );
         let done = (!going.done.is_empty()).then(|| {
             let times: Vec<String> = going.done.iter().map(|d| span(d.as_secs_f64())).collect();
             caption_said(format!("So far: {}", times.join(", ")), cx).font_features(t.numbers.clone())
@@ -121,7 +128,7 @@ impl Measure {
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .items_end()
+                    .items_start()
                     .gap_x(rem_px(20.))
                     .gap_y(rem_px(12.))
                     .child(figure)
