@@ -1198,16 +1198,45 @@ a card.
   only that starts it. If the question was closed before, nothing runs. The
   result goes to the agent in the next message. Only reading is left to the
   agent itself.
-- **A command** runs under a keeper of its own with no new rights, no input, a
-  time limit and the way to the user's session, but without the system bus, over
-  which polkit would put up a password window; only a plain look with `systemctl`
-  has it. It starts in an empty folder unless the request names one. It is not
-  run when it uses a file that the agent can write, and such folders are not in
-  its `PATH`.
+- **A command** runs under a keeper of its own with no new rights, no input and a
+  time limit. It starts in an empty folder unless the request names one, and
+  folders that the agent can write are not in its `PATH`. A stop counts from the
+  yes on, also before it has started.
+- **Its sockets are held by Landlock** from ABI 9, and nothing else is: it writes,
+  moves and deletes files wherever the user may. It reaches the Unix sockets that
+  it makes itself and the three that tell the names of users, so not the system
+  bus, Docker, the session bus or the compositor. The kernel adds that it can't
+  mount, so `flatpak run` and `bwrap` fail, and can't look into other programs, so
+  `ss -p` and `lsof` leave out who has a port or a file open. Not held: the
+  network with what listens there on this computer (`ssh localhost`), signals,
+  and files that another program reads and acts on, such as `~/.bashrc`, a user
+  service or the settings of a compositor.
+- **One socket more** goes to a single plain command by its plain name
+  (`rights.rs`): the system bus to `systemctl` with a verb that only looks and
+  options from a list, also with `head`, `grep` and the like around it; one of the
+  session to `systemctl --user`, `pactl`, `wpctl`, `gsettings` and `notify-send`
+  with verbs from a list. Those of the session run without a shell, the card says
+  that sysman can't stop what they ask for, and `gone` is never true. The program
+  comes from a folder of root. What can have the session start any program
+  (`systemd-run`, `gdbus`, `hyprctl`, `tmux`) is for the user in a terminal.
+- **Below ABI 9** only the words of a command stand between it and those sockets.
+  They then count wherever they stand and not only in the place of a program,
+  what drops the closed address of the system bus is not run, and each card of a
+  command says that sysman may not be able to stop what it asks for. A name that is
+  not on the lists still reaches everything that the user reaches.
+- **Which file would run** is read from the words by `shell.rs` and `source.rs`,
+  when the card is made and again just before the start. A command that names a
+  file or folder of the agent, or what another process has open, is not run. Where
+  an interpreter or a program is named by a variable, a pattern, a pipe or a folder
+  that can't be told, the user gets it for a terminal. Any other pattern is run
+  with a warning. Words can't make this certain: a command can copy a file of the
+  agent under another name and run that, and code inside `python -c`, `git -c` or a
+  file that is run can open anything.
 - **A file** is swapped with the new one in one step and swapped back if what
   came out is not what the card showed. A link on the way there ends it.
 - **Root** is for the user in a terminal. `rights.rs` goes by the words of the
-  command; what slips through has no way to more rights.
+  command. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
+  no socket to ask a service of root either.
 - **When it ends**, the files in the agent's own folders that changed during the
   talk are listed, since nothing holds what they start later.
 

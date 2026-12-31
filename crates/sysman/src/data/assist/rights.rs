@@ -336,7 +336,7 @@ fn systemctl(args: &[&str], verbs: &[&str], more: &[&str]) -> bool {
             _ if ["-p", "-t"].contains(&arg) => args.next().is_some_and(|value| names(value)),
             _ if arg.starts_with('-') => FLAGS.contains(&arg) || more.contains(&arg),
             // A path would be a file to take in and not the name of a service.
-            _ if verb.is_some() => !arg.contains('/'),
+            _ if verb.is_some() => !arg.contains('/') && arg.is_ascii(),
             _ => {
                 verb = Some(arg);
                 verbs.contains(&arg)

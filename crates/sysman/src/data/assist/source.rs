@@ -9,12 +9,14 @@ use super::shell::{Part, SHELLS, Script, Word};
 
 const WORDS_LOOKED_AT: usize = 1000;
 const FOLDERS: usize = 16;
+const LONGEST_PATH: usize = libc::PATH_MAX as usize;
 /// They run what a file holds.
 const INTERPRETERS: &[&str] = &[
     "source", ".", "perl", "ruby", "node", "nodejs", "deno", "bun", "php", "tclsh", "wish", "expect", "Rscript",
     "pwsh", "java",
 ];
-const TAKE_A_PROGRAM_FILE: &[&str] = &["awk", "gawk", "mawk", "sed", "make", "gdb"];
+/// With `-f` and `-C` they are told of a file or a folder that says what to run.
+const TOLD_WHAT_TO_RUN: &[&str] = &["awk", "gawk", "mawk", "sed", "make", "ninja", "git"];
 /// What a process has open or runs, which can be a file that only lives in its memory.
 const OF_A_PROCESS: &[&str] = &["fd", "root", "cwd", "exe", "map_files", "task"];
 /// A process chooses these texts itself, so they can be commands.
@@ -32,7 +34,7 @@ pub(super) fn doubt(command: &Command, text: &str, script: &Script, ground: &Gro
     let places = Places::of(script, command.folder.as_ref(), &ground.home);
     if uses_own_files(command, text, script, &places, ground) {
         Some(Doubt::OwnFiles)
-    } else if script.unclear || script.runs.iter().any(|run| runs_unknown(run, &places)) {
+    } else if script.unclear || places.lost || script.runs.iter().any(|run| runs_unknown(run, &places)) {
         Some(Doubt::Unknown)
     } else {
         None
@@ -42,7 +44,10 @@ pub(super) fn doubt(command: &Command, text: &str, script: &Script, ground: &Gro
 /// The folders that a part of the command may run in.
 struct Places {
     all: Vec<PathBuf>,
+    /// There may be others.
     unknown: bool,
+    /// It goes to a folder that only the shell can name, where settings could have any program run another.
+    lost: bool,
 }
 
 impl Places {
@@ -50,26 +55,29 @@ impl Places {
         let mut places = Self {
             all: start.into_iter().cloned().collect(),
             unknown: script.moves,
+            lost: false,
         };
         let goes = script.runs.iter().filter(|run| run.words[0].text == "cd");
         for words in goes.map(|run| &run.words[1..]) {
             let to = match words {
                 [] => home.to_owned(),
-                [word] if !is_open(word) && !word.text.starts_with('-') && !word.text.contains("..") => {
-                    from_home(&word.text, home)
-                }
+                [word] if !is_open(word) && !word.text.starts_with('-') => from_home(&word.text, home),
                 _ => {
                     places.unknown = true;
+                    places.lost |= words.iter().any(is_open);
                     continue;
                 }
             };
             if to.is_absolute() {
-                places.all.push(to);
+                places.all.extend([without_links(&to), to]);
             } else {
-                places.unknown |= script.loops;
+                places.unknown |= script.loops || places.all.is_empty() && to.starts_with("..");
                 let below: Vec<_> = places.all.iter().map(|place| place.join(&to)).collect();
+                places.all.extend(below.iter().map(|place| without_links(place)));
                 places.all.extend(below);
             }
+            places.all.sort();
+            places.all.dedup();
             if places.all.len() > FOLDERS {
                 places.unknown = true;
                 break;
@@ -77,6 +85,19 @@ impl Places {
         }
         places
     }
+}
+
+/// Where `cd` goes with `..` in it, although a link on the way would lead a program elsewhere.
+fn without_links(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            plain.pop();
+        } else {
+            plain.push(part);
+        }
+    }
+    plain
 }
 
 fn from_home(word: &str, home: &Path) -> PathBuf {
@@ -102,14 +123,10 @@ fn runs_unknown(run: &Part, places: &Places) -> bool {
         return true;
     }
     let name = name(&program.text);
-    if TAKE_A_PROGRAM_FILE.contains(&name) {
-        return args.iter().enumerate().any(|(at, word)| {
-            let file = if word.text == "-f" {
-                args.get(at + 1)
-            } else {
-                Some(word)
-            };
-            word.text.starts_with("-f") && file.is_none_or(|file| is_open(file) || relative(file))
+    if TOLD_WHAT_TO_RUN.contains(&name) {
+        return args.iter().enumerate().any(|(at, word)| match word.text.as_str() {
+            "-f" | "-C" => args.get(at + 1).is_none_or(|file| is_open(file) || relative(file)),
+            text => (text.starts_with("-f") || text.starts_with("-C")) && is_open(word),
         });
     }
     if !interprets(name) {
@@ -150,28 +167,29 @@ fn uses_own_files(command: &Command, text: &str, script: &Script, places: &Place
         .flatten()
         .chain(known.map(|word| word.text.clone()))
         .collect();
-    let leads_there = |word: &String| {
-        // Options and variables name files behind their first letters.
-        let ends = word.match_indices(['=', ':']).map(|(at, _)| &word[at + 1..]);
-        [word.as_str()].into_iter().chain(ends).any(|word| {
-            let word = from_home(word, &ground.home);
-            if word.is_absolute() {
-                return run::within(&word, &all);
-            }
-            places.all.iter().any(|folder| run::within(&folder.join(&word), &all))
-                || ground
-                    .around
-                    .folders
-                    .iter()
-                    .map(|folder| folder.join(&word))
-                    .any(|program| program.exists() && run::within(&program, &all))
-        })
+    // Options and variables name files behind their first letters.
+    let ends = words
+        .iter()
+        .flat_map(|word| word.match_indices(['=', ':']).map(|(at, _)| &word[at + 1..]));
+    let named: Vec<_> = words.iter().map(String::as_str).chain(ends).collect();
+    let leads_there = |word: &&str| {
+        let word = from_home(word, &ground.home);
+        if word.is_absolute() {
+            return run::within(&word, &all);
+        }
+        places.all.iter().any(|folder| run::within(&folder.join(&word), &all))
+            || ground
+                .around
+                .folders
+                .iter()
+                .map(|folder| folder.join(&word))
+                .any(|program| program.exists() && run::within(&program, &all))
     };
     names.into_iter().any(|name| holds_name(&plain, name))
         || opens_process(&words, script, places)
         || command.folder.as_ref().is_some_and(|f| run::within(f, &all))
-        || words.len() > WORDS_LOOKED_AT
-        || words.iter().any(leads_there)
+        || named.len() > WORDS_LOOKED_AT
+        || named.iter().filter(|word| word.len() < LONGEST_PATH).any(leads_there)
 }
 
 /// A hidden name is looked for anywhere, any other only as a part of a path, since it can be a word like any other.

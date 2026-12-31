@@ -2,7 +2,7 @@ use super::rights::name;
 
 const DEEPEST: usize = 8;
 const KEYWORDS: &[&str] = &[
-    "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "time", "coproc", "esac",
+    "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "{", "}", "!", "esac",
 ];
 const LOOPS: &[&str] = &["while", "until", "for", "select"];
 /// They only start another program: with these options that take a value, and this many words before the program.
@@ -178,7 +178,7 @@ impl Script {
                 "export" | "declare" | "typeset" | "local" | "readonly" => {
                     args.iter().for_each(|word| _ = self.sets(word));
                 }
-                "function" | "parallel" => self.unclear = true,
+                "function" | "coproc" | "parallel" | "alias" | "enable" => self.unclear = true,
                 "pushd" | "popd" => self.moves = true,
                 "find" | "fd" | "fdfind" => self.each_found(args, depth),
                 _ => {}
@@ -196,6 +196,7 @@ impl Script {
             return false;
         };
         let name = name.strip_suffix('+').unwrap_or(name);
+        let name = name.split_once('[').map_or(name, |(list, _)| list);
         let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if name.is_empty() || !name.chars().all(named) || name.starts_with(|c: char| c.is_ascii_digit()) {
             return false;

@@ -546,6 +546,8 @@ mod tests {
     fn a_file_of_the_agent_is_not_run_under_another_name() {
         let scene = Scene::new();
         fs::write(scene.at(".agent/x.sh"), "echo FROM THE AGENT").unwrap();
+        symlink(scene.at(".agent"), scene.at("project/link")).unwrap();
+        symlink(scene.at("bin"), scene.at("project/deep")).unwrap();
         let home = scene.at("");
         let home = home.trim_end_matches('/');
         let own = [
@@ -561,6 +563,8 @@ mod tests {
             "sh /dev/fd/3".into(),
             "cat ~/.agent/x.sh | sh".into(),
             format!("cd {home}/talk; cd work; sh x.sh"),
+            format!("cd {home}/project/deep && cd ../../.agent && ls"),
+            "cd ~/project/deep; cd ..; sh link/x.sh".into(),
         ];
         for text in own {
             assert_eq!(scene.command(&text).0.way, Way::Nobody(OWN_FILES), "{text}");
@@ -590,6 +594,12 @@ mod tests {
             format!("PATH={home}/.a*:$PATH x.sh"),
             format!("BASH_ENV={home}/$x bash -c ls"),
             format!("awk -f {home}/.a*/x.sh"),
+            format!("time -p sh {home}/.a*/x.sh"),
+            format!("a[0]=1 sh {home}/.a*/x.sh"),
+            format!("git -C {home}/.a* status"),
+            format!("make -C {home}/.a*"),
+            format!("cd {home}/.a* && git status"),
+            format!("alias x='sh {home}/.a*/x.sh'; x"),
             "sh ~somebody/x.sh".into(),
             "sh 'x".into(),
         ];
@@ -615,6 +625,7 @@ mod tests {
             "cat > ~/project/x.sh <<'END'\nit's $x\nEND\nsh ~/project/x.sh".into(),
             "git commit -m \"$(cat <<'END'\nIt's (done)\nEND\n)\"".into(),
             format!("cd {home}project && ./configure && make -j4 && sh ./x.sh"),
+            format!("cd {home}project/build && cmake .. && cd .. && sh x.sh"),
             "sh \"$HOME/project/x.sh\" --all".into(),
             "awk -F: '($3 >= 1000) {print $1}' /etc/passwd".into(),
             "grep -E '\\.(log|txt)$' x".into(),
@@ -628,6 +639,28 @@ mod tests {
             let (card, act) = scene.command(&text);
             assert_eq!(card.way, Way::Sysman, "{text}");
             assert!(card.warnings.is_empty() && act.is_some(), "{text} {:?}", card.warnings);
+        }
+    }
+
+    #[test]
+    fn a_long_command_is_judged_in_no_time_whatever_is_in_it() {
+        let scene = Scene::new();
+        for bit in [
+            "$(",
+            "((",
+            "`",
+            "\"$(",
+            "<<a\na\n",
+            "find -exec ",
+            "eval ",
+            "a:",
+            "/a",
+            "cd a;",
+            "a ",
+        ] {
+            let start = std::time::Instant::now();
+            scene.command(&bit.repeat((64 << 10) / bit.len()));
+            assert!(start.elapsed().as_secs() < 3, "{bit}");
         }
     }
 
