@@ -1,12 +1,16 @@
 use std::fs;
 use std::io::{self, IsTerminal};
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use journal::files::text::{clean, clean_str};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use schema::db::ASKED_KEY_MAX;
 use serde::{Deserialize, Serialize};
 
+use crate::data::events;
+use crate::data::history::{History, db_path};
 use crate::data::open_files::start_time;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
@@ -14,6 +18,9 @@ use crate::ui::shell::Tab;
 pub const TEXT_MAX: usize = 64 * 1024;
 const TOKEN_MAX: usize = 1024;
 const UNIT_MAX: usize = 255;
+/// From 2000 to 2100: outside of it a number is no time of a log.
+const TIMES: std::ops::RangeInclusive<u64> = 946_684_800..=4_102_444_800;
+const GONE: &str = "That event is not in sysman's history. It may have been deleted, or be too old.";
 const UNIT_KINDS: [&str; 11] = [
     "service",
     "socket",
@@ -45,12 +52,80 @@ pub enum Screen {
     Logs,
     Explorer,
     Port(u16),
+    LogsAt(Moment),
 }
 
 impl Screen {
     pub fn port(name: &str) -> Option<Self> {
         let port = name.strip_prefix("port:")?.parse().ok()?;
         (port != 0).then_some(Self::Port(port))
+    }
+
+    pub fn logs_at(name: &str) -> Option<Self> {
+        let seconds = name.strip_prefix("logs:")?;
+        if !seconds.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self::LogsAt(Moment::try_from(seconds.parse::<u64>().ok()?).ok()?))
+    }
+}
+
+/// Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "u64")]
+pub struct Moment(u64);
+
+impl TryFrom<u64> for Moment {
+    type Error = &'static str;
+
+    fn try_from(seconds: u64) -> Result<Self, Self::Error> {
+        TIMES
+            .contains(&seconds)
+            .then_some(Self(seconds))
+            .ok_or("that is not a time")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Alert,
+    Oom,
+    Port,
+    Crash,
+    BootEnd,
+}
+
+impl EventKind {
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Alert, Self::Oom, Self::Port, Self::Crash, Self::BootEnd]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::Oom => "oom",
+            Self::Port => "port",
+            Self::Crash => "crash",
+            Self::BootEnd => "boot_end",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct EventKey(String);
+
+impl TryFrom<String> for EventKey {
+    type Error = &'static str;
+
+    fn try_from(key: String) -> Result<Self, Self::Error> {
+        if key.is_empty() || key.len() > ASKED_KEY_MAX || key.chars().any(char::is_control) {
+            return Err("that is not the key of an event");
+        }
+        Ok(Self(key))
     }
 }
 
@@ -61,15 +136,27 @@ pub enum About {
     Question(Text),
     Unit { name: UnitName, user: bool },
     Process { pid: u32, start_time: u64 },
+    Event { kind: EventKind, key: EventKey },
 }
 
 impl Request {
     pub fn destination(self) -> Option<(Tab, Link)> {
+        self.arrive(&db_path()).0
+    }
+
+    /// Where it leads, and what to tell the user when what it names is not there.
+    pub fn arrive(self, history: &Path) -> (Option<(Tab, Link)>, Option<&'static str>) {
+        let mut at_us = None;
+        let mut missing = None;
         let (tab, subject) = match self {
-            Self::Raise => return None,
+            Self::Raise => return (None, None),
             Self::Open(Screen::Disk) => (Tab::Disk, None),
             Self::Open(Screen::Processes) => (Tab::Processes, None),
             Self::Open(Screen::Logs) => (Tab::Logs, None),
+            Self::Open(Screen::LogsAt(Moment(seconds))) => {
+                at_us = Some(seconds * 1_000_000);
+                (Tab::Logs, None)
+            }
             Self::Open(Screen::Explorer) => (Tab::Explorer, None),
             Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
             Self::Ask(About::Nothing) => (Tab::Help, None),
@@ -83,14 +170,27 @@ impl Request {
                 let instance = Some((pid, start_time));
                 (Tab::Help, Some(Subject::Process { comm, instance }))
             }
+            Self::Ask(About::Event { kind, key }) => {
+                let found = History::open(history).and_then(|h| events::one(&h, kind.name(), &key.0));
+                match found {
+                    Ok(Some(event)) => {
+                        at_us = Some(event.t_us());
+                        (Tab::Help, Some(Subject::Event(event.summary.to_string().into())))
+                    }
+                    _ => {
+                        missing = Some(GONE);
+                        (Tab::Help, None)
+                    }
+                }
+            }
         };
         // every field is named, so that a new one is decided on here before a request can carry it
         let link = Link {
             range: None,
-            at_us: None,
+            at_us,
             subject,
         };
-        Some((tab, link))
+        (Some((tab, link)), missing)
     }
 
     pub fn process(pid: u32) -> Option<Self> {
@@ -389,5 +489,90 @@ mod tests {
             instance: Some((u32::MAX, start_time)),
         };
         assert_eq!((tab, link), (Tab::Help, subject.into()));
+    }
+
+    fn about(json: &str) -> Result<Request, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    #[test]
+    fn a_request_can_name_an_event_only_in_the_one_way() {
+        assert!(about(r#"{"ask":{"event":{"kind":"boot_end","key":"b"}}}"#).is_ok());
+        let long = "k".repeat(ASKED_KEY_MAX + 1);
+        assert!(EventKey::try_from("k".repeat(ASKED_KEY_MAX)).is_ok());
+        for wrong in [
+            r#"{"ask":{"event":{"kind":"exec","key":"k"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":""}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"a\nb"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"a\u001bb"}}}"#.to_owned(),
+            format!(r#"{{"ask":{{"event":{{"kind":"crash","key":"{long}"}}}}}}"#),
+            r#"{"ask":{"event":{"kind":"crash"}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"k","send":true}}}"#.to_owned(),
+            r#"{"ask":{"event":{"kind":"crash","key":"k"}},"answer":"allow"}"#.to_owned(),
+            r#"{"quiet":{"rule":"memory","for":"good"}}"#.to_owned(),
+            r#"{"open":{"logs_at":0}}"#.to_owned(),
+            r#"{"open":{"logs_at":99999999999}}"#.to_owned(),
+        ] {
+            assert!(about(&wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_time_for_the_log_is_digits_within_reason() {
+        let open = Screen::logs_at("logs:1799000000").unwrap();
+        let (tab, link) = Request::Open(open).destination().unwrap();
+        assert_eq!((tab, link), (Tab::Logs, Link::at(1_799_000_000_000_000)));
+        for wrong in [
+            "logs",
+            "logs:",
+            "logs:0",
+            "logs:-1",
+            "logs:+1799000000",
+            "logs: 1799000000",
+            "logs:1799000000;id",
+            "logs:1.5e9",
+            "logs:99999999999999999999",
+        ] {
+            assert_eq!(Screen::logs_at(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_event_is_asked_about_as_its_row_says_and_one_that_is_gone_is_said_to_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let rows = r#"INSERT INTO events VALUES
+            (100, 'crash', 'c', 'b', 'web crashed (SIGSEGV)', '{"died": 500}'),
+            (200, 'boot_end', 'b', 'b', 'Shut down', '{"clean": false, "last_on": 190}'),
+            (10, 'port', 'p', 'b', 'old', '{}'),
+            (20, 'port', 'p', 'b', 'web opened TCP port 80', '{}');"#;
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("{}{rows}", schema::db::SCHEMA))
+            .unwrap();
+        let ask = |kind, key: &str| {
+            let key = EventKey::try_from(key.to_owned()).unwrap();
+            Request::Ask(About::Event { kind, key }).arrive(&path)
+        };
+        let found = |at: u64, summary: &str| {
+            let subject = Subject::Event(Text::of(summary).unwrap());
+            (Some((Tab::Help, Link::about(subject, at * 1_000_000))), None)
+        };
+        assert_eq!(
+            ask(EventKind::Crash, "c"),
+            found(500, "web crashed (SIGSEGV)"),
+            "when it last crashed"
+        );
+        assert_eq!(ask(EventKind::BootEnd, "b"), found(190, "Ended without shutdown"));
+        assert_eq!(ask(EventKind::Port, "p"), found(20, "web opened TCP port 80"));
+        let empty = (Some((Tab::Help, Link::default())), Some(GONE));
+        assert_eq!(ask(EventKind::Crash, "deleted"), empty);
+        assert_eq!(ask(EventKind::Oom, "c"), empty, "another kind with that key");
+        let key = EventKey::try_from("c".to_owned()).unwrap();
+        let gone = Request::Ask(About::Event {
+            kind: EventKind::Crash,
+            key,
+        });
+        assert_eq!(gone.arrive(&dir.path().join("none.db")), empty);
     }
 }

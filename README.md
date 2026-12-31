@@ -126,10 +126,12 @@ to the front, and these commands reach it too:
 
 ```bash
 sysman --open disk                   # or processes, logs, explorer
+sysman --open logs:1799000000        # the log at a time, in Unix seconds
 sysman ask                           # the Ask tab, ready to type
 sysman ask why is it slow            # a question in your own words
 sysman ask --unit bluetooth          # a service; add --user for one of your own
 sysman ask --pid 4242                # a process
+sysman ask --event crash KEY         # an event of the history; notifications use this
 systemctl status cups 2>&1 | sysman ask   # what a command says, up to 64 KB
 ```
 
@@ -137,6 +139,10 @@ They only open and fill in a screen; sysman answers from this computer, and
 nothing is changed or sent anywhere. `sysman ask` can be put on a keyboard
 shortcut in the settings of your desktop. Whether the window may take the focus
 is up to the desktop; one that refuses marks it as asking for attention.
+
+A notification of sysman has the buttons **Ask**, **Show** and **Don't tell me
+again**, where your desktop offers buttons. The last one is for today only and
+can be undone.
 
 ## Where things live
 

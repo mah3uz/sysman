@@ -1,4 +1,7 @@
 /// Tables of `history.db`, shared by the daemon and the app; the `store` crate has those of the readings.
+/// The longest key of an event that the app is asked about.
+pub const ASKED_KEY_MAX: usize = 200;
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS series (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS snapshots (

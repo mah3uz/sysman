@@ -9,6 +9,8 @@
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).
+  - **Ask** opens Ask with that alert and what was logged around it, and **Don't tell me again** silences it for today, with
+    Undo. For a crash or a power loss, Show opens the log at that time.
   - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
   - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.

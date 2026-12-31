@@ -164,6 +164,17 @@ pub fn account_changes(history: &History, from: i64, to: i64) -> Result<Vec<(i64
     Ok(rows.map(|row| row.map(parsed)).collect::<rusqlite::Result<_>>()?)
 }
 
+/// The newest row of this kind and key, at the time of what it tells: a crash's row keeps the time of the first one.
+pub fn one(history: &History, kind: &str, key: &str) -> Result<Option<Event>> {
+    let rows = query(
+        history,
+        "SELECT COALESCE(json_extract(data, '$.died'), json_extract(data, '$.last_on'), t), kind, summary, data
+         FROM events WHERE kind = ?1 AND key = ?2 ORDER BY t DESC LIMIT 1",
+        params![kind, key],
+    )?;
+    Ok(rows.and_then(|mut rows| rows.pop()))
+}
+
 /// Alerts not yet ended, however long ago they fired.
 pub fn active_alerts(history: &History) -> Result<Vec<Event>> {
     // A scan is fine: the table holds a few thousand rows.

@@ -4,7 +4,8 @@ use gpui::{
 use gpui_component::Root;
 
 use sysman::data::agent::keep;
-use sysman::request::{self, About, Request, Screen, Text, Token, UnitName};
+use sysman::data::history::db_path;
+use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
 use sysman::ui;
 use sysman::ui::shell::Shell;
@@ -12,10 +13,12 @@ use sysman::ui::shell::Shell;
 const USAGE: &str = "\
 usage: sysman                          open sysman, or bring its window to the front
        sysman --open SCREEN            show disk, processes, logs or explorer
+       sysman --open logs:SECONDS      show the log at a time, in Unix seconds
        sysman ask                      ask what is wrong with this computer
        sysman ask QUESTION             ask in your own words
        sysman ask --unit NAME [--user] ask about a service, of the system or your own
        sysman ask --pid NUMBER         ask about a process
+       sysman ask --event KIND KEY     ask about an event of the history, as notifications do
        COMMAND 2>&1 | sysman ask       ask about what a command says
 
 sysman runs once: a second start hands its request to the window that is open.
@@ -39,12 +42,15 @@ fn parse_args(args: &[&str]) -> Args {
         ["--open", "processes"] => open(Screen::Processes),
         ["--open", "logs"] => open(Screen::Logs),
         ["--open", "explorer"] => open(Screen::Explorer),
-        ["--open", name] => Screen::port(name).map_or(Args::Bad(String::new()), open),
+        ["--open", name] => Screen::port(name)
+            .or_else(|| Screen::logs_at(name))
+            .map_or(Args::Bad(String::new()), open),
         ["ask"] => Args::AskInput,
         ["ask", "--pid", pid] => match pid.parse() {
             Ok(pid) => Args::AskProcess(pid),
             Err(_) => Args::Bad(format!("{pid} is not the number of a process")),
         },
+        ["ask", "--event", kind, key] => event(kind, key),
         ["ask", "--unit", name] => unit(name, false),
         ["ask", "--unit", name, "--user"] | ["ask", "--user", "--unit", name] => unit(name, true),
         ["ask", "--", words @ ..] => question(words),
@@ -58,6 +64,13 @@ fn unit(name: &str, user: bool) -> Args {
     match UnitName::try_from(name.to_owned()) {
         Ok(name) => Args::Ask(Request::Ask(About::Unit { name, user })),
         Err(e) => Args::Bad(format!("{name}: {e}")),
+    }
+}
+
+fn event(kind: &str, key: &str) -> Args {
+    match (EventKind::named(kind), EventKey::try_from(key.to_owned())) {
+        (Some(kind), Ok(key)) => Args::Ask(Request::Ask(About::Event { kind, key })),
+        _ => Args::Bad("that is not an event of the history".into()),
     }
 }
 
@@ -96,14 +109,17 @@ fn main() {
         request,
         token: Token::from_environment(),
     };
-    let (inbox, notice) = match running::start(&message) {
+    let (inbox, mut notice) = match running::start(&message) {
         Start::HandedOver => return,
         Start::Open { inbox, notice } => (inbox, notice),
     };
+    let (place, missing) = message.request.arrive(&db_path());
+    if let Some(missing) = missing {
+        notice = Some(notice.map_or_else(|| missing.to_owned(), |n| format!("{n} {missing}")));
+    }
     if let Some(notice) = &notice {
         eprintln!("sysman: {notice}");
     }
-    let place = message.request.destination();
     gpui_platform::application()
         .with_assets(ui::Assets)
         .run(move |cx: &mut App| {
@@ -240,5 +256,38 @@ mod tests {
         for wrong in ["port:0", "port:70000", "port:", "port:80;id", "settings"] {
             assert_eq!(parse_args(&["--open", wrong]), Args::Bad(String::new()), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_notification_asks_about_an_event_by_kind_and_key_only() {
+        let asked = |kind, key: &str| {
+            let key = EventKey::try_from(key.to_owned()).unwrap();
+            Args::Ask(Request::Ask(About::Event { kind, key }))
+        };
+        for (name, kind) in [
+            ("alert", EventKind::Alert),
+            ("oom", EventKind::Oom),
+            ("port", EventKind::Port),
+            ("crash", EventKind::Crash),
+            ("boot_end", EventKind::BootEnd),
+        ] {
+            assert_eq!(parse_args(&["ask", "--event", name, "--open"]), asked(kind, "--open"));
+        }
+        for wrong in [
+            &["ask", "--event"][..],
+            &["ask", "--event", "crash"],
+            &["ask", "--event", "exec", "k"],
+            &["ask", "--event", "crash", ""],
+            &["ask", "--event", "crash", "a\nb"],
+            &["ask", "--event", "crash", "k", "more"],
+            &["ask", "--event", "crash", "k", "--send"],
+        ] {
+            assert!(matches!(parse_args(wrong), Args::Bad(_)), "{wrong:?}");
+        }
+        assert_eq!(
+            parse_args(&["--open", "logs:1799000000"]),
+            Args::Ask(Request::Open(Screen::logs_at("logs:1799000000").unwrap()))
+        );
+        assert_eq!(parse_args(&["--open", "logs:1;id"]), Args::Bad(String::new()));
     }
 }
