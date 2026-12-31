@@ -467,6 +467,9 @@ pub mod tests {
                 )
                 .file("opt/web/web", "ELF")
                 .file("opt/web/web-helper", "ELF")
+                .file("opt/web/we", "ELF")
+                .file(&app("scratch"), &entry("Scratch", "/tmp/t/scratch", ""))
+                .file("tmp/t/scratch", "ELF")
                 .file(
                     &app("org.example.Notes"),
                     &entry("Notes", "/usr/bin/notes-applet-long", ""),
@@ -487,7 +490,7 @@ pub mod tests {
                 .file(&app("gone"), &entry("Gone", "gone", ""))
                 .file(
                     "home/ana/.local/share/applications/gone.desktop",
-                    "[Desktop Entry]\nHidden=true\n",
+                    &entry("Gone", "gone", "Hidden=true"),
                 )
                 .file("usr/bin/gone", "ELF")
                 .file(
@@ -566,7 +569,7 @@ pub mod tests {
             ("/usr/bin/shot", "shot", "Shot"),
             ("/home/ana/apps/mine", "mine", "Mine"),
             // replaced by an update while it ran
-            ("/usr/lib/firefox/firefox (deleted)", "firefox", "Firefox"),
+            ("/usr/lib/firefox/firefox (deleted)", "GeckoMain", "Firefox"),
         ] {
             assert_eq!(m.name(exe, comm).as_deref(), Some(name), "{exe}");
         }
@@ -607,6 +610,12 @@ pub mod tests {
             ("/usr/bin/gone", "gone", "the user took it out of the menu"),
             ("/usr/lib/firefox/firefox-probe", "firefox-probe", "Firefox goes on"),
             ("/opt/web/web-helper", "web-helper", "so does this"),
+            ("/opt/web/we", "we", "and this, whose name another begins with"),
+            (
+                "/tmp/t/scratch",
+                "scratch",
+                "it will be gone tomorrow, though the menu has it",
+            ),
             ("relative", "firefox", "no path"),
         ] {
             assert_eq!(m.told(exe, comm, &[]), None, "{exe}: {why}");

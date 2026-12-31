@@ -646,8 +646,7 @@ impl Worker {
         for (program, crash) in due.collect::<Vec<_>>() {
             let t = last_crash(&crash.event);
             let short = self.short.iter().any(|kill| (kill - t).abs() <= NEAR_KILL_S);
-            let quiet = self.quiet.hides("app_crash", &program, Severity::Normal, unix_now());
-            if short || quiet {
+            if short {
                 continue;
             }
             let bus = self.bus().ok();
@@ -685,7 +684,7 @@ impl Worker {
     }
 
     fn went_off(&mut self, ended: Event) {
-        let Some(last) = ended.data["last_on"].as_i64().filter(|_| ended.data["quiet"] != true) else {
+        let Some(last) = ended.data["last_on"].as_i64() else {
             return;
         };
         let time = at(last, unix_now() as i64, &TimeZone::system());
@@ -2110,18 +2109,26 @@ mod tests {
         };
         let mut program = crash("test", "", 5);
         program.data = json!({"last_us": program.data["last_us"]});
+        let twice = crash("Notes", "/usr/bin/notes", 5);
         let before = Before {
-            crashes: vec![crash("Old", "/usr/bin/old", 3600), again.clone(), silent, program],
+            crashes: vec![
+                crash("Old", "/usr/bin/old", 3600),
+                again,
+                twice.clone(),
+                silent,
+                program,
+            ],
             ..Before::default()
         };
-        let rig = Rig::knowing(&bus, before, Arc::default(), |_| {});
-        rig.handle.crash(&Event {
-            t: unix_now() as i64 - 5,
-            ..again
-        });
-        let shown = server.next();
-        assert_eq!(shown.title, "Web crashed");
-        assert!(shown.body.starts_with("At "), "one crash read twice: {}", shown.body);
+        let rig = Rig::knowing(&bus, before, Arc::default(), |o| o.settle = Duration::from_millis(400));
+        rig.handle.crash(&twice);
+        let mut shown = [server.next(), server.next()].map(|s| (s.title, s.body.starts_with("At ")));
+        shown.sort();
+        assert_eq!(
+            shown,
+            [("Notes crashed".into(), true), ("Web crashed".into(), true)],
+            "one crash, read twice"
+        );
         server.nothing_more();
     }
 
@@ -2326,6 +2333,18 @@ mod tests {
         let midnight = 1_799_971_200;
         assert_eq!(at(midnight, midnight + 3600, &TimeZone::UTC), "00:00");
         assert_eq!(at(midnight - 60, midnight + 60, &TimeZone::UTC), "23:59 on 14 January");
+    }
+
+    #[test]
+    fn a_reporter_that_starts_with_the_desktop_is_waited_for() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.quiet = Duration::from_millis(1000));
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        thread::sleep(Duration::from_millis(300));
+        let _systemd = systemd(&bus, "", &[("drkonqi-coredump-launcher.socket", "listening")]);
+        thread::sleep(Duration::from_millis(700));
+        server.nothing_more();
     }
 
     #[test]

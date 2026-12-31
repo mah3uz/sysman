@@ -1464,6 +1464,26 @@ mod tests {
         );
         assert_eq!(noted(0, some(50), &as_it_is, true), None, "a journal that is not kept");
 
+        let cut_asleep = |src: &mut Fake| {
+            src.add_in(
+                "e",
+                4110,
+                &[
+                    ("SYSLOG_IDENTIFIER", "systemd-journald"),
+                    ("PRIORITY", "4"),
+                    ("_UID", "0"),
+                    (
+                        "MESSAGE",
+                        "File x corrupted or uncleanly shut down, renaming and replacing.",
+                    ),
+                ],
+            );
+        };
+        assert_eq!(
+            noted(4, some(3850), &cut_asleep, true),
+            None,
+            "asleep, and surely abrupt"
+        );
         let lost = |src: &mut Fake| src.boots[1].last_us = 1200 * S;
         assert_eq!(
             noted(2, some(1950), &lost, true),
