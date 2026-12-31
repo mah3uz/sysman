@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -116,7 +116,7 @@ impl Help {
         self.talk.asked[i].open.contains(fold)
     }
 
-    pub(super) fn reply(&self, i: usize, last: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn reply(&self, i: usize, last: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let asked = &self.talk.asked[i];
         let Some(reply) = asked.reply.clone() else {
             return waiting("Looking at this computer…", cx).into_any_element();
@@ -131,7 +131,7 @@ impl Help {
         let helped = (asked.tried.as_ref()).is_some_and(|t| t.result == Some(Ok(())));
         let page = match &*reply {
             Reply::Changes(changes) => stack().child(self.changes(i, changes, cx)),
-            Reply::Cause(answer) => self.causes(i, asked, answer, cx),
+            Reply::Cause(answer) => self.causes(i, asked, answer, window, cx),
         };
         page.when(!last, |d| d.child(self.fold(i, "Show less", Fold::Whole, cx).1))
             .when(last && asked.done && known && !helped, |d| {
@@ -160,27 +160,38 @@ impl Help {
         div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
             .gap(rem_px(8.))
             .child(
                 Icon::new(icon)
                     .small()
+                    .mt(rem_px(3.))
                     .text_color(t.ink(tone.colour(t)))
                     .flex_shrink_0(),
             )
-            .child(body_said(text, cx).min_w_0())
-            .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
-            .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(rem_px(8.))
+                    .child(body_said(text, cx).min_w_0())
+                    .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
+                    .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0().ml_0()),
+            )
     }
 
-    fn causes(&self, i: usize, asked: &Asked, answer: &Answer, cx: &mut Context<Self>) -> Div {
+    fn causes(&self, i: usize, asked: &Asked, answer: &Answer, window: &Window, cx: &mut Context<Self>) -> Div {
         let so_far = !answer.reading.is_empty();
         let compared = asked.before.as_ref().filter(|_| asked.done);
         let compared: Vec<Div> = compared.map_or_else(Vec::new, |b| after(b, answer, cx));
         let cards = answer.causes.iter().enumerate();
         let cards: Vec<AnyElement> = cards.map(|(n, c)| self.cause(i, n, c, so_far, cx)).collect();
         let rest = if answer.causes.is_empty() {
-            Some(self.no_cause(i, answer, cx))
+            Some(self.no_cause(i, answer, window, cx))
         } else {
             beside(answer, cx)
         };
@@ -318,7 +329,7 @@ impl Help {
         div().child(row.child(go)).children(result.map(|r| r.mb(rem_px(8.))))
     }
 
-    fn no_cause(&self, i: usize, answer: &Answer, cx: &mut Context<Self>) -> Div {
+    fn no_cause(&self, i: usize, answer: &Answer, window: &Window, cx: &mut Context<Self>) -> Div {
         let Said {
             icon,
             tone,
@@ -335,7 +346,7 @@ impl Help {
         let search = "Search the web for the exact message. Add the name of the program that wrote it.".to_owned();
         let tries = match &answer.outcome {
             _ if !done => None,
-            Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(cx))),
+            Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(window, cx))),
             Outcome::NotPresent(_) if answer.outside.is_empty() => None,
             Outcome::NotExplained => Some(outside("What to try", &[search], cx)),
             _ if answer.outside.is_empty() => Some(outside("What to try", &[], cx)),

@@ -10,9 +10,16 @@ use crate::ui::widgets::sidebar::Sidebar;
 pub const MAIN: f32 = 420.;
 /// A window narrower than this has a panel that can lie under the list there, at the default text size.
 const UNDER: f32 = 1000.;
+/// A window narrower than this has no room for a name beside a text, at the default text size.
+const BESIDE: f32 = 640.;
 const SHORT: f32 = 40.;
 const CARD: f32 = 130.;
 const CARD_GAP: f32 = 10.;
+
+/// Whether what stands side by side elsewhere goes one under the other.
+pub fn stacked(window: &Window) -> bool {
+    window.viewport_size().width < rem_px(BESIDE).to_pixels(window.rem_size())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pane {

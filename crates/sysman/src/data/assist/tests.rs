@@ -49,6 +49,16 @@ fn started(begin: Begin, first: &str) -> Assist {
     Assist::begin(begin, first, Start::Words("sound".into()), no_look)
 }
 
+/// For the tests of the screen: `state` holds all that it writes.
+pub(crate) fn fake(manner: &str, first: &str, about: Start, state: &Path) -> Assist {
+    let begin = Begin {
+        name: "Marlo".into(),
+        reader: "Marlo Labs".into(),
+        ..begin(manner, state, vec![state.join("own")])
+    };
+    Assist::begin(begin, first, about, no_look)
+}
+
 impl Scene {
     fn new(manner: &str, first: impl FnOnce(&Path) -> String) -> Self {
         let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

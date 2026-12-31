@@ -31,6 +31,21 @@ pub fn first_message(question: &str, answer: &Answer) -> String {
     Message::with_quotes(&text, &quotes).as_str().trim_end().to_owned()
 }
 
+/// Where the part of [`first_message`] begins that is not the question.
+pub fn also_sent(first: &str) -> usize {
+    first.find(RULES).unwrap_or(first.len())
+}
+
+/// For a person: what was asked and what sysman found, without passwords.
+pub fn report(question: &str, answer: &Answer) -> String {
+    let (summary, quotes) = found(answer, "first");
+    let mut text = format!("The question: {}\n\n{summary}", question.trim());
+    for quote in quotes {
+        text.push_str(&format!("\n\nFrom {}:\n{}", quote.from, quote.text));
+    }
+    Message::new(&text).as_str().to_owned()
+}
+
 /// Names of programs and devices can be anything, so all that comes from the computer is quoted.
 pub(super) fn found(answer: &Answer, when: &str) -> (String, Vec<Quote>) {
     let summary = match &answer.outcome {

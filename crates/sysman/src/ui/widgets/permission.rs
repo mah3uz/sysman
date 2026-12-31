@@ -1,146 +1,73 @@
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use gpui_base::TestSupportExt as _;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::callout::{tile, tinted};
-use crate::ui::widgets::inspector::{copyable, facts_card};
-use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::text::{body_said, caption_said, footnote_said, mono, said};
+use crate::ui::widgets::answer::headline;
+use crate::ui::widgets::button::named;
+use crate::ui::widgets::callout::tinted;
+use crate::ui::widgets::inspector::facts_card;
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said, said};
 
-pub enum Change {
-    Command(&'static str),
-    /// Lines taken out of a file and the ones put in their place.
-    Edit {
-        file: &'static str,
-        out: &'static [&'static str],
-        put: &'static [&'static str],
-    },
-}
-
-pub struct Permission {
-    pub id: &'static str,
-    /// What happens, in one sentence.
-    pub what: &'static str,
-    pub why: &'static str,
-    pub change: Change,
-    /// How it is undone, or what is lost.
-    pub take_back: Result<&'static str, &'static str>,
-}
-
-/// One change waiting for a yes. Callers add the answers: there is deliberately no lasting one.
+/// Something that waits for an answer; callers add what it is and then the [`answers`].
 pub fn permission(
-    p: &Permission,
-    who: impl Into<SharedString>,
-    answers: impl IntoIterator<Item = AnyElement>,
+    id: impl Into<ElementId>,
+    icon: IconName,
+    tint: Hsla,
+    title: impl Into<SharedString>,
     cx: &App,
-) -> Div {
-    let t = theme(cx);
-    let tone = if p.take_back.is_ok() { Tone::Notice } else { Tone::Bad };
-    let tint = tone.colour(t);
-    tinted(tint, cx).child(tile(IconName::Hand, tint)).child(
+) -> Stateful<Div> {
+    let title = title.into();
+    tinted(tint, cx)
+        .flex_col()
+        .items_stretch()
         // entering it says what is asked before the answers are reached
+        .id(id)
+        .role(Role::Group)
+        .aria_label(title.clone())
+        .child(headline(icon, tint, title, cx))
+}
+
+/// What somebody else says about it, set apart from what sysman knows.
+pub fn words(who: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .pl(rem_px(10.))
+        .border_l_2()
+        .border_color(t.blue.opacity(0.6))
+        .child(caption_said(who, cx))
+        .child(body_said(text, cx))
+}
+
+/// A box that holds exactly what is meant; `copy` is the text for its button.
+pub fn exact(title: impl Into<SharedString>, copy: Option<String>, cx: &App) -> Div {
+    facts_card(cx).child(
         div()
-            .id(p.id)
-            .role(Role::Group)
-            .aria_label(p.what)
-            .flex_1()
-            .min_w_0()
             .flex()
-            .flex_col()
-            .gap(rem_px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem_px(3.))
-                    .child(caption_said(who, cx))
-                    .child(
-                        div()
-                            .text_size(t.card_value)
-                            .font_weight(t.weight_semibold)
-                            .child(said(p.what)),
-                    )
-                    .child(footnote_said(p.why, cx)),
-            )
-            .child(change(p, cx))
-            .child(take_back(p, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(rem_px(8.))
-                    .children(answers),
-            )
-            .test_support(),
+            .flex_row()
+            .items_center()
+            .gap(rem_px(8.))
+            .min_h(rem_px(20.))
+            .child(caption_said(title, cx).flex_1().min_w_0())
+            .children(copy.map(|text| {
+                named(Button::new("copy-exact"), "Copy")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Copy))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone())))
+            })),
     )
 }
 
-pub fn change(p: &Permission, cx: &App) -> Div {
+pub fn note(icon: IconName, tint: Option<Hsla>, text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
-    match p.change {
-        Change::Command(command) => {
-            facts_card(cx).child(copyable(p.id, "What will run", Some(command.to_owned()), "", cx))
-        }
-        Change::Edit { file, out, put } => {
-            let line = |sign: &'static str, text: &'static str, tone: Tone| {
-                let colour = tone.colour(t);
-                mono("", cx)
-                    .flex()
-                    .flex_row()
-                    .gap(rem_px(8.))
-                    .px(rem_px(6.))
-                    .rounded(rem_px(4.))
-                    .bg(colour.opacity(0.12))
-                    .child(div().text_color(t.ink(colour)).child(sign))
-                    .child(div().min_w_0().child(said(text)))
-            };
-            facts_card(cx)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(rem_px(4.))
-                        .child(caption_said("What changes in", cx).flex_shrink_0())
-                        .child(
-                            div()
-                                .font_family(t.mono.clone())
-                                .child(said(file))
-                                .text_size(t.small_caption)
-                                .min_w_0()
-                                .truncate(),
-                        ),
-                )
-                .children(out.iter().enumerate().map(|(i, l)| {
-                    line("−", l, Tone::Bad)
-                        .id(("out", i))
-                        .role(Role::Label)
-                        .aria_label(format!("Taken out: {l}"))
-                }))
-                .children(put.iter().enumerate().map(|(i, l)| {
-                    line("+", l, Tone::Good)
-                        .id(("put", i))
-                        .role(Role::Label)
-                        .aria_label(format!("Put in: {l}"))
-                }))
-        }
-    }
-}
-
-fn take_back(p: &Permission, cx: &App) -> Div {
-    let t = theme(cx);
-    let (icon, tone, text) = match p.take_back {
-        Ok(text) => (IconName::Undo2, Tone::Good, text),
-        Err(text) => (IconName::TriangleAlert, Tone::Bad, text),
-    };
-    let colour = tone.colour(t);
     div()
         .flex()
         .flex_row()
@@ -149,38 +76,98 @@ fn take_back(p: &Permission, cx: &App) -> Div {
         .child(
             Icon::new(icon)
                 .small()
-                .text_color(t.ink(colour))
                 .flex_shrink_0()
-                .mt(rem_px(3.)),
+                .mt(px(2.))
+                .text_color(tint.map_or(t.text_secondary, |tint| t.ink(tint))),
         )
-        .child(body_said(text, cx).min_w_0().when(p.take_back.is_err(), |d| {
-            d.text_color(t.ink(colour)).font_weight(t.weight_medium)
-        }))
+        .child(
+            footnote_said(text, cx)
+                .flex_1()
+                .min_w_0()
+                .when(tint.is_some(), |d| d.text_color(t.text)),
+        )
+}
+
+pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(rem_px(8.))
+        .px(rem_px(10.))
+        .py(rem_px(8.))
+        .rounded(t.card_radius)
+        .bg(t.orange.opacity(0.14))
+        .border_1()
+        .border_color(t.orange.opacity(0.35))
+        .child(
+            Icon::new(IconName::TriangleAlert)
+                .small()
+                .flex_shrink_0()
+                .mt(px(2.))
+                .text_color(t.ink(t.orange)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(t.panel_title)
+                .font_weight(t.weight_medium)
+                .child(said(text)),
+        )
+}
+
+pub fn answers(note: Option<Div>, buttons: impl IntoIterator<Item = AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(rem_px(8.))
+        .when_some(note, |d, note| d.child(note.flex_1().min_w(rem_px(120.))))
+        .children(buttons)
+}
+
+/// A state of things with what can be done about it; `more` stands between the two.
+pub fn notice(
+    icon: IconName,
+    tint: Hsla,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    more: impl IntoIterator<Item = AnyElement>,
+    buttons: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
+    use crate::ui::widgets::callout::saying;
+    tinted(tint, cx)
+        .flex_col()
+        .items_stretch()
+        .child(saying(icon, tint, title, detail, cx))
+        .children(more)
+        .when(!buttons.is_empty(), |d| d.child(answers(None, buttons)))
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, Window};
-    use gpui_component::button::Button;
+    use gpui_base::TestSupportExt as _;
 
     use super::*;
     use crate::ui::theme::{Appearance, TextSize, install};
     use crate::ui::widgets::met;
 
-    const ASKED: Permission = Permission {
-        id: "stop",
-        what: "Stop the print service",
-        why: "It uses all of one core.",
-        change: Change::Command("systemctl stop cups"),
-        take_back: Ok("Start it again."),
-    };
+    const ASKED: &str = "Marlo asks to run a command";
 
     struct Card;
 
     impl Render for Card {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let yes = Button::new("yes").label("Allow once").into_any_element();
-            permission(&ASKED, "sysman asks", [yes], cx)
+            permission("card", IconName::Hand, theme(cx).blue, ASKED, cx)
+                .child(answers(None, [yes]))
+                .test_support()
         }
     }
 
@@ -192,8 +179,8 @@ mod tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| Card);
         let all = met(cx);
-        let group = all.iter().find(|e| e.label() == Some(ASKED.what)).expect("named");
-        assert_eq!(group.role(), Some(Role::Group));
+        let group = all.iter().find(|e| e.role() == Some(Role::Group)).expect("a card");
+        assert_eq!(group.label(), Some(ASKED));
         let yes = all.iter().find(|e| e.label() == Some("Allow once")).expect("an answer");
         assert!(
             yes.path().starts_with(group.path()),

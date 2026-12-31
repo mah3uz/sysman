@@ -4,9 +4,19 @@ use super::card::{Card, CardState, What};
 use super::run::{End, LONGEST, Outcome};
 use crate::data::agent::{Held, Kind, Power, Step, Trouble};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matter {
+    SignIn,
+    Network,
+    /// The assistant stopped by itself and can go on.
+    Limit,
+    Other,
+}
+
 /// Something to tell the user: what is, and what to do about it. `details` are the assistant's own last words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
+    pub matter: Matter,
     pub title: String,
     pub text: String,
     pub details: Option<String>,
@@ -15,10 +25,15 @@ pub struct Notice {
 impl Notice {
     pub(super) fn new(title: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
+            matter: Matter::Other,
             title: title.into(),
             text: text.into(),
             details: None,
         }
+    }
+
+    pub(super) fn about(self, matter: Matter) -> Self {
+        Self { matter, ..self }
     }
 }
 
@@ -27,6 +42,7 @@ pub(super) fn no_network(name: &str) -> Notice {
         "This computer is not connected to a network",
         format!("{name} works over the internet. Connect first, then try again. Nothing was sent."),
     )
+    .about(Matter::Network)
 }
 
 pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
@@ -53,7 +69,8 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
             Notice::new(
                 format!("You are not signed in to {name}"),
                 format!("Start {name} in a terminal once and sign in there. Then come back and try again."),
-            ),
+            )
+            .about(Matter::SignIn),
             said,
         ),
         Trouble::NoNetwork(said) => with(no_network_now(name), said),
@@ -92,6 +109,7 @@ fn no_network_now(name: &str) -> Notice {
         "The connection to the network is gone",
         format!("{name} works over the internet. Connect again, then go on."),
     )
+    .about(Matter::Network)
 }
 
 pub(super) fn minutes(time: Duration) -> String {

@@ -1082,8 +1082,6 @@ fn mount(
         Tab::Services => keeping(kept, cx, |kept, cx| Services::new(kept, link, cx)),
         Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
         Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
-        #[cfg(debug_assertions)]
-        Tab::Help if picture::on() => keeping(kept, cx, picture::Help::new),
         Tab::Help => keeping(kept, cx, |kept, cx| Help::new(live, kept, link, cx)),
         Tab::Logs => keeping(kept, cx, |kept, cx| Logs::new(kept, link, cx)),
     }

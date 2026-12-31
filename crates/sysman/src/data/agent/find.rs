@@ -275,6 +275,23 @@ pub struct Launch {
     pub(in crate::data) own: Vec<PathBuf>,
 }
 
+#[cfg(any(test, debug_assertions))]
+impl Launch {
+    /// Of an assistant that is not there: there is nothing that could be started.
+    pub(in crate::data) fn nowhere() -> Self {
+        Self {
+            program: "/nonexistent".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+            passes: vec![],
+            modes: vec![],
+            settings: None,
+            meta: None,
+            own: vec![],
+        }
+    }
+}
+
 /// Runs a program only where its version decides, which can take seconds.
 pub fn find() -> Vec<Agent> {
     let home = env::home_dir().unwrap_or_default();
