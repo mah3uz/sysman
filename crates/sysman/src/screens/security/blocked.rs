@@ -219,9 +219,7 @@ fn gaps(guards: &Guards, firewall_listed: bool) -> Vec<String> {
         Guard::On {
             name,
             logging: Some(false),
-        } if !firewall_listed => out.push(format!(
-            "Logging is off, so blocks aren't known: {name} is on and does not log what it blocks."
-        )),
+        } if !firewall_listed => out.push(format!("Logging is off in {name}, so what it blocks isn't known.")),
         Guard::On { name, logging: None } if !firewall_listed => out.push(format!(
             "Whether {name} logs what it blocks isn't known without administrator rights."
         )),
