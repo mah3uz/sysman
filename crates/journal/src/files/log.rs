@@ -248,6 +248,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
+    use super::super::Guard;
     use super::*;
 
     fn part(path: &Path, packing: Packing) -> Part {
@@ -256,7 +257,7 @@ mod tests {
             size: 0,
             modified_us: 1_798_632_000_000_000,
             packing,
-            below: None,
+            guard: Guard::None,
         }
     }
 

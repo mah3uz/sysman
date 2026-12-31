@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use journal::Entry;
-use journal::files::{self, FileLog, Listing, Options, Source, Why};
+use journal::files::{self, FileLog, Listing, Options, Refused, Source, Why};
+use serde::{Deserialize, Serialize};
 
 use super::journalctl::quoted;
 use super::query::JOURNAL;
@@ -22,8 +23,8 @@ pub struct Files {
     pub paths: Vec<PathBuf>,
     pub journal: bool,
     pub reach: usize,
-    /// Where given, only what really lies in this folder is read. It has no links in its path.
-    pub below: Option<PathBuf>,
+    /// What `paths` are, where that was looked up before because not every file may be read.
+    pub sources: Option<Vec<Source>>,
 }
 
 impl Files {
@@ -41,8 +42,14 @@ impl Files {
             journal: paths.is_empty() || values.iter().any(|v| v == JOURNAL),
             paths,
             reach,
-            below: None,
+            sources: None,
         }
+    }
+
+    /// The same, or the first path that is not itself a log and why it is refused.
+    pub fn only_logs(mut self, options: &Options) -> Result<Files, (PathBuf, Refused)> {
+        self.sources = Some(files::only_logs(&self.paths, options)?);
+        Ok(self)
     }
 }
 
@@ -52,7 +59,7 @@ impl Default for Files {
             paths: vec![],
             journal: true,
             reach: 1,
-            below: None,
+            sources: None,
         }
     }
 }
@@ -125,9 +132,19 @@ impl Held {
     }
 }
 
+/// Files and folders the user put in the list of log files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogFilesPref {
+    pub added: Vec<PathBuf>,
+}
+
+impl LogFilesPref {
+    pub const KEY: &str = "logs.files";
+}
+
 static LISTING: Mutex<Option<Arc<Listing>>> = Mutex::new(None);
 
-fn options(added: Vec<PathBuf>) -> Options {
+pub fn options(added: Vec<PathBuf>) -> Options {
     #[allow(unused_mut)]
     let mut options = Options::here(added);
     #[cfg(debug_assertions)]
@@ -199,7 +216,10 @@ pub(super) fn read(
     (from, to): (u64, u64),
     stop: impl Fn() -> bool,
 ) -> (Vec<Held>, Vec<Reader>, Vec<FileRead>) {
-    let sources: Vec<Option<Source>> = asked.paths.iter().map(|p| source(p)).collect();
+    let sources: Vec<Option<Source>> = match &asked.sources {
+        Some(sources) => sources.iter().cloned().map(Some).collect(),
+        None => asked.paths.iter().map(|p| source(p)).collect(),
+    };
     let readable = |s: &&Option<Source>| s.as_ref().is_some_and(|s| s.closed.is_none());
     let n = sources.iter().filter(readable).count().max(1);
     let started = Instant::now();
@@ -220,14 +240,11 @@ pub(super) fn read(
             newest_us: None,
             back_to_us: None,
         };
-        let Some(mut source) = source else {
+        let Some(source) = source else {
             read.closed = Some(Why::Missing);
             reads.push(read);
             continue;
         };
-        for part in &mut source.parts {
-            part.below.clone_from(&asked.below);
-        }
         read.closed = source.closed;
         read.source = Some(source.clone());
         if source.closed.is_none() {
@@ -352,7 +369,7 @@ mod tests {
             paths: paths.iter().map(|p| p.to_path_buf()).collect(),
             journal: false,
             reach: 1,
-            below: None,
+            sources: None,
         }
     }
 

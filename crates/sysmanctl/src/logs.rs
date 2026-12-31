@@ -1,14 +1,15 @@
 use std::fmt::Write;
-use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use journal::Entry;
+use journal::files::Refused;
 use journal::reader::{Access, Boot, Fields, Journal, Seek};
 use serde::Serialize;
-use sysman_data::logs::files::{FileRead, Files};
+use sysman_data::logs::files::{self as log_files, FileRead, Files, LogFilesPref};
 use sysman_data::logs::similar::Gather;
 use sysman_data::logs::{self, Query, Status};
+use sysman_data::prefs::{self, Prefs};
 
 use crate::common::{self, More, NotRead, Options, Report, Stop, outside, rfc3339, short, word};
 
@@ -17,8 +18,9 @@ The system log, searched as in the app. Without a time: the last hour. Newest la
 QUERY: words all have to be in the message; \"two words\" keeps them together; -word leaves
 out; /regex/ or /regex/i. Also unit:sshd source:sudo prio:warning (that level and worse)
 user:NAME pid:N boot:0 or boot:-1 (that whole start) cat:kernel, hardware, services, apps,
-scheduled, signins, power, crashes or packages; file:/var/log/NAME, for plain files below
-/var/log only; FIELD=value.
+scheduled, signins, power, crashes or packages; file:PATH; FIELD=value.
+file: reads only logs that sysman knows: below /var/log, in the usual places of programs, open
+in a program, or added by you in sysman, in Logs under Log files.
 Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" around:14:00~10m
 --similar shows groups of alike messages, most frequent first: ask this first in a noisy log.
 Package installs and removals: sysmanctl changes
@@ -30,7 +32,6 @@ const BUDGET: Duration = Duration::from_secs(10);
 const HOUR_US: u64 = 3_600_000_000;
 const WARNING: u8 = 4;
 const FIELD_BYTES: usize = 64 * 1024;
-const LOG_FILES: &str = "/var/log";
 
 #[derive(Debug, Serialize)]
 pub struct Line {
@@ -120,24 +121,25 @@ pub fn ask(text: &str, now_us: u64, tz: &TimeZone) -> Result<Query, String> {
     }
 }
 
-/// What the query reads, or the refusal of a file outside of `root`: an agent asks here past its own rules for files.
-fn files(query: &Query, root: &Path) -> Result<Files, String> {
-    let mut asked = Files::asked(&query.only.files, 1);
-    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-    for path in &asked.paths {
-        let fits = match path.canonicalize() {
-            Ok(real) => real.starts_with(&real_root) && real.is_file(),
-            Err(_) => path.starts_with(root) && path.components().all(|c| c != Component::ParentDir),
-        };
-        if !fits {
-            let (root, path) = (root.display(), outside(&path.to_string_lossy()));
-            return Err(format!(
-                "file: takes only plain files below {root}, and “{path}” is not one."
-            ));
-        }
-    }
-    asked.below = Some(real_root);
-    Ok(asked)
+/// What the query reads, or the refusal of a file that is no log: an agent asks here past its own rules for files.
+fn files(query: &Query, options: &journal::files::Options) -> Result<Files, String> {
+    Files::asked(&query.only.files, 1)
+        .only_logs(options)
+        .map_err(|(path, why)| {
+            let path = outside(&path.to_string_lossy());
+            match why {
+                Refused::NoLog => format!(
+                    "file: “{path}” is not a log that sysman knows; a person can add it in sysman, in Logs under Log files."
+                ),
+                Refused::NotAllSeen => format!(
+                    "file: could not look everywhere in time, so it is not known whether “{path}” is a log; a person can \
+                     add it in sysman, in Logs under Log files."
+                ),
+                Refused::TwoNames => {
+                    format!("file: “{path}” has a second name elsewhere, which may be that of a file that is no log.")
+                }
+            }
+        })
 }
 
 /// From and to; no end means up to the present.
@@ -345,11 +347,14 @@ pub fn read(
     now_us: u64,
     tz: &TimeZone,
 ) -> Result<(Data, bool), String> {
-    read_from(Path::new(LOG_FILES), typed, similar, limit, stop, (now_us, tz))
+    // read each time, as the user may add a file while this runs for an agent
+    let added = Prefs::load(prefs::default_path()).get::<LogFilesPref>(LogFilesPref::KEY);
+    let options = log_files::options(added.unwrap_or_default().added);
+    read_from(&options, typed, similar, limit, stop, (now_us, tz))
 }
 
 fn read_from(
-    root: &Path,
+    options: &journal::files::Options,
     typed: &str,
     similar: bool,
     limit: Option<usize>,
@@ -358,7 +363,7 @@ fn read_from(
 ) -> Result<(Data, bool), String> {
     let started = Instant::now();
     let query = ask(typed, now_us, tz)?;
-    let asked = files(&query, root)?;
+    let asked = files(&query, options)?;
     let status = logs::status();
     let mut failed = None;
     let mut journal: Option<Journal> = None;
@@ -439,8 +444,11 @@ pub fn of_entries(typed: &str, entries: &[Entry], now_us: u64, limit: usize) -> 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::fs;
     use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
 
+    use journal::files::Places;
     use sysman_data::logs::fake::entry;
 
     use super::*;
@@ -641,85 +649,228 @@ mod tests {
 
     struct Computer {
         dir: tempfile::TempDir,
+        added: Vec<PathBuf>,
     }
 
+    const LOG: &str = "2025-12-29T09:19:10Z started\n";
     const SECRET: &str = "2025-12-29T09:19:00Z PIN of the made-up card 4711\n";
+    const PLAIN: &str = "home/alex/proj/.env";
+    const KEY: &str = "home/alex/.ssh/id_test";
 
     impl Computer {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            for folder in ["log/app", "home"] {
-                std::fs::create_dir_all(dir.path().join(folder)).unwrap();
-            }
-            let new = Self { dir };
-            std::fs::write(new.at("home/app.log"), SECRET).unwrap();
-            std::fs::write(new.at("log/app/app.log"), "2025-12-29T09:19:10Z started\n").unwrap();
+            let new = Self {
+                dir: tempfile::tempdir().unwrap(),
+                added: vec![],
+            };
+            new.file(PLAIN, SECRET);
+            new.file(KEY, SECRET);
+            new.file("etc/passwd", SECRET);
             new
         }
 
-        fn at(&self, path: &str) -> std::path::PathBuf {
-            self.dir.path().join(path)
+        fn at(&self, path: &str) -> PathBuf {
+            self.dir.path().canonicalize().unwrap().join(path)
         }
 
-        fn read(&self, file: &str) -> Result<String, String> {
-            let query = format!("file:\"{file}\" since:2000-01-01");
-            let (root, stop) = (self.at("log"), Stop::default());
-            read_from(&root, &query, false, None, &stop, (NOW, &TimeZone::UTC)).map(|(data, _)| text(&data))
+        fn file(&self, path: &str, text: &str) -> PathBuf {
+            let at = self.at(path);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, text).unwrap();
+            at
+        }
+
+        fn link(&self, from: &str, to: &str) {
+            let from = self.at(from);
+            fs::create_dir_all(from.parent().unwrap()).unwrap();
+            symlink(self.at(to), from).unwrap();
+        }
+
+        /// A program that writes to `path` through this descriptor.
+        fn writes(&self, pid: u32, fd: u32, path: &str) {
+            self.file(&format!("proc/{pid}/comm"), "player\n");
+            self.file(&format!("proc/{pid}/fdinfo/{fd}"), "pos:\t0\nflags:\t0102001\n");
+            self.link(&format!("proc/{pid}/fd/{fd}"), path);
+        }
+
+        fn options(&self) -> journal::files::Options {
+            let home = self.at("home/alex");
+            journal::files::Options {
+                places: Places {
+                    root: self.at(""),
+                    config: home.join(".config"),
+                    cache: home.join(".cache"),
+                    data: home.join(".local/share"),
+                    state: home.join(".local/state"),
+                    runtime: self.at("run/user/1000"),
+                    home,
+                },
+                added: self.added.clone(),
+                limit: Duration::from_secs(20),
+            }
+        }
+
+        fn read(&self, path: &str) -> Result<String, String> {
+            self.read_with(path, &self.options())
+        }
+
+        fn read_with(&self, path: &str, options: &journal::files::Options) -> Result<String, String> {
+            let query = format!("file:\"{}\" since:2000-01-01", self.at(path).display());
+            let (stop, tz) = (Stop::default(), TimeZone::UTC);
+            read_from(options, &query, false, None, &stop, (NOW, &tz)).map(|(data, _)| text(&data))
+        }
+
+        fn refused(&self, path: &str) {
+            let why = self.read(path).expect_err(path);
+            assert!(
+                why.contains("is not a log that sysman knows; a person can add it"),
+                "{why}"
+            );
+            assert!(why.ends_with('.') && !why.contains("4711"), "{why}");
+        }
+
+        fn shown(&self, path: &str) {
+            let out = self.read(path).unwrap_or_else(|why| panic!("{path}: {why}"));
+            assert!(out.contains("\"started\"") && !out.contains("4711"), "{path}: {out}");
         }
     }
 
     #[test]
-    fn a_file_outside_of_the_log_folder_is_refused_however_it_is_named() {
+    fn a_log_is_read_wherever_programs_keep_theirs() {
+        let made = Computer::new();
+        for path in [
+            "var/log/app/app.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
+            "home/alex/.local/state/player/player.log",
+            "home/alex/.local/state/player/player.log.1",
+            "home/alex/.xsession-errors",
+            "srv/player/out.log",
+            "srv/turned",
+        ] {
+            made.file(path, LOG);
+        }
+        made.file("etc/logrotate.d/shop", "/srv/turned {\n}\n");
+        made.writes(7, 2, "srv/player/out.log");
+        made.link("var/log/in.log", "var/log/app/app.log");
+        made.link("home/alex/current", "home/alex/.local/state/player/player.log");
+        for path in [
+            "var/log/app/app.log",
+            "var/log/app/../in.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
+            "home/alex/.local/state/player/player.log",
+            "home/alex/.local/state/player/player.log.1",
+            "home/alex/.xsession-errors",
+            "srv/player/out.log",
+            "srv/turned",
+            "home/alex/current",
+        ] {
+            made.shown(path);
+        }
+        let gone = made.read("var/log/gone.log").unwrap();
+        assert!(gone.contains("gone.log: not there"), "{gone}");
+    }
+
+    #[test]
+    fn a_file_that_is_no_log_is_refused_however_it_is_named() {
         // an agent may be allowed the log and not `.env`, and this program reads where the agent's sandbox ends
         let made = Computer::new();
-        symlink(made.at("home/app.log"), made.at("log/out.log")).unwrap();
-        symlink(made.at("home"), made.at("log/out")).unwrap();
-        symlink(made.at("log/app/app.log"), made.at("log/in.log")).unwrap();
-        rustix::fs::mkfifoat(rustix::fs::CWD, made.at("log/pipe.log"), 0o600.into()).unwrap();
-        let named = |path: &str| made.at(path).to_string_lossy().into_owned();
+        made.file("srv/dump", SECRET);
+        made.writes(7, 1, "srv/dump");
+        made.writes(8, 1, PLAIN);
+        made.link("var/log/out.log", KEY);
+        made.link("var/log/out", "home/alex/.ssh");
+        made.link("home/alex/.cache/x/a.log", KEY);
+        made.link("home/alex/shop/storage/logs/b.log", PLAIN);
+        made.link("home/alex/.xsession-errors", KEY);
+        made.file("etc/logrotate.d/shop", "/srv/turned {\n}\n");
+        made.link("srv/turned", PLAIN);
+        fs::create_dir_all(made.at("var/log/app")).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, made.at("var/log/pipe.log"), 0o600.into()).unwrap();
         for bad in [
-            named("home/app.log"),
-            named("home/not-there.log"),
-            named("log/../home/app.log"),
-            named("log/../home/not-there.log"),
-            named("log/out.log"),
-            named("log/out/app.log"),
-            named("log/pipe.log"),
-            named("log/app"),
-            "~/made-up/app.log".into(),
-            "/proc/self/environ".into(),
-            "/etc/passwd".into(),
+            PLAIN,
+            KEY,
+            "etc/passwd",
+            "home/alex/not-there.log",
+            "var/log/../../etc/passwd",
+            "var/log/../../etc/not-there",
+            "var/log/out.log",
+            "var/log/out/id_test",
+            "var/log/pipe.log",
+            "var/log/app",
+            "srv/dump",
+            "srv/turned",
+            "home/alex/.cache/x/a.log",
+            "home/alex/shop/storage/logs/b.log",
+            "home/alex/.xsession-errors",
         ] {
-            let why = made.read(&bad).expect_err(&bad);
-            assert!(why.starts_with("file: takes only plain files below "), "{why}");
-            assert!(why.ends_with("is not one.") && !why.contains("4711"), "{why}");
+            made.refused(bad);
         }
-        for good in ["log/app/app.log", "log/in.log", "log/app/../in.log"] {
-            assert!(made.read(&named(good)).unwrap().contains("\"started\""), "{good}");
+        let real = ask("file:~/made-up/app.log file:/etc/passwd", NOW, &TimeZone::UTC).unwrap();
+        assert!(files(&real, &made.options()).is_err());
+
+        fs::hard_link(made.at(KEY), made.at("home/alex/.cache/x/c.log")).unwrap();
+        let why = made.read("home/alex/.cache/x/c.log").unwrap_err();
+        assert!(why.contains("has a second name elsewhere"), "{why}");
+    }
+
+    #[test]
+    fn what_the_user_added_in_the_app_is_read_and_a_link_out_of_it_is_not() {
+        let mut made = Computer::new();
+        for path in ["srv/a/report", "srv/b/deep/jobs.txt", "srv/b/run.log", "srv/b/settings"] {
+            made.file(path, LOG);
         }
-        let gone = made.read(&named("log/gone.log")).unwrap();
+        made.link("srv/b/out.log", KEY);
+        made.link("srv/b/other.log", "srv/c/other.log");
+        made.file("srv/c/other.log", LOG);
+        made.refused("srv/a/report");
+        made.refused("srv/b/run.log");
+        made.added = vec![made.at("srv/a/report"), made.at("srv/b"), made.at("srv/gone.log")];
+        for good in ["srv/a/report", "srv/b/deep/jobs.txt", "srv/b/run.log"] {
+            made.shown(good);
+        }
+        for bad in ["srv/b/settings", "srv/b/out.log", "srv/b/other.log", PLAIN] {
+            made.refused(bad);
+        }
+        let gone = made.read("srv/gone.log").unwrap();
         assert!(gone.contains("gone.log: not there"), "{gone}");
+        fs::remove_file(made.at("srv/a/report")).unwrap();
+        made.link("srv/a/report", KEY);
+        made.refused("srv/a/report");
     }
 
     #[test]
     fn a_link_put_there_after_the_check_or_beside_the_file_leads_nowhere() {
         let made = Computer::new();
-        symlink(made.at("home/app.log"), made.at("log/app/app.log.1")).unwrap();
-        let beside = made.read(&made.at("log/app/app.log").to_string_lossy()).unwrap();
-        assert!(beside.contains("started") && !beside.contains("4711"), "{beside}");
+        for folder in ["var/log/app", "home/alex/.cache/app"] {
+            let file = format!("{folder}/app.log");
+            made.file(&file, LOG);
+            made.link(&format!("{file}.1"), KEY);
+            made.shown(&file);
+            made.refused(&format!("{file}.1"));
 
-        let query = ask(
-            &format!("file:{}", made.at("log/app/app.log").display()),
-            NOW,
-            &TimeZone::UTC,
-        )
-        .unwrap();
-        let asked = files(&query, &made.at("log")).unwrap();
-        std::fs::remove_dir_all(made.at("log/app")).unwrap();
-        symlink(made.at("home"), made.at("log/app")).unwrap();
-        let (lines, reads) = logs::file_lines(&asked, 0, u64::MAX);
-        assert!(lines.is_empty(), "{lines:?}");
-        assert!(reads[0].error.as_ref().unwrap().starts_with("not below "), "{reads:?}");
+            let query = ask(&format!("file:{}", made.at(&file).display()), NOW, &TimeZone::UTC).unwrap();
+            let asked = files(&query, &made.options()).unwrap();
+            fs::remove_dir_all(made.at(folder)).unwrap();
+            made.link(folder, "home/alex/.ssh");
+            made.file("home/alex/.ssh/app.log", SECRET);
+            let (lines, reads) = logs::file_lines(&asked, 0, u64::MAX);
+            assert!(lines.is_empty(), "{lines:?}");
+            assert!(reads[0].error.is_some(), "{reads:?}");
+            fs::remove_file(made.at("home/alex/.ssh/app.log")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_look_that_was_cut_short_does_not_say_that_it_is_no_log() {
+        let made = Computer::new();
+        made.file("home/alex/.cache/app/app.log", LOG);
+        let mut options = made.options();
+        options.limit = Duration::ZERO;
+        let why = made.read_with("home/alex/.cache/app/app.log", &options).unwrap_err();
+        assert!(
+            why.contains("could not look everywhere") && !why.contains("is not a log"),
+            "{why}"
+        );
     }
 
     #[test]

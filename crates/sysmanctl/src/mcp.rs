@@ -255,8 +255,9 @@ const TOOLS: &[Tool] = &[
                 about: "Without a time: the last hour. Words all have to be in the message; \"two words\" keeps them \
                         together; -word leaves out; /regex/ or /regex/i. unit:sshd source:sudo prio:warning (that \
                         level and worse) user:NAME pid:N boot:0 or boot:-1 (that whole start) cat:kernel, hardware, \
-                        services, apps, scheduled, signins, power, crashes or packages; file:/var/log/NAME, for \
-                        plain files below /var/log only; FIELD=value. Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" \
+                        services, apps, scheduled, signins, power, crashes or packages; file:PATH, for \
+                        logs that sysman knows only: below /var/log, in the usual places of programs, open in a \
+                        program, or added by the user in sysman; FIELD=value. Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" \
                         around:14:00~10m. Example: unit:sshd since:1h prio:warning",
                 kind: Kind::Whole { needed: false },
             },
