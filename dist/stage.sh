@@ -27,9 +27,11 @@ for icon in logo:sysman logo-ask:sysman-ask; do
     rsvg-convert -w "$size" -h "$size" "$svg" -o "$d/share/icons/hicolor/${size}x${size}/apps/$app.png"
   done
 done
-install -Dm644 "$root/dist/completions/sysmanctl.bash" "$d/share/bash-completion/completions/sysmanctl"
-install -Dm644 "$root/dist/completions/_sysmanctl" -t "$d/share/zsh/site-functions/"
-install -Dm644 "$root/dist/completions/sysmanctl.fish" -t "$d/share/fish/vendor_completions.d/"
+for p in sysman sysmand sysmanctl; do
+  install -Dm644 "$root/dist/completions/$p.bash" "$d/share/bash-completion/completions/$p"
+  install -Dm644 "$root/dist/completions/_$p" -t "$d/share/zsh/site-functions/"
+  install -Dm644 "$root/dist/completions/$p.fish" -t "$d/share/fish/vendor_completions.d/"
+done
 install -Dm644 "$root/dist/sysmanctl.1" -t "$d/share/man/man1/"
 install -Dm644 "$root/LICENSE" -t "$d/share/licenses/$name/"
 install -Dm644 "$root/README.md" -t "$d/share/doc/$name/"

@@ -76,6 +76,16 @@ fn the_completions_are_offered_the_options_the_help_has() {
 }
 
 #[test]
+fn every_completion_asks_the_program() {
+    for program in ["sysmanctl", "sysman", "sysmand"] {
+        for file in [format!("{program}.bash"), format!("_{program}"), format!("{program}.fish")] {
+            let text = shipped(&format!("completions/{file}"));
+            assert!(text.contains(&format!("sysmanctl complete {program} ")), "{file}");
+        }
+    }
+}
+
+#[test]
 fn the_manual_page_has_what_the_help_has() {
     let page = shipped("sysmanctl.1").replace("\\-", "-");
     let section = |name: &str| {

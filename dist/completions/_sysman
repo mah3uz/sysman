@@ -1,0 +1,30 @@
+#compdef sysman
+
+(( $+commands[sysmanctl] )) || return 1
+
+local line value about
+local -a answers keys typed=("${(@Q)words}")
+# inside an open quote the word itself still holds the quote
+typed[CURRENT]=${(Q)PREFIX}
+
+for line in ${(f)"$(command sysmanctl complete sysman $((CURRENT - 1)) -- "${(@)typed}" 2>/dev/null)"}; do
+    if [[ $line == $'\t'files ]]; then
+        _files
+        return
+    fi
+    value=${line%%$'\t'*}
+    about=${line#*$'\t'}
+    value=${${value//\\/\\\\}//:/\\:}
+    [[ -n $about ]] && value+=:$about
+    # a `key:` of the log search is followed by its value, not by a space
+    if [[ ${line%%$'\t'*} == *: ]]; then
+        keys+=("$value")
+    else
+        answers+=("$value")
+    fi
+done
+
+local found=1
+(( $#answers )) && _describe -V answer answers && found=0
+(( $#keys )) && _describe -V key keys -S '' && found=0
+return found
