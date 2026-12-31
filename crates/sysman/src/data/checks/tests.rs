@@ -534,3 +534,38 @@ fn an_ignored_check_comes_back_when_something_else_is_found() {
     ignored.set(&ports(one.clone()), false);
     assert!(!ignored.holds(&ports(one)));
 }
+
+// "0 blocked" from a firewall that logs nothing would be read as safety
+#[test]
+fn whether_the_firewall_logs_is_read_from_its_own_settings() {
+    let logging = |made: Made| {
+        let root = tempfile::tempdir().unwrap();
+        made.build(root.path()).unwrap();
+        match made.guards(root.path()).firewall {
+            Guard::On { logging, .. } => logging,
+            other => panic!("{other:?}"),
+        }
+    };
+    let ufw = |level: &str| {
+        let conf = format!("ENABLED=yes\nLOGLEVEL={level}\n");
+        ubuntu().service("ufw.service").file("etc/ufw/ufw.conf", &conf)
+    };
+    assert_eq!(logging(ufw("low")), Some(true));
+    assert_eq!(logging(ufw("off")), Some(false));
+    let firewalld = |text: &str| {
+        let made = fedora().service("firewalld.service");
+        made.file("etc/firewalld/firewalld.conf", text)
+    };
+    assert_eq!(logging(firewalld("LogDenied=off\n")), Some(false));
+    assert_eq!(logging(firewalld("# LogDenied=all\n")), Some(false), "off unless set");
+    assert_eq!(logging(firewalld("LogDenied=all\n")), Some(true));
+    let closed = firewalld("").closed("etc/firewalld/firewalld.conf");
+    assert_eq!(logging(closed), None, "not known is not off");
+    let nft = |rules: &str| arch().service("nftables.service").file("etc/nftables.conf", rules);
+    assert_eq!(
+        logging(nft("chain input { type filter hook input priority 0; policy drop; }")),
+        Some(false)
+    );
+    assert_eq!(logging(nft("log prefix \"nft-drop: \" drop")), Some(true));
+    assert_eq!(logging(nft("include \"/etc/nftables.d/*.nft\"")), None);
+}

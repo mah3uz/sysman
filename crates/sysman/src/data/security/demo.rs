@@ -3,7 +3,8 @@ use std::net::Ipv4Addr;
 use journal::Entry;
 
 use super::sessions::Session;
-use super::{Book, Names, SECOND, Scope, Span, digest, now_us};
+use super::{Book, Names, SECOND, Scope, Span, blocked, digest, now_us};
+use crate::data::checks::{Guard, Guards};
 
 const MINUTE: u64 = 60 * SECOND;
 const HOUR: u64 = 60 * MINUTE;
@@ -248,7 +249,134 @@ pub fn book(scope: &Scope) -> Option<Book> {
     lines.0.sort_by_key(|e| std::cmp::Reverse(e.t_us));
     let mut book = digest(lines.0.into_iter().map(Ok), &names(), usize::MAX).ok()?;
     (book.from_us, book.to_us) = (from, now);
+    let mut stopped = stopped(&which, now);
+    stopped.retain(|e| e.t_us >= from);
+    stopped.sort_by_key(|e| std::cmp::Reverse(e.t_us));
+    let root = std::path::Path::new("/nowhere");
+    let (groups, mut looked) = blocked::digest(stopped.into_iter().map(Ok), root, usize::MAX).ok()?;
+    (looked.from_us, looked.guards) = (from, guards(&which));
+    book.groups.extend(groups);
+    book.blocked = looked;
     Some(book)
+}
+
+fn guards(which: &str) -> Guards {
+    let wall = |name, logging| Guard::On {
+        name,
+        logging: Some(logging),
+    };
+    match which {
+        "nothing" => Guards {
+            firewall: Guard::Off,
+            ..Guards::default()
+        },
+        "nolog" => Guards {
+            firewall: wall("firewalld", false),
+            ..Guards::default()
+        },
+        "server" => Guards {
+            selinux: Some(true),
+            firewall: wall("firewalld", true),
+            auditd: true,
+            ..Guards::default()
+        },
+        _ => Guards {
+            apparmor: true,
+            firewall: wall("ufw", true),
+            ..Guards::default()
+        },
+    }
+}
+
+fn line(t_us: u64, transport: &str, message: String) -> Entry {
+    let mut e = Entry {
+        t_us,
+        ..Entry::default()
+    };
+    e.fields.insert("_TRANSPORT".into(), transport.into());
+    e.fields.insert("MESSAGE".into(), message);
+    e
+}
+
+fn stopped(which: &str, now: u64) -> Vec<Entry> {
+    let mut out = vec![];
+    let mut audit = |t: u64, text: &str| out.push(line(t, "audit", format!("AVC {text}")));
+    match which {
+        "nothing" | "nolog" => return out,
+        "server" => {
+            for i in 0..14 {
+                audit(
+                    now - i * 3 * HOUR - MINUTE,
+                    r#"avc:  denied  { name_connect } for  pid=1201 comm="httpd" dest=8080 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:http_cache_port_t:s0 tclass=tcp_socket permissive=0"#,
+                );
+            }
+            for i in 0..3 {
+                audit(
+                    now - i * DAY - 2 * HOUR,
+                    r#"avc:  denied  { read } for  pid=900 comm="nginx" name="index.html" dev="dm-0" ino=5 scontext=system_u:system_r:httpd_t:s0 tcontext=unconfined_u:object_r:user_home_t:s0 tclass=file permissive=0"#,
+                );
+            }
+        }
+        _ => {
+            for i in 0..23 {
+                audit(
+                    now - i * 7 * MINUTE - HOUR,
+                    r#"apparmor="DENIED" operation="open" class="file" profile="firefox" name="/etc/shadow" pid=4242 comm="firefox" requested_mask="r" denied_mask="r" fsuid=1000 ouid=0"#,
+                );
+            }
+            for i in 0..4 {
+                audit(
+                    now - i * DAY - 3 * HOUR,
+                    r#"apparmor="DENIED" operation="capable" class="cap" profile="/usr/sbin/cupsd" pid=812 comm="cupsd" capability=12 capname="net_admin""#,
+                );
+            }
+            audit(
+                now - 4 * HOUR,
+                r#"apparmor="ALLOWED" operation="mknod" class="file" profile="snap.vlc.vlc" name=2F686F6D652F616C65782F4D7920566964656F732F612E6D6B76 pid=51 comm="vlc" requested_mask="c" denied_mask="c""#,
+            );
+        }
+    }
+    let prefix = if which == "server" {
+        "filter_IN_public_REJECT: "
+    } else {
+        "[UFW BLOCK] "
+    };
+    let mut packet = |t: u64, src: Ipv4Addr, proto: &str, port: u16, flags: &str| {
+        let text = format!(
+            "{prefix}IN=eth0 OUT= MAC=00:00:00:00:00:00 SRC={src} DST=192.0.2.1 LEN=60 TOS=0x00 PREC=0x00 TTL=51 ID=1 PROTO={proto} SPT=40000 DPT={port} {flags}"
+        );
+        out.push(line(t, "kernel", text));
+    };
+    let strangers = if which == "server" { 214 } else { 3 };
+    for i in 0..strangers {
+        let from = Ipv4Addr::new(203, 0, 113, (i % 31) as u8 + 1);
+        packet(
+            now - i * 11 * MINUTE - MINUTE,
+            from,
+            "TCP",
+            22,
+            "WINDOW=64240 RES=0x00 SYN URGP=0 ",
+        );
+    }
+    for i in 0..40 {
+        packet(
+            now - i * 26 * MINUTE,
+            Ipv4Addr::new(192, 168, 1, 1),
+            "UDP",
+            5350,
+            "LEN=20 ",
+        );
+    }
+    for i in 0..5 {
+        packet(
+            now - i * HOUR - MINUTE,
+            Ipv4Addr::new(198, 51, 100, 4),
+            "TCP",
+            51234,
+            "WINDOW=0 RES=0x00 ACK FIN URGP=0 ",
+        );
+    }
+    out
 }
 
 pub fn sessions() -> Option<Result<Vec<Session>, String>> {

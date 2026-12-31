@@ -130,8 +130,7 @@ impl table::Col for Col {
 
     fn width(self) -> f32 {
         match self {
-            Self::App => 160.,
-            Self::Remote => 190.,
+            Self::App | Self::Remote => 158.,
             Self::Down | Self::Up => 86.,
             Self::State | Self::RoundTrip => 88.,
             Self::Total | Self::Direction | Self::Received | Self::Sent => 78.,
@@ -226,19 +225,24 @@ impl Talking {
     pub fn cols(&self, room: f32) -> Vec<Col> {
         let owned = |c: &Col| *c != Col::Owner || self.model.owners().is_some();
         let named = |cols: &[Col]| cols.iter().copied().filter(owned).collect::<Vec<_>>();
-        if self.past {
-            let mut cols = table::fitting(&named(&Col::PAST), &named(&Col::NEEDED), 3, room);
-            // one direction alone reads as if the other were nothing
-            if !cols.contains(&Col::Sent) {
-                cols.retain(|c| *c != Col::Received);
-            }
-            cols
+        let room = room - table::SCROLLBAR;
+        let mut cols = if self.past {
+            table::fitting(&named(&Col::PAST), &named(&Col::NEEDED), 3, room)
         } else {
             let mut all = Col::LIVE.to_vec();
             all.insert(2, Col::Owner);
-            let needed = [&Col::LIVE[..], &[Col::Owner]].concat();
-            table::fitting(&named(&all), &named(&needed), Col::LIVE.len(), room)
+            let first = [Col::App, Col::Remote, Col::Total];
+            let rest = Col::LIVE.into_iter().filter(|c| !first.contains(c));
+            let needed: Vec<Col> = first.into_iter().chain(rest).chain([Col::Owner]).collect();
+            table::fitting(&named(&all), &named(&needed), 3, room)
+        };
+        // one direction alone reads as if the other were nothing
+        for (down, up) in [(Col::Received, Col::Sent), (Col::Down, Col::Up)] {
+            if !cols.contains(&up) {
+                cols.retain(|c| *c != down);
+            }
         }
+        cols
     }
 
     pub fn icon(&self, r: &Row, size: f32, cx: &App) -> AnyElement {
@@ -530,6 +534,19 @@ impl PortCol {
         Self::Protocol,
         Self::User,
     ];
+    const NEEDED: [PortCol; 6] = [
+        Self::Port,
+        Self::App,
+        Self::Reach,
+        Self::User,
+        Self::Clients,
+        Self::Protocol,
+    ];
+
+    /// The columns there is room for, in rems of 16 pixels.
+    pub fn fitting(room: f32) -> Vec<PortCol> {
+        table::fitting(&Self::ALL, &Self::NEEDED, 3, room - table::SCROLLBAR)
+    }
 }
 
 impl table::Col for PortCol {
@@ -550,9 +567,9 @@ impl table::Col for PortCol {
 
     fn width(self) -> f32 {
         match self {
-            Self::Port => 130.,
-            Self::App => 170.,
-            Self::Reach => 180.,
+            Self::Port => 110.,
+            Self::App => 140.,
+            Self::Reach => 150.,
             Self::Clients => 170.,
             Self::Protocol => 80.,
             Self::User => 120.,

@@ -1,9 +1,11 @@
+pub mod blocked;
 #[cfg(debug_assertions)]
 pub mod demo;
 mod digest;
 pub mod recorded;
 pub mod sessions;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -34,6 +36,7 @@ pub enum Part {
     SignIns,
     Rights,
     Accounts,
+    Blocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,6 +54,15 @@ pub enum Field {
     By,
     /// The comment and fingerprint of an SSH key.
     Key,
+    Guard,
+    Program,
+    Rule,
+    Wanted,
+    Operation,
+    Object,
+    Mask,
+    RuleFile,
+    To,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,6 +92,7 @@ pub struct Group {
     pub times: Vec<Time>,
     /// Finds its lines in Logs, without the times.
     pub query: String,
+    pub line: Option<Text>,
 }
 
 impl Group {
@@ -100,6 +113,7 @@ pub struct Book {
     pub to_us: u64,
     /// The range begins before what was read: the journal is younger, or holds too much.
     pub short: Option<Short>,
+    pub blocked: blocked::Looked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,42 +178,69 @@ fn read(scope: &Scope, stop: &AtomicBool, lines: &AtomicU64) -> Result<Book> {
     // a boot starts where its first line is, whatever that line is about
     let whole = Filter(filter.0[..filter.0.len() - 1].to_vec());
     let oldest = first(&mut j, &whole)?;
-    j.set_filter(&filter)?;
-    j.seek(to.map_or(Seek::Tail, Seek::Realtime))?;
-    let mut n = 0;
+    let names = Names::of_this_computer();
     let mut capped = false;
-    let entries = std::iter::from_fn(|| {
+    let entries = newest_first(&mut j, &filter, to, INDEX_FIELDS, from, stop, lines, &mut capped)?;
+    let mut book = digest(entries, &names, EVENTS_MOST)?;
+    let too_many = capped || book.short == Some(Short::TooMany);
+    (book.from_us, book.short) = reach(scope, book.from_us, too_many, oldest);
+    book.to_us = to.unwrap_or_else(now_us);
+
+    let mut capped = false;
+    let theirs = blocked::filter(scope);
+    let entries = newest_first(&mut j, &theirs, to, blocked::FIELDS, from, stop, lines, &mut capped)?;
+    let (groups, mut looked) = blocked::digest(entries, Path::new("/"), EVENTS_MOST)?;
+    let too_many = capped || looked.short == Some(Short::TooMany);
+    (looked.from_us, looked.short) = reach(scope, looked.from_us, too_many, oldest);
+    looked.guards = crate::data::checks::guards();
+    book.groups.extend(groups);
+    book.blocked = looked;
+    Ok(book)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn newest_first<'a>(
+    j: &'a mut Journal,
+    filter: &Filter,
+    to: Option<u64>,
+    fields: &'a [&'a str],
+    from: u64,
+    stop: &'a AtomicBool,
+    lines: &'a AtomicU64,
+    capped: &'a mut bool,
+) -> Result<impl Iterator<Item = Result<Entry>> + 'a> {
+    j.set_filter(filter)?;
+    j.seek(to.map_or(Seek::Tail, Seek::Realtime))?;
+    let before = lines.load(Ordering::Relaxed);
+    let mut n = 0;
+    Ok(std::iter::from_fn(move || {
         if n % CHECK_EVERY == 0 {
-            lines.store(n, Ordering::Relaxed);
+            lines.store(before + n, Ordering::Relaxed);
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
         }
-        capped = n == LINES_MOST;
-        if capped {
+        *capped = n == LINES_MOST;
+        if *capped {
             return None;
         }
         n += 1;
-        let entry = j.previous(Fields::Only(INDEX_FIELDS)).transpose()?;
+        let entry = j.previous(Fields::Only(fields)).transpose()?;
         entry.as_ref().map_or(true, |e| e.t_us >= from).then_some(entry)
-    });
-    let names = Names::of_this_computer();
-    let mut book = digest(entries, &names, EVENTS_MOST)?;
-    let reached = book.from_us;
-    let too_many = capped || book.short == Some(Short::TooMany);
-    book.from_us = match (too_many, oldest) {
-        (true, _) => reached,
-        (false, Some(oldest)) => from.max(oldest),
-        (false, None) => from,
+    }))
+}
+
+fn reach(scope: &Scope, reached: u64, too_many: bool, oldest: Option<u64>) -> (u64, Option<Short>) {
+    let from = match scope.span {
+        Span::Range { from_us, .. } => from_us,
+        Span::Boot(_) => 0,
     };
-    let younger = matches!(scope.span, Span::Range { from_us, .. } if from_us + SECOND < book.from_us);
-    book.short = if too_many {
-        Some(Short::TooMany)
-    } else {
-        younger.then_some(Short::Younger)
-    };
-    book.to_us = to.unwrap_or_else(now_us);
-    Ok(book)
+    if too_many {
+        return (reached, Some(Short::TooMany));
+    }
+    let start = oldest.map_or(from, |oldest| from.max(oldest));
+    let younger = matches!(scope.span, Span::Range { .. } if from + SECOND < start);
+    (start, younger.then_some(Short::Younger))
 }
 
 fn first(j: &mut Journal, filter: &Filter) -> Result<Option<u64>> {

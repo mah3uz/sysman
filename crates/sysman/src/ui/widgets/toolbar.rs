@@ -24,6 +24,7 @@ pub fn toolbar(cx: &App) -> Div {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .flex_shrink_0()
             .min_h(rem_px(HEIGHT))
@@ -113,7 +114,7 @@ pub fn field(
 }
 
 pub fn sidebar_button(sidebar: &Entity<Sidebar>, cx: &App) -> Button {
-    let shown = !sidebar.read(cx).collapsed();
+    let shown = sidebar.read(cx).open();
     let sidebar = sidebar.downgrade();
     named(
         Button::new("sidebar-toggle"),

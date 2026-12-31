@@ -418,6 +418,7 @@ impl Boot {
                     div()
                         .flex()
                         .flex_row()
+                        .when(open, |d| d.flex_wrap())
                         .items_center()
                         .gap(rem_px(10.))
                         .child(
@@ -430,7 +431,10 @@ impl Boot {
                             })
                             .flex_shrink_0(),
                         )
-                        .child(footnote(said, cx).flex_1().min_w_0().when(!open, |d| d.truncate()))
+                        .child(footnote(said, cx).flex_1().map(|d| match open {
+                            true => d.min_w(rem_px(180.)),
+                            false => d.min_w_0().truncate(),
+                        }))
                         .children(compare),
                 )
                 .children(chart),

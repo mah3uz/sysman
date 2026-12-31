@@ -91,7 +91,7 @@ impl Names {
     }
 }
 
-fn shown(text: &str, most: usize) -> Option<Text> {
+pub(super) fn shown(text: &str, most: usize) -> Option<Text> {
     let text = clean(text);
     let text = text.trim();
     let mut short: String = text.chars().take(most).collect();
@@ -166,7 +166,7 @@ fn how(e: &AuthEvent) -> String {
     }
 }
 
-fn text(value: &str) -> String {
+pub(super) fn text(value: &str) -> String {
     written(false, &Word::Text, value)
 }
 
@@ -418,6 +418,7 @@ impl Shelf {
                     values: act.values,
                     times: vec![],
                     query: act.query,
+                    line: None,
                 });
                 self.groups.len() - 1
             });

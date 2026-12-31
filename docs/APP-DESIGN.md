@@ -56,6 +56,16 @@ crates/sysman/src/
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.
+- When a window is too narrow for both panes, `layout::place` decides, the same
+  way on every screen: the main column keeps 420 px (more with larger text),
+  so the inspector shrinks to its smallest width, then the left pane folds to
+  its strip, then the inspector lies over the content. In Logs it lies under
+  the list below 1000 px. The strip or the toolbar's button brings a folded
+  pane out over the content. Remembered widths are not changed, and a pane
+  that folded by itself comes back when there is room; one the user folded
+  stays folded.
+- In a narrow window a page's side column goes below its main column, and its
+  cards stand in rows of three, then two.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
   Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
@@ -170,6 +180,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | --- | --- |
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
+| What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
@@ -873,6 +884,15 @@ worth changing. Its parts share one sidebar, search and inspector:
 - *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
   before a command are told on its line.
 - *Accounts*: accounts, groups, shells and passwords that were changed.
+- *Blocked* (`data/security/blocked.rs`): what AppArmor, SELinux and the
+  firewall stopped, one line per cause (program, rule and what it wanted; for
+  the firewall a port and protocol, with the number of addresses), said as a
+  sentence. Only the kernel's and the audit daemon's lines count, and a record
+  that arrives twice counts once. Complain and permissive mode are "would be
+  blocked", a firewall prefix without drop, reject, block or deny is "logged
+  only". An empty list never claims more than is known: logging off, auditd or
+  rules that need an administrator are said. The details say where the rule is
+  and keep the log line; nothing advises switching a protection off.
 - *Checks* (`data/checks.rs`): what a careful person would look at, in three
   states, worst first: Look at this, Can't tell, Fine. Read when the section is
   opened and on reload, without administrator rights and without changing
@@ -883,7 +903,9 @@ worth changing. Its parts share one sidebar, search and inspector:
   something else is found (`app.security.ignored` in `ui.toml`).
 
 The journal is read once per range, newest first, at most 500,000 lines or
-100,000 events; past that a banner says from when. Commands pass through
+100,000 events; past that a banner says from when. Kernel and audit lines
+are read apart, with the same limits, so a flood there costs the other
+sections nothing. Commands pass through
 `redact` before they are kept, so no list, copy, file or filter holds a
 password. A name that is no account here is "Unknown user" and is only
 counted, since people type passwords into the name field. Words stay factual:
