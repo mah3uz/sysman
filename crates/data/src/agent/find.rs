@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
+use super::apart::{self, Apart};
 use super::limit::{self, Held, Power};
 use super::setup::{self, Runs};
 
@@ -108,7 +109,9 @@ struct Known {
     /// A file beside its folder; [`SETTINGS`] in `args` stands for it.
     settings: Option<(&'static str, &'static str)>,
     meta: Option<fn() -> Value>,
-    oldest: u32,
+    apart: Option<fn() -> Apart>,
+    /// The first of its versions that can be made to ask. Empty when each can.
+    oldest: &'static str,
     own: &'static [(&'static str, &'static str, &'static str)],
 }
 
@@ -124,7 +127,8 @@ const PLAIN: Known = Known {
     modes: &[],
     settings: None,
     meta: None,
-    oldest: 0,
+    apart: None,
+    oldest: "",
     own: &[],
 };
 
@@ -184,11 +188,11 @@ static KNOWN: &[Known] = &[
         name: "OpenCode",
         program: "opencode",
         args: &["acp"],
-        settings: Some(("opencode.json", OPENCODE)),
+        settings: Some(("opencode.json", apart::OPENCODE)),
+        apart: Some(Apart::opencode),
         keys: &[PROVIDERS, &["OPENCODE_API_KEY"]],
-        oldest: 2,
+        oldest: "2.5",
         own: &[
-            ("XDG_CONFIG_HOME", ".config", "opencode"),
             ("XDG_DATA_HOME", ".local/share", "opencode"),
             ("XDG_STATE_HOME", ".local/state", "opencode"),
             ("XDG_CACHE_HOME", ".cache", "opencode"),
@@ -202,6 +206,9 @@ static KNOWN: &[Known] = &[
         env: &[("GOOSE_MODE", "approve")],
         keys: &[PROVIDERS, &["GOOSE_PROVIDER", "GOOSE_MODEL"]],
         modes: &["approve"],
+        meta: Some(apart::goose_tools),
+        apart: Some(Apart::goose),
+        oldest: "1.40",
         own: &[
             ("XDG_CONFIG_HOME", ".config", "goose"),
             ("XDG_DATA_HOME", ".local/share", "goose"),
@@ -209,20 +216,6 @@ static KNOWN: &[Known] = &[
         ],
         ..PLAIN
     },
-];
-
-const UNTRIED: &[(&str, &str)] = &[
-    ("Copilot", "copilot"),
-    ("Cursor", "cursor-agent"),
-    ("Qwen Code", "qwen"),
-    ("Kimi", "kimi"),
-    ("Auggie", "auggie"),
-    ("Droid", "droid"),
-    ("Amp", "amp"),
-    ("Mistral Vibe", "vibe"),
-    ("Cline", "cline"),
-    ("Antigravity", "agy"),
-    ("Grok", "grok"),
 ];
 
 /// Settings of the user can allow commands beforehand or run hooks; without them each change is asked for.
@@ -235,19 +228,6 @@ const GEMINI: &str = r#"[[rule]]
 toolName = ["run_shell_command", "write_file", "replace", "web_fetch", "invoke_agent", "activate_skill", "mcp_*"]
 decision = "ask_user"
 priority = 999
-"#;
-
-/// The last rule that fits wins, and a file nearer to the folder comes after the user's own.
-const OPENCODE: &str = r#"{
-  "$schema": "https://opencode.ai/config.json",
-  "permissions": [
-    { "action": "*", "resource": "*", "effect": "ask" },
-    { "action": "read", "resource": "*", "effect": "allow" },
-    { "action": "glob", "resource": "*", "effect": "allow" },
-    { "action": "grep", "resource": "*", "effect": "allow" },
-    { "action": "external_directory", "resource": "*", "effect": "allow" }
-  ]
-}
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +262,7 @@ pub struct Launch {
     pub(super) modes: Vec<String>,
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
+    pub(super) apart: Option<Apart>,
     pub(crate) own: Vec<PathBuf>,
     pub(super) in_use: Option<PathBuf>,
 }
@@ -302,6 +283,7 @@ impl Launch {
             modes: vec![],
             settings: None,
             meta: None,
+            apart: None,
             own: vec![],
             in_use: None,
         }
@@ -453,16 +435,7 @@ pub(super) fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>, root
             hosting,
         })
     });
-    let others = UNTRIED.iter().filter_map(|&(name, program)| {
-        let program = place(program)?;
-        Some(Agent {
-            name,
-            version: None,
-            program,
-            hosting: Err(Missing::NotTried),
-        })
-    });
-    hosted.chain(others).collect()
+    hosted.collect()
 }
 
 fn alone(
@@ -472,7 +445,7 @@ fn alone(
     asked: impl FnOnce(&Path) -> Option<String>,
     asks: bool,
 ) -> (Option<String>, Result<Speaks, Missing>) {
-    if known.oldest == 0 {
+    if known.oldest.is_empty() {
         let runs = own.map(Runs::of_user).or(made);
         return (
             None,
@@ -480,9 +453,9 @@ fn alone(
         );
     }
     let version = own.as_deref().and_then(asked);
-    let fits = major(version.as_deref()) >= known.oldest;
+    let fits = version.as_deref().is_some_and(|v| parts(v) >= parts(known.oldest));
     let missing = if asks {
-        Missing::Newer(known.oldest)
+        Missing::Newer(major(Some(known.oldest)))
     } else {
         Missing::Unasked
     };
@@ -514,9 +487,17 @@ fn connected(
 }
 
 fn fits(known: &Known, version: &str) -> bool {
+    known.takes.is_some_and(|(_, oldest)| parts(version) >= oldest)
+}
+
+fn parts(version: &str) -> [u32; 3] {
     let mut parts = version.split('.').map(|n| n.parse().unwrap_or(0));
-    let version: [u32; 3] = std::array::from_fn(|_| parts.next().unwrap_or(0));
-    known.takes.is_some_and(|(_, oldest)| version >= oldest)
+    std::array::from_fn(|_| parts.next().unwrap_or(0))
+}
+
+/// The first version of this assistant that can be made to ask. Empty when each can.
+pub(crate) fn oldest(name: &str) -> &'static str {
+    known(name).map_or("", |known| known.oldest)
 }
 
 fn known(name: &str) -> Option<&'static Known> {
@@ -576,6 +557,7 @@ fn launch(known: &Known, runs: Runs, own: Option<&Path>, folders: &[PathBuf]) ->
         modes: known.modes.iter().map(|&m| m.to_owned()).collect(),
         settings: known.settings.map(|(name, text)| (name.to_owned(), text.to_owned())),
         meta: known.meta.map(|make| make()),
+        apart: known.apart.map(|make| make()),
         own: known
             .own
             .iter()
@@ -654,7 +636,6 @@ mod tests {
         let bin = home.path().join(".local/bin");
         program(&bin, "claude", "touch \"$0.ran\"");
         program(&bin, "opencode", "echo 1.19.6");
-        program(&bin, "copilot", "touch \"$0.ran\"");
         let find = || search(std::slice::from_ref(&bin), &limit::held());
         let found = find();
         let of = |name: &str| found.iter().find(|a| a.name == name).unwrap();
@@ -665,7 +646,6 @@ mod tests {
             Err(Missing::Newer(2)),
             "its older settings are others"
         );
-        assert_eq!(of("Copilot").hosting, Err(Missing::NotTried));
         assert!(
             !found.iter().any(|a| a.name == "Codex"),
             "what is not there is not listed"
@@ -738,7 +718,7 @@ mod tests {
     fn a_program_that_somebody_else_could_replace_is_not_used() {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join("bin");
-        program(&bin, "copilot", "");
+        program(&bin, "claude", "");
         let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         let listed = || {
             let path = OsString::from(&bin);
@@ -747,9 +727,9 @@ mod tests {
                 .any(|a| a.program.starts_with(&bin))
         };
         assert!(listed());
-        mode(&bin.join("copilot"), 0o757);
+        mode(&bin.join("claude"), 0o757);
         assert!(!listed(), "others may write to the file");
-        mode(&bin.join("copilot"), 0o755);
+        mode(&bin.join("claude"), 0o755);
         mode(&bin, 0o1777);
         assert!(!listed(), "others may add programs beside it");
         mode(&bin, 0o755);

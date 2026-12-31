@@ -108,7 +108,13 @@ impl Message {
         }
         let mut prompt = vec![];
         if self.parts.is_empty() || !self.text.trim().is_empty() {
-            prompt.push(words(&self.text));
+            // Else a command of the user's own could run programs before anybody is asked.
+            let lead = if self.text.trim_start().starts_with('/') {
+                "The user wrote: "
+            } else {
+                ""
+            };
+            prompt.push(words(&format!("{lead}{}", self.text)));
         }
         if !self.parts.is_empty() {
             let told = self.parts.iter().map(Part::told).collect::<Vec<_>>().join(", ");

@@ -870,22 +870,24 @@ fn old_items_go_first_and_an_open_card_never() {
 fn an_assistant_that_can_not_be_used_says_why_and_is_never_started() {
     let of = |missing| {
         Choice::of(agent::Agent {
-            name: "Claude",
-            program: "/usr/bin/claude".into(),
+            name: "OpenCode",
+            program: "/usr/bin/opencode".into(),
             version: None,
             hosting: Err(missing),
         })
     };
     for (missing, says) in [
         (Missing::Adapter("claude-agent-acp"), "claude-agent-acp"),
-        (Missing::Newer(2), "version 2"),
+        (Missing::Newer(2), "version 2.5"),
         (Missing::Hold, "Linux"),
-        (Missing::NotTried, "terminal"),
     ] {
         let choice = of(missing);
         assert!(choice.problem().unwrap().text.contains(says), "{choice:?}");
         assert!(Assist::start(&choice, "go", Start::Words(String::new())).is_err());
     }
-    let shared = of(Missing::NotTried).shared();
-    assert!(shared[0].text.starts_with("Anthropic"), "the user is told who gets it");
+    let shared = of(Missing::Hold).shared();
+    assert!(
+        shared[0].text.contains("have set up in OpenCode"),
+        "the user is told who gets it"
+    );
 }

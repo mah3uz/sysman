@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sysman_config::xdg;
 
+use super::apart::Apart;
 use super::find::{Launch, SETTINGS, TEMPORARY, environment};
 use super::group::Group;
 use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
@@ -75,6 +76,8 @@ pub enum Trouble {
     OtherVersion(u64),
     /// It could not be put, or did not stay, in the mode in which it asks first.
     DoesNotAsk,
+    /// It would leave the work to this other assistant, which asks nobody here.
+    ActsThrough(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +171,7 @@ impl Talk {
         let held = limit::held();
         let in_use = launch.in_use.as_deref().map(setup::hold).transpose();
         let in_use = in_use.map_err(Trouble::NotStarted)?;
-        let place = Place::make(state, launch.settings.as_ref()).map_err(failed)?;
+        let place = Place::make(state, launch).map_err(failed)?;
         let kept = keep::start(&job(launch, &place)).map_err(|e| {
             place.clear();
             failed(e)
@@ -295,10 +298,11 @@ struct Place {
     work: PathBuf,
     temporary: PathBuf,
     settings: Option<PathBuf>,
+    env: Vec<(String, String)>,
 }
 
 impl Place {
-    fn make(state: &Path, settings: Option<&(String, String)>) -> io::Result<Self> {
+    fn make(state: &Path, launch: &Launch) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let folder = state.join(format!("{}-{}", now.as_nanos(), std::process::id()));
         let work = folder.join("work");
@@ -307,17 +311,22 @@ impl Place {
         for new in [&folder, &work, &temporary] {
             private(new)?;
         }
-        let settings = settings
+        let settings = launch
+            .settings
+            .as_ref()
             .map(|(name, text)| {
                 let file = folder.join(name);
                 fs::write(&file, text).map(|()| file)
             })
             .transpose()?;
+        let env = launch.apart.as_ref().map(|apart| apart.make(&folder)).transpose();
+        let env = env.inspect_err(|_| _ = fs::remove_dir_all(&folder))?;
         Ok(Self {
             folder,
             work,
             temporary,
             settings,
+            env: env.unwrap_or_default(),
         })
     }
 
@@ -326,6 +335,7 @@ impl Place {
         if let Some(file) = &self.settings {
             fs::remove_file(file).ok();
         }
+        Apart::clear(&self.folder);
         fs::remove_dir_all(&self.temporary).ok();
         fs::remove_dir(&self.work).ok();
         fs::remove_dir(&self.folder).ok();
@@ -351,6 +361,7 @@ fn job(launch: &Launch, place: &Place) -> Job {
             .iter()
             .map(|(name, value)| (name.clone(), value.replace(TEMPORARY, &temporary))),
     );
+    env.extend(place.env.iter().cloned());
     let mut writable = limit::narrow(
         launch.own.iter().cloned(),
         &std::env::home_dir().unwrap_or_default(),
@@ -772,6 +783,9 @@ impl Session {
                 let result = result?;
                 let session = result.get("sessionId").and_then(Value::as_str);
                 self.session = session.ok_or(Trouble::Garbled)?.to_owned();
+                if let Some(apart) = &self.launch.apart {
+                    apart.opened(result)?;
+                }
                 if self.launch.modes.is_empty() {
                     self.ready();
                     return Ok(());
