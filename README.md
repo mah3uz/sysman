@@ -272,6 +272,8 @@ echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq
 | `{"cmd":"processes"}` | the full process table now |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now, with the processes holding it where known |
 | `{"cmd":"flush"}` | an answer once `history.db` holds every sample so far |
+| `{"cmd":"delete","kinds":["connections"],"from":1767200000,"to":1767203600}` | deletes what was recorded then, for good: what will be deleted and the delete's `id`, or why not. Without `kinds`, everything; without `from` or `to`, from the start or until now |
+| `{"cmd":"delete_status","id":1}` | how far that delete is, and what it removed |
 
 History is read directly from `history.db` (SQLite, WAL mode; open it
 read-only). Samples reach it once a minute, or on `flush`. The record format and table layout are in [DESIGN.md](DESIGN.md)

@@ -524,8 +524,7 @@ A thread of its own (`conns`) records who connected where. With
   more than 0.3 % of a core at the current pace, up to 10 minutes; from 5,000
   sockets on it reads once a minute at most. It follows 10,000 open connections
   and counts the rest when they close. Each of these is printed once.
-- `Db::delete_connections(from, to)` removes a range, with the addresses, from
-  the file and its write-ahead log. An hour that is cut in two is rebuilt from
+- An hour that a [delete](#deleting-what-was-recorded) cuts in two is rebuilt from
   its remaining minutes, or removed whole once those have expired.
 
 Measured 2026-12-30 on the 32-thread desktop above, in % of one core: 0.05 with
@@ -534,6 +533,69 @@ connections are open, and up to 5 MB of memory at that number. A day of
 one-minute records, each with 12 repeated addresses and 2 new ones, writes
 29 MB and stores 1 MB; with 20 and 8, 49 MB and 2.3 MB; with 100 and 100,
 270 MB and 19 MB.
+
+### Deleting what was recorded
+
+`{"cmd":"delete","kinds":[…],"from":…,"to":…}` on the socket, from the user the
+collector runs as. `kinds` are those of `schema::history::KINDS` and
+`crash_log`; none given is all. `from` is included, `to` is not; one left out is
+open, and an open or future `to` is fixed at the moment of the request, so what
+is recorded afterwards stays. An unknown kind or field, a `from` that is not
+before `to`, a second delete while one runs, and a history still being converted
+from an older version are refused, and nothing is changed.
+
+The answer is the delete as it stands: `id`, `state`, `kinds`, `from`, `to`,
+`applied`, `asked`, `rows`, `log_lines`, `freed_bytes`, `pause_ms`, `error`.
+`delete_status` gives the same for the last delete at any time, also after a
+restart. `state` goes `deleting`, `rewriting` (or `waiting_for_room`), `done`;
+only `done` says that nothing of it is left in the files. An `error` before that
+is why it waits: it is tried again by itself.
+
+- **Edges.** Points outside the range stay bit for bit; blocks at the edges are
+  written anew and read back before the old ones go. An average is deleted when
+  any part of what it covers is in the range, so `applied` has each kind's real
+  `from` and `to`: whole minutes, quarters, and hours of connections. An event
+  that lasts goes when any of it is in the range.
+- **What goes with a kind.** `points`: `snapshots` and `errors`, `processes`:
+  short-lived programs, `connections`: addresses and owners no row names any more.
+  Names of series, processes and cgroups go once no reading of any age has them.
+  `meta` rows go when every kind of the database is chosen.
+- **Order.** The request is on the disk (`history/deletion` in `events_state`)
+  before the answer. A thread of its own waits for the first sample from after
+  the range, then takes the crash log, then the database in small transactions
+  with rests between them. Doing it twice changes nothing more, so after a kill
+  or a power cut it starts over.
+- **Nothing left in the file.** SQLite leaves copies of rows where pages were
+  split, whatever `secure_delete` says, so the file is rewritten (`VACUUM`) with
+  `secure_delete` on and the write-ahead log cut to nothing. This needs twice the
+  size of what stays plus 64 MB free. Without it the rows are gone and free pages
+  given back, the state is `waiting_for_room`, and it goes on once there is room.
+  Samples wait in memory during the rewrite; `pause_ms` is how long.
+- **Nothing comes back.** `history/counted_to` keeps the crash log from refilling
+  the range, and `history/events_deleted` keeps events out that the journal, read
+  again after a restart, still has.
+- **The crash log.** Records in the range are zeroed, those at its edges packed
+  again in their place, and so is every block left over from a record half written
+  over. A new edge record is in `samples.ring.cut` first, from which a start
+  finishes a write that was cut off. In an older version's daily files the lines
+  are blanked, and a file with none left goes.
+
+What stays:
+
+- the newest value of each module, in memory, and what is recorded from then on;
+- the row of a process that runs now, first seen moved to the end of the range;
+- an open alert, until it closes; error counters by drive, and how far the
+  journal was read;
+- the last delete and the times whose events were deleted;
+- readings in the crash log unless `crash_log` is chosen: it holds the last day
+  or more of nearly all of them, and is not cut by the other kinds;
+- the system's own journal and package log, and whatever a program saved after
+  reading the history.
+
+What no program can promise: an SSD, a copy-on-write file system (btrfs, ZFS), a
+snapshot or a backup may keep the old blocks, and blocks that a shorter file gave
+back hold their bytes until something is written over them. Only disk encryption
+covers those.
 
 ### Socket
 
@@ -551,6 +613,8 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
 | `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
+| `{"cmd":"delete","kinds":[…],"from":…,"to":…}` | `{"type":"delete","id":1,"state":"deleting",…}` at once, else an error saying why not; see [Deleting what was recorded](#deleting-what-was-recorded) |
+| `{"cmd":"delete_status","id":1}` | `{"type":"delete_status",…}` with the same fields, for the last delete when `id` is left out |
 
 `listeners` is answered on request only, never per tick. Sockets come from
 `/proc/net/{tcp,tcp6,udp,udp6}` (any user may read them): TCP in LISTEN, UDP

@@ -762,6 +762,7 @@ impl Eraser {
         while started.elapsed() < LAST_SAMPLE && self.db.with(|db| db.newest) < until {
             thread::sleep(Duration::from_millis(100));
         }
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).restart_day();
         let mut log = job.kinds.iter().any(|k| k == CRASH_LOG);
         loop {
             let started = Instant::now();
