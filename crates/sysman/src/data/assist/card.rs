@@ -226,7 +226,8 @@ fn told(step: &Step) -> What {
 
 fn command_card(card: &mut Card, mut command: Command, ground: &Ground) -> Option<Act> {
     // Its own folder means nothing outside the talk, and what lies there is not on the card.
-    if command.folder.as_ref().is_some_and(|f| f.starts_with(&ground.talk)) {
+    let own = std::slice::from_ref(&ground.talk);
+    if command.folder.as_ref().is_some_and(|f| run::within(f, own)) {
         command.folder = None;
     }
     let exists = command.folder.as_ref().is_none_or(|f| f.is_dir());
@@ -330,10 +331,14 @@ fn warnings(text: &str) -> Vec<String> {
 
 /// Whether what runs would come from a file that the agent can write, which the card can't show.
 fn uses_own_files(command: &Command, text: &str, ground: &Ground) -> bool {
-    let own = || ground.writable.iter().chain([&ground.talk]);
-    let all: Vec<_> = own().cloned().collect();
+    let places = ground.writable.iter().chain([&ground.talk]);
+    // Some systems keep the homes behind a link, and then each file has two names.
+    let all: Vec<_> = places
+        .flat_map(|place| [Some(place.clone()), place.canonicalize().ok()])
+        .flatten()
+        .collect();
     let plain = text.replace(['\'', '"', '\\'], "");
-    let named = own().any(|place| {
+    let named = all.iter().any(|place| {
         let below = place.strip_prefix(&ground.home).ok();
         let short = below.map(|b| ["~", "$HOME", "${HOME}"].map(|home| format!("{home}/{}", b.display())));
         [place.display().to_string()]
@@ -520,13 +525,25 @@ mod tests {
         assert_eq!(within(".agent", "git status").0.way, Way::Nobody(OWN_FILES));
         assert_eq!(within("project", "sh link/x").0.way, Way::Nobody(OWN_FILES));
         assert_eq!(within("nowhere", "ls").0.way, Way::Nobody(NO_FOLDER));
-        let Some(Act::Command { command, .. }) = within("talk/work", "git status").1 else {
-            panic!()
+        symlink(scene.at(""), scene.at("home")).unwrap();
+        for work in ["talk/work", "home/talk/work"] {
+            let Some(Act::Command { command, .. }) = within(work, "git status").1 else {
+                panic!("{work}")
+            };
+            assert_eq!(
+                command.folder, None,
+                "the settings that lie in its folder could run anything"
+            );
+        }
+        let behind = Ground {
+            talk: scene.at("home/talk").into(),
+            writable: vec![],
+            folders: vec![],
+            home: scene.at("home").into(),
         };
-        assert_eq!(
-            command.folder, None,
-            "the settings that lie in its folder could run anything"
-        );
+        let line = format!("sh --rcfile={}", scene.at("talk/work/x"));
+        let asked = ask(&json!({ "kind": "execute", "rawInput": { "command": line } }));
+        assert_eq!(card(&asked, &behind, &[]).0.way, Way::Nobody(OWN_FILES));
     }
 
     #[test]
