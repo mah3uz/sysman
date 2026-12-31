@@ -59,11 +59,13 @@ pub enum Since {
 const SLACK_S: i64 = 5;
 /// The longest step taken for the collector's own, and not for a gap.
 const LONGEST_STEP_S: i64 = 120;
+/// Far enough for the comparison with an hour before.
+const FIRST_REACH_S: i64 = 2 * 3600;
 const SERIES: [&str; 2] = ["/system/load/0", "/cpu/total_pct"];
 
 pub fn read(path: &Path, t: i64, since: Option<Since>, keep_days: u32, now: i64) -> Result<At> {
     let history = History::complete_to(path, t)?;
-    let timeline = Timeline::read(&history)?;
+    let timeline = Timeline::around(&history, t)?;
     let found = timeline.find(t);
     let (before, after) = match found {
         Ok(i) => (i.checked_sub(1), i + 1),
@@ -91,12 +93,43 @@ pub fn read(path: &Path, t: i64, since: Option<Since>, keep_days: u32, now: i64)
 struct Timeline(Vec<(i64, bool)>);
 
 impl Timeline {
-    /// Read from a few processes that are in every scan, as reading all of them would take seconds.
-    fn read(history: &History) -> Result<Self> {
+    /// The moments near `t`, over a span that widens until it has one on each side or reaches the end of the history.
+    fn around(history: &History, t: i64) -> Result<Self> {
         let ids = witnesses(history)?;
+        let seen = history.seen()?;
+        let mut newest = history
+            .conn()
+            .prepare(&format!("SELECT last_t FROM {seen} WHERE id = ?1"))?;
+        let mut last = i64::MIN;
+        for id in &ids {
+            last = last.max(newest.query_row([id], |r| r.get(0))?);
+        }
+        let mut first = i64::MAX;
+        for kind in [Kind::ProcPoints, Kind::ProcMinute] {
+            // a history from before packed readings cannot say, so all of it is read
+            let oldest = store::oldest_time(history.conn(), kind).unwrap_or(Some(i64::MIN));
+            first = first.min(oldest.unwrap_or(i64::MAX));
+        }
+        let mut reach = FIRST_REACH_S;
+        loop {
+            let (from, to) = (t.saturating_sub(reach), t.saturating_add(reach));
+            let timeline = Self::between(history, &ids, from - from.rem_euclid(60), to - to.rem_euclid(60) + 60)?;
+            let (before, after) = match timeline.find(t) {
+                Ok(i) => (i > 0, i + 1 < timeline.0.len()),
+                Err(i) => (i > 0, i < timeline.0.len()),
+            };
+            if (before || from <= first) && (after || to >= last) {
+                return Ok(timeline);
+            }
+            reach = reach.saturating_mul(8);
+        }
+    }
+
+    /// Read from a few processes that are in every scan, as reading all of them would take seconds.
+    fn between(history: &History, ids: &[i64], from: i64, to: i64) -> Result<Self> {
         let (mut scans, mut minutes) = (BTreeSet::new(), BTreeSet::new());
         for (kind, into) in [(Kind::ProcPoints, &mut scans), (Kind::ProcMinute, &mut minutes)] {
-            history.proc_readings(kind, Ids::Set(&ids), i64::MIN, i64::MAX, |rows| {
+            history.proc_readings(kind, Ids::Set(ids), from, to, |rows| {
                 into.extend(rows.keys().iter().map(|k| k.1));
             })?;
         }
@@ -294,7 +327,8 @@ pub(crate) mod tests {
 
     use super::*;
 
-    pub(crate) const T: i64 = 1_800_000_000;
+    /// In the past, so that no read asks a running collector to write.
+    pub(crate) const T: i64 = 1_700_000_000;
     pub(crate) const NOW: i64 = T + 3600;
 
     /// (id, pid, start, comm)

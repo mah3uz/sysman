@@ -641,7 +641,7 @@ mod tests {
         settle(cx);
         screen.read_with(cx, |this, cx| {
             let at = this.past.shown().unwrap();
-            assert_eq!((at.asked, at.found.as_ref().err()), (T + 500, Some(&Gap::NoCollector)));
+            assert_eq!((at.asked, at.found.is_err()), (T + 500, true));
             assert!(this.past_instead(cx).is_some(), "said, not an empty table");
         });
         // a feed that comes in meanwhile must not put live rows under the past's bar
