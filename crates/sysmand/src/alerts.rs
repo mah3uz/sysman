@@ -1324,6 +1324,13 @@ mod tests {
             told(&full).is_empty() && fired(&full)[0].alert.quiet,
             "in the history all the same"
         );
+        let (mut never, _) = watching(&[ask("disk_space", Some("/"), Span::Good)]);
+        never.observe(&sample(DAY, fs("/", 91.0, 10.0)));
+        let worse = never.observe(&sample(DAY + 30.0, fs("/", 99.0, 1.0)));
+        assert!(
+            matches!(&worse[..], [Change::Escalated(n)] if !n.notify && n.alert.quiet),
+            "never is never"
+        );
         let other = a.observe(&sample(DAY + 1.0, fs("/home", 99.0, 1.0)));
         assert_eq!(told(&other), ["/home is almost full"]);
         let mut dying = smart("nvme0n1", false, &["read_only"], 0);
