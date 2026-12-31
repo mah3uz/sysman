@@ -16,7 +16,7 @@ use super::talk::Patience;
 use super::{Answer, Ask, Event, Message, Power, State, Stop, Talk, Trouble, held};
 
 const LONG: Duration = Duration::from_secs(30);
-const PATIENCE: Patience = Patience {
+pub(in crate::data) const PATIENCE: Patience = Patience {
     start: LONG,
     session: LONG,
     turn: LONG,
@@ -224,6 +224,24 @@ impl Fake {
                 let outcome = self.ask("execute", &json!([once, no]));
                 later.join().unwrap();
                 self.text(&outcome.to_string());
+            }
+            "asks as it is told" => {
+                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                let Ok(call) = serde_json::from_str::<Value>(text) else {
+                    self.text(&format!("heard: {text}"));
+                    return "end_turn";
+                };
+                self.request("q", &call, &json!([always, once, no]));
+                let answer = loop {
+                    let line = self.read();
+                    if line["id"] == "q" {
+                        break line["result"]["outcome"].clone();
+                    }
+                };
+                if answer["outcome"] == "selected" && answer["optionId"] != "no" {
+                    fs::write("the agent did it", "").unwrap();
+                }
+                self.text(&format!("told: {answer}"));
             }
             "asks in the title" => {
                 self.write(&json!({
@@ -442,7 +460,7 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
     .into()
 }
 
-fn launch(manner: &str) -> Launch {
+pub(in crate::data) fn launch(manner: &str) -> Launch {
     let script =
         format!("exec \"$0\" --exact data::agent::tests::fake_agent --test-threads=1 {FAKE_OUT}>&1 >/dev/null");
     Launch {

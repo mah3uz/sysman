@@ -1,0 +1,655 @@
+mod act;
+mod card;
+mod desk;
+mod edit;
+mod first;
+mod own;
+mod rights;
+mod run;
+#[cfg(test)]
+mod tests;
+mod text;
+mod words;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
+
+use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, tree};
+use super::cause::{self, Answer, Start};
+use super::router::{self, Way as NetworkWay};
+pub use card::{Card, CardState, FileChange, Way, What};
+pub use desk::StepItem;
+use desk::{Begin, News};
+pub use first::{Shared, first_message};
+pub use own::{How, OwnFiles, Written};
+use run::Running;
+pub use run::{End, Outcome};
+pub use words::{Limit, Notice, limits, outcome};
+
+const NEWS_AHEAD: usize = 256;
+const NEWS_AT_ONCE: usize = 512;
+const KEPT_BYTES: usize = 8 << 20;
+const KEPT_ITEMS: usize = 2000;
+const WORDS_BYTES: usize = 256 * 1024;
+
+/// An assistant that is on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub name: &'static str,
+    /// Who gets what is sent. `None` when the user chose that in the assistant.
+    pub maker: Option<&'static str>,
+    launch: Result<Launch, Notice>,
+}
+
+impl Choice {
+    fn of(found: agent::Agent) -> Self {
+        let name = found.name;
+        let maker = match name {
+            "Claude" => Some("Anthropic"),
+            "Codex" => Some("OpenAI"),
+            "Gemini" => Some("Google"),
+            _ => None,
+        };
+        let launch = found.hosting.map_err(|missing| match missing {
+            Missing::Adapter(program) => Notice::new(
+                format!("{name} needs one more program"),
+                format!(
+                    "Install {program}, which lets {name} work inside other programs. sysman then finds it by itself."
+                ),
+            ),
+            Missing::Newer(version) => Notice::new(
+                format!("This {name} is too old"),
+                format!("sysman works with version {version} and newer. Update {name}, then come back."),
+            ),
+            Missing::Hold => Notice::new(
+                format!("{name} can't be used on this version of Linux"),
+                format!(
+                    "{name} only asks first where Linux can hold it back, and this version can't. A newer one can."
+                ),
+            ),
+            Missing::NotTried => Notice::new(
+                format!("{name} does not work inside sysman yet"),
+                "You can copy the first message and use it in a terminal.",
+            ),
+        });
+        Self { name, maker, launch }
+    }
+
+    /// Why it can't be used here, if so.
+    pub fn problem(&self) -> Option<&Notice> {
+        self.launch.as_ref().err()
+    }
+
+    /// What leaves this computer and who gets it. To be shown before the first message is sent.
+    pub fn shared(&self) -> Vec<Shared> {
+        first::shared(self.name, self.maker)
+    }
+}
+
+/// Blocks, for seconds on a slow computer. Empty when there is none.
+pub fn choices() -> Vec<Choice> {
+    agent::find().into_iter().map(Choice::of).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    /// All that was sent to the assistant, by the user or by sysman itself.
+    Sent {
+        text: String,
+        by_user: bool,
+    },
+    Words(Words),
+    Step(StepItem),
+    Card(Card),
+    /// What sysman found when it looked again.
+    Found(Box<Answer>),
+    Notice(Notice),
+}
+
+/// What the assistant writes. Only text: a picture or a link in it is not to be loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words {
+    pub text: String,
+    sure: usize,
+    paragraph: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// Stays the same while others come and go.
+    pub key: u64,
+    pub body: Body,
+}
+
+impl Item {
+    fn bytes(&self) -> usize {
+        match &self.body {
+            Body::Sent { text, .. } => text.len(),
+            Body::Words(words) => words.text.len(),
+            Body::Step(step) => step.bytes(),
+            Body::Card(card) => card.bytes(),
+            Body::Found(_) | Body::Notice(_) => size_of::<Answer>(),
+        }
+    }
+
+    fn may_go(&self) -> bool {
+        !matches!(&self.body, Body::Card(card) if is_active(&card.state))
+    }
+}
+
+fn is_active(state: &CardState) -> bool {
+    matches!(state, CardState::Open | CardState::Taking | CardState::Running)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Working,
+    /// It waits for the user to write something.
+    Idle,
+    Ended(Ending),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    /// `None` when the user ended it.
+    pub notice: Option<Notice>,
+    /// When false, something that it started may still be running.
+    pub gone: bool,
+    pub own: OwnFiles,
+}
+
+/// To be read off the screen's thread. Two readings give the share of a processor.
+#[derive(Debug, Clone)]
+pub struct Meter(Vec<i32>);
+
+impl Meter {
+    pub fn read(&self) -> Option<Use> {
+        self.0
+            .iter()
+            .filter_map(|&keeper| tree::usage(keeper))
+            .reduce(|a, b| Use {
+                programs: a.programs + b.programs,
+                memory_bytes: a.memory_bytes + b.memory_bytes,
+                processor: a.processor + b.processor,
+            })
+    }
+}
+
+type Look = fn(&Start, &AtomicBool) -> Answer;
+
+/// A talk with the user's own assistant. Nothing here waits; call [`Assist::poll`] about ten times a second until
+/// [`Assist::over`]. Dropping it ends the assistant and all that was started for it.
+pub struct Assist {
+    pub name: String,
+    state: State,
+    held: Option<Held>,
+    items: VecDeque<Item>,
+    left_out: bool,
+    next_key: u64,
+    talk: Option<Talk>,
+    closed: bool,
+    news: Receiver<News>,
+    teller: SyncSender<News>,
+    /// To be sent as soon as the assistant runs.
+    first: Option<Message>,
+    /// Messages that it has not finished with.
+    ahead: usize,
+    /// The user stopped it, so sysman does not set it going again by itself.
+    stopped: bool,
+    /// For its next message.
+    untold: Vec<(String, Vec<Quote>)>,
+    runs: HashMap<u64, Running>,
+    /// Steps that were asked about in a card.
+    carded: HashSet<String>,
+    about: Start,
+    look: Look,
+    looking: Option<Arc<AtomicBool>>,
+}
+
+impl Assist {
+    /// To be called only after the user chose this assistant, saw [`Choice::shared`] and read `first`.
+    pub fn start(choice: &Choice, first: &str, about: Start) -> Result<Self, Notice> {
+        let launch = choice.launch.clone()?;
+        let begin = Begin {
+            name: choice.name.to_owned(),
+            // The others may use a model on this computer.
+            needs_network: choice.maker.is_some(),
+            online: || router::route().way != NetworkWay::Nowhere,
+            own: launch.own.clone(),
+            open: Box::new(move || Talk::start(&launch)),
+            longest: run::LONGEST,
+        };
+        let look: Look = |about, cancel| cause::find(about, cancel, &mut |_| {});
+        Ok(Self::begin(begin, first, about, look))
+    }
+
+    fn begin(begin: Begin, first: &str, about: Start, look: Look) -> Self {
+        let (teller, news) = mpsc::sync_channel(NEWS_AHEAD);
+        let first = Message::new(first);
+        let mut assist = Self {
+            name: begin.name.clone(),
+            state: State::Starting,
+            held: None,
+            items: VecDeque::new(),
+            left_out: false,
+            next_key: 0,
+            talk: None,
+            closed: false,
+            news,
+            teller: teller.clone(),
+            first: None,
+            ahead: 0,
+            stopped: false,
+            untold: vec![],
+            runs: HashMap::new(),
+            carded: HashSet::new(),
+            about,
+            look,
+            looking: None,
+        };
+        assist.push(Body::Sent {
+            text: first.as_str().to_owned(),
+            by_user: true,
+        });
+        assist.first = Some(first);
+        thread::spawn(move || desk::serve(begin, &teller));
+        assist
+    }
+
+    /// Takes in what happened since. True when there is something new to draw.
+    pub fn poll(&mut self) -> bool {
+        let mut any = false;
+        for _ in 0..NEWS_AT_ONCE {
+            let Ok(news) = self.news.try_recv() else {
+                break;
+            };
+            self.hear(news);
+            any = true;
+        }
+        if any {
+            self.go_on();
+            self.forget();
+        }
+        any
+    }
+
+    pub fn items(&self) -> impl DoubleEndedIterator<Item = &Item> + ExactSizeIterator {
+        self.items.iter()
+    }
+
+    /// The oldest items were left out to save memory.
+    pub fn left_out(&self) -> bool {
+        self.left_out
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Everything has ended and nothing more will come.
+    pub fn over(&self) -> bool {
+        matches!(self.state, State::Ended(_)) && self.looking.is_none() && !self.items.iter().any(|item| !item.may_go())
+    }
+
+    /// Known once it runs; before that see [`agent::held`].
+    pub fn held(&self) -> Option<&Held> {
+        self.held.as_ref()
+    }
+
+    pub fn meter(&self) -> Meter {
+        let talk = self.talk.iter().map(Talk::keeper);
+        Meter(talk.chain(self.runs.values().map(|run| run.keeper)).collect())
+    }
+
+    pub fn say(&mut self, text: &str) {
+        if text.trim().is_empty() || self.talk.is_none() || matches!(self.state, State::Ended(_)) {
+            return;
+        }
+        self.stopped = false;
+        self.send(Some(text));
+    }
+
+    /// Only for a card that is open. A second yes to it does nothing.
+    pub fn allow(&mut self, id: u64) {
+        let Some(talk) = &self.talk else {
+            return;
+        };
+        let Some(card) = open_card(&mut self.items, id) else {
+            return;
+        };
+        match card.way {
+            Way::Sysman => {
+                talk.take(id);
+                card.state = CardState::Taking;
+            }
+            Way::Agent => {
+                talk.answer(id, Reply::AllowOnce);
+                card.state = CardState::Allowed;
+            }
+            Way::You { .. } | Way::Nobody(_) => return,
+        }
+        card.mask();
+    }
+
+    /// The user did it in a terminal. sysman then looks again and tells the assistant what it found.
+    pub fn did(&mut self, id: u64) {
+        let (Some(talk), Some(card)) = (&self.talk, open_card(&mut self.items, id)) else {
+            return;
+        };
+        if matches!(card.way, Way::You { .. }) {
+            talk.take(id);
+            card.state = CardState::Taking;
+            card.mask();
+        }
+    }
+
+    pub fn refuse(&mut self, id: u64) {
+        let (Some(talk), Some(card)) = (&self.talk, open_card(&mut self.items, id)) else {
+            return;
+        };
+        talk.answer(id, Reply::No);
+        card.state = CardState::Refused;
+        card.mask();
+        if let Way::Nobody(why) = card.way {
+            let text = format!("sysman can't do what you asked for: {why} Ask for it in another way, or explain it.");
+            let quotes = vec![asked_for(card)];
+            self.untold.push((text, quotes));
+        }
+    }
+
+    /// Ends the command of this card.
+    pub fn stop_command(&mut self, id: u64) {
+        if let Some(run) = self.runs.get(&id) {
+            run.stop();
+        }
+    }
+
+    /// Stops what the assistant does now. A command that was allowed goes on; see [`Assist::stop_command`].
+    pub fn stop(&mut self) {
+        let Some(talk) = &self.talk else {
+            return;
+        };
+        talk.stop();
+        self.stopped = true;
+        self.ahead = if self.state == State::Starting {
+            0
+        } else {
+            self.ahead.min(1)
+        };
+    }
+
+    /// sysman answers the question once more, as things are now.
+    pub fn look_again(&mut self) {
+        if self.looking.is_some() || self.closed {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.looking = Some(cancel.clone());
+        let (about, look, teller) = (self.about.clone(), self.look, self.teller.clone());
+        thread::spawn(move || teller.send(News::Looked(Box::new(look(&about, &cancel)))));
+    }
+
+    /// Ends the assistant and all that was started for it. How that went comes with [`State::Ended`].
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.talk = None;
+        self.first = None;
+        self.runs.clear();
+        self.untold.clear();
+        if let Some(looking) = self.looking.take() {
+            looking.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn push(&mut self, body: Body) {
+        let key = self.next_key;
+        self.next_key += 1;
+        self.items.push_back(Item { key, body });
+    }
+
+    fn send(&mut self, by_user: Option<&str>) {
+        let Some(talk) = &self.talk else {
+            return;
+        };
+        let untold = std::mem::take(&mut self.untold);
+        let (texts, quotes): (Vec<_>, Vec<_>) = untold.into_iter().unzip();
+        let text = by_user.map(str::to_owned).into_iter().chain(texts).collect::<Vec<_>>();
+        let message = Message::with_quotes(&text.join("\n\n"), &quotes.concat());
+        let text = message.as_str().to_owned();
+        talk.say(message);
+        self.ahead += 1;
+        if self.state == State::Idle {
+            self.state = State::Working;
+        }
+        self.push(Body::Sent {
+            text,
+            by_user: by_user.is_some(),
+        });
+    }
+
+    /// Tells the assistant how it went, once nothing is on its way any more.
+    fn go_on(&mut self) {
+        let waits = self.looking.is_some()
+            || self.items.iter().any(
+                |item| matches!(&item.body, Body::Card(c) if matches!(c.state, CardState::Taking | CardState::Running)),
+            );
+        if self.state == State::Idle && !self.stopped && !waits && !self.untold.is_empty() {
+            self.send(None);
+        }
+    }
+
+    fn turn_over(&mut self) {
+        self.ahead = self.ahead.saturating_sub(1);
+        self.state = if self.ahead > 0 { State::Working } else { State::Idle };
+    }
+
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Started(talk) => {
+                if !self.closed {
+                    if let Some(first) = self.first.take() {
+                        talk.say(first);
+                        self.ahead += 1;
+                    }
+                    self.talk = Some(talk);
+                }
+            }
+            News::Ready(held) => {
+                self.held = Some(held);
+                self.state = if self.ahead > 0 { State::Working } else { State::Idle };
+            }
+            News::Text { paragraph, sure, rest } => self.words(paragraph, &sure, &rest),
+            News::Step(step) => self.step(step),
+            News::Card(card, step) => {
+                self.carded.insert(step);
+                self.push(Body::Card(*card));
+            }
+            News::Closed(id) => {
+                if let Some(card) = card_of(&mut self.items, id)
+                    && matches!(card.state, CardState::Open | CardState::Taking)
+                {
+                    card.state = CardState::Closed;
+                    card.mask();
+                }
+            }
+            News::Taken(id) => {
+                let Some(card) = card_of(&mut self.items, id) else {
+                    return;
+                };
+                if card.way == Way::Sysman {
+                    card.state = CardState::Running;
+                } else {
+                    card.state = CardState::YouDid;
+                    let text = "This needed more rights than sysman has. The user says that they did it themselves in a \
+                                terminal. sysman did not see what it printed.";
+                    let quotes = vec![asked_for(card)];
+                    self.untold.push((text.to_owned(), quotes));
+                    self.look_again();
+                }
+            }
+            News::Running(id, running) => {
+                let runs = card_of(&mut self.items, id).is_some_and(|card| card.state == CardState::Running);
+                if runs && !self.closed {
+                    self.runs.insert(id, running);
+                }
+            }
+            News::Done(id, outcome) => {
+                self.runs.remove(&id);
+                let text = format!("{DONE} {}", words::outcome(&outcome));
+                let output = Quote {
+                    from: "what the command printed".to_owned(),
+                    text: outcome.output.clone(),
+                };
+                self.finish(id, CardState::Done(outcome), text, Some(output));
+            }
+            News::Changed(id, files, why) => {
+                let text = match why {
+                    None => format!("{DONE} The file holds the new text now."),
+                    Some(why) if files.is_empty() => {
+                        format!("The user allowed it, but sysman could not do it: {why} Read it again.")
+                    }
+                    Some(why) => format!("The user allowed it, but sysman did only a part of it: {why}"),
+                };
+                let changed = Quote {
+                    from: "the list of files that were changed".to_owned(),
+                    text: files.join("\n"),
+                };
+                self.finish(id, CardState::Changed(files, why), text, Some(changed));
+            }
+            News::Refused(notice) => self.push(Body::Notice(notice)),
+            News::TurnOver(stop) => {
+                self.turn_over();
+                let notice = match stop {
+                    agent::Stop::Limit => Notice::new(
+                        format!("{} reached a limit of its own", self.name),
+                        "Write “go on” if you want it to continue.",
+                    ),
+                    agent::Stop::Refused => Notice::new(
+                        format!("{} does not want to answer this", self.name),
+                        "It may help to ask in other words.",
+                    ),
+                    agent::Stop::Finished | agent::Stop::Stopped => return,
+                };
+                self.push(Body::Notice(notice));
+            }
+            News::TurnFailed(notice) => {
+                self.turn_over();
+                self.push(Body::Notice(notice));
+            }
+            News::Looked(answer) => {
+                if self.looking.take().is_none() {
+                    return;
+                }
+                self.untold.push(first::found(&answer, "again just now"));
+                self.push(Body::Found(answer));
+            }
+            News::Ended(notice, gone, own) => {
+                self.talk = None;
+                self.untold.clear();
+                for item in &mut self.items {
+                    if let Body::Card(card) = &mut item.body
+                        && matches!(card.state, CardState::Open | CardState::Taking)
+                    {
+                        card.state = CardState::Closed;
+                        card.mask();
+                    }
+                }
+                self.state = State::Ended(Ending { notice, gone, own });
+            }
+        }
+    }
+
+    fn finish(&mut self, id: u64, state: CardState, text: String, quote: Option<Quote>) {
+        if let Some(card) = card_of(&mut self.items, id) {
+            card.state = state;
+            let quotes = [asked_for(card)].into_iter().chain(quote);
+            let quotes = quotes.filter(|q| !q.text.is_empty()).collect();
+            self.untold.push((text, quotes));
+        }
+    }
+
+    fn words(&mut self, paragraph: u64, sure: &str, rest: &str) {
+        let last = self.items.iter_mut().rev().find_map(|item| match &mut item.body {
+            Body::Words(words) => Some(words),
+            _ => None,
+        });
+        match last.filter(|words| words.paragraph == paragraph) {
+            Some(words) => {
+                if words.text.len() < WORDS_BYTES {
+                    words.text.truncate(words.sure);
+                    words.text.push_str(sure);
+                    words.sure = words.text.len();
+                    words.text.push_str(rest);
+                }
+            }
+            None => self.push(Body::Words(Words {
+                text: format!("{sure}{rest}"),
+                sure: sure.len(),
+                paragraph,
+            })),
+        }
+    }
+
+    fn step(&mut self, step: StepItem) {
+        use agent::State::{Done, Failed, Waiting};
+        let known = self.items.iter_mut().rev().find_map(|item| match &mut item.body {
+            Body::Step(known) if known.id == step.id => Some(known),
+            _ => None,
+        });
+        let finished = |step: &StepItem| matches!(step.state, Done | Failed);
+        match known {
+            Some(known) if !finished(known) || finished(&step) => *known = step,
+            // The card tells how it went. That the agent did it in spite of a no is another matter.
+            _ if self.carded.contains(&step.id) && matches!(step.state, Failed | Waiting) => {}
+            _ => self.push(Body::Step(step)),
+        }
+    }
+
+    fn forget(&mut self) {
+        let mut bytes: usize = self.items.iter().map(Item::bytes).sum();
+        while bytes > KEPT_BYTES || self.items.len() > KEPT_ITEMS {
+            let last = self.items.len().saturating_sub(1);
+            let Some(at) = self.items.iter().position(Item::may_go).filter(|&at| at < last) else {
+                return;
+            };
+            bytes -= self.items.remove(at).map_or(0, |item| item.bytes());
+            self.left_out = true;
+        }
+    }
+}
+
+const DONE: &str = "The user allowed it, and sysman did it once. You were told no only so that it is not done twice: do \
+                    not do it again.";
+
+impl Drop for Assist {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn card_of(items: &mut VecDeque<Item>, id: u64) -> Option<&mut Card> {
+    items.iter_mut().rev().find_map(|item| match &mut item.body {
+        Body::Card(card) if card.id == id => Some(card),
+        _ => None,
+    })
+}
+
+fn open_card(items: &mut VecDeque<Item>, id: u64) -> Option<&mut Card> {
+    card_of(items, id).filter(|card| card.state == CardState::Open)
+}
+
+fn asked_for(card: &Card) -> Quote {
+    let text = match &card.what {
+        What::Command { text, .. } => text.clone(),
+        What::Files(changes) => changes.iter().map(|c| c.file.as_str()).collect::<Vec<_>>().join("\n"),
+        What::Told { title, .. } => title.clone(),
+    };
+    Quote {
+        from: "what you asked for".to_owned(),
+        text,
+    }
+}

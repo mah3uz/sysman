@@ -53,7 +53,7 @@ fn memory(pid: i32) -> u64 {
         .map_or(0, |kib| kib * 1024)
 }
 
-pub(super) fn usage(root: i32) -> Option<Use> {
+pub(in crate::data) fn usage(root: i32) -> Option<Use> {
     let processes = all();
     let mut found: Vec<&Process> = processes.iter().filter(|p| p.pid == root).collect();
     let mut at = 0;

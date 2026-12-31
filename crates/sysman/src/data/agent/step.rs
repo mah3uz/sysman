@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::message::{plain, revealed};
 
-const OUTPUT_BYTES: usize = 64 * 1024;
+pub(in crate::data) const OUTPUT_BYTES: usize = 64 * 1024;
 /// Longer input is shown without line breaks, which could make it many times as long.
 const PRETTY_BYTES: usize = 64 * 1024;
 
@@ -36,6 +36,20 @@ pub struct Change {
     pub after: String,
 }
 
+/// What a step was given, as it came. This is what may be carried out; a [`Step`] is what may be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Given {
+    /// As JSON.
+    pub input: Option<String>,
+    pub changes: Vec<Change>,
+}
+
+impl Given {
+    fn bytes(&self) -> usize {
+        self.input.as_ref().map_or(0, String::len) + self.changes.iter().map(Change::bytes).sum::<usize>()
+    }
+}
+
 /// Something the agent does or asks to do. All of it is the agent's own account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
@@ -57,12 +71,23 @@ pub struct Step {
     pub output: String,
 }
 
+impl Change {
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.file.len() + self.before.as_ref().map_or(0, String::len) + self.after.len()
+    }
+
+    fn revealed(&self) -> Self {
+        Self {
+            file: revealed(&self.file),
+            before: self.before.as_deref().map(revealed),
+            after: revealed(&self.after),
+        }
+    }
+}
+
 impl Step {
     pub(super) fn bytes(&self) -> usize {
-        let changes = self.changes.iter().map(|c| {
-            let before = c.before.as_ref().map_or(0, String::len);
-            size_of::<Change>() + c.file.len() + before + c.after.len()
-        });
+        let changes = self.changes.iter().map(Change::bytes);
         let whole = [&self.id, &self.title, &self.output].map(String::len);
         let maybe = [&self.command, &self.note, &self.input].map(|text| text.as_ref().map_or(0, String::len));
         size_of::<Self>()
@@ -107,8 +132,9 @@ fn part(name: &str) -> Option<Part> {
 
 /// What a step was told to be so far. Only text that is shown is kept, never the whole message.
 #[derive(Default)]
-pub(super) struct Fields {
+pub(in crate::data) struct Fields {
     step: Step,
+    given: Given,
     changes_mode: bool,
     input: Option<String>,
     /// The input part by part, if all of it is of a known kind.
@@ -148,7 +174,8 @@ impl Fields {
             self.unshown_files = self.step.files.len() < places.len();
         }
         if let Some(content) = list("content") {
-            self.step.changes = content.iter().filter_map(change).collect();
+            self.given.changes = content.iter().filter_map(change).collect();
+            self.step.changes = self.given.changes.iter().map(Change::revealed).collect();
             let said: Vec<_> = content.iter().filter_map(said).collect();
             self.unshown_content = self.step.changes.len() + said.len() < content.len();
             self.step.output = plain(tail(&said.join("\n")));
@@ -189,6 +216,7 @@ impl Fields {
             revealed(&format!("{input:#}"))
         });
         self.parts = parts;
+        self.given.input = Some(text);
     }
 
     /// True only if nothing of the input is missing from the other fields.
@@ -227,12 +255,17 @@ impl Fields {
     pub fn bytes(&self) -> usize {
         let parts = self.parts.iter().flatten();
         self.step.bytes()
+            + self.given.bytes()
             + size_of::<Self>()
             + self.printed.len()
             + self.input.as_ref().map_or(0, String::len)
             + parts
                 .map(|(_, text)| size_of::<(Part, String)>() + text.len())
                 .sum::<usize>()
+    }
+
+    pub fn given(&self) -> &Given {
+        &self.given
     }
 
     pub fn step(&self, id: &str) -> Step {
@@ -263,7 +296,7 @@ fn finished(state: State) -> bool {
 }
 
 /// Whether what comes under a known id is another step: its facts must not mix with those of the one before.
-pub(super) fn begins(known: &Fields, update: &Value, asks: bool) -> bool {
+pub(in crate::data) fn begins(known: &Fields, update: &Value, asks: bool) -> bool {
     let again = update["status"].as_str().is_some_and(|status| !finished(state(status)));
     update["sessionUpdate"] == "tool_call" || known.finished() && (asks || again)
 }
@@ -289,7 +322,7 @@ fn command(given: &Value) -> Option<String> {
     Some(revealed(&text))
 }
 
-fn quoted(word: &str) -> String {
+pub(in crate::data) fn quoted(word: &str) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
     if !word.is_empty() && word.chars().all(safe) {
         word.to_owned()
@@ -301,9 +334,9 @@ fn quoted(word: &str) -> String {
 fn change(content: &Value) -> Option<Change> {
     (content.get("type")? == "diff").then_some(())?;
     Some(Change {
-        file: revealed(content.get("path")?.as_str()?),
-        before: content.get("oldText").and_then(Value::as_str).map(revealed),
-        after: revealed(content.get("newText")?.as_str()?),
+        file: content.get("path")?.as_str()?.to_owned(),
+        before: content.get("oldText").and_then(Value::as_str).map(str::to_owned),
+        after: content.get("newText")?.as_str()?.to_owned(),
     })
 }
 

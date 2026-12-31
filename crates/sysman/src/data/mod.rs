@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod asn;
+pub mod assist;
 pub mod bookmarks;
 pub mod boot;
 pub mod cause;

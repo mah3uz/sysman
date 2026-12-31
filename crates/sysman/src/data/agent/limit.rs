@@ -56,7 +56,7 @@ pub struct Held {
 }
 
 impl Held {
-    pub(super) fn under(abi: i64) -> Self {
+    pub(in crate::data) fn under(abi: i64) -> Self {
         let mut stopped = vec![
             Power::WriteFiles,
             Power::EmptyFiles,
@@ -211,7 +211,7 @@ pub(super) fn no_more_rights() -> io::Result<()> {
 }
 
 /// Folders whose opening would open the whole home are left out, however an environment variable came to name them.
-pub(super) fn narrow(places: impl IntoIterator<Item = PathBuf>, home: &Path) -> Vec<PathBuf> {
+pub(in crate::data) fn narrow(places: impl IntoIterator<Item = PathBuf>, home: &Path) -> Vec<PathBuf> {
     let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
     places
         .into_iter()

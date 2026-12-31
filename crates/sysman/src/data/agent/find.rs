@@ -272,7 +272,7 @@ pub struct Launch {
     pub(super) modes: Vec<String>,
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
-    pub(super) own: Vec<PathBuf>,
+    pub(in crate::data) own: Vec<PathBuf>,
 }
 
 /// Runs a program only where its version decides, which can take seconds.
@@ -284,7 +284,7 @@ pub fn find() -> Vec<Agent> {
     )
 }
 
-fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
+pub(in crate::data) fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
     let versions = VERSIONED.iter().flat_map(|dir| {
         let mut found: Vec<_> = std::fs::read_dir(home.join(dir))
             .into_iter()
@@ -358,7 +358,7 @@ fn has_others(group: u32, me: u32, users: &str, groups: &str) -> bool {
 }
 
 /// The part of `all` that an agent is given: a short list and the names in `passes`.
-pub(super) fn environment(
+pub(in crate::data) fn environment(
     all: impl IntoIterator<Item = (OsString, OsString)>,
     passes: &[String],
 ) -> BTreeMap<String, String> {

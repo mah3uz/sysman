@@ -48,7 +48,7 @@ fn blank(c: char) -> bool {
 }
 
 /// Text to read: what cannot be seen is left out, and every kind of line end becomes one.
-pub(super) fn plain(text: &str) -> String {
+pub(in crate::data) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -67,20 +67,24 @@ pub(super) fn plain(text: &str) -> String {
 }
 
 /// Text to decide on, as a command: what cannot be seen is spelled out, since leaving it out would show another command.
-pub(super) fn revealed(text: &str) -> String {
+pub(in crate::data) fn revealed(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        match c {
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() || hidden(c) || blank(c) => out.extend(c.escape_unicode()),
-            c => out.push(c),
+        if unseen(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
         }
     }
     out
 }
 
+pub(in crate::data) fn unseen(c: char) -> bool {
+    !matches!(c, '\n' | '\t') && (c.is_control() || hidden(c) || blank(c))
+}
+
 /// Line by line, since the masking drops what follows its last mark; a key that spans lines stays whole.
-fn masked(text: &str) -> String {
+pub(in crate::data) fn masked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut key = String::new();
     for line in text.split_inclusive('\n') {
