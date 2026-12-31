@@ -139,8 +139,10 @@ fn parse(args: &[String]) -> Result<Asked, String> {
 }
 
 fn main() -> ExitCode {
-    // SAFETY: nothing has started a thread yet.
-    unsafe { here::restore_environment() };
+    for (name, value) in here::missing_variables() {
+        // SAFETY: nothing has started a thread yet.
+        unsafe { std::env::set_var(name, value) };
+    }
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

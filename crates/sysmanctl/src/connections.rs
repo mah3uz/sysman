@@ -13,7 +13,7 @@ use serde::Serialize;
 use sysman_data::connections::{Client, Problem, service};
 
 use crate::common::{self, More, NotRead, Options, Report, outside, word};
-use crate::here::REFUSED;
+use crate::here::{REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl connections [WORDS] [--listening] [--limit N] [--json]
 Who talks to whom now, by program and unit. --listening: the open ports instead, and whether
@@ -263,6 +263,12 @@ fn data(
     let limit = options.limit.unwrap_or(LIMIT);
     let command = command(options);
     let mut connections = found.table.map(|table| talks(&table, &mut not_read));
+    // the collector's PIDs name other processes, or none, in a sandbox's own /proc
+    let foreign = options.here.own_processes && found.measured_by == Some("collector");
+    if foreign && found.ports.is_some() {
+        not_read.push(NotRead::new("units", UNITS_UNSEEN));
+    }
+    let unit = |pid| unit(pid).filter(|_| !foreign);
     let mut open = found.ports.map(|p| ports(&p, unit, user, &mut not_read));
     let more = if let Some(list) = &mut connections {
         list.retain(|t| {
@@ -521,6 +527,14 @@ mod tests {
         let again = one.split_once("Show all: ").unwrap().1.lines().next().unwrap();
         assert_eq!(again, "sysmanctl connections --listening --limit 3");
         understood(again);
+        let sandboxed = shown(listening(), Format::Text, |o| {
+            port(o);
+            o.here.own_processes = true;
+        });
+        assert!(
+            !sandboxed.contains("unit p5") && sandboxed.contains("units: which unit"),
+            "{sandboxed}"
+        );
         let found = shown(listening(), Format::Text, |o| {
             port(o);
             o.words = vec!["5432".into()];

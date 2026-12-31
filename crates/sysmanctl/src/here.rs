@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub const LIMITED: &str = "This runs in a sandbox: programs of the rest of the computer, its services, its log \
                            and the collector can't be seen from here, or only in part.";
 pub const REFUSED: &str = "not allowed from here";
+pub const UNITS_UNSEEN: &str = "which unit runs a program cannot be seen from here";
 
 /// What keeps this program from seeing the whole computer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,22 +130,15 @@ fn missing(
     out
 }
 
-/// Some programs start this one with an almost empty environment.
-///
-/// # Safety
-/// No other thread may be running.
-pub unsafe fn restore_environment() {
+/// Some programs start this one with an almost empty environment; what can be found out again.
+pub fn missing_variables() -> Vec<(&'static str, OsString)> {
     let uid = rustix::process::getuid().as_raw();
-    let found = missing(
+    missing(
         |name| std::env::var_os(name),
         uid,
         Path::new("/run/user"),
         std::env::home_dir(),
-    );
-    for (name, value) in found {
-        // SAFETY: the caller has no other thread.
-        unsafe { std::env::set_var(name, value) };
-    }
+    )
 }
 
 #[cfg(test)]

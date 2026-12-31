@@ -13,7 +13,7 @@ use serde::Serialize;
 use sysman_data::format::bytes;
 
 use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, shorten, word};
-use crate::here::REFUSED;
+use crate::here::{REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl processes [WORDS] [--by cpu|memory|disk|started] [--limit N] [--json]
 The programs running now. WORDS: each has to be in the name, command line or unit, or be the PID.
@@ -259,11 +259,13 @@ fn command(words: &[String], by: By) -> String {
 
 fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, bool)>, tz: &TimeZone) -> Data {
     let by = options.by;
+    // the collector's PIDs name other processes, or none, in a sandbox's own /proc
+    let foreign = options.here.own_processes && found.source == Source::Collector;
     let mut rows: Vec<Row> = found
         .rows
         .into_iter()
         .map(|p| {
-            let unit = unit(p.pid);
+            let unit = unit(p.pid).filter(|_| !foreign);
             row(p, unit, tz)
         })
         .filter(|r| options.words.iter().all(|w| matches(r, w)))
@@ -279,6 +281,9 @@ fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, b
         first.then(a.pid.cmp(&b.pid))
     });
     let mut not_read = found.not_read;
+    if foreign {
+        not_read.push(NotRead::new("units", UNITS_UNSEEN));
+    }
     let unseen = rows.iter().filter(|r| r.disk_read_bytes_per_s.is_none()).count();
     if by == By::Disk && unseen > 0 {
         let why = "only the helper can read it for programs of other users";
@@ -473,6 +478,27 @@ mod tests {
         let text = shown(some(), &[], By::Disk, None, Format::Text);
         assert!(text.contains("disk read unknown write unknown"), "{text}");
         assert!(text.contains("disk traffic of 3 processes: only the helper"), "{text}");
+    }
+
+    #[test]
+    fn in_a_sandbox_the_collectors_pids_are_not_looked_up_here() {
+        // PID 1 here is another program than PID 1 there, and would lend it the wrong unit
+        let options = Options {
+            here: crate::here::Here {
+                limited: true,
+                own_processes: true,
+                ..Default::default()
+            },
+            ..Options::default()
+        };
+        let found = Found {
+            rows: some(),
+            source: Source::Collector,
+            not_read: Vec::new(),
+        };
+        let out = data(found, &options, |_| Some(("web.service".into(), false)), &TimeZone::UTC);
+        assert!(out.processes.iter().all(|p| p.unit.is_none()));
+        assert_eq!(out.not_read[0].what, "units");
     }
 
     #[test]
