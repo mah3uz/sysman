@@ -647,16 +647,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let bin = home.path().join(".local/bin");
         program(&bin, "claude", "touch \"$0.ran\"");
-        program(&bin, "opencode", "echo 1.19.6");
+        program(&bin, "opencode", "echo 2.4.6");
         let find = || search(std::slice::from_ref(&bin), &limit::held());
         let found = find();
         let of = |name: &str| found.iter().find(|a| a.name == name).unwrap();
-        assert_eq!(of("OpenCode").version.as_deref(), Some("1.19.6"));
+        assert_eq!(of("OpenCode").version.as_deref(), Some("2.4.6"));
         assert_eq!(of("Claude").hosting, Err(Missing::Adapter("claude-agent-acp")));
         assert_eq!(
             of("OpenCode").hosting,
             Err(Missing::Newer(2)),
-            "its older settings are others"
+            "nothing in it outranks what its user allowed"
         );
         assert!(
             !found.iter().any(|a| a.name == "Codex"),
