@@ -2,13 +2,16 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 
 const RING: &str = "samples.ring";
+const CUT: &str = "samples.ring.cut";
 const BLOCK: u64 = 4096;
 const DAY_BYTES: u64 = 32 << 20;
 const MAX_BYTES: u64 = 256 << 20;
@@ -49,8 +52,50 @@ impl CrashLog {
         self.prune(day);
     }
 
+    /// Has the day's record of the hardware written again.
+    pub fn restart_day(&mut self) {
+        self.day = None;
+    }
+
     pub fn write(&mut self, record: &Value, sync: bool) -> Result<()> {
         self.ring.write(record, sync)
+    }
+
+    /// Removes what was recorded from `from` until before `to`, with whatever cannot be read; returns lines and bytes.
+    pub fn erase(log: &Mutex<CrashLog>, from: i64, to: i64) -> Result<(u64, u64)> {
+        let held = || log.lock().unwrap_or_else(PoisonError::into_inner);
+        let (dir, file) = {
+            let log = held();
+            (log.dir.clone(), log.ring.file.try_clone()?)
+        };
+        let gone = |line: &[u8]| {
+            serde_json::from_slice::<Stamp>(line).map_or(true, |s| (from..to).contains(&(s.t.round() as i64)))
+        };
+        // unpacking takes seconds, in which samples go on; the lock is for the changes alone
+        let mut lines = 0;
+        let mut found = Vec::new();
+        for r in index(&file)? {
+            let all = r.lines(&file).unwrap_or_default();
+            let (kept, n) = without(&all, gone);
+            if n > 0 || all.is_empty() {
+                lines += n;
+                found.push((r, kept));
+            }
+        }
+        held().ring.erase(&dir, &found, gone)?;
+        file.sync_data()?;
+        let mut bytes = 0;
+        for (_, path) in daily(&dir) {
+            let (n, freed) = erase_daily(&path, gone)?;
+            lines += n;
+            bytes += freed;
+        }
+        // of a start that was killed
+        let unfinished = dir.join(format!("{RING}.new"));
+        if unfinished.exists() {
+            std::fs::remove_file(unfinished)?;
+        }
+        Ok((lines, bytes))
     }
 
     /// Deletes the daily files older versions wrote, `keep_days` days counting today.
@@ -128,19 +173,158 @@ impl Ring {
     }
 
     fn pack(&mut self) -> Result<Vec<u8>> {
-        let data = self.zip.compress(&self.batch)?;
-        let mut out = Vec::with_capacity((HEAD + data.len()).next_multiple_of(BLOCK as usize));
-        out.extend(MAGIC);
-        out.extend([0; 4]);
-        out.extend(self.seq.to_le_bytes());
-        out.extend(u32::try_from(data.len())?.to_le_bytes());
-        out.extend(u32::try_from(self.batch.len())?.to_le_bytes());
-        out.extend(data);
-        let sum = crc32fast::hash(&out[8..]);
-        out[4..8].copy_from_slice(&sum.to_le_bytes());
-        out.resize(out.capacity(), 0);
-        Ok(out)
+        framed(self.seq, &self.zip.compress(&self.batch)?, self.batch.len())
     }
+
+    fn erase(&mut self, dir: &Path, found: &[(Record, Vec<u8>)], gone: impl Fn(&[u8]) -> bool) -> Result<()> {
+        for (r, kept) in found {
+            let Some(now) = record(&self.file, r.at, self.blocks).filter(|now| now.seq == r.seq) else {
+                continue;
+            };
+            if now.raw == r.raw {
+                self.replace(dir, &now, kept)?;
+            } else {
+                // it had room for another sample since it was read
+                let lines = now.lines(&self.file).unwrap_or_default();
+                self.replace(dir, &now, &without(&lines, &gone).0)?;
+            }
+        }
+        let (kept, n) = without(&self.batch, gone);
+        if n > 0 {
+            self.batch = kept;
+            let mut packed = match self.batch.is_empty() {
+                true => Vec::new(),
+                false => self.pack()?,
+            };
+            let used = packed.len() as u64 / BLOCK;
+            packed.resize(packed.len().max((self.used * BLOCK) as usize), 0);
+            self.file.write_all_at(&packed, self.at * BLOCK)?;
+            self.used = used;
+        }
+        // what a newer record left of the one it was written over
+        let mut sound = index(&self.file)?;
+        sound.sort_by_key(|r| r.at);
+        let mut at = 0;
+        let mut block = [0; BLOCK as usize];
+        for (from, to) in sound
+            .iter()
+            .map(|r| (r.at, r.at + r.blocks()))
+            .chain([(self.blocks, 0)])
+        {
+            for rest in at..from {
+                self.file.read_exact_at(&mut block, rest * BLOCK)?;
+                if block != [0; BLOCK as usize] {
+                    self.file.write_all_at(&[0; BLOCK as usize], rest * BLOCK)?;
+                }
+            }
+            at = to;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, dir: &Path, r: &Record, kept: &[u8]) -> Result<()> {
+        let size = (r.blocks() * BLOCK) as usize;
+        if kept.is_empty() {
+            return Ok(self.file.write_all_at(&vec![0; size], r.at * BLOCK)?);
+        }
+        // as the log packs, then tighter: a part can come out larger than the whole did
+        let mut new = framed(r.seq, &zstd::bulk::compress(kept, 1)?, kept.len())?;
+        if new.len() > size {
+            new = framed(r.seq, &zstd::bulk::compress(kept, 19)?, kept.len())?;
+        }
+        ensure!(new.len() <= size, "part of a record takes more room than all of it");
+        new.resize(size, 0);
+        // a cut in the middle of this write would lose what stays, so it is on disk elsewhere first
+        let cut = dir.join(CUT);
+        let mut copy = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&cut)?;
+        let mut head = [0; BLOCK as usize];
+        head[..8].copy_from_slice(&r.at.to_le_bytes());
+        copy.write_all(&head)?;
+        copy.write_all(&new)?;
+        copy.sync_all()?;
+        File::open(dir)?.sync_all()?;
+        finish_cut(dir, &self.file)
+    }
+}
+
+/// Writes the record an erasure was changing to its place; a copy that is not whole was never begun on.
+fn finish_cut(dir: &Path, ring: &File) -> Result<()> {
+    let path = dir.join(CUT);
+    let Some(copy) = existing(&path)? else {
+        return Ok(());
+    };
+    let blocks = copy.metadata()?.len() / BLOCK;
+    if record(&copy, 1, blocks).is_some() {
+        let mut at = [0; 8];
+        copy.read_exact_at(&mut at, 0)?;
+        let mut new = vec![0; ((blocks - 1) * BLOCK) as usize];
+        copy.read_exact_at(&mut new, BLOCK)?;
+        ring.write_all_at(&new, u64::from_le_bytes(at) * BLOCK)?;
+        ring.sync_data()?;
+    }
+    Ok(std::fs::remove_file(path)?)
+}
+
+fn framed(seq: u64, data: &[u8], raw: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((HEAD + data.len()).next_multiple_of(BLOCK as usize));
+    out.extend(MAGIC);
+    out.extend([0; 4]);
+    out.extend(seq.to_le_bytes());
+    out.extend(u32::try_from(data.len())?.to_le_bytes());
+    out.extend(u32::try_from(raw)?.to_le_bytes());
+    out.extend(data);
+    let sum = crc32fast::hash(&out[8..]);
+    out[4..8].copy_from_slice(&sum.to_le_bytes());
+    out.resize((HEAD + data.len()).next_multiple_of(BLOCK as usize), 0);
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct Stamp {
+    t: f64,
+}
+
+/// The lines that stay, and how many do not.
+fn without(lines: &[u8], gone: impl Fn(&[u8]) -> bool) -> (Vec<u8>, u64) {
+    let (mut kept, mut n) = (Vec::new(), 0);
+    for line in lines.split_inclusive(|b| *b == b'\n') {
+        if gone(line) {
+            n += 1;
+        } else {
+            kept.extend(line);
+        }
+    }
+    (kept, n)
+}
+
+/// Blanks lines where they are, which needs no room and leaves the others alone if it is cut off.
+fn erase_daily(path: &Path, gone: impl Fn(&[u8]) -> bool) -> Result<(u64, u64)> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let (mut at, mut lines, mut stays) = (0, 0, false);
+    for line in io::BufRead::split(io::BufReader::with_capacity(1 << 20, File::open(path)?), b'\n') {
+        let line = line?;
+        if line.iter().any(|b| *b != b' ') {
+            if gone(&line) {
+                file.write_all_at(&vec![b' '; line.len()], at)?;
+                lines += 1;
+            } else {
+                stays = true;
+            }
+        }
+        at += line.len() as u64 + 1;
+    }
+    file.sync_data()?;
+    if stays {
+        return Ok((lines, 0));
+    }
+    let bytes = file.metadata()?.len();
+    std::fs::remove_file(path)?;
+    Ok((lines, bytes))
 }
 
 struct Record {
@@ -213,9 +397,13 @@ fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
     };
     if let Some(old) = &old {
         lock(old, &path)?;
+        finish_cut(dir, old)?;
         if old.metadata()?.len() == bytes {
             return Ok(old.try_clone()?);
         }
+    }
+    if old.is_none() && dir.join(CUT).exists() {
+        std::fs::remove_file(dir.join(CUT))?;
     }
     let failed = match build(dir, old.as_ref(), bytes) {
         Ok(new) => return Ok(new),
@@ -339,6 +527,8 @@ fn existing(path: &Path) -> io::Result<Option<File>> {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use jiff::civil::date;
     use serde_json::json;
 
@@ -585,5 +775,169 @@ mod tests {
             left,
             ["2026-10-01.jsonl.gz", "2026-10-14.jsonl", "notes.txt", "samples.ring"]
         );
+    }
+
+    fn times(log: &Path) -> Vec<i64> {
+        let mut out = Vec::new();
+        print(log, &mut out).unwrap();
+        let lines = out.split(|b| *b == b'\n').filter(|l| l.iter().any(|b| *b != b' '));
+        lines
+            .map(|l| serde_json::from_slice::<Stamp>(l).unwrap().t.round() as i64)
+            .collect()
+    }
+
+    /// Records in the ring that hold a sample of the range, and blocks that are neither empty nor part of a record.
+    fn remains(dir: &Path, gone: impl Fn(i64) -> bool) -> (usize, usize) {
+        let file = File::open(dir.join(RING)).unwrap();
+        let bytes = std::fs::read(dir.join(RING)).unwrap();
+        let records = index(&file).unwrap();
+        let mut stray: Vec<bool> = bytes
+            .chunks(BLOCK as usize)
+            .map(|b| b.iter().any(|b| *b != 0))
+            .collect();
+        let mut holding = 0;
+        for r in &records {
+            stray[r.at as usize..(r.at + r.blocks()) as usize].fill(false);
+            let lines = r.lines(&file).unwrap();
+            let mut lines = lines.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+            holding += usize::from(lines.any(|l| gone(serde_json::from_slice::<Stamp>(l).unwrap().t.round() as i64)));
+        }
+        (holding, stray.iter().filter(|s| **s).count())
+    }
+
+    fn stamped(random: &mut Random, t: i64) -> Value {
+        let mut sample = random.sample(t as u64);
+        sample["t"] = (t as f64).into();
+        sample
+    }
+
+    #[test]
+    fn an_erased_time_is_in_no_block_of_the_ring_and_every_other_sample_is_still_there() {
+        let mut random = Random(11);
+        let mut held = [0; 3];
+        for round in 0..60 {
+            let dir = tempfile::tempdir().unwrap();
+            small(dir.path(), 96);
+            let mut log = CrashLog::open(dir.path().into(), 1).unwrap();
+            log.ring = Ring::new(small(dir.path(), 96)).unwrap();
+            let last = 40 + random.below(200) as i64;
+            for t in 0..last {
+                log.write(&stamped(&mut random, t), random.below(6) == 0).unwrap();
+            }
+            // a record that was half written over holds samples that no reader shows and a search of the disk finds
+            held[0] += remains(dir.path(), |_| false).1;
+            let before = times(dir.path());
+            let from = before[random.below(before.len() as u64) as usize];
+            let (from, to) = match round % 3 {
+                0 => (from, i64::MAX / 4),
+                1 => (i64::MIN / 4, from + 1),
+                _ => (from, from + 1 + random.below(40) as i64),
+            };
+            held[1] += usize::from(!log.ring.batch.is_empty());
+            let gone = |t: i64| t >= from && t < to;
+            let log = Mutex::new(log);
+            let (lines, _) = CrashLog::erase(&log, from, to).unwrap();
+            assert!(lines > 0);
+            assert_eq!(remains(dir.path(), gone), (0, 0), "round {round}");
+            let mut kept: Vec<i64> = before.iter().copied().filter(|t| !gone(*t)).collect();
+            held[2] += usize::from(!kept.is_empty());
+            assert_eq!(times(dir.path()), kept, "round {round}");
+            assert!(!dir.path().join(CUT).exists());
+
+            let mut log = log.into_inner().unwrap();
+            for t in 1000..1005 {
+                log.write(&stamped(&mut random, t), t == 1002).unwrap();
+                kept.push(t);
+            }
+            let after = times(dir.path());
+            let known = after.iter().all(|t| kept.contains(t));
+            assert!(
+                known && after.ends_with(&[1000, 1001, 1002, 1003, 1004]),
+                "it goes on: {after:?}"
+            );
+        }
+        assert!(held.iter().all(|n| *n > 15), "each case must come up: {held:?}");
+    }
+
+    #[test]
+    fn samples_written_during_an_erasure_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = CrashLog::open(dir.path().into(), 1).unwrap();
+        let mut random = Random(5);
+        for t in 0..3000 {
+            log.write(&stamped(&mut random, t), t % 9 == 0).unwrap();
+        }
+        let log = Mutex::new(log);
+        let mut during = 0;
+        thread::scope(|s| {
+            let erasing = s.spawn(|| CrashLog::erase(&log, 1000, 3000).unwrap());
+            while !erasing.is_finished() || during == 0 {
+                let sample = stamped(&mut random, 3000 + during);
+                log.lock().unwrap().write(&sample, during % 9 == 0).unwrap();
+                during += 1;
+            }
+            assert_eq!(erasing.join().unwrap().0, 2000);
+        });
+        assert!(during > 20, "{during}");
+        let want: Vec<i64> = (0..1000).chain(3000..3000 + during).collect();
+        assert_eq!(times(dir.path()), want);
+    }
+
+    #[test]
+    fn a_power_cut_while_an_edge_is_cut_out_loses_no_sample_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = dir.path().join(RING);
+        let mut log = CrashLog::open(dir.path().into(), 1).unwrap();
+        for t in 0..10 {
+            log.write(&json!({"t": t, "n": t}), t == 9).unwrap();
+        }
+        let before = std::fs::read(&ring).unwrap();
+        let log = Mutex::new(log);
+        CrashLog::erase(&log, 4, 7).unwrap();
+        drop(log);
+        let after = std::fs::read(&ring).unwrap();
+        let block = BLOCK as usize;
+        let at = (0..after.len() / block)
+            .find(|i| after[i * block..].starts_with(&MAGIC))
+            .unwrap()
+            * block;
+        let mut copy = vec![0; block];
+        copy[..8].copy_from_slice(&((at / block) as u64).to_le_bytes());
+        copy.extend(&after[at..at + block]);
+
+        for torn in (0..=block).step_by(512) {
+            let mut half = before.clone();
+            half[at..at + torn].copy_from_slice(&after[at..at + torn]);
+            std::fs::write(&ring, &half).unwrap();
+            std::fs::write(dir.path().join(CUT), &copy).unwrap();
+            drop(CrashLog::open(dir.path().into(), 1).unwrap());
+            assert_eq!(times(dir.path()), [0, 1, 2, 3, 7, 8, 9], "{torn} bytes were written");
+            assert!(!dir.path().join(CUT).exists());
+
+            std::fs::write(&ring, &before).unwrap();
+            std::fs::write(dir.path().join(CUT), &copy[..block + torn.min(100)]).unwrap();
+            drop(CrashLog::open(dir.path().into(), 1).unwrap());
+            assert_eq!(
+                times(dir.path()),
+                (0..10).collect::<Vec<_>>(),
+                "a copy that is not whole is not used"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_version_s_files_lose_the_erased_lines_and_go_when_none_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = |day: &str| dir.path().join(format!("{day}.jsonl"));
+        let line = |t: i64| format!("{{\"t\":{t}.2,\"name\":\"mark{t}\"}}\n");
+        std::fs::write(old("2026-01-01"), line(1) + &line(2)).unwrap();
+        std::fs::write(old("2026-01-02"), line(3) + &line(4) + "{\"t\":5,\"name\":\"mar").unwrap();
+        std::fs::write(dir.path().join("samples.ring.new"), "mark").unwrap();
+        let log = Mutex::new(CrashLog::open(dir.path().into(), 9).unwrap());
+        assert_eq!(CrashLog::erase(&log, 1, 4).unwrap(), (4, line(1).len() as u64 * 2));
+        assert!(!old("2026-01-01").exists() && !dir.path().join("samples.ring.new").exists());
+        let left = std::fs::read_to_string(old("2026-01-02")).unwrap();
+        assert_eq!(left.trim(), line(4).trim());
+        assert_eq!(times(dir.path()), [4]);
     }
 }

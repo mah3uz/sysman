@@ -1,11 +1,13 @@
 mod codec;
 mod convert;
+mod erase;
 mod pack;
 mod read;
 mod rows;
 
 pub use codec::{decode, encode};
 pub use convert::{convert_step, converting, set_aside};
+pub use erase::{Erase, Step, strike_packed, strike_recent};
 pub use pack::{ROWS_A_STEP, add_quarters, append, oldest_span, oldest_time, pack_step, prune, set_alive, stored};
 pub use read::{Ids, Reader};
 pub use rows::{Cell, Readings, merge};
