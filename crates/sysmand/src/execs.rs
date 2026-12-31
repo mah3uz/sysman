@@ -18,7 +18,8 @@ use crate::sys::Sys;
 /// Takes the arguments one by one, since once joined a password with spaces in it has no visible end.
 pub type Redact = fn(&[&str]) -> String;
 
-pub const QUEUE: usize = 2;
+/// A burst of thousands a second fills two between two looks at the queue.
+pub const QUEUE: usize = 4;
 const BATCH_EVERY: Duration = Duration::from_secs(5);
 const BATCH_MAX: usize = 5000;
 const LONG_NS: i64 = 10 * SEC;

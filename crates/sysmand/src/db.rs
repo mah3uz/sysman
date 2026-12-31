@@ -295,7 +295,7 @@ const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
 const READ_FOR: Duration = Duration::from_millis(100);
-const PROGRAMS_EVERY: Duration = Duration::from_secs(5);
+const PROGRAMS_EVERY: Duration = Duration::from_secs(2);
 const SOON: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
@@ -1854,6 +1854,8 @@ fn serve(db: Shared, rx: Receiver<Value>, mut programs: bool) {
             let now = crate::daemon::unix_now() as i64;
             if told(db.with(|db| db.take_programs(now))) {
                 next_step = next_step.or(Some(Instant::now()));
+                // a burst fills the queue faster than samples come
+                continue;
             }
             programs = db.with(|db| db.records_programs());
         }

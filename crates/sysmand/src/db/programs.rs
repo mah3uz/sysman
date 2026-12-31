@@ -807,8 +807,7 @@ pub(super) mod tests {
                 writer.send(sample(from + n * 2, 1.0));
             }
         });
-        // the writer may have had one in its hands
-        assert!((47..=48).contains(&refused), "{refused}: nobody waited for room");
+        assert_eq!(refused, 50 - QUEUE, "nobody waited for room");
         let stored = || {
             shared.flush().unwrap();
             shared.with(|db| {
@@ -835,11 +834,16 @@ pub(super) mod tests {
         let (samples, rx) = sync_channel(5);
         (0..5).for_each(|n| samples.send(sample(TOP + n, 1.0)).unwrap());
         tx.send(batch(vec![ran(TOP, 1, "cc")])).unwrap();
+        tx.send(batch(vec![ran(TOP, 2, "cc")])).unwrap();
         drop(samples);
         super::super::serve(shared.clone(), rx, true);
         shared.with(|db| {
-            assert_eq!((db.newest, count(db, "execs")), (TOP + 4, 1));
-            assert!(db.programs.now > Some(TOP + 4), "the batch came last");
+            assert_eq!(
+                (db.newest, count(db, "execs")),
+                (TOP + 4, 2),
+                "no batch waits for the next sample"
+            );
+            assert!(db.programs.now > Some(TOP + 4), "the batches came last");
         });
     }
 
