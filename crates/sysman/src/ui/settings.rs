@@ -342,7 +342,12 @@ impl Settings {
             }
         })
         .detach();
-        let form = cx.new(|cx| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone(), cx));
+        let config = if cfg!(test) {
+            "/nonexistent/config.toml".into()
+        } else {
+            sysman_config::config_path()
+        };
+        let form = cx.new(|cx| CollectorForm::new(config, live.clone(), runner.clone(), cx));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
         let eraser = cx.global::<Host>().eraser.clone();
         let mut done = eraser.read(cx).done();

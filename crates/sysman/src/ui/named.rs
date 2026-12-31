@@ -1,6 +1,7 @@
 //! Each screen has a thing it is known to hold, so that a screen that reports nothing cannot pass.
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
+use crate::data::groups;
 use crate::screens::logs::testing::{crashing, open};
 use crate::ui::context::Link;
 use crate::ui::settings;
@@ -44,6 +45,10 @@ fn logs_its_findings_its_rows_an_open_entry_and_similar(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn every_view_of_security_and_the_groups_with_their_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("groups.toml");
+    groups::save(&file, &groups::families()).unwrap();
+    groups::INSTEAD.set(file);
     let (_, cx) = test_window(cx);
     cx.update(|_, cx| navigate(Tab::Logs, View::Security, Link::default(), cx));
     settle(cx);
