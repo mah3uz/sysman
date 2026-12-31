@@ -299,7 +299,7 @@ pub(super) fn literal(text: &OsStr) -> OsString {
 
 pub(super) fn quoted(word: &OsStr) -> String {
     match word.to_str() {
-        Some(word) if !word.chars().any(char::is_control) => {
+        Some(word) if !word.chars().any(|c| c.is_control() || turns(c)) => {
             let safe = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+,".contains(c);
             if !word.is_empty() && word.chars().all(safe) {
                 word.to_owned()
@@ -307,7 +307,7 @@ pub(super) fn quoted(word: &OsStr) -> String {
                 format!("'{}'", word.replace('\'', r"'\''"))
             }
         }
-        // a pasted control character could act on the terminal, so it is spelled out
+        // a pasted control character could act on the terminal or turn the text around, so it is spelled out
         _ => {
             let mut out = String::from("$'");
             for &b in word.as_bytes() {

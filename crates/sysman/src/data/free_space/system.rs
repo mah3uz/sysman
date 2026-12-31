@@ -102,11 +102,12 @@ pub(super) fn packages(env: &Env, out: &Out) {
         return out.send(item);
     }
     if !env.has("paccache") {
-        let mut item = item.by(Removal::ByItself(
-            "Nothing removes them by itself. The pacman-contrib package adds a tool that keeps the \
-             last three versions of each."
+        let mut item = item.by(Removal::ByItself {
+            when: "Not by itself; needs one more tool".into(),
+            text: "Nothing removes them by itself. The pacman-contrib package adds a tool that keeps the \
+                   last three versions of each."
                 .into(),
-        ));
+        });
         size.fill(&mut item);
         item.paths = kept;
         return out.send(item);
@@ -180,9 +181,10 @@ pub(super) fn core_dumps(env: &Env, out: &Out) {
             "A copy of each crashed program's memory, used to find out why it crashed.",
             "Those crashes can no longer be examined.",
         )
-        .by(Removal::ByItself(
-            "The system removes them by itself, usually after about two weeks.".into(),
-        ));
+        .by(Removal::ByItself {
+            when: "By itself, after about 2 weeks".into(),
+            text: "The system removes them by itself, usually after about two weeks.".into(),
+        });
     let top = env.root.join("var/lib/systemd/coredump");
     let (size, paths) = match measure::files(env, &top, false, &|_, _| true) {
         Ok(found) => found,
@@ -259,9 +261,10 @@ pub(super) fn kernels(env: &Env, out: &Out) {
             item
         }
         Family::Suse => kernel_item().by(command("zypper purge-kernels")),
-        _ => kernel_item().by(Removal::ByItself(
-            "The system keeps a fixed number and removes the oldest when it installs a new one.".into(),
-        )),
+        _ => kernel_item().by(Removal::ByItself {
+            when: "By itself, at the next update".into(),
+            text: "The system keeps a fixed number and removes the oldest when it installs a new one.".into(),
+        }),
     };
     item.bytes = Some(bytes);
     out.send(item);

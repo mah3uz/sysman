@@ -47,6 +47,7 @@ x11rb.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }
+rustix = { workspace = true, features = ["mount"] }
 tempfile = "3"
 zbus = { workspace = true, features = ["p2p"] }
 zstd.workspace = true

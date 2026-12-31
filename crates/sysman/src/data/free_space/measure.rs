@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -7,11 +8,42 @@ use std::time::SystemTime;
 
 use ignore::{DirEntry, WalkState};
 
-use super::super::find_files::{self, Cross, Skipped, Why};
+use super::super::find_files::{self, Cross};
 use super::{Doubt, Env, Item};
 
-/// Files that are a program's memory of its user, never a cache.
-const PROFILE: [&str; 5] = ["cookies.sqlite", "logins.json", "key4.db", "Cookies", "Login Data"];
+const LOGIN: [&str; 11] = [
+    "cookies.sqlite",
+    "logins.json",
+    "key4.db",
+    "cookies",
+    "login data",
+    "token",
+    "stored_tokens",
+    "auth.json",
+    "credentials",
+    "credentials.json",
+    ".netrc",
+];
+
+/// What a name says is in there that no program makes again.
+pub(super) fn kept(name: &OsStr) -> Option<&'static str> {
+    let name = name.to_string_lossy().to_lowercase();
+    let ends = |all: &[&str]| all.iter().any(|end| name.ends_with(end));
+    match name.as_str() {
+        n if LOGIN.contains(&n) => Some("It holds a login or cookies, which are not a cache."),
+        "localhistory" => Some("It holds Local History, earlier versions of files you worked on."),
+        "vfs" | "vfsmeta" => Some("Files that were not uploaded yet can be in it."),
+        "conversations" => Some("It holds conversations, which nothing makes again."),
+        "lerobot" => Some("It holds recordings or settings made on this computer."),
+        "cliphist" => Some("It holds a history, which nothing makes again."),
+        n if ends(&["history"]) || n.starts_with("history.") || n.contains("histfile") => {
+            Some("It holds a history, which nothing makes again.")
+        }
+        ".git" => Some("It holds a git repository, which can have work of yours in it."),
+        _ if ends(&[".db", ".sqlite", ".sqlite3", ".kdbx"]) => Some("It holds a database, which may not be a cache."),
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Size {
@@ -21,7 +53,7 @@ pub(super) struct Size {
     newest: Option<SystemTime>,
     unread: bool,
     open: bool,
-    pub profile: bool,
+    pub kept: BTreeSet<String>,
     /// Inodes with several names.
     linked: HashMap<(u64, u64), Linked>,
 }
@@ -84,7 +116,7 @@ impl Size {
         self.newest = self.newest.max(other.newest);
         self.unread |= other.unread;
         self.open |= other.open;
-        self.profile |= other.profile;
+        self.kept.extend(other.kept);
         for (inode, theirs) in other.linked {
             let ours = self.linked.entry(inode).or_default();
             ours.names = theirs.names;
@@ -94,19 +126,17 @@ impl Size {
     }
 }
 
-/// Everything inside `folder`, without `except`, other mounts and what links point to.
-pub(super) fn folder(env: &Env, folder: &Path, except: &[PathBuf]) -> Size {
+/// Everything inside `folder`, without other mounts and what links point to; names count down to `levels`.
+pub(super) fn folder(env: &Env, folder: &Path, levels: usize) -> Size {
     let mut size = Size::default();
     if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
         return size;
     }
-    let mut closed = find_files::skipped(folder, Cross::None, &env.mounts);
-    closed.extend(except.iter().map(|path| Skipped {
-        path: path.clone(),
-        fstype: String::new(),
-        why: Why::System,
-    }));
+    let closed = find_files::skipped(folder, Cross::None, &env.mounts);
     size.open = env.programs.holds(folder);
+    // what is left of a program's folder is looked at piece by piece, and a piece can be named itself
+    let own = folder.file_name().filter(|_| levels > 0).and_then(kept);
+    size.kept.extend(own.map(String::from));
     let found = Mutex::new(size);
     let visit = |entry: Result<DirEntry, ignore::Error>| {
         if env.stopped() {
@@ -116,7 +146,10 @@ pub(super) fn folder(env: &Env, folder: &Path, except: &[PathBuf]) -> Size {
         match meta {
             Ok((meta, entry)) if entry.depth() > 0 => {
                 let mut size = found.lock().unwrap();
-                size.profile |= entry.file_name().to_str().is_some_and(|n| PROFILE.contains(&n));
+                let named = (entry.depth() <= levels).then(|| kept(entry.file_name())).flatten();
+                if let Some(named) = named.filter(|n| !size.kept.contains(*n)) {
+                    size.kept.insert(named.into());
+                }
                 size.add(&meta);
             }
             Ok(_) => {}
