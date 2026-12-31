@@ -76,6 +76,7 @@
 - **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Activity**, in Logs under Security: what a user, program, service, process or session did, on one time axis: sign-ins, administrator rights, programs, connections, accounts, crashes and packages. With a list, what started what, and starts per hour.
+- **Programs and services have cards:** the same card for a program in every list, and a picture for what a system service does. An app without one shows its own icon on a plain card.
 - **Quiet alerts:** `sysmand` can keep one alert or a whole rule quiet, for today or for good. It is still recorded, and what becomes critical still speaks up unless you said never.
 - **More from the keyboard:** Tab leaves tables, Logs has keys for following, errors, findings and filtering by app (`x` now hides the app; `m` marks a line), Ctrl+K acts on the selected service, process or search, and `?` lists only what works on the open screen.
 - **Ctrl+K finds more:** ports and process numbers, log sources, folders, and the addresses your programs talk to.

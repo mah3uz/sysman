@@ -15,6 +15,7 @@ sysman-config = { path = "crates/config" }
 journal = { path = "crates/journal", package = "sysman-journal" }
 redact = { path = "crates/redact", package = "sysman-redact" }
 anyhow = "1"
+appmarks = { git = "https://github.com/mah3uz/appmarks", rev = "5865e6c8d5e66c68a3a1c028880ed55e9094eccf" }
 async-channel = "2"
 base64 = "0.22"
 crc32fast = "1"

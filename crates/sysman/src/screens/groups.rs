@@ -576,11 +576,6 @@ fn total_ram(live: &Entity<Live>, cx: &App) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
-/// The desktop icon index once it has loaded, else an empty one.
-fn icon_index(cx: &App) -> Arc<IconIndex> {
-    cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default()
-}
-
 fn share(part: f64, whole: Option<u64>) -> String {
     match whole {
         Some(whole) => format!("{:.1}%", part / whole as f64 * 100.),
@@ -1228,7 +1223,7 @@ impl Groups {
                         .flex_row()
                         .items_center()
                         .gap(rem_px(6.))
-                        .child(app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx))
+                        .child(app_icon((*p).into(), &self.icons, 18.))
                         .child(
                             div()
                                 .min_w_0()
@@ -1606,7 +1601,7 @@ impl Editor {
         let t = theme(cx);
         let tint = colour(self.colour, t);
         let table = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
-        let icons = icon_index(cx);
+        let icons = Icons::index(cx);
         let mut caught: Vec<&Process> = table.iter().filter(|p| draft.matches_process(p)).collect();
         caught.sort_by(|a, b| b.rss_bytes.cmp(&a.rss_bytes).then(a.pid.cmp(&b.pid)));
         let rss: u64 = caught.iter().map(|p| p.rss_bytes).sum();
@@ -1665,7 +1660,7 @@ impl Editor {
                             .text_size(rem_px(12.))
                             .font_features(t.numbers.clone())
                             .when(k % 2 == 1, |d| d.bg(t.wash.opacity(0.03)))
-                            .child(app_icon(&p.comm, &p.cmdline, &icons, 14., cx))
+                            .child(app_icon((*p).into(), &icons, 16.))
                             .child(
                                 div()
                                     .w(rem_px(130.))

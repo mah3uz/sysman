@@ -610,7 +610,7 @@ impl Network {
         } else {
             let rows = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
             let top = helper::top_traffic(rows, TOP_APPS);
-            let icons = cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default();
+            let icons = Icons::index(cx);
             let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
                 div()
                     .w(rem_px(96.))
@@ -667,7 +667,7 @@ impl Network {
                         .flex_row()
                         .items_center()
                         .gap(rem_px(8.))
-                        .child(app_icon(&p.comm, &p.cmdline, &icons, 16., cx))
+                        .child(app_icon(p.into(), &icons, 16.))
                         .child(
                             div()
                                 .flex_1()

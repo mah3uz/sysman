@@ -196,17 +196,16 @@ fn an_interpreter_is_answered_about_its_script() {
 
 #[test]
 fn scripts_are_found_past_the_interpreters_options() {
-    let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
     assert_eq!(
-        script("python3.14", &args("python -W ignore -m http.server")),
+        script("python3.14", "python -W ignore -m http.server".split(' ')),
         Runs::Module("http.server")
     );
     assert_eq!(
-        script("java", &args("java -Xmx1g -cp a.jar -jar app.jar")),
+        script("java", "java -Xmx1g -cp a.jar -jar app.jar".split(' ')),
         Runs::File("app.jar")
     );
-    assert_eq!(script("java", &args("java -cp a.jar org.Main")), Runs::Nothing);
-    assert_eq!(script("sh", &args("sh -c sleep")), Runs::Nothing);
+    assert_eq!(script("java", "java -cp a.jar org.Main".split(' ')), Runs::Nothing);
+    assert_eq!(script("sh", "sh -c sleep".split(' ')), Runs::Nothing);
 }
 
 #[test]

@@ -229,6 +229,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The way from a thing to what it did | `did::action` in a details pane, `did::menu_item` in a menu, `did::person` for a user known by name |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
+| A program or a service, beside its name | `app_icon::app_icon`, or `service_icon` for a unit: its card from `appmarks`, drawn as that crate gives it; else the app's icon from the desktop's theme on a plain card of the same shape; else a glyph on that card. The size is the height: 18 in a table, 16 in a dense list, `TITLE` above details. Never choose a look by a part of a name |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
@@ -367,8 +368,8 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 - Header cards: CPU USAGE (user/sys split, peak), CORES, LOAD AVERAGE, CPU
   TEMPERATURE; each opens its detail sheet.
 - Table, from socket `processes` every refresh (the full table). Columns,
-  chosen from a Columns menu and remembered: PID, Process (icon from the `.desktop`
-  file matched by executable, else a generic glyph), Command, Path, Memory
+  chosen from a Columns menu and remembered: PID, Process (its card, see
+  `app_icon`), Command, Path, Memory
   (RSS, shared pages counted in full), Mem % (two decimals below 1%, "<0.01%"
   below that), Virtual, CPU % (of one core), CPU time, Threads, FDs, Read/s,
   Write/s, Net ↓, Net ↑, User, State, Nice, Priority, Started, PPID.

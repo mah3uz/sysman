@@ -17,7 +17,7 @@ use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
 use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
 use crate::data::why::unescape;
-use crate::screens::processes::{cpu_time, unit_logs_query, wall_clock};
+use crate::screens::processes::{Icons, cpu_time, unit_logs_query, wall_clock};
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::did;
@@ -25,6 +25,7 @@ use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::about::what_is_it;
+use crate::ui::widgets::app_icon::{self, service_icon};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
@@ -444,7 +445,7 @@ impl Services {
         let name = unit.as_ref().map_or_else(|| unescape(&i.id.name), display_name);
         let kind = Kind::of(i.id.name.rsplit_once('.').map_or("", |(_, k)| k));
         let head = title(
-            Icon::new(kind.icon()).size_6().text_color(t.text_secondary),
+            service_icon(&i.id.name, kind.icon(), &Icons::index(cx), app_icon::TITLE),
             name,
             unit.as_ref().map_or_else(String::new, |u| u.description.clone()),
             move |_, cx| {
