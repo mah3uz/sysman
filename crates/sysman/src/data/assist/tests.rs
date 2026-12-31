@@ -409,6 +409,14 @@ fn a_card_waits_for_nothing_that_is_told_beside_it() {
         };
         tx.send(desk::In::Event(agent::Event::Step(step))).unwrap();
     }
+    for state in [agent::State::Done, agent::State::Waiting] {
+        let step = agent::Step {
+            id: "s".into(),
+            state,
+            ..Default::default()
+        };
+        tx.send(desk::In::Event(agent::Event::Step(step))).unwrap();
+    }
     tx.send(desk::In::Event(agent::Event::Taken(7))).unwrap();
     let mut line = desk::Line::default();
     let mut next = || line.next(&coming).unwrap();
@@ -417,10 +425,12 @@ fn a_card_waits_for_nothing_that_is_told_beside_it() {
         "the yes goes first"
     );
     assert!(matches!(next(), desk::In::Event(agent::Event::Text(1, text)) if text == "ab"));
-    assert!(
-        matches!(next(), desk::In::Event(agent::Event::Step(step)) if step.title == "199"),
-        "only as it is now"
-    );
+    for state in [agent::State::Done, agent::State::Waiting] {
+        assert!(
+            matches!(next(), desk::In::Event(agent::Event::Step(step)) if step.state == state),
+            "only as it is now, but what it did is never lost to another step under its name"
+        );
+    }
 }
 
 #[test]

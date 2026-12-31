@@ -414,7 +414,7 @@ impl Assist {
         thread::spawn(move || _ = teller.send(News::Looked(Box::new(look(&about, &cancel)))));
     }
 
-    /// Ends the assistant and all that was started for it. What was allowed and has not started does not start. How that went comes with [`State::Ended`].
+    /// Ends the assistant and all that runs for it, and starts nothing more. How that went comes with [`State::Ended`].
     pub fn close(&mut self) {
         self.closed = true;
         self.stops.all();

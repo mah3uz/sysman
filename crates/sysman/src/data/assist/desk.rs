@@ -282,8 +282,10 @@ impl Line {
             {
                 return text.push_str(&more);
             }
-            // Each time a step is told it is told whole.
-            (Some(In::Event(Event::Step(step))), In::Event(Event::Step(newer))) if step.id == newer.id => {
+            // It is told whole each time. After its end, another one can come under its id.
+            (Some(In::Event(Event::Step(step))), In::Event(Event::Step(newer)))
+                if step.id == newer.id && (!finished(step) || finished(&newer)) =>
+            {
                 *step = newer;
                 return;
             }
@@ -305,6 +307,10 @@ impl Line {
         }
         self.first.pop_front().or_else(|| self.rest.pop_front())
     }
+}
+
+fn finished(step: &Step) -> bool {
+    matches!(step.state, State::Done | State::Failed)
 }
 
 /// A question that the user can answer.
