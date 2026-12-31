@@ -458,8 +458,8 @@ impl Machine for Fixture {
             .collect())
     }
 
-    fn about(&self, _: u32, _: u64) -> Vec<String> {
-        self.case.about.clone()
+    fn about(&self, _: u32, _: u64) -> (Vec<String>, Vec<String>) {
+        (self.case.about.clone(), Vec::new())
     }
 
     fn failed_run(&self, unit: &UnitFact, _: Option<u64>) -> Read<Option<Failed>> {

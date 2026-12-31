@@ -258,7 +258,8 @@ pub trait Machine: Send + Sync {
     }
     fn start_up(&self) -> Read<StartUp>;
     fn holders(&self, node: &str, stop: Stop) -> Read<Vec<Holder>>;
-    fn about(&self, pid: u32, start_time: u64) -> Vec<String>;
+    /// The lines about a process, and the names from outside that they may hold.
+    fn about(&self, pid: u32, start_time: u64) -> (Vec<String>, Vec<String>);
     fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<Failed>>;
     fn path(&self, path: &str) -> PathFact;
     fn port(&self, port: u16) -> Read<PortFact>;
