@@ -7,8 +7,8 @@ use gpui_component::notification::Notification;
 use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
-use crate::ui::widgets::button::named;
 use crate::data::draft;
+use crate::ui::widgets::button::named;
 
 fn downloads_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads")

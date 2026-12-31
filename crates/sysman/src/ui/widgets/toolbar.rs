@@ -7,8 +7,8 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 
-use crate::ui::widgets::button::named;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::sidebar::Sidebar;
 use crate::ui::widgets::{chip, hairline_bottom, hairline_top};
@@ -119,12 +119,12 @@ pub fn sidebar_button(sidebar: &Entity<Sidebar>, cx: &App) -> Button {
         Button::new("sidebar-toggle"),
         if shown { "Hide sidebar" } else { "Show sidebar" },
     )
-        .small()
-        .icon(Icon::new(IconName::PanelLeft))
-        .selected(shown)
-        .on_click(move |_, _, cx| {
-            sidebar.update(cx, |s, cx| s.toggle(cx)).ok();
-        })
+    .small()
+    .icon(Icon::new(IconName::PanelLeft))
+    .selected(shown)
+    .on_click(move |_, _, cx| {
+        sidebar.update(cx, |s, cx| s.toggle(cx)).ok();
+    })
 }
 
 pub fn inspector_button(button: Button, row: &str, selected: bool, open: bool) -> Button {

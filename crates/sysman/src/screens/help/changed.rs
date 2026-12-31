@@ -152,7 +152,9 @@ impl Help {
         let note = "A fault that began after one of these may come from it. That alone does not prove it.";
         frame(cx)
             .child(headline(IconName::Calendar, Tone::Notice.colour(t), title(c), cx))
-            .when(!c.changes.changes.is_empty(), |d| d.child(body("", cx).child(said(note))))
+            .when(!c.changes.changes.is_empty(), |d| {
+                d.child(body("", cx).child(said(note)))
+            })
             .children(first_lines)
             .children(rest)
             .children(settings)

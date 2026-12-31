@@ -19,16 +19,16 @@ use toml_edit::{Item, TableLike, Value};
 
 use super::super::{footnote, group, group_title, note_row};
 use super::{Chips, CollectorForm, text_field, with_error};
-use crate::ui::widgets::button::named;
-use crate::ui::widgets::text::said;
 use crate::charts::format::bytes;
 use crate::data::hardware::module;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Live};
 use crate::data::test_alert::{TIMEOUT, test_alert};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::text::said;
 
 const CUSTOM: [&str; 2] = ["alerts", "custom"];
 
@@ -667,7 +667,9 @@ impl CollectorForm {
             .child(div().text_size(t.panel_title).child("seconds"))
             .into_any_element();
         let name = line().child(label("Name")).child(field(&editor.name, 404., "Name"));
-        let path = line().child(label("Series")).child(field(&editor.series, 404., "Series"));
+        let path = line()
+            .child(label("Series"))
+            .child(field(&editor.series, 404., "Series"));
         let buttons = line()
             .child(
                 div()
@@ -734,7 +736,12 @@ fn detail_row(
                 .flex_col()
                 .gap(px(2.))
                 .child(div().text_size(t.panel_title).child(said(title)))
-                .child(div().text_size(t.caption).text_color(t.text_secondary).child(said(detail)))
+                .child(
+                    div()
+                        .text_size(t.caption)
+                        .text_color(t.text_secondary)
+                        .child(said(detail)),
+                )
                 .children(extra),
         )
         .child(control)

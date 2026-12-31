@@ -200,14 +200,13 @@ impl Help {
         if so_far {
             sure += ", so far";
         }
-        let head = headline(question::icon(&c.thing), tone.colour(t), c.sentence.clone(), cx)
-            .child(
-                badge(sure.clone(), t.text_secondary, cx)
-                    .id(("sure", n))
-                    .role(Role::Label)
-                    .aria_value(format!("How sure: {sure}"))
-                    .flex_shrink_0(),
-            );
+        let head = headline(question::icon(&c.thing), tone.colour(t), c.sentence.clone(), cx).child(
+            badge(sure.clone(), t.text_secondary, cx)
+                .id(("sure", n))
+                .role(Role::Label)
+                .aria_value(format!("How sure: {sure}"))
+                .flex_shrink_0(),
+        );
         let card = frame(cx).child(head);
         let card = if n > 0 {
             let (open, line) = self.fold(i, "Why, and what to try", Fold::Cause(c.thing.clone()), cx);
@@ -232,7 +231,9 @@ impl Help {
     fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
         let tries: Vec<&Try> = c.tries.iter().filter(|t| !matches!(t, Try::Look { .. })).collect();
         let none = tries.is_empty().then(|| {
-            footnote("", cx).child(said("sysman knows nothing safe to try here. Details has more to look at."))
+            footnote("", cx).child(said(
+                "sysman knows nothing safe to try here. Details has more to look at.",
+            ))
         });
         let rows = tries.into_iter().enumerate().map(|(n, t)| match t {
             Try::Act { action, says } => self.attempt(i, n, c, action, says, cx),

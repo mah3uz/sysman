@@ -1,7 +1,6 @@
 use gpui::{
     App, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
-    div,
-    prelude::FluentBuilder,
+    div, prelude::FluentBuilder,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;

@@ -339,8 +339,18 @@ fn whoever_cannot_see_the_screen_can_tell_what_every_button_does(cx: &mut TestAp
     let empty = met(cx);
     assert_eq!(nameless(&empty), Vec::<String>::new());
     let buttons = names(&empty, Role::Button);
-    for needed in ["Ask", "No sound", "It just happened", CHANGES, "Settings", "Back (Alt+Left)"] {
-        assert!(buttons.iter().any(|b| b == needed), "{needed:?} is not among {buttons:?}");
+    for needed in [
+        "Ask",
+        "No sound",
+        "It just happened",
+        CHANGES,
+        "Settings",
+        "Back (Alt+Left)",
+    ] {
+        assert!(
+            buttons.iter().any(|b| b == needed),
+            "{needed:?} is not among {buttons:?}"
+        );
     }
 
     open(question("there is no sound"), cx);
@@ -348,7 +358,10 @@ fn whoever_cannot_see_the_screen_can_tell_what_every_button_does(cx: &mut TestAp
     assert_eq!(nameless(&answered), Vec::<String>::new());
     let buttons = names(&answered, Role::Button);
     for needed in ["New question", "Restart", "Check again", "Details"] {
-        assert!(buttons.iter().any(|b| b == needed), "{needed:?} is not among {buttons:?}");
+        assert!(
+            buttons.iter().any(|b| b == needed),
+            "{needed:?} is not among {buttons:?}"
+        );
     }
 }
 

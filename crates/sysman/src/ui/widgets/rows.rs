@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, SharedString, Role, Stateful,
+    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;

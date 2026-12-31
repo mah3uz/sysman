@@ -17,8 +17,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live as Politeness,
-    div,
+    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    accesskit::Live as Politeness, div,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};

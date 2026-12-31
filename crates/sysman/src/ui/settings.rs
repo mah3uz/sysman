@@ -13,7 +13,6 @@ use gpui_component::switch::Switch;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
-use crate::ui::widgets::button::named;
 use crate::charts::format::TempUnit;
 use crate::data::helper::{self, State};
 use crate::data::live::{Conn, Live};
@@ -21,6 +20,7 @@ use crate::data::prefs::prefs;
 use crate::data::systemd::{self, COLLECTOR, HELPER, Runner, Service, Unit};
 use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
 use crate::ui::theme::{self, Appearance, TextSize, rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;

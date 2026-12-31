@@ -19,7 +19,6 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
-use crate::ui::widgets::button::named;
 use crate::charts::format::TempUnit;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Event, Live};
@@ -50,6 +49,7 @@ use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
@@ -769,8 +769,7 @@ impl Shell {
         let rem = window.rem_size();
         let compact = strip_width(window, t) > window.viewport_size().width - SIDE_WIDTH.to_pixels(rem) * 2.;
         let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t).w(CONTROL_HEIGHT);
-        let gear = named(gear, "Settings")
-            .on_click(|_, _, cx| settings::open(cx));
+        let gear = named(gear, "Settings").on_click(|_, _, cx| settings::open(cx));
         let setting = self.drag;
         let drag = move |id: &'static str| {
             div()

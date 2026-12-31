@@ -109,10 +109,26 @@ pub fn change(p: &Permission, cx: &App) -> Div {
                         .flex_row()
                         .gap(rem_px(4.))
                         .child(caption("", cx).child(said("What changes in")).flex_shrink_0())
-                        .child(mono("", cx).child(said(file)).text_size(t.small_caption).min_w_0().truncate()),
+                        .child(
+                            mono("", cx)
+                                .child(said(file))
+                                .text_size(t.small_caption)
+                                .min_w_0()
+                                .truncate(),
+                        ),
                 )
-                .children(out.iter().enumerate().map(|(i, l)| line("−", l, Tone::Bad).id(("out", i)).role(Role::Label).aria_label(format!("Taken out: {l}"))))
-                .children(put.iter().enumerate().map(|(i, l)| line("+", l, Tone::Good).id(("put", i)).role(Role::Label).aria_label(format!("Put in: {l}"))))
+                .children(out.iter().enumerate().map(|(i, l)| {
+                    line("−", l, Tone::Bad)
+                        .id(("out", i))
+                        .role(Role::Label)
+                        .aria_label(format!("Taken out: {l}"))
+                }))
+                .children(put.iter().enumerate().map(|(i, l)| {
+                    line("+", l, Tone::Good)
+                        .id(("put", i))
+                        .role(Role::Label)
+                        .aria_label(format!("Put in: {l}"))
+                }))
         }
     }
 }
@@ -136,9 +152,14 @@ fn take_back(p: &Permission, cx: &App) -> Div {
                 .flex_shrink_0()
                 .mt(rem_px(3.)),
         )
-        .child(body("", cx).child(said(text)).min_w_0().when(p.take_back.is_err(), |d| {
-            d.text_color(colour).font_weight(t.weight_medium)
-        }))
+        .child(
+            body("", cx)
+                .child(said(text))
+                .min_w_0()
+                .when(p.take_back.is_err(), |d| {
+                    d.text_color(colour).font_weight(t.weight_medium)
+                }),
+        )
 }
 
 #[cfg(test)]

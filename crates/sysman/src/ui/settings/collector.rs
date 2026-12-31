@@ -736,13 +736,7 @@ fn notice(tint: gpui::Hsla, text: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// A text field drawn like the title bar's controls, so it reads as editable on the grouped rows.
-fn text_field(
-    state: &Entity<InputState>,
-    width: f32,
-    disabled: bool,
-    name: &'static str,
-    cx: &App,
-) -> gpui::Div {
+fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, name: &'static str, cx: &App) -> gpui::Div {
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
