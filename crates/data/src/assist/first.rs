@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::agent::{Held, Message, Power, Quote};
-use crate::cause::{Answer, Cause, Evidence, Outcome, Problem, Source, Try};
+use crate::cause::{Answer, Cause, Evidence, Outcome, Source, Try};
 
 const CAUSES: usize = 5;
 const EVIDENCE: usize = 20;
@@ -196,6 +196,7 @@ pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::Problem;
     use crate::cause::{Sure, Thing};
 
     #[test]

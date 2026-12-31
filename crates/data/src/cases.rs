@@ -3,12 +3,13 @@ mod report;
 mod store;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-use crate::cause::{Answer, Thing};
+use crate::cause::{Answer, Evidence, Thing};
 use crate::logs;
 
 pub use like::{Match, like};
@@ -16,6 +17,7 @@ pub use report::report;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::INSTEAD;
 pub use store::{All, Broken, add, change, clear_before, list, path, read, remove, save, size};
+pub use watch::{Ended, Watch, look_due};
 
 pub const COUNT_MAX: usize = 1000;
 pub const FILE_MAX: usize = 1_000_000;
@@ -108,6 +110,7 @@ pub struct Case {
     pub fix: Option<String>,
     pub state: State,
     pub notes: Vec<Note>,
+    pub watch: Option<Watch>,
 }
 
 impl Case {
@@ -124,10 +127,9 @@ impl Case {
         for s in &mut self.signs {
             s.label = clean(&s.label, NAME_MAX);
         }
-        self.evidence.truncate(LINES_MAX);
-        for l in &mut self.evidence {
-            l.source = clean(&l.source, NAME_MAX);
-            l.text = clean(&l.text, LINE_MAX);
+        tidy_lines(&mut self.evidence);
+        if let Some(watch) = &mut self.watch {
+            watch.tidy();
         }
         for t in &mut self.tried {
             tidy_name(&mut t.by);
@@ -141,6 +143,14 @@ impl Case {
             tidy_name(&mut n.by);
             n.text = clean(&n.text, WORDS_MAX);
         }
+    }
+}
+
+fn tidy_lines(lines: &mut Vec<Line>) {
+    lines.truncate(LINES_MAX);
+    for l in lines {
+        l.source = clean(&l.source, NAME_MAX);
+        l.text = clean(&l.text, LINE_MAX);
     }
 }
 
@@ -190,17 +200,7 @@ pub fn signs_of(answer: &Answer) -> Vec<Sign> {
 pub fn evidence_of(answer: &Answer) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for c in &answer.causes {
-        let said = Line {
-            source: "sysman".into(),
-            at_us: None,
-            text: clean(&c.sentence, LINE_MAX),
-        };
-        let found = c.evidence.iter().map(|e| Line {
-            source: e.source.title().into(),
-            at_us: e.at_us,
-            text: clean(&e.text, LINE_MAX),
-        });
-        for line in std::iter::once(said).chain(found) {
+        for line in lines_of(Some(&c.sentence), &c.evidence) {
             if !lines.contains(&line) {
                 lines.push(line);
             }
@@ -208,6 +208,20 @@ pub fn evidence_of(answer: &Answer) -> Vec<Line> {
     }
     lines.truncate(LINES_MAX);
     lines
+}
+
+fn lines_of(says: Option<&str>, evidence: &[Evidence]) -> impl Iterator<Item = Line> {
+    let said = says.map(|says| Line {
+        source: "sysman".into(),
+        at_us: None,
+        text: clean(says, LINE_MAX),
+    });
+    let found = evidence.iter().map(|e| Line {
+        source: e.source.title().into(),
+        at_us: e.at_us,
+        text: clean(&e.text, LINE_MAX),
+    });
+    said.into_iter().chain(found)
 }
 
 pub fn date(us: u64, tz: &TimeZone) -> String {

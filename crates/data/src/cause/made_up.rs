@@ -396,7 +396,7 @@ impl Machine for Fixture {
         lines.into_iter().cloned().for_each(each);
         Ok(LogEnd {
             reached_us: from_us,
-            unread: None,
+            ..LogEnd::default()
         })
     }
 
@@ -459,7 +459,7 @@ impl Machine for Fixture {
     fn failed_run(&self, unit: &UnitFact, _: Option<u64>) -> Read<Option<Failed>> {
         let id = format!("{}:{}", if unit.user { "user" } else { "system" }, unit.name);
         let run = self.case.run.iter().find(|r| r.of == id).map(|r| r.ended.clone());
-        self.case.read("log", run)
+        self.case.read("log", run).and_then(|run| self.case.read("runs", run))
     }
 
     fn path(&self, path: &str) -> PathFact {

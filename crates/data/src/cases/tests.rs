@@ -283,3 +283,197 @@ fn the_report_has_no_host_user_or_address_in_it() {
     }
     assert!(text.contains("````\n"), "a log line must not end the block: {text}");
 }
+
+mod watched {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::cause::made_up::ask_about;
+    use crate::cause::{Again, Start, find};
+    use crate::logs::now_us;
+
+    const HOUR_US: u64 = 3_600_000_000;
+    const DAY_US: u64 = 24 * HOUR_US;
+    const FAILED: &str = r#"
+        unit = [{ name = "web.service", load = "loaded", active = "failed", sub = "failed", since_ago = "20m" }]
+        run = [{ of = "system:web.service", ended = { end_ago = "20m", first_ago = "20m", result = "exit-code", in_a_row = 1, said = [{ t_ago = "20m", priority = 3, text = "password=hunter2 refused" }] } }]"#;
+    const WELL: &str = r#"
+        unit = [{ name = "web.service", load = "loaded", active = "active", sub = "running", since_ago = "9d" }]"#;
+    const HIDDEN: &str = "[unread]\nsystem_units = \"No permission\"";
+
+    /// Closed and watched since then, and looked at an hour ago.
+    fn watched(since_us: u64) -> Case {
+        let mut case = made("no web");
+        case.signs = signs_of(&answer(&[(Problem::Failed, "web.service", "")]));
+        (case.state, case.closed_us) = (State::Helped, Some(now_us() - since_us));
+        case.watch_for_a_week(now_us() - since_us);
+        case.watch.as_mut().unwrap().looked_us = now_us() - HOUR_US;
+        add(case).unwrap()
+    }
+
+    fn look() -> bool {
+        look_due(&AtomicBool::new(false)).unwrap()
+    }
+
+    fn ended(id: &str) -> Option<Ended> {
+        read(id).unwrap().watch.unwrap().ended
+    }
+
+    #[test]
+    fn a_return_ends_the_watching_and_is_told_with_its_evidence_and_no_password() {
+        let (_dir, _) = folder();
+        ask_about(&[FAILED]);
+        let id = watched(DAY_US).id;
+        assert!(look());
+        let case = read(&id).unwrap();
+        let (at, lines) = case.came_back().unwrap();
+        assert!(now_us() - at >= 20 * 60_000_000 && now_us() - at < 21 * 60_000_000);
+        let text = format!("{lines:?}");
+        assert!(
+            text.contains("web.service") && text.contains("refused") && !text.contains("hunter2"),
+            "{text}"
+        );
+        assert_eq!(
+            case.state,
+            State::Helped,
+            "whether to open it again is for a person to say"
+        );
+        assert!(case.watched().is_none() && case.came_back_lately(now_us()));
+        assert!(!case.came_back_lately(now_us() + 8 * DAY_US));
+        assert!(!look(), "what was found is not looked for again");
+    }
+
+    #[test]
+    fn a_failure_between_the_start_of_the_watching_and_the_last_fix_is_no_return() {
+        let (_dir, _) = folder();
+        ask_about(&[FAILED]);
+        let id = watched(DAY_US).id;
+        change(&id, |c| c.closed_us = Some(now_us() - 60_000_000)).unwrap();
+        look();
+        assert_eq!(ended(&id), None);
+    }
+
+    #[test]
+    fn a_week_without_it_is_told_only_when_most_of_it_was_looked_at() {
+        let (_dir, _) = folder();
+        ask_about(&[WELL]);
+        let id = watched(7 * DAY_US + 1).id;
+        look();
+        assert_eq!(ended(&id), Some(Ended::StayedAway));
+
+        ask_about(&[HIDDEN]);
+        let id = watched(7 * DAY_US + 1).id;
+        change(&id, |c| c.watch.as_mut().unwrap().missed_us = 4 * DAY_US).unwrap();
+        look();
+        assert_eq!(ended(&id), Some(Ended::NotKnown));
+        let (title, says) = read(&id).unwrap().watch_says(&TimeZone::UTC).unwrap();
+        assert_eq!(title, "Not known if it came back");
+        assert!(
+            says.contains("4 days of it could not be looked at: No permission."),
+            "{says}"
+        );
+    }
+
+    #[test]
+    fn what_could_not_be_looked_at_is_kept_and_said_while_it_is_watched() {
+        let (_dir, _) = folder();
+        ask_about(&[HIDDEN, WELL]);
+        let id = watched(DAY_US).id;
+        change(&id, |c| c.watch.as_mut().unwrap().looked_us -= 4 * HOUR_US).unwrap();
+        look();
+        let case = read(&id).unwrap();
+        assert!(case.watched().is_some());
+        let says = case.watch_says(&TimeZone::UTC).unwrap().1;
+        assert!(
+            says.contains("5 hours of it could not be looked at: No permission."),
+            "{says}"
+        );
+    }
+
+    #[test]
+    fn a_clock_that_jumps_moves_the_end_of_the_week_by_no_more_than_the_jump() {
+        let start = 1_760_000_000_000_000;
+        let mut case = made("no web");
+        case.signs = signs_of(&answer(&[(Problem::Failed, "web.service", "")]));
+        case.watch_for_a_week(start);
+        let never = |from_us| vec![Again::Not { from_us, before: "" }];
+        for jump in [-3 * DAY_US as i64, 0, 2 * DAY_US as i64] {
+            let mut watch = case.watch.clone().unwrap();
+            // the clock jumps on the third day
+            let end = (1..24 * 14).find(|hour| {
+                let wrong = if *hour > 48 { jump } else { 0 };
+                let now = (start + hour * HOUR_US).saturating_add_signed(wrong);
+                watch = watch.after(now, never(watch.looked_us));
+                watch.ended.is_some()
+            });
+            assert_eq!(end.unwrap() as i64, 7 * 24 - jump / HOUR_US as i64, "{jump}");
+            assert_eq!(watch.ended, Some(Ended::StayedAway));
+        }
+    }
+
+    #[test]
+    fn a_note_written_during_a_look_stays_and_a_case_no_longer_watched_is_left_alone() {
+        let (_dir, _) = folder();
+        ask_about(&[FAILED]);
+        let (noted, stopped, removed) = (watched(DAY_US).id, watched(DAY_US).id, watched(DAY_US).id);
+        let before: Vec<Case> = [&noted, &stopped, &removed]
+            .iter()
+            .map(|id| read(id).unwrap())
+            .collect();
+        change(&noted, |c| note(c, "while it looked")).unwrap();
+        change(&stopped, Case::stop_watching).unwrap();
+        remove(&removed).unwrap();
+        for (i, case) in before.iter().enumerate() {
+            assert_eq!(watch::look_at(case, &AtomicBool::new(false)).is_err(), i == 2);
+        }
+        let now = read(&noted).unwrap();
+        assert_eq!(now.notes[0].text, "while it looked");
+        assert!(now.came_back().is_some());
+        assert_eq!(read(&stopped).unwrap().watch, None);
+        assert!(read(&removed).is_err());
+    }
+
+    #[test]
+    fn nothing_is_looked_at_when_no_case_is_watched_or_its_turn_has_not_come() {
+        let (_dir, path) = folder();
+        ask_about(&[FAILED, WELL]);
+        let mut case = watched(DAY_US);
+        change(&case.id, |c| c.watch.as_mut().unwrap().looked_us = now_us()).unwrap();
+        case.watch = None;
+        add(case).unwrap();
+        let text = || fs::read_to_string(path.join("c1.json")).unwrap();
+        let before = text();
+        assert!(!look());
+        assert_eq!(text(), before);
+        let web = Start::Thing {
+            thing: unit("web.service"),
+            at_us: None,
+        };
+        let first = find(&web, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(first.causes.len(), 1, "the first computer was still to be asked");
+    }
+
+    #[test]
+    fn only_what_can_be_looked_for_is_watched_and_the_rest_is_named() {
+        let mut case = made("log");
+        case.signs = signs_of(&answer(&[(Problem::LogErrors, "mail.service", "")]));
+        case.watch_for_a_week(5);
+        assert_eq!(case.watch, None);
+        case.signs
+            .extend(signs_of(&answer(&[(Problem::Failed, "web.service", "")])));
+        case.watch_for_a_week(5);
+        let says = case.watch_says(&TimeZone::UTC).unwrap().1;
+        assert!(says.contains("It cannot look for the trouble with mail."), "{says}");
+    }
+
+    #[test]
+    fn a_case_from_before_there_was_watching_is_still_read() {
+        let (_dir, path) = folder();
+        add(made("old")).unwrap();
+        let text = fs::read_to_string(path.join("c1.json")).unwrap();
+        let old = text.replace(",\n  \"watch\": null", "");
+        assert_ne!(old, text);
+        fs::write(path.join("c1.json"), old).unwrap();
+        assert_eq!(read("c1").unwrap().title, "old");
+    }
+}

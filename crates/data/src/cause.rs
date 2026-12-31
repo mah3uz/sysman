@@ -1,3 +1,4 @@
+mod again;
 mod areas;
 mod asked_line;
 mod facts;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub use again::{Again, again, can_look};
 pub use areas::{Area, Areas};
 use facts::Stop;
 pub use facts::{AskedLine, Machine};
@@ -612,8 +614,8 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn answer(&self, start: &Start, areas: &Areas) -> Answer {
-        let scope = Scope {
+    fn scope<'b>(&'b self, start: &'b Start, areas: &'b Areas) -> Scope<'b> {
+        Scope {
             facts: self.facts,
             world: &self.world,
             areas,
@@ -626,7 +628,11 @@ impl<'a> Look<'a> {
                 Start::Line(line) => Some(line),
                 _ => None,
             },
-        };
+        }
+    }
+
+    fn answer(&self, start: &Start, areas: &Areas) -> Answer {
+        let scope = self.scope(start, areas);
         let only_told = [Symptom::Changed, Symptom::Traffic]
             .iter()
             .any(|s| self.words.symptoms.contains(s));
