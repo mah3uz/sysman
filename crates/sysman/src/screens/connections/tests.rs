@@ -92,6 +92,14 @@ fn coming_back_keeps_the_filter_and_the_selection_and_a_link_wins_over_them(cx: 
     });
 }
 
+#[gpui::test]
+fn a_link_to_a_port_opens_what_listens_on_it(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Main, Subject::Port(8080).into(), cx);
+    let kept = screen(&shell, cx).read_with(cx, |this, cx| this.keep(cx));
+    assert_eq!((kept.show, kept.text.as_str()), (Show::Listening, "port:8080"));
+}
+
 #[test]
 fn a_saved_list_cannot_run_a_formula_and_holds_each_connection_once() {
     let mut talking = Talking::default();

@@ -208,6 +208,7 @@ fn a_critical_alert_leads_and_a_silent_daemon_leaves_alerts_unconfirmed() {
         kind,
         summary: "Disk almost full".into(),
         alert: None,
+        port: None,
     };
     let now = assess(Inputs {
         restart: Ok(Some(Vec::new())),

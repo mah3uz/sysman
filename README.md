@@ -178,6 +178,9 @@ max_mb = 100            # the oldest is removed first beyond this size
 
 [modules.processes]     # every module also accepts `enabled` and `interval`
 top_n = 20
+
+[alerts]                # desktop notifications; also in Settings, Alerts
+new_port = false        # true: a program opened a port the network can reach
 ```
 
 ### Modules

@@ -39,6 +39,7 @@ fn parse_args(args: &[&str]) -> Args {
         ["--open", "processes"] => open(Screen::Processes),
         ["--open", "logs"] => open(Screen::Logs),
         ["--open", "explorer"] => open(Screen::Explorer),
+        ["--open", name] => Screen::port(name).map_or(Args::Bad(String::new()), open),
         ["ask"] => Args::AskInput,
         ["ask", "--pid", pid] => match pid.parse() {
             Ok(pid) => Args::AskProcess(pid),
@@ -228,5 +229,16 @@ mod tests {
         };
         assert_eq!(parse_args(&["ask", "--unit", "ssh"]), service(false));
         assert_eq!(parse_args(&["ask", "--unit", "ssh", "--user"]), service(true));
+    }
+
+    #[test]
+    fn a_notification_can_open_the_port_it_is_about_and_nothing_else_by_that_way() {
+        assert_eq!(
+            parse_args(&["--open", "port:8080"]),
+            Args::Ask(Request::Open(Screen::Port(8080)))
+        );
+        for wrong in ["port:0", "port:70000", "port:", "port:80;id", "settings"] {
+            assert_eq!(parse_args(&["--open", wrong]), Args::Bad(String::new()), "{wrong}");
+        }
     }
 }

@@ -127,9 +127,14 @@ impl Kept {
                 controls.user = Some(*uid);
                 String::new()
             }
+            Some(Subject::Port(port)) => format!("port:{port}"),
             _ => return self,
         };
         Self {
+            show: match link.subject {
+                Some(Subject::Port(_)) => Show::Listening,
+                _ => Show::default(),
+            },
             text,
             controls,
             flat: self.flat,

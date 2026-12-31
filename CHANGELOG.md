@@ -66,6 +66,8 @@
   earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **A program that opens a port to the network** is recorded and shown in recent events. A notification for it can be switched on
+  in Settings → Alerts.
 - **Pause a program, or give it less of the processor,** instead of ending it. sysman says what else it reaches, marks it while it
   lasts, and leaves the desktop itself alone.
 - **Find in Disk:** files by name, size, age and owner, or text inside files with passwords hidden. Each search can be copied as

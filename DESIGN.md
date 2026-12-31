@@ -943,7 +943,8 @@ events_state (name PRIMARY KEY, value)
 
 - `kind`: `crash`, `oom`, `unit_failed`, `restart_loop`, `boot`,
   `boot_end`, `suspend`, `resume`, `packages`, `account` (see Accounts and
-  keys), and `alert` (written by the `alerts` thread, see Alerts, Recording).
+  keys), `port` (see Opened ports), and `alert` (written by the `alerts` thread,
+  see Alerts, Recording).
   `boot_end` data: `clean`
   (true only for a clean end), `certainty` (`clean`, `confirmed`,
   `ended_while_suspended`, `unconfirmed`), `reset_reason` (the next boot's
@@ -1029,6 +1030,30 @@ found at its next start, once. The first run records nothing.
 - Not seen: accounts only a directory service knows, `authorized_keys2`,
   other users' key files, and a change undone before the next look.
 
+### Opened ports
+
+The events thread asks the kernel (`sock_diag`) once a minute for listening TCP
+and unconnected UDP sockets only, whether or not connections are recorded. A
+`port` event is made for a program and port that can be reached from the
+network and was not known, once two readings in a row have it.
+
+- Reachable means not bound to loopback, as the Checks screen judges it;
+  private and link-local addresses count. A firewall is not looked at.
+- The same thing is (program file, protocol, port); IPv4 and IPv6 are one.
+  Version numbers and AppImage mount names in the path are ignored. Another
+  account's file cannot be read, so its `.service` unit stands for it; with
+  neither, the port alone does.
+- Quiet: ports in `ip_local_port_range`; UDP on 68, 546, 1900, 3702, 5353,
+  5355 and 5357 or a multicast or broadcast address; anything gone within a
+  minute.
+- What is known is the `ports` row of `events_state`, written only when it
+  changes. A port unseen for 30 days is forgotten. The first run records
+  nothing.
+- Data: `proto`, `port`, `family`, `program` (path or null), `name`, `unit`,
+  `uid`, `user`, `severity`. Which package owns the program is not looked up.
+- The `new_port` alert rule, off by default, notifies each such event once;
+  Show opens Connections, Listening, filtered to the port.
+
 ## Alerts
 
 `sysmand` sends a desktop notification when something needs the user's
@@ -1038,7 +1063,7 @@ and Logs.
 
 ### Rules
 
-On by default. "Held" means every reading over that time met the condition.
+On by default except `new_port`. "Held" means every reading over that time met the condition.
 
 | Rule | Fires when | Clears when | Urgency |
 | --- | --- | --- | --- |
@@ -1047,6 +1072,7 @@ On by default. "Held" means every reading over that time met the condition.
 | `oom` | the events thread records an OOM kill | at once (it is an event) | normal |
 | `drive_health` | SMART `passed` is false or lists a warning other than `temperature`; `media_errors` or a btrfs error counter rises; a btrfs device is missing | the verdict is good again; a risen counter is an event | critical |
 | `drive_temp` | an `nvme` or `drivetemp` sensor is at or above its own `max`; held 60 s | 5 °C under it for 2 min | normal |
+| `new_port` (off by default) | the events thread records a `port` event | at once (it is an event) | normal |
 
 - Both disk conditions must hold: 90% of a 4 TB drive leaves 400 GB, and a
   small `/boot` is always under 20 GiB. Mounts under `/run/media` and `/media`
@@ -1079,6 +1105,7 @@ memory = true
 oom = true
 drive_health = true
 drive_temp = true
+new_port = false
 mute = ["/mnt/archive"]            # mount points or block devices
 
 [alerts.custom.cpu-hot]
