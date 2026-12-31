@@ -442,6 +442,49 @@ const TOKENS: &[(&str, usize)] = &[
     ("xapp-", 10),
 ];
 
+// Looked back or ahead over to judge one value, so that judging many stays in proportion to the text.
+const NEAR: usize = 256;
+const SETTING_WORDS: &[&str] = &["rootpw", "bindpw"];
+const FORWARDERS: &[&str] = &["proxy", "fastcgi", "uwsgi", "scgi", "grpc", "memcached"];
+const POLICY_STEMS: &[&str] = &[
+    "permit",
+    "allow",
+    "requir",
+    "enable",
+    "disabl",
+    "empty",
+    "authentic",
+    "prompt",
+    "expir",
+    "length",
+    "days",
+    "retries",
+    "attempt",
+    "tries",
+    "timeout",
+];
+const POLICY_PARTS: &[&str] = &["no", "use", "min", "max", "warn", "age", "len", "ttl", "auth"];
+const NSS_NAMES: &[&str] = &["passwd", "shadow", "gshadow", "group"];
+const NSS_SOURCES: &[&str] = &[
+    "files",
+    "compat",
+    "systemd",
+    "sss",
+    "ldap",
+    "nis",
+    "nisplus",
+    "db",
+    "winbind",
+    "mymachines",
+    "altfiles",
+    "extrausers",
+    "hesiod",
+];
+const PAM_CONTROLS: &[&str] = &["required", "requisite", "sufficient", "optional", "include", "substack"];
+const HASHES: &[&str] = &[
+    "1", "2a", "2b", "2x", "2y", "5", "6", "7", "y", "gy", "P", "H", "apr1", "sha1", "argon2i", "argon2d", "argon2id",
+];
+
 pub fn args(args: &[&str]) -> String {
     let mut words = Vec::with_capacity(args.len());
     let mut at = 0;
@@ -460,6 +503,16 @@ pub fn line(text: &str) -> String {
     let mut found = Found::new(text);
     found.words(&split(text, 0..text.len()), true, DEPTH);
     found.anywhere();
+    found.finish()
+}
+
+/// One line of a settings file, where a secret name makes what follows it a value, spaces or not.
+pub fn setting(text: &str) -> String {
+    let mut found = Found::new(text);
+    found.words(&split(text, 0..text.len()), true, DEPTH);
+    found.anywhere();
+    found.settings();
+    found.without_harmless();
     found.finish()
 }
 
@@ -857,6 +910,172 @@ impl<'a> Found<'a> {
         Some(start..start + end)
     }
 
+    fn settings(&mut self) {
+        let (head, commented) = line_head(self.text);
+        self.signed(head);
+        self.spaced(head, commented);
+        self.netrc();
+        self.elements();
+        self.defines();
+        self.hashes();
+        self.key_body(head);
+    }
+
+    fn signed(&mut self, head: usize) {
+        let bytes = self.text.as_bytes();
+        let mut i = head;
+        while i < bytes.len() {
+            let sign = bytes[i];
+            i += 1;
+            if !matches!(sign, b'=' | b':') {
+                continue;
+            }
+            let (start, name) = name_before(self.text, i - 1);
+            let auth = matches!(name, "auth" | "_auth");
+            if !(auth || secret_name(name) || (sign == b'=' && assigned_name(name))) {
+                continue;
+            }
+            if matches!(bytes.get(i), Some(b'=' | b'>')) {
+                i += 1;
+            }
+            let value = value_at(self.text, i, start <= head + 1);
+            if auth && !is_encoded(&self.text[value.clone()]) {
+                continue;
+            }
+            i = value.end.max(i);
+            self.hide(value);
+        }
+    }
+
+    fn spaced(&mut self, head: usize, commented: bool) {
+        let rest = &self.text[head..];
+        let name = &rest[..run(rest.as_bytes(), is_name)];
+        let after = rest[name.len()..].trim_start();
+        if after.len() == rest.len() - name.len() || after.starts_with(['=', ':']) {
+            return;
+        }
+        let secret = secret_name(name) && (option_name(name) || one_of(SETTING_WORDS, name));
+        // a sentence in a comment starts with these words too, a value left there is one word
+        if secret && !(commented && after.split_whitespace().nth(1).is_some()) {
+            self.hide(value_at(self.text, self.text.len() - after.len(), true));
+        }
+    }
+
+    fn netrc(&mut self) {
+        let text = self.text;
+        if !text.split_whitespace().any(|w| w == "machine" || w == "login") {
+            return;
+        }
+        let mut after = false;
+        for word in text.split_whitespace() {
+            if std::mem::replace(&mut after, word == "password") {
+                let at = word.as_ptr() as usize - text.as_ptr() as usize;
+                self.hide(at..at + word.len());
+            }
+        }
+    }
+
+    fn elements(&mut self) {
+        let text = self.text;
+        let mut at = 0;
+        while let Some(open) = text[at..].find('<') {
+            at += open + 1;
+            let name = &text[at..at + run(&text.as_bytes()[at..], |b| is_name(b) || b == b':')];
+            at += name.len();
+            if !secret_name(name.rsplit(':').next().unwrap_or(name)) {
+                continue;
+            }
+            let Some(end) = text[at..].find('>') else { return };
+            let empty = text[at..at + end].ends_with('/');
+            at += end + 1;
+            if !empty {
+                let value = at..text[at..].find('<').map_or(text.len(), |n| at + n);
+                at = value.end;
+                self.hide(value);
+            }
+        }
+    }
+
+    fn defines(&mut self) {
+        let text = self.text;
+        let mut at = 0;
+        while let Some(call) = text[at..].find("define(") {
+            at += call + "define(".len();
+            let rest = text[at..].trim_start();
+            let Some(rest) = rest.strip_prefix(['\'', '"']) else {
+                continue;
+            };
+            let name = &rest[..run(rest.as_bytes(), is_name)];
+            let Some(rest) = rest[name.len()..].strip_prefix(['\'', '"']) else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix(',') else {
+                continue;
+            };
+            if secret_name(name) || assigned_name(name) {
+                let value = value_at(text, text.len() - rest.len(), false);
+                at = value.end;
+                self.hide(value);
+            }
+        }
+    }
+
+    fn hashes(&mut self) {
+        let bytes = self.text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'$' {
+                i += 1;
+                continue;
+            }
+            let id = &bytes[i + 1..bytes.len().min(i + 10)];
+            let Some(id) = id.iter().position(|b| *b == b'$').map(|n| &id[..n]) else {
+                i += 1;
+                continue;
+            };
+            if !HASHES.iter().any(|h| h.as_bytes() == id) {
+                i += 1;
+                continue;
+            }
+            let end = i + run(&bytes[i..], |b| b.is_ascii_alphanumeric() || b"$./=,+-".contains(&b));
+            if end - i >= 20 {
+                self.hide(i..end);
+            }
+            i = end;
+        }
+    }
+
+    fn key_body(&mut self, head: usize) {
+        let bare = self.text.trim();
+        for body in [bare, self.text[head..].trim()] {
+            let has = |kind: fn(&u8) -> bool| body.bytes().any(|b| kind(&b));
+            let base64 = body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
+            // all three kinds, which a long path or a hex digest does not have
+            if body.len() >= 40
+                && base64
+                && has(u8::is_ascii_uppercase)
+                && has(u8::is_ascii_lowercase)
+                && has(u8::is_ascii_digit)
+            {
+                let at = body.as_ptr() as usize - self.text.as_ptr() as usize;
+                self.hide(at..at + body.len());
+                return;
+            }
+        }
+    }
+
+    fn without_harmless(&mut self) {
+        let text = self.text;
+        self.values.retain_mut(|value| {
+            if text[value.start..].starts_with("-----BEGIN ") {
+                value.start = after_title(text, value.start).min(value.end);
+                return !text[value.clone()].trim().is_empty();
+            }
+            *value = inside_quotes(text, value.clone());
+            !harmless(text, value)
+        });
+    }
+
     fn finish(mut self) -> String {
         self.values.sort_unstable_by_key(|v| v.start);
         let mut out = String::with_capacity(self.text.len());
@@ -962,6 +1181,181 @@ fn value_end(text: &str, value: &Range<usize>, limit: usize) -> usize {
         Some((q, rest)) if matches!(q, b'"' | b'\'') && !rest.contains(q) => limit,
         _ => value.end,
     }
+}
+
+fn floor(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// Where the name may begin, behind indentation, comment marks, a list dash and `export`.
+fn line_head(text: &str) -> (usize, bool) {
+    let mut rest = text;
+    let mut commented = false;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix(['#', ';']).or_else(|| rest.strip_prefix("//")) {
+            commented = true;
+            rest = after;
+        } else if let Some(after) = ["-", "export ", "set ", "setenv ", "declare -x "]
+            .iter()
+            .find_map(|p| rest.strip_prefix(p))
+        {
+            rest = after;
+        } else {
+            return (text.len() - rest.len(), commented);
+        }
+    }
+}
+
+fn name_before(text: &str, at: usize) -> (usize, &str) {
+    let from = floor(text, at.saturating_sub(NEAR));
+    let kept = text[from..at].trim_end_matches(|c: char| c.is_whitespace() || "\"'`]=:>,(".contains(c));
+    let end = from + kept.len();
+    let start = name_start(text, from, end);
+    (start, &text[start..end])
+}
+
+fn secret_name(name: &str) -> bool {
+    let mut names = parts(name);
+    let Some(last) = names.next_back() else { return false };
+    let forwards = last.eq_ignore_ascii_case("pass") && names.next_back().is_some_and(|p| one_of(FORWARDERS, p));
+    !forwards
+        && !one_of(PROPERTIES, last)
+        && !public_name(name)
+        && (option_name(name) || one_of(SETTING_WORDS, name) || parts(name).any(secret_part))
+}
+
+fn public_name(name: &str) -> bool {
+    parts(name).any(|p| p.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("public")) || p.eq_ignore_ascii_case("pub"))
+}
+
+fn policy_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    POLICY_STEMS.iter().any(|s| lower.contains(s)) || parts(name).any(|p| one_of(POLICY_PARTS, p))
+}
+
+fn value_at(text: &str, from: usize, whole: bool) -> Range<usize> {
+    let start = text.len() - text[from..].trim_start().len();
+    let rest = &text[start..];
+    let bytes = rest.as_bytes();
+    if bytes.first().is_some_and(|b| QUOTES.contains(b)) {
+        let end = closing(bytes, 0, bytes.len(), &mut [false; 3]).unwrap_or(bytes.len());
+        return start + 1..start + end;
+    }
+    let end = if whole {
+        let comment = (1..bytes.len()).find(|&i| bytes[i] == b'#' && bytes[i - 1].is_ascii_whitespace());
+        rest[..comment.unwrap_or(rest.len())]
+            .trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .len()
+    } else {
+        rest.find(|c: char| c.is_whitespace() || ",;&}<".contains(c))
+            .unwrap_or(rest.len())
+    };
+    start..start + end
+}
+
+fn is_encoded(value: &str) -> bool {
+    value.len() >= 8
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+        && value
+            .bytes()
+            .any(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'=')
+}
+
+fn after_title(text: &str, start: usize) -> usize {
+    let near = &text[start..floor(text, text.len().min(start + 80))];
+    ["KEY-----", "BLOCK-----"]
+        .iter()
+        .find_map(|end| near.find(end).map(|i| start + i + end.len()))
+        .unwrap_or(start)
+}
+
+// Keeps the quotes and the closing marks around a value readable.
+fn inside_quotes(text: &str, value: Range<usize>) -> Range<usize> {
+    let bytes = &text.as_bytes()[value.clone()];
+    if bytes.len() < 2 || !QUOTES.contains(&bytes[0]) {
+        return value;
+    }
+    let last = bytes.iter().rposition(|b| !b"/>;,)}]".contains(b)).unwrap_or(0);
+    if last > 0 && bytes[last] == bytes[0] && closing(bytes, 0, bytes.len(), &mut [false; 3]) == Some(last) {
+        value.start + 1..value.start + last
+    } else {
+        value
+    }
+}
+
+/// Where a value that only names a secret kept elsewhere ends.
+fn reference_end(text: &str, at: usize) -> Option<usize> {
+    let near = &text[at..floor(text, text.len().min(at + NEAR))];
+    let is_variable = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let len = if let Some(rest) = near.strip_prefix("${") {
+        let end = rest.find('}')?;
+        is_variable(&rest[..end]).then_some(end + 3)?
+    } else if near.starts_with("$(") {
+        near.find(')')? + 1
+    } else if near.starts_with("%(") {
+        near.find(")s")? + 2
+    } else {
+        let name = near.strip_prefix('$')?;
+        let end = run(name.as_bytes(), |b| {
+            b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+        });
+        let whole = name[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || QUOTES.contains(&(c as u8)));
+        (end > 1 && whole).then_some(end + 1)?
+    };
+    Some(at + len)
+}
+
+fn harmless(text: &str, value: &Range<usize>) -> bool {
+    let quoted = text.as_bytes().get(value.start).is_some_and(|b| QUOTES.contains(b));
+    let start = value.start + usize::from(quoted);
+    let written = text[value.clone()].trim_matches(|c: char| c.is_whitespace() || "\"'`,;".contains(c));
+    if matches!(
+        written,
+        "" | "{" | "[" | "(" | "{}" | "[]" | "|" | ">" | "~" | "null" | "none"
+    ) || reference_end(text, start).is_some_and(|end| value.end <= end + usize::from(quoted))
+    {
+        return true;
+    }
+    let (at, name) = name_before(text, value.start);
+    let name = name.trim_start_matches('-');
+    if public_name(name) {
+        return true;
+    }
+    let plain = ["yes", "no", "true", "false"]
+        .iter()
+        .any(|p| written.eq_ignore_ascii_case(p))
+        || (written.len() <= 4 && written.bytes().all(|b| b.is_ascii_digit()));
+    if plain && policy_name(name) {
+        return true;
+    }
+    if written.starts_with('/')
+        && parts(name)
+            .next_back()
+            .is_some_and(|p| one_of(&["credentials", "creds"], p))
+    {
+        return true;
+    }
+    if at > line_head(text).0 {
+        return false;
+    }
+    let mut after = text[start..floor(text, text.len().min(start + NEAR))].split_whitespace();
+    if one_of(NSS_NAMES, name) && text[..value.start].trim_end().ends_with(':') {
+        return after.all(|w| w.starts_with('[') || w.ends_with(']') || NSS_SOURCES.contains(&w));
+    }
+    name == "password"
+        && after.next().is_some_and(|w| {
+            matches!(w, "include" | "substack")
+                || ((w.starts_with('[') || PAM_CONTROLS.contains(&w)) && text.contains(".so"))
+        })
 }
 
 fn base(w: &str) -> &str {
@@ -1619,6 +2013,169 @@ mod tests {
         );
     }
 
+    #[track_caller]
+    fn hidden(cases: &[(&str, &str)]) {
+        for (text, want) in cases {
+            assert_eq!(setting(text), *want, "{text}");
+        }
+    }
+
+    #[track_caller]
+    fn readable(cases: &[&str]) {
+        for text in cases {
+            assert_eq!(setting(text), *text);
+        }
+    }
+
+    #[test]
+    fn a_secret_name_hides_its_value_however_a_settings_file_writes_it() {
+        hidden(&[
+            ("password = hunter2", "password = ***"),
+            ("password=two words here", "password=***"),
+            ("PrivateKey = aGVsbG8=", "PrivateKey = ***"),
+            ("PresharedKey   =   aGVsbG8=", "PresharedKey   =   ***"),
+            ("  secret_key_base: 0123abc", "  secret_key_base: ***"),
+            ("password = \"two words\" # db", "password = \"***\" # db"),
+            ("export API_KEY='hunter2'", "export API_KEY='***'"),
+            ("  - password: hunter2", "  - password: ***"),
+            ("# password = hunter2", "# password = ***"),
+            ("; db_password: hunter2", "; db_password: ***"),
+            ("// smtpPassword = \"hunter2\";", "// smtpPassword = \"***\";"),
+            (
+                "{ user: me, password : hunter2, port: 1 }",
+                "{ user: me, password : ***, port: 1 }",
+            ),
+            ("\"password\" : \"hunter2\",", "\"password\" : \"***\","),
+            ("$cfg['password'] = 'hunter2';", "$cfg['password'] = '***';"),
+            ("    'password' => 'hunter2',", "    'password' => '***',"),
+            ("password = 1234", "password = ***"),
+            ("password = true", "password = ***"),
+            ("PASS_MAX_DAYS=99999", "PASS_MAX_DAYS=***"),
+            ("password = \"unclosed words", "password = \"***"),
+            ("password = ${DB_PASSWORD:-hunter2}", "password = ***"),
+            ("password = пароль✓", "password = ***"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_and_value_parted_by_spaces_hide_the_value() {
+        hidden(&[
+            ("PASSWORD hunter2", "PASSWORD ***"),
+            ("requirepass hunter2", "requirepass ***"),
+            ("masterauth \"hunter2\"", "masterauth \"***\""),
+            ("rootpw {SSHA}abcdef", "rootpw ***"),
+            ("  bindpw hunter2", "  bindpw ***"),
+            ("#requirepass hunter2", "#requirepass ***"),
+            ("machine h login me password hunter2", "machine h login me password ***"),
+            ("login me password hunter2 account a", "login me password *** account a"),
+        ]);
+    }
+
+    #[test]
+    fn markup_and_code_forms_hide_the_value() {
+        hidden(&[
+            ("<password>hunter2</password>", "<password>***</password>"),
+            (
+                "  <ns:Password type=\"x\">hunter2</ns:Password>",
+                "  <ns:Password type=\"x\">***</ns:Password>",
+            ),
+            ("<user password=\"hunter2\"/>", "<user password=\"***\"/>"),
+            ("define('DB_PASSWORD', 'hunter2');", "define('DB_PASSWORD', '***');"),
+            ("define( \"AUTH_KEY\" , \"a b\" );", "define( \"AUTH_KEY\" , \"***\" );"),
+            ("credentials = me:hunter2", "credentials = ***"),
+            ("\"auth\": \"dXNlcjpodW50ZXIy\"", "\"auth\": \"***\""),
+            ("auth: dXNlcjpodW50ZXIy", "auth: ***"),
+            ("//npm.example/:_auth=dXNlcjpodW50ZXIy", "//npm.example/:_auth=***"),
+            ("//npm.example/:_authToken=npm_abc123", "//npm.example/:_authToken=***"),
+        ]);
+    }
+
+    #[test]
+    fn hashes_and_private_key_bodies_are_removed_where_no_name_says_so() {
+        hidden(&[
+            (
+                "root:$6$saltsalt$abcdefghijklmnop/qrs.tuv:19000:0:99999:7:::",
+                "root:***:19000:0:99999:7:::",
+            ),
+            ("me:$y$j9T$saltsalt$abcdefghijklmnop", "me:***"),
+            ("x $2b$12$abcdefghijklmnopqrstuuABCDEF y", "x *** y"),
+            ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEA", "***"),
+            ("    b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ+/==", "    ***"),
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----b3BlbnNzaC1rZXk",
+                "-----BEGIN OPENSSH PRIVATE KEY-----***",
+            ),
+        ]);
+        readable(&[
+            "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+            "/usr/lib/systemd/system/multiuser/target/wants",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        ]);
+    }
+
+    #[test]
+    fn settings_about_passwords_stay_readable_so_they_can_be_checked() {
+        readable(&[
+            "PasswordAuthentication no",
+            "PasswordAuthentication=no",
+            "PasswordAuthentication: true",
+            "#PasswordAuthentication yes",
+            "password_min_length = 8",
+            "PermitEmptyPasswords no",
+            "PermitEmptyPasswords=no",
+            "permit_empty_passwords: false",
+            "PASS_MAX_DAYS 99999",
+            "PASS_WARN_AGE=7",
+            "Defaults passwd_tries=3",
+            "passwd: files systemd",
+            "shadow:         files [SUCCESS=merge] systemd",
+            "password required pam_unix.so",
+            "password   [success=1 default=ignore]  pam_unix.so obscure yescrypt",
+            "-password optional pam_gnome_keyring.so use_authtok",
+            "password include system-auth",
+            "auth required pam_unix.so",
+            "# Password authentication is off by default.",
+            "proxy_pass http://127.0.0.1:8080;",
+            "ProxyPass /app http://backend/",
+        ]);
+    }
+
+    #[test]
+    fn empty_values_references_and_public_keys_stay_readable() {
+        readable(&[
+            "password =",
+            "password = \"\"",
+            "password: ''",
+            "password: null",
+            "secrets: {",
+            "password_file = /run/secrets/db",
+            "password = ${DB_PASSWORD}",
+            "password=\"${DB_PASSWORD}\"",
+            "password: $DB_PASSWORD",
+            "password = $(pass show x)",
+            "password=$(pass show x)",
+            "password = %(password)s",
+            "username=me,credentials=/etc/samba/creds",
+            "PublicKey = aGVsbG8=",
+            "PublicKey=aGVsbG8=",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host",
+            "<password></password>",
+            "<password/>",
+            "auth: required",
+        ]);
+    }
+
+    #[test]
+    fn log_text_is_not_judged_as_a_settings_file() {
+        kept(&[
+            "password = x",
+            "PASSWORD x",
+            "<password>x</password>",
+            "password expired",
+        ]);
+    }
+
     #[test]
     fn text_in_any_script_and_replaced_bytes_are_removed_whole() {
         removed(&[
@@ -1646,13 +2203,15 @@ mod tests {
     }
 
     const DENSE: &str = "sh -c \"PASS='a b' mysql -p\\\"x y\\\" --password=é 'q\" `curl -u a:b http://u:p@h/?token=é&k=v` \
-                         -H 'Authorization: Bearer é' {\"password\":\"é\\\"\"} -----BEGIN PRIVATE KEY-----é";
+                         -H 'Authorization: Bearer é' {\"password\":\"é\\\"\"} -----BEGIN PRIVATE KEY-----é \
+                         # export password = é <password>é</password> define('PASS', 'é') $6$é machine é password é";
 
     #[test]
     fn every_cut_and_every_start_of_a_line_is_safe() {
         for (i, _) in DENSE.char_indices() {
             for text in [&DENSE[..i], &DENSE[i..]] {
                 line(text);
+                setting(text);
                 args(&[text]);
                 args(&text.split(' ').collect::<Vec<_>>());
             }
@@ -1708,6 +2267,16 @@ mod tests {
             "openssl",
             "pass:",
             "/p:",
+            "password = ",
+            "passwd:",
+            "<password>",
+            "define(",
+            "$6$",
+            "$(",
+            "${",
+            "machine ",
+            "#",
+            "=>",
         ];
         let mut seed = 1u64;
         for _ in 0..5_000 {
@@ -1717,12 +2286,18 @@ mod tests {
                 text.push_str(PIECES[(seed >> 33) as usize % PIECES.len()]);
             }
             let split: Vec<&str> = text.split('\0').collect();
-            for out in [line(&text), args(&split), args(&text.split(' ').collect::<Vec<_>>())] {
+            for out in [
+                line(&text),
+                setting(&text),
+                args(&split),
+                args(&text.split(' ').collect::<Vec<_>>()),
+            ] {
                 assert!(out.len() <= text.len() + MAX_VALUES * MARK.len(), "{text:?}");
             }
         }
         let many = "A_PASS=x ".repeat(10_000);
         assert!(line(&many).len() <= many.len() + MAX_VALUES * MARK.len());
+        assert!(setting(&many).len() <= many.len() + MAX_VALUES * MARK.len());
     }
 
     #[test]
@@ -1749,10 +2324,30 @@ mod tests {
             "Cookie: a; ",
             "sudo ",
             "-H",
+            "password:",
+            "password = \"",
+            "password = $(",
+            "=$(",
+            "==",
+            "passwd: files ",
+            "password password ",
+            "<password ",
+            "<password>",
+            "<",
+            "define(",
+            "define('PASS',",
+            "$",
+            "$6$",
+            "# ",
+            "- ",
+            "machine password ",
+            "-----BEGIN ",
+            " ",
         ] {
             let text = piece.repeat(300_000 / piece.len());
             let start = std::time::Instant::now();
             line(&text);
+            setting(&text);
             args(&[&text]);
             assert!(start.elapsed().as_secs() < 5, "{piece:?} took {:?}", start.elapsed());
         }

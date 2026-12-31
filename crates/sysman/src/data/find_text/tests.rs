@@ -263,6 +263,16 @@ fn a_password_is_masked_and_the_search_still_reads_it() {
 }
 
 #[test]
+fn a_password_in_a_settings_file_is_masked_though_spaces_part_it_from_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path().join("app.conf"), "  password = hunter2 # db\n");
+    let files = search(&Query::new(dir.path(), "password")).0;
+    let line = &files[0].lines[0];
+    assert!(line.shown.text.contains("hunter2"));
+    assert_eq!(line.masked.as_ref().unwrap().text, "  password = *** # db");
+}
+
+#[test]
 fn a_bad_pattern_is_refused_at_once_with_a_plain_message() {
     let dir = tempfile::tempdir().unwrap();
     let refused = |text: &str| {

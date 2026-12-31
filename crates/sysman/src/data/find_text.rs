@@ -327,7 +327,7 @@ fn line(matcher: &RegexMatcher, number: u64, bytes: &[u8]) -> Line {
         &bytes[from..back_to_char(bytes, bytes.len().min(from + MASKED))]
     };
     let text = String::from_utf8_lossy(around);
-    let hidden = redact::line(&text);
+    let hidden = redact::setting(&text);
     Line {
         number,
         shown: shown(matcher, bytes),
