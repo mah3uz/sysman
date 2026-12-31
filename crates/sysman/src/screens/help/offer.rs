@@ -8,7 +8,7 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
-use super::{Asked, Help, Open, Reply};
+use super::{Agreed, Asked, Help, Open, Reply};
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;
@@ -43,11 +43,19 @@ impl Help {
             self.boxes = None;
             return;
         };
-        if self.boxes.is_some() {
+        let texts: [SharedString; 2] = [offer.message.clone().into(), offer.also.clone().into()];
+        if let Some(boxes) = &self.boxes {
+            let agreed = [&mut self.agreed.message, &mut self.agreed.also];
+            for ((field, agreed), text) in [&boxes.message, &boxes.also].into_iter().zip(agreed).zip(texts) {
+                if *agreed != text {
+                    agreed.clone_from(&text);
+                    field.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+            }
             return;
         }
-        type Part = fn(&mut Offer) -> &mut String;
-        let mut field = |text: String, rows: (usize, usize), part: Part, cx: &mut Context<Self>| {
+        type Part = for<'a> fn(&'a mut Offer, &'a mut Agreed) -> (&'a mut String, &'a mut SharedString);
+        let mut field = |text: SharedString, rows: (usize, usize), part: Part, cx: &mut Context<Self>| {
             let field = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(rows.0, rows.1)
@@ -55,10 +63,12 @@ impl Help {
             });
             cx.subscribe(&field, move |this: &mut Self, field, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let text = field.read(cx).value().to_string();
+                    let text = field.read(cx).value();
+                    let agreed = &mut this.agreed;
                     this.assistant.update(cx, |a, cx| {
                         if let Some(offer) = &mut a.offer {
-                            *part(offer) = text;
+                            let (sent, agreed) = part(offer, agreed);
+                            (*sent, *agreed) = (text.to_string(), text);
                         }
                         cx.notify();
                     });
@@ -67,10 +77,11 @@ impl Help {
             .detach();
             field
         };
-        let (message, also) = (offer.message.clone(), offer.also.clone());
+        let [message, also] = texts;
+        (self.agreed.message, self.agreed.also) = (message.clone(), also.clone());
         self.boxes = Some(Boxes {
-            message: field(message, (2, 10), |offer| &mut offer.message, cx),
-            also: field(also, (6, 14), |offer| &mut offer.also, cx),
+            message: field(message, (2, 10), |o, a| (&mut o.message, &mut a.message), cx),
+            also: field(also, (6, 14), |o, a| (&mut o.also, &mut a.also), cx),
         });
     }
 
@@ -85,11 +96,11 @@ impl Help {
                 let button = button("help-continue", format!("Continue with {}", choice.name), cx)
                     .debug_selector(|| "help-continue".into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(asked) = this.talk.asked.last().cloned() else {
-                            return;
-                        };
-                        this.assistant.update(cx, |a, cx| a.offer(&asked, cx));
-                        this.bring = Some(super::page::Row::Offer);
+                        this.assistant.update(cx, |a, cx| {
+                            if let Some(asked) = a.talk.asked.last().cloned() {
+                                a.offer(&asked, cx);
+                            }
+                        });
                     }));
                 let says = "Your assistant can look further. You see what is sent first.";
                 inset
@@ -133,7 +144,7 @@ impl Help {
 
     /// Without the names of people and computers, and with what the assistant wrote.
     pub(super) fn copy_report(&self, cx: &Context<Self>) {
-        let asked = self.talk.asked.last();
+        let asked = self.assistant.read(cx).talk.asked.last();
         let mut text = asked.and_then(reported).unwrap_or_default();
         if let Some(talking) = &self.assistant.read(cx).talking {
             text.push_str(&talking.written());
@@ -308,8 +319,7 @@ impl Help {
             .debug_selector(|| "help-send-first".into())
             .disabled(!ready)
             .on_click(cx.listener(|this, _, _, cx| {
-                let asked = this.talk.asked.clone();
-                this.assistant.update(cx, |a, cx| a.send(asked, cx));
+                this.assistant.update(cx, |a, cx| a.send(cx));
             }));
         let sent = if assistant.talking.is_some() {
             "Nothing more has been sent yet."

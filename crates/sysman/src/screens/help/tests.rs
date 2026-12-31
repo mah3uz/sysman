@@ -49,7 +49,7 @@ fn help(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Help> {
 }
 
 fn asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Asked> {
-    help(shell, cx).read_with(cx, |help, _| help.talk.asked.clone())
+    help(shell, cx).read_with(cx, |help, cx| help.assistant.read(cx).talk.asked.clone())
 }
 
 fn question(text: &str) -> Link {

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
@@ -11,7 +11,6 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::cards::{Part, detail, more_after, title};
-use super::page::Row;
 use super::{Help, Open, question};
 use crate::charts::format;
 use crate::data::agent::State as Went;
@@ -285,8 +284,7 @@ impl Help {
             let text = "A card was still waiting for you. It was closed, so that was not done.";
             more.push(note(IconName::Hand, None, text, cx).into_any_element());
         }
-        let unsent = self.writing.as_ref().map(|w| w.read(cx).value().to_string());
-        let unsent = unsent.filter(|text| !text.trim().is_empty());
+        let unsent = Some(assistant.talk.words.to_string()).filter(|text| !text.trim().is_empty());
         let files = assistant.tray.entries.iter().map(|e| e.name.clone());
         let unsent: Vec<_> = unsent.into_iter().chain(files).collect();
         if !unsent.is_empty() {
@@ -317,7 +315,6 @@ impl Help {
                 .debug_selector(|| "help-restart".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.assistant.update(cx, |a, cx| a.again(cx));
-                    this.bring = Some(Row::Offer);
                 }));
             let copy = || {
                 button("help-report", "Copy report", cx)
@@ -421,49 +418,51 @@ impl Help {
     }
 
     pub(super) fn ensure_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let talking = self.assistant.update(cx, |a, _| {
-            let talking = a.talking.as_mut()?;
-            Some((talking.assist.name.clone(), std::mem::take(&mut talking.back)))
-        });
-        let Some((name, back)) = talking else {
+        let assistant = self.assistant.read(cx);
+        let Some(talking) = &assistant.talking else {
             self.writing = None;
+            self.agreed.words = SharedString::default();
             return;
         };
+        let (name, words) = (talking.assist.name.clone(), assistant.talk.words.clone());
         let writing = self.writing.get_or_insert_with(|| {
             let field = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, MOST_ROWS)
                     .submit_on_enter(true)
             });
-            cx.subscribe(&field, |this: &mut Self, _, event: &InputEvent, cx| match event {
+            cx.subscribe(&field, |this: &mut Self, field, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.say(cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    let text = field.read(cx).value();
+                    this.agreed.words = text.clone();
+                    this.assistant.update(cx, |a, cx| {
+                        a.talk.words = text;
+                        cx.notify();
+                    });
+                }
                 _ => {}
             })
             .detach();
             field
         });
         writing.update(cx, |s, cx| s.set_placeholder(format!("Write to {name}"), window, cx));
-        if std::mem::take(&mut self.said) {
-            writing.update(cx, |s, cx| s.set_value("", window, cx));
-            self.page.list.scroll_to_end();
-        }
-        if !back.is_empty() {
+        if words != self.agreed.words {
+            self.agreed.words = words.clone();
             writing.update(cx, |s, cx| {
-                let typed = s.value().to_string();
-                let all = back.into_iter().chain((!typed.trim().is_empty()).then_some(typed));
-                s.set_value(all.collect::<Vec<_>>().join("\n\n"), window, cx);
+                let end = words.len();
+                s.set_value(words, window, cx);
+                s.set_selected_range(end..end, cx);
             });
-            self.focus_field(window, cx);
+            if window.is_window_active() {
+                self.focus_field(window, cx);
+            }
         }
     }
 
     fn say(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.writing.as_ref().map(|w| w.read(cx).value().to_string()) else {
-            return;
-        };
-        if self.assistant.update(cx, |a, cx| a.say(&text, cx)) {
-            self.said = true;
+        if self.assistant.update(cx, |a, cx| a.say(cx)) {
+            self.page.list.scroll_to_end();
             cx.notify();
         }
     }

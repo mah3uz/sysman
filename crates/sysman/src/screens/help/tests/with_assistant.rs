@@ -128,7 +128,10 @@ impl<'a> Scene<'a> {
         let help = help(&self.shell, self.cx);
         help.update_in(self.cx, |help, window, cx| {
             let field = help.writing.clone().unwrap();
-            field.update(cx, |s, cx| s.set_value(text, window, cx));
+            field.update(cx, |s, cx| {
+                s.select_all(window, cx);
+                s.insert(text, window, cx);
+            });
         });
         draw(self.cx);
     }
