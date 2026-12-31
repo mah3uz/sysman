@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
-use schema::open_files::mounts::Table;
 use serde::Serialize;
 use sysman_data::cause::{self, Action, Answer, Cause, Outcome, Source as Read, Start, Thing, Try};
+use sysman_data::now::{self, Mounted};
 use sysman_data::units;
 use sysman_data::why::{self, Why};
 
@@ -110,7 +110,7 @@ trait Source {
     /// Running processes of this exact name, oldest first.
     fn named(&self, name: &str) -> Vec<u32>;
     fn running(&self, pid: u32) -> Option<(String, Why)>;
-    fn is_mount(&self, path: &str) -> bool;
+    fn mounted(&self, path: &str) -> std::io::Result<Option<Mounted>>;
     fn is_own_unit(&self, name: &str) -> bool;
     /// The answer, and whether it was read to the end.
     fn causes(&self, start: &Start) -> (Answer, bool);
@@ -149,8 +149,8 @@ impl Source for Live {
         Some((comm(pid), why::explain(pid, start, &[])))
     }
 
-    fn is_mount(&self, path: &str) -> bool {
-        Table::own().is_ok_and(|table| table.all().any(|m| m.point == path.as_bytes()))
+    fn mounted(&self, path: &str) -> std::io::Result<Option<Mounted>> {
+        now::mounted(path)
     }
 
     fn is_own_unit(&self, name: &str) -> bool {
@@ -291,6 +291,59 @@ fn likely(c: &Cause, tz: &TimeZone) -> Likely {
     }
 }
 
+fn no_unit(name: &str, answer: &Answer) -> String {
+    let name = outside(name);
+    if answer.unread.iter().any(|u| u.source == Read::UserServices) {
+        format!("There is no unit of the system called “{name}”, and your own could not be read.")
+    } else {
+        format!("There is no unit called “{name}”.")
+    }
+}
+
+fn mount(source: &dyn Source, path: &str, options: &Options, tz: &TimeZone, data: &mut Data) -> Result<bool, String> {
+    let shown = outside(path);
+    let mounted = match source.mounted(path) {
+        Ok(Some(mounted)) => mounted,
+        Ok(None) => {
+            return Err(format!(
+                "{path} is not a mount point; sysmanctl files {} says who uses it.",
+                word(path)
+            ));
+        }
+        Err(e) => {
+            data.mode = "causes";
+            data.summary = "The mounts could not be read.".into();
+            data.not_read.push(NotRead::new("mounts", outside(&e.to_string())));
+            return Ok(false);
+        }
+    };
+    let Some(watched) = mounted.watched else {
+        data.mode = "causes";
+        data.summary = format!(
+            "“{shown}” is mounted ({}). sysman does not watch this mount, so nothing is recorded of it.",
+            outside(&mounted.file_system)
+        );
+        data.not_read.push(NotRead::new(
+            "what may be wrong with it",
+            "known only for disks that are watched",
+        ));
+        return Ok(false);
+    };
+    let start = Start::Thing {
+        thing: Thing::Mount(watched.clone()),
+        at_us: None,
+    };
+    let answered = causes(source, &start, options, tz, data)?;
+    if watched != path {
+        let same = format!(
+            "“{shown}” is on the same disk as “{}”; this is about that disk.",
+            outside(&watched)
+        );
+        data.about.insert(0, same);
+    }
+    Ok(answered)
+}
+
 fn causes(
     source: &dyn Source,
     start: &Start,
@@ -317,8 +370,19 @@ fn causes(
     let mut found: Vec<&Cause> = answer.causes.iter().collect();
     data.more.extend(common::cut(&mut found, limit, "causes", &command));
     data.summary = if found.is_empty() {
-        let (title, detail) = cause::summed_up(&answer);
-        format!("{title}. {detail}").trim_end().to_owned()
+        match (start, &answer.outcome) {
+            (
+                Start::Thing {
+                    thing: Thing::Unit { name, .. },
+                    ..
+                },
+                Outcome::NotPresent(_),
+            ) => no_unit(name, &answer),
+            _ => {
+                let (title, detail) = cause::summed_up(&answer);
+                format!("{title}. {detail}").trim_end().to_owned()
+            }
+        }
     } else {
         "What may be behind it, the most likely first:".into()
     };
@@ -442,13 +506,7 @@ fn answer(source: &dyn Source, options: &Options, tz: &TimeZone, data: &mut Data
             "" => "/",
             path => path,
         };
-        if !source.is_mount(path) {
-            return Err(format!(
-                "{path} is not a mount point; sysmanctl files {} says who uses it.",
-                word(path)
-            ));
-        }
-        return causes(source, &thing(Thing::Mount(path.to_owned())), options, tz, data);
+        return mount(source, path, options, tz, data);
     }
     if one {
         let pids = source.named(&asked);
@@ -525,8 +583,17 @@ mod tests {
             Some(("editor".into(), why))
         }
 
-        fn is_mount(&self, path: &str) -> bool {
-            path == "/"
+        fn mounted(&self, path: &str) -> std::io::Result<Option<Mounted>> {
+            let mounted = |file_system: &str, watched: Option<&str>| Mounted {
+                file_system: file_system.into(),
+                watched: watched.map(str::to_owned),
+            };
+            match path {
+                "/" | "/home" => Ok(Some(mounted("btrfs", Some("/")))),
+                "/run" => Ok(Some(mounted("tmpfs", None))),
+                "/unread" => Err(std::io::Error::other("no /proc")),
+                _ => Ok(None),
+            }
         }
 
         fn is_own_unit(&self, _: &str) -> bool {
@@ -626,6 +693,45 @@ mod tests {
             ask_about(&[case!("why_is_it_slow_now_when_nothing_is_unusual")]);
             assert!(asked(&ALL, Format::Text, words, Here::default()).is_ok(), "{words}");
         }
+    }
+
+    #[test]
+    fn what_is_there_or_was_not_read_is_never_said_to_be_gone() {
+        // an agent told that a mount is gone mounts it again, or restores what it held
+        ask_about(&[case!("what_fills_the_disk")]);
+        let ask = |words: &str| asked(&ALL, Format::Text, words, Here::default()).unwrap();
+        let home = ask("/home").text;
+        assert!(
+            home.contains("“/home” is on the same disk as “/”; this is about that disk."),
+            "{home}"
+        );
+        assert!(!home.contains("not here"), "{home}");
+        assert!(!ask("/").text.contains("same disk"));
+        let run = ask("/run");
+        assert!(
+            run.text.starts_with("“/run” is mounted (tmpfs). sysman does not watch"),
+            "{}",
+            run.text
+        );
+        assert!(!run.answered);
+        assert!(ask("/unread").text.starts_with("The mounts could not be read.\n"));
+
+        let never = ask("nosuch.service").text;
+        assert!(
+            never.starts_with("There is no unit called “nosuch.service”.\n"),
+            "{never}"
+        );
+        ask_about(&["words = \"slow\"\n[unread]\nuser_units = \"no bus\""]);
+        let half = ask("nosuch.service").text;
+        assert!(half.starts_with("There is no unit of the system called “nosuch.service”, and your own could"));
+        ask_about(&["words = \"slow\"\n[unread]\nsystem_units = \"no bus\""]);
+        let unread = ask("sshd.service").text;
+        assert!(
+            unread.starts_with("sysman could not read what it needs") && !unread.contains("no unit"),
+            "{unread}"
+        );
+        let json = asked(&ALL, Format::Json, "sshd.service", Here::default()).unwrap().text;
+        assert!(json.contains("\"complete\":false"), "{json}");
     }
 
     #[test]

@@ -430,6 +430,20 @@ fn only_writable_fixed_disks_are_watched_once_per_device() {
 }
 
 #[test]
+fn every_mount_is_known_and_leads_to_the_watched_one_of_its_disk() {
+    let info = "20 1 0:30 /@ / rw - btrfs /dev/nvme0n1p2 rw\n\
+                21 20 0:30 /@home /home rw shared:3 - btrfs /dev/nvme0n1p2 rw\n\
+                22 20 0:40 / /run rw - tmpfs tmpfs rw\n\
+                23 20 0:50 / /srv/my\\040share rw - nfs4 server:/x rw\n";
+    let of = |mount| mounted_in(info, mount, |_| false).map(|m| (m.file_system, m.watched));
+    assert_eq!(of("/home"), Some(("btrfs".into(), Some("/".into()))));
+    assert_eq!(of("/"), Some(("btrfs".into(), Some("/".into()))));
+    assert_eq!(of("/run"), Some(("tmpfs".into(), None)));
+    assert_eq!(of("/srv/my share"), Some(("nfs4".into(), None)));
+    assert_eq!(of("/srv"), None);
+}
+
+#[test]
 fn an_unsynchronised_clock_counts_only_with_a_time_service_on() {
     let clock = |ntp, synced| {
         assess(Inputs {

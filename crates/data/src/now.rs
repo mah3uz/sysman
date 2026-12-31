@@ -707,6 +707,36 @@ fn space(stat: &str, mount: &str) -> std::io::Result<Space> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mounted {
+    pub file_system: String,
+    /// The mount that is watched for the disk this one is on.
+    pub watched: Option<String>,
+}
+
+/// `None` where nothing is mounted at `mount`.
+pub fn mounted(mount: &str) -> std::io::Result<Option<Mounted>> {
+    let bytes = std::fs::read("/proc/self/mountinfo")?;
+    Ok(mounted_in(&String::from_utf8_lossy(&bytes), mount, removable))
+}
+
+fn mounted_in(mountinfo: &str, mount: &str, removable: impl Fn(&str) -> bool) -> Option<Mounted> {
+    let of = |mount: &str| {
+        let lines = mountinfo.lines().rev();
+        lines.filter_map(|l| l.split_once(" - ")).find_map(|(before, after)| {
+            let mut before = before.split_whitespace().skip(2);
+            let (device, point) = (before.next()?, before.nth(1)?);
+            (unescape(point) == mount).then_some((device, after.split_whitespace().next()?))
+        })
+    };
+    let (device, file_system) = of(mount)?;
+    let same_disk = |w: &String| of(w).is_some_and(|w| w.0 == device);
+    Some(Mounted {
+        file_system: file_system.to_owned(),
+        watched: watched(mountinfo, removable).into_iter().find(same_disk),
+    })
+}
+
 fn below_media(mount: &str) -> bool {
     ["/media", "/run/media"].iter().any(|p| Path::new(mount).starts_with(p))
 }
