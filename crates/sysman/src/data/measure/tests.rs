@@ -302,6 +302,17 @@ fn stop_ends_the_whole_tree_also_what_does_not_listen() {
 }
 
 #[test]
+fn stop_does_not_end_with_the_command_when_a_child_goes_on() {
+    let child = "(trap '' TERM; while :; do sleep 0.1; done) & echo $!; sleep 60";
+    let run = start_with(no_systemd(), child, Path::new("/"), Options::default()).unwrap();
+    let pid = printed(&run, 1).remove(0);
+    thread::sleep(Duration::from_millis(100));
+    run.stop();
+    let (report, _) = finished(&run);
+    assert!(report.left.is_empty() && !alive(&pid));
+}
+
+#[test]
 fn a_command_that_listens_can_end_in_its_own_way() {
     let run = start_with(
         no_systemd(),
