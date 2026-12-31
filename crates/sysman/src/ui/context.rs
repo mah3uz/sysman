@@ -71,6 +71,8 @@ pub enum Subject {
     /// For Ask: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
+    /// One that is kept, by its id.
+    Case(String),
 }
 
 impl Link {

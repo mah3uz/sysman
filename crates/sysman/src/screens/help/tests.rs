@@ -20,6 +20,7 @@ use crate::ui::windows::{self, Which};
 
 mod two_windows;
 mod with_assistant;
+mod with_cases;
 mod with_files;
 
 macro_rules! machine {

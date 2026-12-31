@@ -76,12 +76,19 @@ pub fn body_said(text: impl Into<SharedString>, cx: &App) -> Div {
     sentence(cx).child(said(text))
 }
 
-pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+fn exact(cx: &App) -> Div {
     let t = theme(cx);
-    div()
-        .font_family(t.mono.clone())
-        .text_size(t.caption)
-        .child(text.into())
+    div().font_family(t.mono.clone()).text_size(t.caption)
+}
+
+pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    exact(cx).child(text.into())
+}
+
+/// [`mono`] that a screen reader can reach.
+#[track_caller]
+pub fn mono_said(text: impl Into<SharedString>, cx: &App) -> Div {
+    exact(cx).child(said(text))
 }
 
 /// A label and its value as one thing to a screen reader.

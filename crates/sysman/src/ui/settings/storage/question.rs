@@ -26,10 +26,10 @@ use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::{room, titled};
 use crate::ui::widgets::text::{body_said, caption_said, footnote_said, said};
 
-const WIDTH: f32 = 540.;
+pub(super) const WIDTH: f32 = 540.;
 const HEIGHT: f32 = 520.;
 const FOOTER: f32 = 44.;
-const DAYS: u32 = 30;
+pub(super) const DAYS: u32 = 30;
 const STAYS: [&str; 3] = [
     "Open alerts and the names of programs that are running stay.",
     "The system’s own log is not touched.",
@@ -112,9 +112,7 @@ impl Question {
         match self.which {
             Which::Everything => {}
             Which::Older => {
-                let days = value(&self.days).parse().ok().filter(|days| *days > 0);
-                let to = days.and_then(|days| days_ago(days, now, tz));
-                plan.to = Some(to.ok_or("Enter a whole number of days, at least 1.")?);
+                plan.to = Some(older_than(&self.days, now, tz, cx)?);
             }
             Which::Between => {
                 let times = typed(&value(&self.from), &value(&self.to), 1, now as u64 * 1_000_000, tz)?;
@@ -151,31 +149,14 @@ impl Question {
 
     fn times(&self, notes: &[String], plan: Option<&Plan>, now: i64, cx: &App) -> Option<Div> {
         let t = theme(cx);
-        let line = || div().flex().flex_row().flex_wrap().items_center().gap(rem_px(8.));
-        let word = |text: &'static str| div().text_size(t.panel_title).child(said(text));
-        let field = |input: &Entity<InputState>, name: &'static str, width: f32| {
-            div().w(rem_px(width)).child(
-                Input::new(input)
-                    .aria_label(name)
-                    .small()
-                    .border_color(t.control_border),
-            )
-        };
         let chosen = match self.which {
             Which::Everything => return None,
-            Which::Older => line()
-                .child(word("Older than"))
-                .child(field(&self.days, "Days", 64.))
-                .child(word("days"))
-                .children(
-                    plan.and_then(|p| p.to)
-                        .map(|to| caption_said(format!("which is before {}", moment(to, now)), cx)),
-                ),
+            Which::Older => older(&self.days, plan.and_then(|p| p.to), now, cx),
             Which::Between => line()
-                .child(word("From"))
-                .child(field(&self.from, "From", 196.))
-                .child(word("to"))
-                .child(field(&self.to, "To", 196.)),
+                .child(word("From", cx))
+                .child(field(&self.from, "From", 196., cx))
+                .child(word("to", cx))
+                .child(field(&self.to, "To", 196., cx)),
         };
         let hint = (self.which == Which::Between).then(|| {
             caption_said(
@@ -282,14 +263,7 @@ impl Question {
         let close = |label: &'static str| {
             button("storage-question-close", label, cx).on_click(|_, window, cx| window.close_dialog(cx))
         };
-        let line = div()
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap(rem_px(8.));
+        let line = line().flex_shrink_0().justify_end();
         if self.taken || self.eraser.read(cx).blocked(cx).is_some() {
             return line.child(close("Close"));
         }
@@ -298,22 +272,56 @@ impl Question {
             .loading(self.sending)
             .disabled(plan.is_none() || self.sending)
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
-        let t = theme(cx);
-        let warning = div()
-            .flex_1()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(7.))
-            .text_color(t.ink(Tone::Bad.colour(t)))
-            .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
-            .child(
-                body_said("This cannot be undone.", cx)
-                    .flex_shrink_0()
-                    .font_weight(t.weight_semibold),
-            );
-        line.child(warning).child(close("Cancel")).child(delete)
+        line.child(for_good(cx)).child(close("Cancel")).child(delete)
     }
+}
+
+pub(super) fn line() -> Div {
+    div().flex().flex_row().flex_wrap().items_center().gap(rem_px(8.))
+}
+
+fn word(text: &'static str, cx: &App) -> Div {
+    div().text_size(theme(cx).panel_title).child(said(text))
+}
+
+fn field(input: &Entity<InputState>, name: &'static str, width: f32, cx: &App) -> Div {
+    div().w(rem_px(width)).child(
+        Input::new(input)
+            .aria_label(name)
+            .small()
+            .border_color(theme(cx).control_border),
+    )
+}
+
+pub(super) fn older(days: &Entity<InputState>, to: Option<i64>, now: i64, cx: &App) -> Div {
+    line()
+        .child(word("Older than", cx))
+        .child(field(days, "Days", 64., cx))
+        .child(word("days", cx))
+        .children(to.map(|to| caption_said(format!("which is before {}", moment(to, now)), cx)))
+}
+
+pub(super) fn older_than(days: &Entity<InputState>, now: i64, tz: &TimeZone, cx: &App) -> Result<i64, String> {
+    let days = days.read(cx).value().trim().parse().ok().filter(|days| *days > 0);
+    let to = days.and_then(|days| days_ago(days, now, tz));
+    to.ok_or("Enter a whole number of days, at least 1.".into())
+}
+
+pub(super) fn for_good(cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex_1()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(7.))
+        .text_color(t.ink(Tone::Bad.colour(t)))
+        .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
+        .child(
+            body_said("This cannot be undone.", cx)
+                .flex_shrink_0()
+                .font_weight(t.weight_semibold),
+        )
 }
 
 fn sentences(plan: &Plan) -> impl Iterator<Item = &'static str> {

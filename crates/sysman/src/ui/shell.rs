@@ -35,6 +35,7 @@ use crate::screens::gpu::Gpu;
 use crate::screens::groups::Groups;
 use crate::screens::hardware::Hardware;
 use crate::screens::help::Help;
+use crate::screens::help::cases::Cases;
 #[cfg(debug_assertions)]
 use crate::screens::help::picture;
 use crate::screens::insights::Insights;
@@ -470,6 +471,7 @@ fn view_for(link: &Link, view: View) -> View {
     match link.subject {
         Some(Subject::SignIns | Subject::Accounts | Subject::Activity(_)) => View::Security,
         Some(Subject::Port(_)) => View::Connections,
+        Some(Subject::Case(_)) => View::Cases,
         _ => view,
     }
 }
@@ -1157,8 +1159,7 @@ fn mount(
         View::Security => return keeping(kept, cx, |kept, cx| Security::new(kept, link, cx)),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
         View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
-        #[cfg(debug_assertions)]
-        View::Cases => return Mounted::plain(cx.new(picture::cases::Cases::new)),
+        View::Cases => return keeping(kept, cx, |kept, cx| Cases::new(kept, link, cx)),
     }
     match tab {
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),

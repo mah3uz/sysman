@@ -2,6 +2,7 @@ mod answer;
 mod asking;
 mod assistant;
 mod cards;
+pub mod cases;
 mod changed;
 mod files;
 mod guard;
@@ -32,6 +33,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::data::cases::Match;
 use crate::data::cause::{self, Cause, SinceYesterday, Start, Thing, only_changes};
 use crate::data::insights::Insight;
 use crate::data::live::Live;
@@ -120,6 +122,15 @@ struct Tried {
     result: Option<Result<(), ActError>>,
 }
 
+/// An answer on its way to be a case.
+#[derive(Debug, Clone, PartialEq)]
+enum Keeping {
+    Saving,
+    /// Its id.
+    As(String),
+    Failed(String),
+}
+
 /// What was wrong when the same was asked before.
 #[derive(Debug, Clone, PartialEq)]
 struct Before {
@@ -136,6 +147,9 @@ struct Asked {
     done: bool,
     before: Option<Rc<Before>>,
     tried: Option<Tried>,
+    /// Older cases with the same signs, the best first.
+    like: Vec<Match>,
+    keeping: Option<Keeping>,
     open: BTreeSet<Fold>,
 }
 
@@ -144,6 +158,13 @@ impl Asked {
         match self.reply.as_deref() {
             Some(Reply::Cause(answer)) => &answer.causes,
             _ => &[],
+        }
+    }
+
+    fn case(&self) -> Option<String> {
+        match &self.keeping {
+            Some(Keeping::As(id)) => Some(id.clone()),
+            _ => None,
         }
     }
 }
@@ -352,13 +373,7 @@ impl Help {
                 return;
             }
             // edited, it is still about the same moment
-            let moment = match start {
-                Start::Thing { at_us, .. } => at_us,
-                Start::Line(line) => line.at_us,
-                Start::Moment(us) | Start::WordsAt(_, us) => Some(us),
-                Start::Words(_) => None,
-            };
-            if let Some(us) = moment.filter(|_| !only_changes(text)) {
+            if let Some(us) = moment(&start).filter(|_| !only_changes(text)) {
                 let start = Start::WordsAt(text.to_owned(), us);
                 self.ask(text.to_owned(), Question::Cause(start), None, None, cx);
                 return;
@@ -573,7 +588,9 @@ impl Help {
         let Some(reply) = asked.reply.as_deref().filter(|_| asked.done) else {
             return Some("Looking at this computer…".into());
         };
-        Some(match reply {
+        let before = answer::seen_before(asked).map(|said| format!("Seen before: {said} "));
+        let before = before.unwrap_or_default();
+        let said = match reply {
             Reply::Changes(changes) => changed::title(changes),
             Reply::Cause(answer) => match answer.causes.split_first() {
                 Some((first, rest)) => {
@@ -586,7 +603,8 @@ impl Help {
                 }
                 None => question::said(answer).title,
             },
-        })
+        };
+        Some(before + &said)
     }
 
     fn entry(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -610,6 +628,16 @@ impl Help {
             .pt(rem_px(20.))
             .when(last, |d| d.pb(rem_px(8.)));
         div().id(("help-entry", i)).child(you).child(sysman).into_any_element()
+    }
+}
+
+/// The time that is asked about, where it is not now.
+fn moment(start: &Start) -> Option<u64> {
+    match start {
+        Start::Thing { at_us, .. } => *at_us,
+        Start::Line(line) => line.at_us,
+        Start::Moment(us) | Start::WordsAt(_, us) => Some(*us),
+        Start::Words(_) => None,
     }
 }
 

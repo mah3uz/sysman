@@ -1,0 +1,260 @@
+use gpui::{
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
+};
+use gpui_component::Icon;
+use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
+
+use super::fields::Form;
+use super::{Cases, Row, ended, quoted};
+use crate::data::cases::{Broken, Case, Line, Note, State, Tried, date};
+use crate::data::logs::now_us;
+use crate::screens::help::question::{icon, when};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::callout::callout;
+use crate::ui::widgets::confirm::Confirm;
+use crate::ui::widgets::fold::fold;
+use crate::ui::widgets::inspector::{
+    action, actions, copyable, facts_card, inspector, section, sections, state_line, title_whole,
+};
+use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::mark::{Tone, status_said};
+use crate::ui::widgets::permission::words;
+use crate::ui::widgets::state::command;
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said, mono_said};
+
+/// Of the evidence, before the rest is asked for.
+const FIRST: usize = 3;
+/// The source of what sysman said itself, beside what it read.
+const SYSMAN: &str = "sysman";
+
+impl Cases {
+    pub(super) fn details(&self, _: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let parts = match &self.rows()[self.at()?] {
+            Row::Case(case) => self.case(case, cx),
+            Row::Broken(broken) => self.broken(broken, cx),
+        };
+        let notice = self.notice.as_ref().map(|n| {
+            let tint = Tone::Warning.colour(theme(cx));
+            callout(IconName::TriangleAlert, tint, n.title.clone(), n.detail.clone(), cx)
+        });
+        let [head, foot] = parts;
+        Some(
+            inspector("case-inspector", cx)
+                .track_scroll(&self.details)
+                .child(head.children(notice).child(foot))
+                .into_any_element(),
+        )
+    }
+
+    fn case(&self, case: &Case, cx: &mut Context<Self>) -> [Div; 2] {
+        let t = theme(cx);
+        let tz = TimeZone::system();
+        let by = case.by.as_ref().map_or_else(String::new, |by| format!(" by {by}"));
+        let (tone, word) = ended(case.state);
+        let since = match case.closed_us {
+            Some(us) => format!("closed on {}", date(us, &tz)),
+            None => "not closed yet".into(),
+        };
+        // who closed it is not kept, so both are quoted where an assistant had a hand in the case
+        let other = case.by.as_deref();
+        let other = other.or_else(|| case.tried.iter().find_map(|t| t.by.as_deref()));
+        let text =
+            |icon, title, text: &str, by, cx: &App| section(icon, title, cx).child(body_said(quoted(text, by), cx));
+        let cause = case.cause.as_deref();
+        let cause = cause.map(|c| text(IconName::Search, "What was wrong", c, other, cx));
+        let fix = case.fix.as_deref().filter(|_| case.state != State::Helped);
+        let fix = fix.map(|f| text(IconName::PencilLine, "What was done", f, other, cx));
+        let helped = case.helped();
+        let helped = helped.map(|h| text(IconName::CircleCheck, "What helped", h, other, cx));
+        let head = sections()
+            .child(title_whole(
+                Icon::new(case.things.first().map_or(IconName::LifeBuoy, icon)).text_color(t.text_secondary),
+                quoted(&case.title, case.by.as_deref()),
+                format!("Opened on {}{by}", date(case.opened_us, &tz)),
+                self.closes(cx),
+                cx,
+            ))
+            .child(state_line(tone.colour(t), word, since, "", cx))
+            .children(cause)
+            .children(fix)
+            .children(helped)
+            .child(self.seen(case, cx))
+            .when(!case.tried.is_empty(), |d| {
+                let all = case.tried.iter().enumerate().map(|(i, t)| tried(i, t, cx));
+                d.child(
+                    section(IconName::ListChecks, "What was tried", cx)
+                        .gap(rem_px(12.))
+                        .children(all),
+                )
+            })
+            .when(!case.notes.is_empty(), |d| {
+                let all = case.notes.iter().enumerate().map(|(i, n)| note(i, n, cx));
+                d.child(section(IconName::Pencil, "Notes", cx).gap(rem_px(12.)).children(all))
+            });
+        let foot = match self.form(cx) {
+            Some(form) => div().child(form),
+            None => self.what_to_do(case, cx),
+        };
+        [head, foot]
+    }
+
+    fn closes(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |_, cx| {
+            this.update(cx, |this, cx| this.select(None, cx)).ok();
+        }
+    }
+
+    fn seen(&self, case: &Case, cx: &mut Context<Self>) -> Div {
+        let (own, read): (Vec<&Line>, Vec<&Line>) = case.evidence.iter().partition(|l| l.source == SYSMAN);
+        let shown = if self.all_evidence { read.len() } else { FIRST };
+        let lines = read.iter().take(shown).enumerate().map(|(i, l)| {
+            let from = match l.at_us {
+                Some(us) => format!("{}, {}", l.source, when(us, now_us())),
+                None => l.source.clone(),
+            };
+            div()
+                .id(("case-evidence", i))
+                .child(caption_said(from, cx))
+                .child(mono_said(l.text.clone(), cx))
+        });
+        let card = (!read.is_empty()).then(|| facts_card(cx).children(lines));
+        let label = match self.all_evidence {
+            true => "Show less".to_owned(),
+            false => format!("{} more", read.len().saturating_sub(FIRST)),
+        };
+        let this = cx.entity().downgrade();
+        let rest = fold("case-all-evidence", label, self.all_evidence, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.all_evidence = !this.all_evidence;
+                cx.notify();
+            })
+            .ok();
+        });
+        section(IconName::Eye, "What sysman saw", cx)
+            .child(caption_said(format!("About {}", when(case.from_us, now_us())), cx))
+            .children(
+                own.iter()
+                    .enumerate()
+                    .map(|(i, l)| div().id(("case-said", i)).child(body_said(l.text.clone(), cx))),
+            )
+            .when(case.signs.is_empty(), |d| {
+                d.child(footnote_said(
+                    "sysman found no sign of trouble that it can compare by.",
+                    cx,
+                ))
+            })
+            .children(card)
+            .when(read.len() > FIRST, |d| d.child(rest))
+    }
+
+    fn what_to_do(&self, case: &Case, cx: &mut Context<Self>) -> Div {
+        let write = |id: &'static str, icon, label: &'static str, form, cx: &mut Context<Self>| {
+            let case = case.clone();
+            action(id, icon, label).on_click(cx.listener(move |this, _, _, cx| this.write(form, &case, cx)))
+        };
+        let close = match case.state {
+            State::Open => "Close case",
+            _ => "Change how it ended",
+        };
+        let copied = case.clone();
+        let copy = action("case-copy", IconName::Copy, "Copy report")
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_report(&copied, cx)));
+        actions()
+            .child(write("case-note", IconName::Pencil, "Add note", Form::Note, cx))
+            .child(write(
+                "case-tried",
+                IconName::ListChecks,
+                "Add what was tried",
+                Form::Tried,
+                cx,
+            ))
+            .child(write("case-close", IconName::CircleCheck, close, Form::Close, cx))
+            .child(copy)
+            .child(self.delete(
+                case.id.clone(),
+                format!("Delete “{}”?", case.title),
+                "What was seen, tried and noted goes with it. It cannot be undone.",
+                cx,
+            ))
+    }
+
+    fn delete(&self, id: String, title: String, explain: &'static str, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        action("case-delete", IconName::Trash, "Delete case").on_click(move |_, window, cx| {
+            let (this, id) = (this.clone(), id.clone());
+            Confirm {
+                title: title.clone().into(),
+                explain: explain.into(),
+                action: "Delete case",
+                danger: true,
+            }
+            .ask(
+                move |_, cx| {
+                    this.update(cx, |this, cx| this.remove(id.clone(), cx)).ok();
+                },
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn broken(&self, broken: &Broken, cx: &mut Context<Self>) -> [Div; 2] {
+        let t = theme(cx);
+        let path = broken.path.display().to_string();
+        let head = sections()
+            .child(title_whole(
+                Icon::new(IconName::FileText).text_color(t.text_secondary),
+                format!("{}.json", broken.id),
+                "A case that sysman cannot read",
+                self.closes(cx),
+                cx,
+            ))
+            .child(body_said(broken.why.clone(), cx))
+            .child(footnote_said(
+                "The file stays as it is. sysman does not write to it.",
+                cx,
+            ))
+            .child(copyable("case-path", "File", Some(path), "", cx));
+        let delete = self.delete(
+            broken.id.clone(),
+            format!("Delete {}.json?", broken.id),
+            "A newer sysman may still be able to read it. It cannot be undone.",
+            cx,
+        );
+        [head, actions().child(delete)]
+    }
+}
+
+fn tried(i: usize, tried: &Tried, cx: &App) -> impl IntoElement + use<> {
+    let (tone, word) = match tried.helped {
+        Some(true) => ended(State::Helped),
+        Some(false) => ended(State::DidNotHelp),
+        None => (Tone::Quiet, "Not known if it helped"),
+    };
+    let line = div().flex().flex_row().items_center().gap(rem_px(4.));
+    div()
+        .id(("case-tried", i))
+        .flex()
+        .flex_col()
+        .gap(rem_px(4.))
+        .child(wrote(tried.by.as_deref(), &tried.what, tried.at_us, cx))
+        .children(tried.command.clone().map(|c| line.children(command(c, cx))))
+        .child(caption_said("", cx).child(status_said(tone.colour(theme(cx)), word)))
+}
+
+fn note(i: usize, note: &Note, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(("case-note", i))
+        .child(wrote(note.by.as_deref(), &note.text, note.at_us, cx))
+}
+
+fn wrote(by: Option<&str>, text: &str, at_us: u64, cx: &App) -> Div {
+    let at = when(at_us, now_us());
+    match by {
+        Some(name) => words(format!("{name}, {at}"), text.to_owned(), cx),
+        None => div().child(caption_said(at, cx)).child(body_said(text.to_owned(), cx)),
+    }
+}

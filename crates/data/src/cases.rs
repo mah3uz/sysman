@@ -22,7 +22,7 @@ pub const FILE_MAX: usize = 1_000_000;
 pub const LINES_MAX: usize = 200;
 pub const LINE_MAX: usize = 500;
 const TITLE_MAX: usize = 200;
-const WORDS_MAX: usize = 2000;
+pub const WORDS_MAX: usize = 2000;
 const NAME_MAX: usize = 100;
 // Redaction comes before the cut, so this only bounds its cost.
 const REDACT_MAX: usize = 4000;
