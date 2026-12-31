@@ -134,6 +134,9 @@ pub(super) fn folder(env: &Env, folder: &Path, levels: usize) -> Size {
     }
     let closed = find_files::skipped(folder, Cross::None, &env.mounts);
     size.open = env.programs.holds(folder);
+    // what is left of a program's folder is looked at piece by piece, and a piece can be named itself
+    let own = folder.file_name().filter(|_| levels > 0).and_then(kept);
+    size.kept.extend(own.map(String::from));
     let found = Mutex::new(size);
     let visit = |entry: Result<DirEntry, ignore::Error>| {
         if env.stopped() {

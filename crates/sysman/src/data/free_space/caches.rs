@@ -253,18 +253,18 @@ fn rule_of(cache: &Path, path: &Path) -> Option<&'static Rule> {
 }
 
 pub(super) fn running(env: &Env, cache: &Path, folder: &Path) -> bool {
-    let runs = |rule: &Rule| rule.processes.iter().any(|p| env.programs.runs(p));
-    env.programs.holds(folder)
-        || match rule_of(cache, folder) {
-            Some(rule) => runs(rule),
-            None => top(cache, folder).is_some_and(|top| env.programs.runs(&top.to_lowercase())),
-        }
+    if let Some(rule) = rule_of(cache, folder) {
+        return env.programs.holds(folder) || rule.processes.iter().any(|p| env.programs.runs(p));
+    }
+    top(cache, folder).is_some_and(|top| {
+        let name = find_files::shown(top.file_name().unwrap_or_default());
+        env.programs.holds(&top) || env.programs.runs(&name.to_lowercase())
+    })
 }
 
 /// The program's own folder that `path` is in.
-fn top(cache: &Path, path: &Path) -> Option<String> {
-    let first = path.strip_prefix(cache).ok()?.components().next()?;
-    Some(find_files::shown(first.as_os_str()))
+fn top(cache: &Path, path: &Path) -> Option<PathBuf> {
+    Some(cache.join(path.strip_prefix(cache).ok()?.components().next()?))
 }
 
 /// Folders below the cache folder that have an item of their own.
@@ -301,14 +301,11 @@ fn others(env: &Env, named: &[PathBuf], folder: &Path) -> Vec<PathBuf> {
     inner.iter().flat_map(|p| others(env, named, p)).collect()
 }
 
-/// Whether `path` is still one that no rule names.
+/// Whether no rule names `path`, a folder in it or one it is in.
 pub(super) fn unknown(env: &Env, cache: &Path, path: &Path) -> bool {
-    let first = path.strip_prefix(cache).ok().and_then(|p| p.components().next());
-    first.is_some_and(|first| {
-        others(env, &named(env, cache), &cache.join(first))
-            .iter()
-            .any(|p| p == path)
-    })
+    let named = named(env, cache);
+    let apart = !named.iter().any(|n| n.starts_with(path) || path.starts_with(n));
+    path != cache && path.starts_with(cache) && apart
 }
 
 pub(super) fn apps(env: &Env, out: &Out) {

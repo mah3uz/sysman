@@ -232,6 +232,12 @@ pub(super) fn inspect(
     levels: usize,
     stop: &Stop,
 ) -> Result<Found, String> {
+    let own = Some(&held.name)
+        .filter(|_| levels > 0)
+        .and_then(|name| measure::kept(name));
+    if let Some(own) = own.filter(|own| !told.contains(*own)) {
+        return Err(new_since(own));
+    }
     let dir = openat(&held.dir, ".", LIST, Mode::empty()).map_err(why)?;
     let top = fstat(&dir).map_err(why)?;
     let mut look = Look {

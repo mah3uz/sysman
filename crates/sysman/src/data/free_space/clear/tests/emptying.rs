@@ -75,7 +75,8 @@ fn what_is_restored_at_any_moment_stays() {
         // one file may be on its way out at the very moment
         assert!(files_below(&home) + 1 >= restored, "{restored} {done:?}");
         if files_below(&home) > 0 {
-            assert!(done.text.contains("moved meanwhile"), "{done:?}");
+            let told = ["moved meanwhile", "changed after sysman looked"];
+            assert!(told.iter().any(|t| done.text.contains(t)), "{done:?}");
         }
         assert_eq!(names(&f.path(&format!("{TRASH}/files"))), [""; 0]);
         assert_eq!(names(&f.path(&format!("{TRASH}/info"))), [""; 0]);

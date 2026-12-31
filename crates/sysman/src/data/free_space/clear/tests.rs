@@ -10,6 +10,8 @@ use super::super::tests::{Fixture, MB, look};
 use super::super::{Part, Rule, Way, disks, item_at, nothing_worth, projects};
 use super::*;
 
+mod deciding;
+mod deleting;
 mod emptying;
 mod looking;
 
@@ -201,7 +203,10 @@ fn what_is_swapped_in_at_the_last_moment_is_put_back() {
     fs::rename(&path, f.path("home/moved")).unwrap();
     let work = f.write("home/.cache/editor/work", 100);
     let did = step.to_trash(&|_| f.env(&[]), &path, &step.seen[0], ready);
-    assert!(did.removed == Removed::None && did.left[0].1.contains("put back"), "{did:?}");
+    assert!(
+        did.removed == Removed::None && did.left[0].1.contains("put back"),
+        "{did:?}"
+    );
     assert!(work.exists());
     assert_eq!(count(&f.path(&format!("{TRASH}/files"))), 0);
     assert_eq!(count(&f.path(&format!("{TRASH}/info"))), 0);
@@ -259,7 +264,10 @@ fn logins_or_another_tools_downloads_that_arrived_since_are_kept() {
         }
     };
     let moved = with("UV_CACHE_DIR", uv.parent().unwrap().into());
-    left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "no longer a folder that sysman would offer");
+    left(
+        &run_in(&f, Plan::of([&editor]), &moved).0[0],
+        "no longer a folder that sysman would offer",
+    );
     // a program's settings kept in there are not a cache either
     let moved = with("XDG_CONFIG_HOME", f.path("home/.cache/editor/deep"));
     left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "settings and saved work");
