@@ -5,6 +5,7 @@ use gpui::{AssetSource, Result, SharedString};
 pub mod actions;
 pub mod ask;
 pub mod ask_window;
+pub mod assistants;
 pub mod closing;
 pub mod context;
 pub mod did;
@@ -132,6 +133,7 @@ gpui_kit_assets::icon_assets!(
         Image,
         CircleSlash,
         LifeBuoy,
+        Bot,
         Hand,
         Router,
         User,

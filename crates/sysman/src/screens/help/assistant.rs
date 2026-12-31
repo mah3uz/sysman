@@ -18,6 +18,7 @@ use crate::data::assist::{
 };
 use crate::data::cause::Start;
 use crate::data::logs::now_us;
+use crate::ui::assistants::{Assistants, Changed, assistants};
 use crate::ui::widgets::picture::Picture;
 
 const METER: Duration = Duration::from_secs(2);
@@ -297,6 +298,10 @@ pub struct Assistant {
     /// `None` until it was looked for.
     choices: Option<Vec<Choice>>,
     looking: bool,
+    /// One was set up or removed while it was looked for.
+    again: bool,
+    /// The name of the one to use first, where more than one is ready.
+    first: Option<String>,
     pub find: fn() -> Vec<Choice>,
     pub start: Starter,
     pub offer: Option<Offer>,
@@ -338,12 +343,17 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
     }
     let new = cx.new(|cx: &mut Context<Assistant>| {
         cx.on_app_quit(Assistant::quit).detach();
+        let known = assistants(cx);
+        cx.subscribe(&known, |this: &mut Assistant, _, _: &Changed, cx| this.look(cx))
+            .detach();
+        cx.observe(&known, Assistant::prefer).detach();
         Assistant {
             talk: Asking::default(),
             choices: None,
             looking: false,
-            // a test must never find or start a real one
-            find: if cfg!(test) { Vec::new } else { assist::choices },
+            again: false,
+            first: known.read(cx).first(),
+            find: finder(),
             start: Box::new(if cfg!(test) {
                 |_, _, _, _| unreachable!("a test starts only its own")
             } else {
@@ -372,6 +382,15 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
     });
     cx.set_global(Shared(new.clone()));
     new
+}
+
+/// A test must never find a real one, nor a picture.
+fn finder() -> fn() -> Vec<Choice> {
+    #[cfg(debug_assertions)]
+    if crate::ui::assistants::scene::ways().is_some() {
+        return crate::ui::assistants::scene::choices;
+    }
+    if cfg!(test) { Vec::new } else { assist::choices }
 }
 
 #[cfg(not(test))]
@@ -406,14 +425,39 @@ impl Assistant {
     }
 
     pub fn usable(&self) -> Option<&Choice> {
-        self.choices()?.iter().find(|c| c.problem().is_none())
+        let mut ready = self.choices()?.iter().filter(|c| c.problem().is_none());
+        let any = ready.clone().next();
+        ready.find(|c| Some(c.name) == self.first.as_deref()).or(any)
+    }
+
+    fn prefer(&mut self, known: Entity<Assistants>, cx: &mut Context<Self>) {
+        let first = known.read(cx).first();
+        if self.first != first {
+            self.first = first;
+            cx.notify();
+        }
+    }
+
+    /// Nobody here can look at a file. False while that is not known.
+    pub fn nobody(&self) -> bool {
+        self.choices.is_some() && self.whom().is_none()
+    }
+
+    /// Before the first question: who could go on with it, and whether the desktop takes screenshots.
+    pub fn look_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.choices.is_none() {
+            self.look(cx);
+        }
+        self.ask_for_camera(cx);
     }
 
     /// Again after each answer, so that one that was installed meanwhile is there.
     pub fn look(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.looking, true) {
+            self.again = true;
             return;
         }
+        assistants(cx).update(cx, |all, cx| all.look(cx));
         let find = self.find;
         let task = cx.background_executor().spawn(async move { find() });
         cx.spawn(async move |this, cx| {
@@ -423,6 +467,9 @@ impl Assistant {
                 if this.offer.is_none() && this.choices.as_ref() != Some(&found) {
                     this.choices = Some(found);
                     cx.notify();
+                }
+                if std::mem::take(&mut this.again) {
+                    this.look(cx);
                 }
             })
             .ok();
@@ -652,9 +699,14 @@ impl Assistant {
     fn whom(&self) -> Option<&Choice> {
         let offered = self.offer.as_ref().map(|o| &o.choice);
         offered.or_else(|| {
-            let talking = self.talking.as_ref().filter(|t| t.ending().is_none())?;
-            Some(&talking.offer.choice)
+            let talking = self.talking.as_ref().filter(|t| t.ending().is_none());
+            talking.map_or_else(|| self.usable(), |t| Some(&t.offer.choice))
         })
+    }
+
+    /// What is added waits at a question for sysman, and goes to an assistant only once the user continues with one.
+    pub fn only_waits(&self) -> bool {
+        self.offer.is_none() && self.talking.as_ref().is_none_or(|t| t.ending().is_some())
     }
 
     pub fn takes_files(&self) -> bool {
@@ -664,7 +716,10 @@ impl Assistant {
     /// The name of who gets the next message, and who gets it with them.
     pub fn receiver(&self) -> Option<(String, String)> {
         let choice = self.whom()?;
-        let talking = self.talking.as_ref().filter(|_| self.offer.is_none());
+        let talking = self
+            .talking
+            .as_ref()
+            .filter(|_| !self.only_waits() && self.offer.is_none());
         let name = talking.map_or_else(|| choice.name.to_owned(), |t| t.assist.name.clone());
         Some((name, choice.reader()))
     }
@@ -672,7 +727,10 @@ impl Assistant {
     /// Whether who gets the next message looks at pictures. `None` when that is not known before it runs.
     pub fn sees(&self) -> Option<bool> {
         let name = self.whom()?.name;
-        let talking = self.talking.as_ref().filter(|_| self.offer.is_none());
+        let talking = self
+            .talking
+            .as_ref()
+            .filter(|_| !self.only_waits() && self.offer.is_none());
         let now = talking.and_then(|t| t.assist.takes_pictures());
         now.or_else(|| self.sees.get(name).copied())
     }
@@ -764,7 +822,7 @@ impl Assistant {
         cx.spawn(async move |this, cx| {
             let picked = asked.await;
             this.update(cx, |this, cx| match picked {
-                Ok(Ok(Some(paths))) if this.takes_files() => {
+                Ok(Ok(Some(paths))) => {
                     this.add(paths.into_iter().map(Source::File).collect(), cx);
                 }
                 Ok(Err(why)) => {
@@ -824,9 +882,7 @@ impl Assistant {
                 };
                 this.update(cx, |this, cx| {
                     this.shot = None;
-                    if this.takes_files()
-                        && let Some(taken) = taken.transpose()
-                    {
+                    if let Some(taken) = taken.transpose() {
                         let key = this.tray.put(String::new(), cx.focus_handle());
                         let taken = taken.map(|shot| (shot.attachment, Some(shot.left_at)));
                         this.tray.done(key, taken);
@@ -915,6 +971,19 @@ impl Assistant {
         cx.notify();
     }
 
+    /// For a new question. Files that wait at its field go along; those of a message to who still runs do not.
+    pub fn make_room(&mut self, cx: &mut Context<Self>) {
+        let kept = self
+            .only_waits()
+            .then(|| (std::mem::take(&mut self.tray), self.shot.take()));
+        self.clear(cx);
+        if let Some((tray, shot)) = kept {
+            (self.tray, self.shot) = (tray, shot);
+            self.tray.quiet();
+            self.show_files(cx);
+        }
+    }
+
     /// Ends whatever runs, and forgets it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.end_talking();
@@ -967,6 +1036,13 @@ impl Assistant {
             why,
             goes_on: format!("{now}. The talk goes on in the main window of sysman, under Ask.").into(),
         })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn wait_with(&mut self, files: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.camera = Some(true);
+        self.tray.put_back(files, || cx.focus_handle());
+        self.show_files(cx);
     }
 
     #[cfg(any(test, debug_assertions))]

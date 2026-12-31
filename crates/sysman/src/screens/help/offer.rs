@@ -12,10 +12,12 @@ use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;
+use crate::ui::assistants::{Line, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::callout::callout;
+use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::inspector::{actions, facts_card};
 use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
@@ -86,6 +88,18 @@ impl Help {
         });
     }
 
+    /// The way to an assistant, where the field below does not show it already.
+    fn set_one_up(&self, cx: &Context<Self>) -> Option<Div> {
+        let shown = Line {
+            place: "help-answer-assistant",
+            all: &self.assistants,
+            ready: None,
+            close: None,
+            as_step: true,
+        };
+        (!self.lacks_reader(cx)).then(|| line(shown, cx)).flatten()
+    }
+
     pub(super) fn continue_with(&self, cx: &Context<Self>) -> AnyElement {
         let assistant = self.assistant.read(cx);
         let t = theme(cx);
@@ -108,6 +122,17 @@ impl Help {
                     .child(step(true, "Was this not enough?", says, cx).flex_wrap().child(button))
                     .into_any_element()
             }
+            (None, Some(_)) if self.can_connect(cx) => {
+                let copy = button("help-report", "Copy report", cx)
+                    .debug_selector(|| "help-report".into())
+                    .icon(Icon::new(IconName::Copy))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
+                let ask = "A report with what sysman found, for a friend or a forum.";
+                inset
+                    .children(self.set_one_up(cx).map(|line| line.py(rem_px(8.))))
+                    .child(step(false, "Or ask a person", ask, cx).flex_wrap().child(copy))
+                    .into_any_element()
+            }
             (None, Some(all)) => {
                 let problem = all.iter().find_map(Choice::problem);
                 let said = problem.map(|p| {
@@ -122,11 +147,14 @@ impl Help {
         }
     }
 
+    fn can_connect(&self, cx: &Context<Self>) -> bool {
+        let all = self.assistants.read(cx);
+        all.at_work().is_some() || all.none_ready() && all.to_connect().is_some()
+    }
+
     fn no_assistant(&self, cx: &Context<Self>) -> AnyElement {
         let report = "A report with what sysman found, for a friend, a forum or the maker. It leaves out your name and \
                       addresses.";
-        let add = "None is installed on this computer. sysman works without one, and finds one by itself once you \
-                   install it.";
         let copy = labelled(Button::new("help-report").small().primary(), "Copy report", cx)
             .icon(Icon::new(IconName::Copy))
             .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
@@ -136,7 +164,10 @@ impl Help {
         });
         let steps = div()
             .child(step(true, "Ask a person", report, cx).child(copy))
-            .child(step(false, "Add an assistant", add, cx));
+            .children(
+                self.set_one_up(cx)
+                    .map(|line| hairline_top(line.py(rem_px(8.)), theme(cx))),
+            );
         frame(cx)
             .child(headline(
                 IconName::LifeBuoy,

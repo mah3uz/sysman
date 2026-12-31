@@ -9,8 +9,10 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use super::Help;
+use super::assistant::Assistant;
 use super::tray::{Source, goes, pasted};
 use crate::data::assist::{Attached, Attachment, Notice};
+use crate::ui::assistants::{Line, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::tile as icon_tile;
@@ -33,6 +35,7 @@ const LINE_CHARS: f32 = 70.;
 const LARGE: (f32, f32) = (900., 560.);
 const UNDER: f32 = 76.;
 
+const ONLY_ASSISTANTS: &str = "Only an assistant can look at files.";
 const HIDES_NOTHING: &str = "sysman can't hide anything in a picture.";
 
 /// What a tile says, however it was filled.
@@ -145,7 +148,7 @@ impl Help {
             .child(div().flex_1().min_w_0().child(name).child(size))
     }
 
-    fn waiting(&self, key: u64, who: &str, cx: &Context<Self>) -> Option<Div> {
+    fn waiting(&self, key: u64, who: Option<&str>, cx: &Context<Self>) -> Option<Div> {
         let assistant = self.assistant.read(cx);
         let entry = assistant.tray.entries.iter().find(|e| e.key == key)?;
         let t = theme(cx);
@@ -156,11 +159,19 @@ impl Help {
             None => ("Reading…".into(), format!("{name} is still being read")),
             Some(_) if held_back => (
                 "Is not sent".into(),
-                format!("Picture {name} is not sent, because {who} can't look at pictures"),
+                format!(
+                    "Picture {name} is not sent, because {} can't look at pictures",
+                    who.unwrap_or("it")
+                ),
             ),
             Some(file) => {
                 let is = kind(file.is_picture());
-                let said = format!("{is} {name}, {}, goes along with your message", file.size());
+                let goes = match who {
+                    _ if !assistant.only_waits() => "goes along with your message".to_owned(),
+                    Some(who) => format!("waits until you continue with {who}"),
+                    None => "waits for an assistant".to_owned(),
+                };
+                let said = format!("{is} {name}, {}, {goes}", file.size());
                 (sized(file.is_picture(), file.size()), said)
             }
         };
@@ -239,16 +250,16 @@ impl Help {
     pub(super) fn tray(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let assistant = self.assistant.read(cx);
         let tray = &assistant.tray;
-        let (name, reader) = assistant.receiver()?;
         if tray.is_empty() {
             return None;
         }
+        let (name, reader) = assistant.receiver().unzip();
         let t = theme(cx);
         let sees = assistant.sees();
         let tiles = tray
             .entries
             .iter()
-            .filter_map(|entry| self.waiting(entry.key, &name, cx));
+            .filter_map(|entry| self.waiting(entry.key, name.as_deref(), cx));
         let tiles = (!tray.entries.is_empty()).then(|| {
             div()
                 .id("help-files")
@@ -256,8 +267,23 @@ impl Help {
                 .overflow_y_scroll()
                 .child(Self::tiles(window).children(tiles))
         });
-        let pictures = tray.files().filter(|f| f.is_picture()).count();
+        let held = div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(8.))
+            .text_color(t.text)
+            .children(tiles)
+            .children(self.refused(&tray.refused, cx))
+            .children(self.named(cx));
         let sight = self.about_sight(cx);
+        if assistant.only_waits() {
+            let goes = name.filter(|_| !tray.entries.is_empty()).map(|name| {
+                let text = format!("Goes to {name} when you continue with it. sysman itself answers only your words.");
+                note(IconName::Paperclip, None, text, cx).px(rem_px(2.))
+            });
+            return Some(held.children(sight.map(|text| warning(text, cx))).children(goes));
+        }
+        let pictures = tray.files().filter(|f| f.is_picture()).count();
         let blind = sight.clone().filter(|_| sees.is_some()).map(|text| warning(text, cx));
         let over = match tray.to_send(sees) {
             Some(Err(why)) => Some(warning(format!("{} Take out what can wait.", why.text), cx)),
@@ -267,7 +293,8 @@ impl Help {
         let unknown = unknown.map(|text| note(IconName::Info, None, text, cx));
         let picture = (pictures > 0 && sees != Some(false)).then(|| {
             let text = format!(
-                "{HIDES_NOTHING} Check that no password or private message is visible. It is sent to {reader}."
+                "{HIDES_NOTHING} Check that no password or private message is visible. It is sent to {}.",
+                reader.as_deref().unwrap_or("it")
             );
             note(IconName::Image, None, text, cx)
         });
@@ -278,21 +305,9 @@ impl Help {
         });
         let notes = [unknown, picture, text].into_iter().flatten();
         let notes: Vec<Div> = notes.map(|note| note.px(rem_px(2.))).collect();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem_px(8.))
-                .children(tiles)
-                .children(self.refused(&tray.refused, cx))
-                .children(self.named(cx))
-                .children(blind)
-                .children(over)
-                .when(!notes.is_empty(), |d| {
-                    d.child(div().flex().flex_col().gap(rem_px(4.)).children(notes))
-                })
-                .text_color(t.text),
-        )
+        Some(held.children(blind).children(over).when(!notes.is_empty(), |d| {
+            d.child(div().flex().flex_col().gap(rem_px(4.)).children(notes))
+        }))
     }
 
     /// What the pictures in the tray run into, if anything.
@@ -302,6 +317,7 @@ impl Help {
         let pictures = assistant.tray.files().filter(|f| f.is_picture()).count();
         match (pictures, assistant.sees()) {
             (0, _) | (_, Some(true)) => None,
+            (_, None) if assistant.only_waits() => None,
             (_, None) => Some(format!(
                 "sysman knows only once {name} runs whether it looks at pictures. If it doesn't, nothing is sent and \
                  your message comes back."
@@ -342,14 +358,7 @@ impl Help {
     }
 
     fn hide(id: &'static str, cx: &Context<Self>) -> Button {
-        named(Button::new(id), "Hide this")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::X))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.assistant.update(cx, |a, cx| a.quiet(cx));
-                this.focus_field(window, cx);
-            }))
+        Self::closes(id, cx, |this, cx| this.assistant.update(cx, |a, cx| a.quiet(cx)))
     }
 
     fn named(&self, cx: &Context<Self>) -> Option<Div> {
@@ -375,9 +384,6 @@ impl Help {
     /// The ways to add something: with words, or as icons where there is nothing yet.
     pub(super) fn adding(&self, words: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let assistant = self.assistant.read(cx);
-        let Some((name, _)) = assistant.receiver() else {
-            return vec![];
-        };
         let way = |id: &'static str, icon: IconName, label: &'static str| {
             if words {
                 action(id, icon, label)
@@ -387,16 +393,17 @@ impl Help {
         };
         let clip = way("help-add-file", IconName::Paperclip, "Add a file")
             .debug_selector(|| "help-add-file".into())
-            .on_click(cx.listener(|this, _, _, cx| this.assistant.update(cx, |a, cx| a.pick(cx))));
+            .on_click(cx.listener(|this, _, _, cx| this.get(Assistant::pick, cx)));
         let mut all = vec![clip.into_any_element()];
         if assistant.camera == Some(true) {
             let blind = assistant.sees() == Some(false);
+            let name = assistant.receiver().map_or_else(String::new, |(name, _)| name);
             let camera = way("help-screenshot", IconName::Camera, "Take a screenshot")
                 .debug_selector(|| "help-screenshot".into())
                 .loading(assistant.shooting())
                 .disabled(blind || assistant.shooting())
                 .when(blind, |b| b.tooltip(format!("{name} can't look at pictures")))
-                .on_click(cx.listener(|this, _, _, cx| this.assistant.update(cx, |a, cx| a.shoot(cx))));
+                .on_click(cx.listener(|this, _, _, cx| this.get(Assistant::shoot, cx)));
             all.push(camera.into_any_element());
         }
         all
@@ -434,14 +441,19 @@ impl Help {
         (!all.is_empty()).then(|| Self::tiles(window).py(rem_px(4.)).children(tiles))
     }
 
-    /// Files from another program. Without an assistant nobody could look at them.
-    pub(super) fn take_in(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
-        if self.assistant.read(cx).takes_files() {
-            self.assistant.update(cx, |a, cx| a.add(sources, cx));
+    /// Where nobody could look at a file, the first click only says so.
+    fn get(&mut self, way: fn(&mut Assistant, &mut Context<Assistant>), cx: &mut Context<Self>) {
+        if self.lacks_reader(cx) || !self.assistant.read(cx).nobody() {
+            self.assistant.update(cx, way);
         } else {
-            self.only_text = true;
+            self.explains = true;
             cx.notify();
         }
+    }
+
+    /// Files from another program.
+    pub(super) fn take_in(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
+        self.assistant.update(cx, |a, cx| a.add(sources, cx));
     }
 
     /// True when something else than text was in the clipboard.
@@ -460,35 +472,105 @@ impl Help {
         any
     }
 
-    fn why_only_text(&self, cx: &gpui::App) -> String {
+    /// Files wait, or are about to be picked, and nobody here can look at them.
+    pub(super) fn lacks_reader(&self, cx: &gpui::App) -> bool {
         let assistant = self.assistant.read(cx);
-        let own = "sysman's own answer uses only text";
-        match (assistant.usable(), assistant.choices()) {
-            (Some(choice), _) => {
-                let name = choice.name;
-                format!("{own}: ask in words first, then continue with {name} and add it there.")
-            }
-            (None, Some(_)) => {
-                format!("{own}, and there is no assistant on this computer that could look at a file or a picture.")
-            }
-            (None, None) => format!("{own}: a file or a picture can only go to an assistant, after the first answer."),
-        }
+        assistant.nobody() && (self.explains || !assistant.tray.entries.is_empty())
     }
 
-    pub(super) fn only_text(&self, cx: &Context<Self>) -> Option<Div> {
-        self.only_text
-            .then(|| note(IconName::Info, None, self.why_only_text(cx), cx).pt(rem_px(8.)))
+    fn why_assistant(&self, cx: &gpui::App) -> String {
+        let then = match self.assistant.read(cx).tray.entries.len() {
+            0 => "Click again to add one anyway: it waits here until an assistant is connected.",
+            1 => "This one waits here until one is connected.",
+            _ => "These wait here until one is connected.",
+        };
+        format!("{ONLY_ASSISTANTS} {then}")
+    }
+
+    /// Under the field: for files that nobody here can look at, or once on the first page.
+    pub(super) fn way_to_assistant(&self, cx: &Context<Self>) -> Option<Div> {
+        let assistant = self.assistant.read(cx);
+        if self.lacks_reader(cx) {
+            let hide = assistant
+                .tray
+                .entries
+                .is_empty()
+                .then(|| Self::closes("help-explained", cx, |this, _| this.explains = false).into_any_element());
+            let why = note(IconName::Info, None, self.why_assistant(cx), cx)
+                .flex_1()
+                .min_w_0();
+            let why = div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(rem_px(6.))
+                .child(why)
+                .children(hide);
+            let way = line(
+                Line {
+                    place: "help-files-assistant",
+                    all: &self.assistants,
+                    ready: None,
+                    close: None,
+                    as_step: false,
+                },
+                cx,
+            );
+            let all = div().flex().flex_col().gap(rem_px(8.)).px(rem_px(2.));
+            return Some(all.child(why).children(way));
+        }
+        let all = self.assistants.read(cx);
+        let first = assistant.talk.asked.is_empty() && assistant.choices().is_some() && !all.closed();
+        let wanted = first && (self.set_up_here || assistant.usable().is_none());
+        let close = Self::closes("help-assistant-close", cx, |this, cx| {
+            this.set_up_here = false;
+            this.assistants.update(cx, |all, cx| {
+                if all.none_ready() {
+                    all.close(cx);
+                }
+            });
+        });
+        let shown = Line {
+            place: "help-assistant",
+            all: &self.assistants,
+            ready: self.set_up_here.then_some("Ask a question, then continue with it."),
+            close: Some(close.into_any_element()),
+            as_step: false,
+        };
+        let shown = wanted.then(|| line(shown, cx)).flatten();
+        shown.map(|line| line.px(rem_px(2.)))
+    }
+
+    fn closes(id: &'static str, cx: &Context<Self>, close: fn(&mut Self, &mut Context<Self>)) -> Button {
+        named(Button::new(id), "Hide this")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::X))
+            .debug_selector(move || id.into())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                close(this, cx);
+                this.focus_field(window, cx);
+                cx.notify();
+            }))
     }
 
     /// Covers the page while files are dragged over it.
     pub(super) fn drop_area(&self, cx: &Context<Self>) -> Div {
         let t = theme(cx);
-        let (title, detail) = match self.assistant.read(cx).receiver() {
+        let assistant = self.assistant.read(cx);
+        let (title, detail) = match assistant.receiver() {
+            Some((name, _)) if assistant.only_waits() => (
+                "Drop it to add it to your question".to_owned(),
+                format!("It goes to {name} only when you continue with it."),
+            ),
             Some((name, _)) => (
                 format!("Drop it to add it to your message to {name}"),
                 "Nothing is sent by that. You see it first.".to_owned(),
             ),
-            None => ("Only an assistant can look at files".to_owned(), self.why_only_text(cx)),
+            None => (
+                "Drop it to add it to your question".to_owned(),
+                format!("{ONLY_ASSISTANTS} It waits here until one is connected."),
+            ),
         };
         let area = div()
             .size_full()
@@ -519,12 +601,13 @@ impl Help {
 
     /// What a screen reader is told after something was added.
     pub(super) fn spoken_files(&self, cx: &gpui::App) -> Option<String> {
-        if self.only_text {
-            return Some(self.why_only_text(cx));
-        }
         let assistant = self.assistant.read(cx);
         let tray = &assistant.tray;
-        assistant.receiver().filter(|_| !tray.is_empty())?;
+        let why = self.lacks_reader(cx).then(|| self.why_assistant(cx));
+        if tray.is_empty() {
+            return why;
+        }
+        let to = if assistant.only_waits() { "question" } else { "message" };
         let refused = tray
             .refused
             .iter()
@@ -533,13 +616,14 @@ impl Help {
         let state = match tray.entries.len() {
             _ if tray.reading() => Some("Reading the file…".to_owned()),
             0 => None,
-            1 => Some("1 file is added to your message.".to_owned()),
-            n => Some(format!("{n} files are added to your message.")),
+            1 => Some(format!("1 file is added to your {to}.")),
+            n => Some(format!("{n} files are added to your {to}.")),
         };
         Some(
             refused
                 .chain(state)
                 .chain(self.about_sight(cx))
+                .chain(why)
                 .collect::<Vec<_>>()
                 .join(" "),
         )

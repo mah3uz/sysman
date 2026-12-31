@@ -64,6 +64,13 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   known", never "On" or "Off", and an optional part that is absent is grey.
 - A new installation is offered that page once, in a strip under the title bar
   (`data/first_start.rs`). It takes no focus and goes with either answer.
+- Settings, Assistants (`settings/assistants`) lists those on this computer, then
+  those that can be added: how each stands in a word or two, one button for the
+  next step and, before the click, what is fetched, from whom and how large it
+  is. Folders and parts open with the arrow. One is set up at a time.
+  `ui/assistants.rs` holds that for the whole program: closing Settings stops
+  nothing, closing sysman asks. "Remove" asks first and leaves the user's own
+  program and login. `SYSMAN_DEV_ASSISTANTS` shows made-up ones.
 - Settings, Storage shows what the history takes and how far back it goes (one
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,
@@ -260,6 +267,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
+| The way to an assistant outside Settings | `assistants::line`: one sentence and its button, then the progress, then how it ended, all in the same place |
 | Asking before something is run or changed | `permission::permission`: a tinted card with a title, then `words` for what the asker says, `exact` for what will be done, `note`s, `warning`s and the `answers`. `notice` is the same frame for something that went wrong, with what can be done |
 | A command or the change of a file, line by line | `lines::lines` of `numbered` or `change`: long lines wrap, a line of one is not numbered, unchanged parts are counted instead of shown |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
@@ -755,7 +763,9 @@ it unless the user sends it to an assistant. `data/cause.rs` finds the answer, o
 - *Before a question*: the field; what sysman noticed (the Dashboard's items
   and the two gravest findings, four of them and a fold for the rest), else
   "All is well" in green only when everything could be read; questions often
-  asked; "It just happened" and "What changed since yesterday?".
+  asked; "It just happened" and "What changed since yesterday?". Under the field
+  one line offers to connect or add an assistant, as long as none is ready. Sent
+  away once, it stays away.
 - *An answer* reads from plain to exact: what is wrong in one sentence with how
   sure that is in words, why, the few lines of the log that say most, what to
   try, then a fold with how the things are connected, what was read and commands
@@ -783,7 +793,8 @@ it unless the user sends it to an assistant. `data/cause.rs` finds the answer, o
 
 Below sysman's own answer, never before it, the user can go on with an assistant
 that is installed here ("Continue with …"). It is called "assistant", by its
-name. None found is a calm sentence, not a fault.
+name. None found is a calm sentence, not a fault. Where one only has to be
+connected, the button for it stands there, with its progress.
 
 - *Before sending* says who gets it, what is sent and what the assistant can do,
   with the whole first message to read and change. Nothing starts before "Send
@@ -792,8 +803,10 @@ name. None found is a calm sentence, not a fault.
   quiet lines that open, the answer as plain text whose links and marks are not
   followed. It scrolls along only while the user is at its end. What a stop
   brings back unsent stands in the field again.
-- *Files and screenshots* go along with a message to an assistant, never with a
-  question to sysman, which says so. They come from the desktop's own windows, a
+- *Files and screenshots* can be added to any question. sysman answers only the
+  words; the files wait at the field and are in the first message once the user
+  continues with an assistant. With none ready, the first click on the clip says
+  that only an assistant looks at files. The history keeps their names. They come from the desktop's own windows, a
   paste or a drop, are read once off the UI thread, and wait as tiles in
   `help/tray.rs`; nothing is sent by adding. A tile opens the same bytes that are
   sent: the picture, or the text with its passwords taken out. What sysman can't

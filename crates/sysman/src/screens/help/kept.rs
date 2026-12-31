@@ -33,7 +33,8 @@ impl Aside {
 
     fn is_busy(&self) -> bool {
         let runs = self.talking.as_ref().is_some_and(|t| t.ending().is_none());
-        runs || self.talk.saving || self.talk.asked.iter().any(|a| !a.done)
+        let waits = !self.tray.entries.is_empty();
+        runs || waits || self.talk.saving || self.talk.asked.iter().any(|a| !a.done)
     }
 }
 
