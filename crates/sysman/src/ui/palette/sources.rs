@@ -145,6 +145,7 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
                 let entry = Entry::new(Kind::Screen, tab.icon(), view.label(tab), tab.label(), go);
                 return match view {
                     View::Findings => entry.found_by("Ask Insights"),
+                    View::FreeSpace => entry.found_by("clear cache clean up disk full Trash"),
                     _ => entry,
                 };
             }

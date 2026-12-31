@@ -34,8 +34,8 @@ use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::tick::tick;
 use crate::ui::widgets::text::{body_said, footnote_said, said};
+use crate::ui::widgets::tick::tick;
 use crate::ui::widgets::toolbar::{status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector, layout};
 

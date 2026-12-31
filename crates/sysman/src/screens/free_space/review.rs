@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, StyledText, Window,
-    canvas, div, point, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
+    Size, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;

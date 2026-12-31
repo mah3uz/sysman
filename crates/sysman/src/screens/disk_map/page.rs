@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::Role;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    px, relative,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Disableable, Icon, Sizable};
@@ -17,7 +17,7 @@ use super::details::BADGES;
 use super::kinds::{icon, kind_colour, tint};
 use super::level::{Item, Level};
 use super::{DiskMap, Learned, Over, counted, modified_text, now_s, root_name, share};
-use crate::charts::bubbles::{Bubbles, REST, Show, bubbles};
+use crate::charts::bubbles::{Bubble, Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
 use crate::screens::disk::item;
@@ -111,7 +111,10 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
         .gap(rem_px(10.))
         .when(selected, |d| d.bg(t.row_selected))
         .when(pointed && !selected, |d| d.bg(t.card_hover))
-        .children(of.front.map(|front| div().w(rem_px(16.)).flex_shrink_0().children(front)))
+        .children(
+            of.front
+                .map(|front| div().w(rem_px(16.)).flex_shrink_0().children(front)),
+        )
         .child(
             Icon::new(of.icon)
                 .size(rem_px(16.))
@@ -303,7 +306,9 @@ impl DiskMap {
             }))
             .child(div().flex_1())
             .map(|d| match bubbles_only {
-                None => d.child(footnote(total, cx).flex_shrink_0().font_features(t.numbers.clone())),
+                None => d
+                    .children(self.sign(tree, cx))
+                    .child(footnote(total, cx).flex_shrink_0().font_features(t.numbers.clone())),
                 Some(only) => {
                     let this = cx.entity().downgrade();
                     d.child(
@@ -326,6 +331,13 @@ impl DiskMap {
             })
     }
 
+    /// What the sign beside some names means.
+    fn sign(&self, tree: &Tree, cx: &App) -> Option<Div> {
+        let mut below = tree.node(self.zoom).children.iter();
+        let shown = below.any(|id| known(tree, Item::Node(*id), cx).is_some_and(|k| k.comes_back()));
+        shown.then(|| known::comes_back(cx).pr(rem_px(14.)))
+    }
+
     fn items(&self, tree: &Arc<Tree>, level: Rc<Level>, cx: &Context<Self>) -> Div {
         let (tree, learned, unfolded) = (tree.clone(), self.learned.clone(), self.unfolded);
         let (chosen, pointed) = (self.chosen(), self.pointed);
@@ -338,7 +350,7 @@ impl DiskMap {
                 let item = level.item(i)?;
                 let mut look = look(&tree, learned.as_deref(), &level, item, unfolded);
                 let known = known(&tree, item, cx);
-                look.front = boxes.then(|| known.as_ref().and_then(|k| k.tick(cx)));
+                look.front = boxes.then(|| known.as_ref().and_then(|k| k.tick_in_list(chosen == Some(item), cx)));
                 look.mark = known.map(|k| k.mark(cx));
                 // pointing at the bubble of the rest means its row, also while the rows below it are in sight
                 let lit = pointed.is_some_and(|(_, p)| p == item);
@@ -404,12 +416,18 @@ impl DiskMap {
         }
         kinds.sort_by_key(Option::is_none);
         let bubble = |item: Option<Item>| item.and_then(|i| level.bubble(i));
+        let ticks = |b: &&Bubble| {
+            let known = (b.key != REST).then(|| known(tree, Item::Node(b.key), cx)).flatten();
+            known.is_some_and(|k| k.ticked())
+        };
+        let ticked = items.iter().filter(ticks).map(|b| b.key).collect();
         let show = Show {
             folder: tree.path(self.zoom),
             items,
             growing: false,
             pointed: bubble(self.pointed.map(|(_, i)| i)),
             selected: bubble(self.chosen()),
+            ticked,
             still,
         };
         let item = |key: Option<u32>| match key {
@@ -560,6 +578,7 @@ impl DiskMap {
         };
         let tint = tint(if dir { fills } else { Some(n.kind) });
         item::strip(cx)
+            .when(known.is_some(), |d| d.h_auto().min_h(rem_px(54.)).py(rem_px(6.)))
             .child(
                 Icon::new(icon(tree, id))
                     .size(rem_px(20.))

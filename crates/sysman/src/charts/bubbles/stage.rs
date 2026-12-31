@@ -8,6 +8,7 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Styled, TextAlign,
     TransformationMatrix, Window, canvas, fill, linear_color_stop, linear_gradient, point, px, size, transparent_black,
 };
+use gpui_kit_assets::IconName;
 
 use super::label::{Label, Words, label};
 use super::{Bubble, Bubbles, Circle, Placed, REST, hit, place, settle};
@@ -33,6 +34,7 @@ pub struct Show {
     pub growing: bool,
     pub pointed: Option<u32>,
     pub selected: Option<u32>,
+    pub ticked: Vec<u32>,
     /// Nothing moves: the desktop asks for that, or nobody is looking.
     pub still: bool,
 }
@@ -499,6 +501,28 @@ impl Painter<'_> {
         );
     }
 
+    fn check(&mut self, c: Circle, alpha: f32) {
+        let out = (c.r + 2.) * std::f32::consts::FRAC_1_SQRT_2;
+        let badge = Circle {
+            x: c.x + out,
+            y: c.y - out,
+            r: 8.5 * self.scale,
+        };
+        let (bounds, blue) = (square(badge, self.origin), self.ink.blue.opacity(alpha));
+        disc(self.window, bounds, blue.into(), blue, 1.);
+        let sign = square(
+            Circle {
+                r: badge.r * 0.65,
+                ..badge
+            },
+            self.origin,
+        );
+        let (path, white) = (IconName::Check.path(), gpui::white().opacity(alpha));
+        self.window
+            .paint_svg(sign, path, None, TransformationMatrix::unit(), white, self.cx)
+            .ok();
+    }
+
     fn label(&mut self, b: &Bubble, label: &Label, c: Circle, alpha: f32) {
         if alpha <= 0.01 {
             return;
@@ -634,8 +658,12 @@ impl Painter<'_> {
     fn scene(&mut self, scene: &Scene, circles: &[Circle], show: &Show, alpha: f32) {
         for ((b, c), label) in scene.items.iter().zip(circles).zip(&scene.labels) {
             self.bubble(b, Some(label), *c, show.pointed == Some(b.key), alpha);
-            if show.selected == Some(b.key) {
+            let ticked = show.ticked.contains(&b.key);
+            if ticked || show.selected == Some(b.key) {
                 self.ring(*c, alpha);
+            }
+            if ticked && c.r > 12. {
+                self.check(*c, alpha);
             }
         }
         for (((b, c), rest), label) in scene

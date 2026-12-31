@@ -144,6 +144,7 @@ impl DiskMap {
             growing: true,
             pointed: None,
             selected: None,
+            ticked: Vec::new(),
             still,
         };
         let chart = bubbles(self.stage.clone(), show, |_, _| {}, |_, _, _| {});

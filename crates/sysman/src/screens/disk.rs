@@ -40,7 +40,7 @@ use crate::screens::disk_map::DiskMap;
 use crate::screens::find::{self, Find};
 use crate::screens::free_space::FreeSpace;
 use crate::ui::ask;
-use crate::ui::context::{self, Link, Subject};
+use crate::ui::context::{self, Link, Subject, free_space};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -833,7 +833,7 @@ impl Disk {
             .child(
                 div()
                     .flex_1()
-                    .min_w(rem_px(240.))
+                    .min_w(rem_px(180.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -870,6 +870,7 @@ impl Disk {
             .child(self.view_switch(cx).ml_auto())
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .items_end()
@@ -923,16 +924,25 @@ impl Disk {
                 self.spark(Metric::Iops, t.text, cx),
                 cx,
             ))
-            .child(self.detail_card(
-                Metric::Free,
-                "card-free",
-                "Free space",
-                t.blue,
-                fs.as_ref().map_or("–".into(), |f| bytes(f.avail_bytes as f64)),
-                fs.as_ref().map(|f| format!("of {}", bytes(f.total_bytes as f64))),
-                free_spark,
-                cx,
-            ))
+            .child(
+                self.detail_card(
+                    Metric::Free,
+                    "card-free",
+                    "Free space",
+                    t.blue,
+                    fs.as_ref().map_or("–".into(), |f| bytes(f.avail_bytes as f64)),
+                    fs.as_ref().map(|f| format!("of {}", bytes(f.total_bytes as f64))),
+                    free_spark,
+                    cx,
+                )
+                .child(div().flex().ml(rem_px(-6.)).child(
+                    action("card-free-up", IconName::ArrowRight, "Free up space").on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                        let (tab, view, link) = free_space(None);
+                        navigate(tab, view, link, cx);
+                    }),
+                )),
+            )
     }
 
     fn throughput_panel(&self, cx: &App) -> impl IntoElement {
@@ -1650,7 +1660,7 @@ impl Disk {
         detail: Option<String>,
         spark: Sparkline,
         cx: &App,
-    ) -> impl IntoElement {
+    ) -> impl ParentElement + IntoElement + use<> {
         let t = theme(cx);
         card(id, label, color, cx)
             .role(Role::Button)
