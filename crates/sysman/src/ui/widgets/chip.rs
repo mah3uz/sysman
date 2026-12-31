@@ -1,6 +1,6 @@
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
@@ -65,7 +65,8 @@ pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>,
     let t = theme(cx);
     let tooltip = tooltip.into();
     ring(div().id(id), t.blue)
-        .my(px(-1.))
+        // a margin below zero makes the row around it too narrow for its words
+        .m_0()
         .role(Role::Button)
         .aria_label(tooltip.clone())
         .flex_shrink_0()

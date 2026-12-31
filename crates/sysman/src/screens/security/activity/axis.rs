@@ -12,6 +12,10 @@ use crate::ui::theme::{Theme, theme};
 pub const CELL: f32 = 9.;
 const GLYPH: f32 = 6.5;
 const BAR_MIN: f32 = 5.;
+const LINE: f32 = 2.;
+const BOX: f32 = 4.;
+/// A bar of fewer than this is never the whole height, or two would look like thousands.
+const FULL: u64 = 8;
 pub const HATCH: f32 = 5.;
 pub const HATCHED: f32 = 0.3;
 /// How far from a mark the pointer still means it.
@@ -165,16 +169,14 @@ pub struct Drawn {
     pub items: Vec<Item>,
     /// How long single ones lasted, as fractions of the width.
     pub lasting: Vec<(f32, f32)>,
-    /// From before this kind was recorded.
-    pub before: Option<(f32, f32)>,
+    /// While nothing can have happened, or none of this kind was recorded.
+    pub hatched: Vec<(f32, f32)>,
     pub top: f32,
     pub height: f32,
 }
 
 pub struct Picture {
     pub lanes: Vec<Drawn>,
-    /// Off, asleep and not recorded, behind every lane that has something.
-    pub hatched: Vec<(f32, f32)>,
     pub ticks: Vec<f32>,
     pub hover: Option<(usize, usize)>,
     pub chosen: Option<(usize, usize)>,
@@ -207,27 +209,36 @@ impl Picture {
             if lane.items.is_empty() {
                 continue;
             }
-            for &(a, b) in self.hatched.iter().chain(&lane.before) {
+            for &(a, b) in &lane.hatched {
                 let hatch = pattern_slash(t.text_tertiary.opacity(HATCHED), 1., HATCH);
                 window.paint_quad(fill(block(left + a * width, y, (b - a) * width, lane.height), hatch));
             }
             for f in &self.ticks {
                 window.paint_quad(fill(block(left + f * width, y, 1., lane.height), t.hairline));
             }
-            let middle = y + lane.height / 2.;
+            let single = |i: &Item| matches!(&i.of, Of::Marks(at) if at.len() == 1);
+            // beside bars the single ones stand on the same ground
+            let middle = match lane.items.iter().all(single) {
+                true => y + lane.height / 2.,
+                false => y + lane.height - 1. - GLYPH * scale * 0.7,
+            };
             for &(a, b) in &lane.lasting {
                 let bar = block(left + a * width, middle - 1., (b - a) * width, 2.);
                 window.paint_quad(fill(bar, t.blue.opacity(0.35)));
             }
-            let most = lane.items.iter().map(|i| i.count).max().unwrap_or(1).max(1);
+            let most = lane.items.iter().map(|i| i.count).max().unwrap_or(1).max(FULL);
             for (ii, item) in lane.items.iter().enumerate() {
                 let (a, b) = (left + item.from * width, left + item.to * width);
                 let on = |which: Option<(usize, usize)>| which == Some((li, ii));
                 if on(self.chosen) || on(self.hover) {
                     let tint = if on(self.chosen) { t.row_selected } else { t.card_hover };
                     window.paint_quad(fill(block(a, y, b - a, lane.height), tint).corner_radii(px(2.)));
+                    if on(self.chosen) {
+                        let edge = outline(block(a, y, b - a, lane.height), t.text, gpui::BorderStyle::Solid);
+                        window.paint_quad(edge.corner_radii(px(2.)));
+                    }
                 }
-                if matches!(&item.of, Of::Marks(at) if at.len() == 1) {
+                if single(item) {
                     glyph(
                         item.shape,
                         ((a + b) / 2., middle),
@@ -242,22 +253,22 @@ impl Picture {
                 let h = (share * room).max(BAR_MIN * scale);
                 let w = (b - a - 1.5).max(2.);
                 let foot = y + lane.height - 1.;
-                // what did not end well is the open part at the top
+                // what did not end well is the open part at the top, and a line where that would be too thin
+                let part = h * item.failed as f32 / item.count.max(1) as f32;
                 let open = match item.failed {
                     0 => 0.,
-                    n => (h * n as f32 / item.count.max(1) as f32).clamp(3., h),
+                    _ => part.max(LINE),
                 };
-                let full = block(a + 0.75, foot - (h - open), w, h - open);
                 if h - open > 0. {
+                    let full = block(a + 0.75, foot - (h - open), w, h - open);
                     window.paint_quad(fill(full, t.blue).corner_radii(px(1.)));
                 }
                 if open > 0. {
-                    let colour = item.shape.colour(t);
-                    window.paint_quad(outline(
-                        block(a + 0.75, foot - h, w, open),
-                        colour,
-                        gpui::BorderStyle::Solid,
-                    ));
+                    let (top, colour) = (block(a + 0.75, foot - h, w, open), item.shape.colour(t));
+                    window.paint_quad(match open < BOX {
+                        true => fill(top, colour),
+                        false => outline(top, colour, gpui::BorderStyle::Solid),
+                    });
                 }
             }
         }

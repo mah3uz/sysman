@@ -101,8 +101,8 @@ pub fn why(why: &Why, of: &Whose) -> String {
         Why::OwnJournalOnly => "Only your own entries: the others need the system journal".into(),
         Why::ReadOnlyFrom(from) => format!("Too many lines: read only from {} on", at(*from)),
         Why::Unreadable(reason) => format!("Not known: the journal could not be read ({reason})"),
-        Why::NotForSubject => format!("Not recorded: nothing says which {} it was", one_of(of)),
-        Why::SubjectPartly => format!("Only some of it says which {} it was", one_of(of)),
+        Why::NotForSubject => format!("Not known: these records do not say which {}", one_of(of)),
+        Why::SubjectPartly => format!("Some records do not say which {}", one_of(of)),
     }
 }
 

@@ -9,7 +9,7 @@ use super::Activity;
 use super::axis::{self, Item, Of, Shape};
 use super::doors::doors;
 use super::words;
-use crate::charts::format::thousands;
+use crate::charts::format::{plural, thousands};
 use crate::data::activity::{self as data, LANES, LaneKind, Node};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::table::{self, State, absent_because, disclosure, text};
@@ -463,10 +463,7 @@ impl Tree {
     fn words(&self, n: &Node, col: TreeCol) -> String {
         match (col, n.folded) {
             (TreeCol::Program, Some((count, _))) => {
-                format!(
-                    "{} of the shell's start-up",
-                    crate::charts::format::plural(count as usize, "program", "programs")
-                )
+                format!("Start-up, {}", plural(count as usize, "program", "programs"))
             }
             (TreeCol::Program, None) => n.name.clone(),
             (TreeCol::Command, _) => n.command.clone(),

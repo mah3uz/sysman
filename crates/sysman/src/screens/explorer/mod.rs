@@ -31,6 +31,7 @@ use schema::system::SystemMeta;
 
 use crate::charts::format::{bytes, thousands};
 use crate::charts::trend::{ChartState, GUTTER, TrendChart, clock};
+use crate::data::activity::Subject as Whose;
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_path};
 use crate::data::live::Live;
@@ -38,6 +39,7 @@ use crate::data::source::Source;
 use crate::data::why;
 use crate::ui::actions::GoToTime;
 use crate::ui::context::{self, Link, Subject};
+use crate::ui::did;
 use crate::ui::places::Keep;
 use crate::ui::settings;
 use crate::ui::shell::navigate;
@@ -1395,6 +1397,7 @@ impl Explorer {
                                         .text_size(t.caption)
                                         .child(dot(Hue::PROCESSES[s.slot].color(t), 7.))
                                         .child(div().flex_1().min_w_0().truncate().child(s.label()))
+                                        .child(did_button(s))
                                         .child(
                                             Button::new(("remove", s.proc.id as u64))
                                                 .ghost()
@@ -2409,6 +2412,21 @@ impl Render for Explorer {
             .child(status)
             .children(self.announcer())
     }
+}
+
+fn did_button(s: &Selected) -> Button {
+    let whose = Whose::Process {
+        pid: s.proc.pid as u32,
+        start: s.proc.start_time,
+    };
+    crate::ui::widgets::button::named(
+        Button::new(("did", s.proc.id as u64)),
+        format!("{} {}", did::LABEL, s.label()),
+    )
+    .ghost()
+    .xsmall()
+    .icon(Icon::new(did::ICON))
+    .on_click(move |_, _, cx| did::show(whose.clone(), cx))
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use schema::storage::StorageMeta;
 use serde::Deserialize;
 
 use super::rank::Text;
+use crate::data::activity::Subject as Whose;
 use crate::data::live::{Live, socket_path};
 use crate::data::prefs::Prefs;
 use crate::data::units::{self, Unit};
@@ -18,6 +19,7 @@ use crate::screens::dashboard::whole_disk;
 use crate::screens::explorer::catalog::CHARTS;
 use crate::ui::actions::{Binding, Find, OpenTab};
 use crate::ui::context::Subject;
+use crate::ui::did;
 use crate::ui::settings;
 use crate::ui::shell::Tab;
 use crate::ui::views::View;
@@ -162,6 +164,14 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
                 }
             }
         })
+        .chain([Entry::new(
+            Kind::Screen,
+            did::ICON,
+            "Activity",
+            "Security, what a user, program or service did",
+            Go::Link(Tab::Logs, View::Security, Subject::Activity(Whose::Everything)),
+        )
+        .found_by("timeline history what happened")])
         .collect()
 }
 
@@ -397,8 +407,13 @@ pub fn users(table: &[Process], uid_of: impl Fn(u32) -> Option<u32>) -> Vec<Entr
             let uid = pids.iter().find_map(|&pid| uid_of(pid))?;
             let go = Go::Link(Tab::Network, View::Connections, Subject::User(uid));
             let detail = format!("Connections of {}", count(pids.len()));
-            Some(Entry::new(Kind::User, IconName::User, user, &detail, go))
+            let did = Go::Link(Tab::Logs, View::Security, Subject::Activity(Whose::User(uid)));
+            Some([
+                Entry::new(Kind::User, IconName::User, user, &detail, go),
+                Entry::new(Kind::User, did::ICON, user, did::THEIRS, did),
+            ])
         })
+        .flatten()
         .collect()
 }
 

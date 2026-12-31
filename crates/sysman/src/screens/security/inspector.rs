@@ -8,10 +8,12 @@ use super::list::{
 };
 use super::signins::{idle, place, plural, screen};
 use crate::charts::format::duration;
+use crate::data::activity::Subject as Whose;
 use crate::data::connections::Network;
 use crate::data::logs::{Part as Word, now_us, written};
 use crate::data::security::sessions::Session;
 use crate::data::security::{Field, Outcome, Part, Time, between};
+use crate::ui::did;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::inspector::{
@@ -115,14 +117,17 @@ impl Security {
                 cx,
             ))
             .child(facts_card(cx).children(facts.map(|(label, value)| fact(label, value, LABEL, cx))))
-            .when(numbered, |d| {
-                d.child(
-                    actions().child(
-                        action("security-session-logs", IconName::FileText, "Show in Logs")
-                            .on_click(move |_, _, cx| open_logs(query.clone(), cx)),
-                    ),
-                )
-            })
+            .child(
+                actions()
+                    .child(did::action("security-session-did", Whose::Session(s.id.clone())))
+                    .children(did::person("security-user-did", &s.user))
+                    .when(numbered, |d| {
+                        d.child(
+                            action("security-session-logs", IconName::FileText, "Show in Logs")
+                                .on_click(move |_, _, cx| open_logs(query.clone(), cx)),
+                        )
+                    }),
+            )
     }
 
     fn line(&self, line: &Line, part: Part, cx: &Context<Self>) -> Div {
@@ -153,6 +158,7 @@ impl Security {
         let command = line.get(Field::Command).map(|c| c.to_string());
         let query = list.logs_query(line);
         let copied = details(line, part);
+        let person = line.get(Field::User).filter(|_| part != Part::Accounts);
         sections()
             .child(self.head(icon, name, detail, cx))
             .child(state_line(
@@ -184,6 +190,7 @@ impl Security {
                         action("security-logs", IconName::FileText, "Show in Logs")
                             .on_click(move |_, _, cx| open_logs(query.clone(), cx)),
                     )
+                    .children(person.and_then(|name| did::person("security-did", name)))
                     .child(
                         action("security-copy", IconName::Copy, "Copy details").on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));

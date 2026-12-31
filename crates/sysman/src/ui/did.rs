@@ -1,10 +1,12 @@
-use gpui::{App, ElementId};
-use gpui_component::Icon;
+use gpui::{App, AppContext as _, ElementId};
 use gpui_component::button::Button;
 use gpui_component::menu::PopupMenuItem;
+use gpui_component::notification::Notification;
+use gpui_component::{Icon, WindowExt};
 use gpui_kit_assets::IconName;
 
 use crate::data::activity::Subject as Whose;
+use crate::data::logs::user_id;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::views::View;
@@ -39,4 +41,33 @@ pub fn menu_item(whose: Whose) -> PopupMenuItem {
 
 pub fn action(id: impl Into<ElementId>, whose: Whose) -> Button {
     inspector::action(id, ICON, label(&whose)).on_click(move |_, _, cx| show(whose.clone(), cx))
+}
+
+/// Of an account known by its name, whose number is looked up when it is asked for.
+pub fn person(id: impl Into<ElementId>, name: &str) -> Option<Button> {
+    // what a journal line says instead of a name has a space or none of this
+    let named = !name.is_empty() && !name.contains(char::is_whitespace);
+    let name = name.to_owned();
+    named.then(|| {
+        inspector::action(id, ICON, THEIRS).on_click(move |_, window, cx| {
+            let asked = name.clone();
+            let found = cx.background_spawn(async move { user_id(&asked) });
+            let name = name.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let found = found.await;
+                    cx.update(|window, cx| match found {
+                        Some(uid) => show(Whose::User(uid), cx),
+                        None => window.push_notification(
+                            Notification::info(format!(
+                                "This computer has no account named {name} now, so what it did cannot be told apart"
+                            )),
+                            cx,
+                        ),
+                    })
+                    .ok();
+                })
+                .detach();
+        })
+    })
 }

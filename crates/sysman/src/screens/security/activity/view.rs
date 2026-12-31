@@ -21,7 +21,7 @@ use super::{Activity, Below};
 use crate::charts::format::{plural, thousands};
 use crate::charts::heatmap::{self, heatmap, shades};
 use crate::charts::trend::clock;
-use crate::data::activity::{self as data, Format, LANES, LaneKind, Mark, PerHour};
+use crate::data::activity::{self as data, Format, LANES, LaneKind, Mark, PerHour, SpanKind};
 use crate::data::conn_history::Problem;
 use crate::data::logs::now_us;
 use crate::screens::logs::model::ticks;
@@ -127,17 +127,19 @@ impl Activity {
                     Some((i.middle(), part(m.end_us?)))
                 });
                 let before = lane.since.map(|s| (0., part(s * US))).filter(|(_, b)| *b > 0.);
+                // the journal goes on without the collector
+                let journal = matches!(lane.kind, LaneKind::SignIns | LaneKind::Rights);
+                let idle = spans.iter().filter(|s| !journal || s.2.kind != SpanKind::NotRecorded);
                 Drawn {
                     items: items.clone(),
                     lasting: lasting.filter(|(a, b)| b > a).collect(),
-                    before,
+                    hatched: idle.map(|(a, b, _)| (*a, *b)).chain(before).collect(),
                     top: room.top * scale,
                     height: room.height * scale,
                 }
             });
         let picture = Picture {
             lanes: drawn.collect(),
-            hatched: spans.iter().map(|(a, b, _)| (*a, *b)).collect(),
             ticks: ticks.iter().map(|t| t.0).collect(),
             hover: self.hover,
             chosen: chosen_at,
@@ -223,6 +225,8 @@ impl Activity {
                     .flex_shrink_0()
                     .w(rem_px(LABELS))
                     .pt(rem_px(HEAD))
+                    // the edge that is the axis's ring
+                    .mt(px(1.))
                     .children(labels),
             )
             .child(
@@ -262,6 +266,7 @@ impl Activity {
         let name = self.lane_said(kind, only);
         let quiet = total == 0;
         press(div().id(("activity-lane", kind as usize)), name, t.blue)
+            .my_0()
             .h(rem_px(height))
             .mr(rem_px(8.))
             .px(rem_px(5.))
