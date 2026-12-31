@@ -8,7 +8,7 @@ mod parse;
 pub mod read;
 pub mod records;
 mod stamp;
-mod text;
+pub mod text;
 
 pub use find::{Found, Listing, Options, Part, Places, Source, Why, one, sources};
 pub use log::{FileLog, Newer, Page};

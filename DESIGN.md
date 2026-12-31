@@ -1062,7 +1062,8 @@ or not, since a failing drive can add errors at every reading.
   may have started too early to have. The `ActivationToken` signal's token is
   passed on as `XDG_ACTIVATION_TOKEN` so the window can take focus. The binary
   is the one beside `sysmand`, else `sysman` from `PATH`. An app that is
-  already open gets a second window.
+  already open shows the screen and comes to the front with that token
+  ([One running program](#one-running-program)).
 - A click counts only from the server that gave the notification its id, while
   that server still owns the name: any program on the bus can address an
   `ActionInvoked` to the daemon. For the same reason an id is never passed as
@@ -1134,6 +1135,41 @@ built in, and more are read from `/usr/share/sysman/areas`, `/etc/sysman/areas` 
 file with the same `name` replaces an earlier one. A file lists `words`, device `kinds`, `units` to look at, `outside`
 (what to check that is not the computer) and `message`s (`contains`, `means`, `try`). It has no key for a command, and
 a file with an unknown key is refused. The tests ask the same questions again with no area file at all.
+
+## One running program
+
+A start of `sysman` that finds another one hands it its request and ends. `running.rs` finds and speaks to it,
+`request.rs` is what can be asked, `ui/requests.rs` carries it out and `ui/raise.rs` brings the window to the front.
+
+- **One per display and build.** The names of the lock and the socket in `$XDG_RUNTIME_DIR` hold a hash of the display
+  the window would open on (`WAYLAND_DISPLAY`, else `DISPLAY`), the version and a hash of the program file's time and
+  size. A second desktop session of the same user therefore gets a window of its own, where that user sits. After an
+  update the new program never speaks to the old one: it opens, and says that another version is still open. Without
+  `XDG_RUNTIME_DIR`, without a display, or when that folder is another user's, each start is on its own.
+- **A lock decides, not the socket.** Whoever holds the `flock` is the program that is running. The kernel releases it
+  with the process, so a socket left by a crash is known to be stale and is removed, and two starts at once cannot both
+  win. The socket is 0600, and both sides check the user of the other with `SO_PEERCRED` before they say anything.
+- **Nothing waits for ever.** The program that is running greets within 2 s and its window takes the request within 3 s
+  (15 s while it is still being opened). Otherwise the new start says so, opens by itself, and waits for the lock in
+  the background, to be the one that later starts find. A request is either taken or given up, never both. At most 16
+  are heard at once, and a message has a largest size.
+- **A request can only open and fill in.** `Request` is `Raise`, `Open(Screen)` or `Ask(About)`; unknown names and
+  fields are refused. Its only way into the app is `destination`, which gives a tab and a `Link`, with every field of
+  `Link` named so that a new one does not pass unnoticed. A `Link` cannot act. The Help tab answers it with
+  `data::cause`, which changes nothing and sends nothing, and an agent must stay behind a click there.
+- **Its text is another's.** `Text` cannot be built, or read from a message, without being cut to 64 KB and freed of
+  control characters, terminal sequences and marks that reorder text. A unit has to be named like one, and the name of
+  a process is read by the program that shows it. Standard input is read only when it is not a terminal, for at most 60
+  s; when standard error is no terminal either, 2 s without a first byte is enough, since a desktop may leave it open.
+
+**Focus.** On Wayland only a token from the program the user just used moves the focus. GPUI uses
+`XDG_ACTIVATION_TOKEN` once, for its first window, and offers no call that takes a later one. The new start sends its
+token along, and `raise.rs` calls `xdg_activation_v1.activate` for GPUI's own surface, through the raw window handle and
+a second event queue on the same connection, so GPUI is not patched. If the window is not active 400 ms later, or there
+is no token, a token without a key press is asked for and used: compositors answer that by marking the window as urgent.
+`Window::activate_window` does not do this, as its token names an old press, which sway and niri drop. On X11
+`_NET_ACTIVE_WINDOW` is sent with the time in `DESKTOP_STARTUP_ID`, or else the server's present time, and the urgency
+hint is set if the window manager refuses.
 
 ## Hosting an agent
 

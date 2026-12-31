@@ -12,6 +12,8 @@
   - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
   - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
+- **One sysman at a time:** starting it again, or **Show** on a notification, brings the open window to the front.
+- **`sysman ask`** opens the app with a question, a service (`--unit`), a process (`--pid`) or what a command says.
 - **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
 - **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.

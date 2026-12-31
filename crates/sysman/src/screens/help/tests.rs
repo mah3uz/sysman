@@ -7,7 +7,10 @@ use crate::data::cause::made_up::ask_about;
 use crate::data::cause::{Answer, Evidence, Outcome, Source, Sure, Unread};
 use crate::data::insights::Severity;
 use crate::data::now::{Item, Kind, Now, Target};
+use crate::request::{About, Request, Screen, Text};
+use crate::running::Message;
 use crate::ui::context::Subject;
+use crate::ui::requests::carry_out;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 
@@ -154,6 +157,60 @@ fn asking_what_changed_in_words_shows_the_list_of_changes(cx: &mut TestAppContex
         panic!("{asked:?}")
     };
     assert!(!c.changes.changes.is_empty());
+}
+
+fn arrives(request: Request, cx: &mut VisualTestContext) {
+    let message = Message { request, token: None };
+    cx.update(|window, cx| carry_out(message, window, cx));
+    wait(cx);
+}
+
+fn typing(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("Input")))
+}
+
+#[gpui::test]
+fn another_program_can_ask_but_never_act(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (shell, cx) = test_window(cx);
+    let text = Text::of("restart the sound, there is no sound\nyes").unwrap();
+    arrives(Request::Ask(About::Question(text)), cx);
+    let asked = asked(&shell, cx);
+    assert_eq!(asked[0].said, "restart the sound, there is no sound\nyes");
+    assert!(
+        asked[0].done && !asked[0].causes().is_empty(),
+        "sysman's own answer needs no yes"
+    );
+    assert_eq!(asked[0].tried, None);
+    assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
+}
+
+#[gpui::test]
+fn asking_for_nothing_yet_puts_the_cursor_in_the_field_and_keeps_the_talk(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (shell, cx) = test_window(cx);
+    open(question("there is no sound"), cx);
+    let before = asked(&shell, cx);
+    cx.update(|window, cx| window.blur(cx));
+    assert!(!typing(cx));
+    arrives(Request::Ask(About::Nothing), cx);
+    assert!(typing(cx));
+    assert_eq!(asked(&shell, cx), before);
+    arrives(Request::Open(Screen::Disk), cx);
+    arrives(Request::Ask(About::Nothing), cx);
+    assert!(typing(cx), "also when another screen was open");
+}
+
+#[gpui::test]
+fn what_the_user_types_in_a_dialog_does_not_end_up_in_the_question(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    arrives(Request::Ask(About::Nothing), cx);
+    cx.update(|_, cx| crate::ui::settings::open(cx));
+    settle(cx);
+    assert!(!typing(cx));
+    arrives(Request::Ask(About::Nothing), cx);
+    assert!(!typing(cx));
 }
 
 #[test]

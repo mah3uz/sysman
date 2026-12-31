@@ -170,6 +170,14 @@ pub fn search(window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(SelectAll), cx);
 }
 
+pub fn type_a_question(window: &mut Window, cx: &mut App) {
+    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
+    let help = shell.and_then(|s| s.read(cx).screen::<Help>());
+    if let Some(help) = help.filter(|_| !window.has_active_dialog(cx)) {
+        help.update(cx, |help, cx| help.focus_field(window, cx));
+    }
+}
+
 pub fn step(direction: NavigationDirection, cx: &mut App) {
     with_shell(cx, move |shell, cx| shell.step(direction, cx));
 }
@@ -400,7 +408,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(open: Option<Tab>, cx: &mut Context<Self>) -> Self {
+    pub fn new(open: Option<(Tab, Link)>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
         cx.set_global(navigator);
         let live = cx.new(|_| Live::default());
@@ -417,7 +425,8 @@ impl Shell {
         .detach();
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
-        let place = open.map(|tab| (tab, View::Main));
+        let (tab, link) = open.unzip();
+        let place = tab.map(|tab| (tab, View::Main));
         #[cfg(debug_assertions)]
         let place = place.or_else(|| {
             std::env::var("SYSMAN_DEV_TAB")
@@ -440,7 +449,7 @@ impl Shell {
         let idle_after = pause_after.0;
         let shell = Self {
             tab,
-            active: mount(tab, None, &Link::default(), &live, &feed, cx),
+            active: mount(tab, None, &link.unwrap_or_default(), &live, &feed, cx),
             body: cx.focus_handle(),
             unfocused: true,
             kept: HashMap::new(),
@@ -677,7 +686,6 @@ impl Shell {
         }
     }
 
-    #[cfg(test)]
     pub fn screen<S: 'static>(&self) -> Option<Entity<S>> {
         self.active.view.clone().downcast().ok()
     }
