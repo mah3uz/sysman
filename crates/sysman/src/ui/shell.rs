@@ -38,6 +38,7 @@ use crate::screens::help::Help;
 use crate::screens::help::picture;
 use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
+use crate::screens::measure::Measure;
 use crate::screens::network::Network;
 use crate::screens::processes::Processes;
 use crate::screens::security::Security;
@@ -1133,6 +1134,7 @@ fn mount(
     match views::current(tab, cx) {
         View::Main | View::DiskMap | View::Find => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
+        View::Measure => return keeping(None, cx, |_, cx| Measure::new(cx)),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Startup => return keeping(kept, cx, Startup::new),
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),

@@ -11,8 +11,8 @@ use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Rems, Render, Role, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, accesskit::Live as Politeness, div, prelude::FluentBuilder, px,
+    ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -54,7 +54,7 @@ use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark,
 use crate::ui::widgets::ring::press;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
-use crate::ui::widgets::text::key_value;
+use crate::ui::widgets::text::{announced, key_value};
 use crate::ui::widgets::{hairline_bottom, hairline_left, hairline_right, hairline_top};
 use catalog::{CHARTS, ChartDef, Group, HELPER_CHART, Hue, Preset, Scope, chart};
 use model::{CsvLine, MAX_PROCESSES, SPANS, View, ZOOM_IN, ZOOM_OUT};
@@ -920,20 +920,6 @@ impl Explorer {
             said = format!("{said}, {} {value}", line.label);
         }
         said
-    }
-
-    /// A node of its own, since all inside a live region is read out piece by piece.
-    fn announcer(&self) -> Option<impl IntoElement + use<>> {
-        Some(
-            div()
-                .id("explorer-announce")
-                .role(Role::Status)
-                .aria_label(self.said.clone()?)
-                .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
-                .absolute()
-                .size_0()
-                .test_support(),
-        )
     }
 
     fn visible_charts(&self) -> Vec<&'static ChartDef> {
@@ -2412,7 +2398,7 @@ impl Render for Explorer {
                     .child(inspector),
             )
             .child(status)
-            .children(self.announcer())
+            .children(self.said.clone().map(|said| announced("explorer-announce", said)))
     }
 }
 

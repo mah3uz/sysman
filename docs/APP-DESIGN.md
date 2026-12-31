@@ -220,6 +220,11 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
 | Something the running collector is too old for | `state::needs_newer` for the sentence with the version, then `state::command(RESTART)` |
 | State by colour | `mark::Tone`: `Bad` red, `Warning` orange, `Notice` blue, `Good` green, `Quiet` grey. `row_mark` starts a row, `status` is a dot with a word, `badge` a tinted word, `count` a number. The word is always there; colour never says it alone |
+| Something that closing the window would end | `closing::ask_before_closing` with a look at what would be lost; a window asks one question for all of them |
+| What a screen reader should say when something ends | `text::announced` |
+| The one number a page is about | `Theme::figure` |
+| Ways to begin on an empty page | `start_card::start_card`: an icon, what it does and what to expect |
+| Choosing some of the rows | `tick::tick`, with `ring::ring` where Tab stops at it |
 | Something that cannot be undone | `confirm::Confirm`: the title names the target, `explain` says what will happen, the button repeats the verb |
 | Events over time | `timeline`: `bars` stacked by severity or `Lanes` by category, `ticks` under them, `tip` beside the one under the pointer, and `brushable` for dragging out a `slice`. `rooted_bars` where a few must stay in sight beside many: a square-root scale, which its axis has to show. In a lane the height is the count and the colour what is worst. Event marks on a chart come from `TrendChart` `tips` says what each bar holds, `dots` are quiet marks above them and `chosen` outlines the part in force. Event marks on a chart come from `TrendChart` |
 | What the parts of a chart are | `legend::item`: a swatch (`square`, `band` or `line`), then the name, in the order they are stacked from the top. The rest is "Other", in grey, and last |
@@ -781,6 +786,27 @@ A view of Processes. User-defined groups of processes matched by command name;
 combined memory and CPU over time from `proc_points`. Suggested groups from
 systemd cgroups (app-*.scope, services) shown as one-click presets. Stored in
 `$XDG_CONFIG_HOME/sysman/groups.toml`.
+
+### Run and Measure
+A view of Processes (`screens/measure/`, engine in `data/measure/`): it runs a
+command as the user and says how long it took and what it and everything it
+started used, beside earlier runs.
+
+- A command starts only with its button, Enter in a command of one line, or
+  Ctrl+Enter. A link, the palette, the assistant, an example and an earlier run
+  can open the page or fill in the fields, never start it. In a command of
+  several lines Enter writes another line.
+- Before: `advice` says what will probably fail. While it runs, the running part
+  takes the place of the fields, and the keys go to the page, so that a second
+  Enter neither stops nor repeats it. "Stop" asks; "Stop Now" comes after two
+  seconds.
+- After: the time is the one large number, the middle of several runs. A number
+  that could not be read is "Not measured" with the reason, never 0. A
+  difference within the spread of the runs is "About the same".
+- `Desk` holds the command, not the page: it goes on while another page is open.
+  Closing the window asks once.
+- What was measured is kept for the user alone. A password is taken out of the
+  command first, and such a run can't be filled in again.
 
 ### 6.11 Logs
 One place to read, filter and diagnose what the system logged: the systemd

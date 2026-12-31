@@ -24,10 +24,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    accesskit::Live as Politeness, div, list,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
 };
-use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, Paste, TextareaState};
 use gpui_component::scroll::ScrollableElement;
@@ -48,7 +46,7 @@ use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::layout::stacked;
-use crate::ui::widgets::text::body;
+use crate::ui::widgets::text::{announced, body};
 use crate::ui::widgets::toolbar::{field, toolbar};
 use crate::ui::windows;
 
@@ -589,18 +587,6 @@ impl Help {
         })
     }
 
-    /// A node of its own, since all inside a live region is read out piece by piece.
-    fn announcer(id: &'static str, spoken: String) -> impl IntoElement {
-        div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(spoken)
-            .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
-            .absolute()
-            .size_0()
-            .test_support()
-    }
-
     fn entry(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let assistant = self.assistant.read(cx);
         let asked = &assistant.talk.asked[i];
@@ -713,11 +699,8 @@ impl Render for Help {
                 // the title bar above has no line of its own
                 if self.alone { hairline_top(row, theme(cx)) } else { row }
             }))
-            .children(self.spoken(cx).map(|said| Self::announcer("help-announce", said)))
-            .children(
-                self.spoken_files(cx)
-                    .map(|said| Self::announcer("help-announce-files", said)),
-            )
+            .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(
                 div()
                     .relative()

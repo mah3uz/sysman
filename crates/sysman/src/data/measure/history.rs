@@ -221,7 +221,7 @@ impl History {
         Self::at(history::db_path().with_file_name("measured.jsonl"))
     }
 
-    pub(super) fn at(path: PathBuf) -> Self {
+    pub(crate) fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
@@ -244,6 +244,15 @@ impl History {
             // not sorted by time, as the clock can be set back
             all.insert(0, new);
             all.truncate(MOST_KEPT);
+        })
+    }
+
+    /// Undoes `remove`; `at` is the place it had in the list.
+    pub fn put_back(&self, kept: Kept, at: usize) -> Result<Vec<Kept>, String> {
+        self.change(|all| {
+            if all.iter().all(|other| other.id != kept.id) {
+                all.insert(at.min(all.len()), kept);
+            }
         })
     }
 

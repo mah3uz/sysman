@@ -11,6 +11,7 @@ pub mod hardware;
 pub mod help;
 pub mod insights;
 pub mod logs;
+pub mod measure;
 pub mod network;
 pub mod processes;
 pub mod security;

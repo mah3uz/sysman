@@ -5,6 +5,7 @@ use gpui::{AssetSource, Result, SharedString};
 pub mod actions;
 pub mod ask;
 pub mod ask_window;
+pub mod closing;
 pub mod context;
 pub mod did;
 pub mod keys_sheet;

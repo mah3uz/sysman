@@ -7,6 +7,7 @@ use gpui_component::{Root, WindowExt};
 
 use crate::screens::help::{self, Help};
 use crate::ui::ask_window::{self, AskWindow};
+use crate::ui::closing::{self, Loss};
 use crate::ui::context::Link;
 use crate::ui::raise;
 use crate::ui::shell::{self, Shell, Tab};
@@ -214,11 +215,29 @@ pub fn close(which: Which, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The assistant ends with the last window; nobody could see or stop it any more.
-fn may_close(closing: Which, window: &mut Window, cx: &mut App) -> bool {
-    let last = move |cx: &App| handle(closing.other(), cx).is_none();
-    let shown = help(closing.other(), cx).is_some();
-    let Some(work) = help::at_work(cx).filter(|_| !shown) else {
+/// What runs ends with the last window; nobody could see or stop it any more.
+fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
+    let last = move |cx: &App| handle(which.other(), cx).is_none();
+    let shown = help(which.other(), cx).is_some();
+    let work = help::at_work(cx).filter(|_| !shown);
+    let (question, ends) = if last(cx) {
+        let mut losses = closing::losses(cx);
+        losses.extend(work.map(|work| Loss {
+            question: help::ending(work.why),
+            end: help::end_talk,
+        }));
+        let ends = losses.iter().map(|loss| loss.end).collect();
+        (closing::one(losses), ends)
+    } else {
+        let question = work.map(|work| Confirm {
+            title: "Close this window?".into(),
+            explain: work.goes_on,
+            action: "Close",
+            danger: false,
+        });
+        (question, Vec::new())
+    };
+    let Some(question) = question else {
         if last(cx) {
             help::end_talk(cx);
         }
@@ -227,19 +246,10 @@ fn may_close(closing: Which, window: &mut Window, cx: &mut App) -> bool {
     if window.has_active_dialog(cx) {
         return false;
     }
-    let question = if last(cx) {
-        help::ending(work.why)
-    } else {
-        Confirm {
-            title: "Close this window?".into(),
-            explain: work.goes_on,
-            action: "Close",
-            danger: false,
-        }
-    };
     question.ask(
         move |window, cx| {
             if last(cx) {
+                ends.iter().for_each(|end: &fn(&mut App)| end(cx));
                 help::end_talk(cx);
             }
             window.remove_window();

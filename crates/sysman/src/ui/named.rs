@@ -62,6 +62,7 @@ fn every_view_of_security_and_the_groups_with_their_editor(cx: &mut TestAppConte
 fn the_screens_without_readings(cx: &mut TestAppContext) {
     let (_, cx) = test_window(cx);
     for (tab, view, known) in [
+        (Tab::Processes, View::Measure, "Choose the folder"),
         (Tab::Network, View::Main, "Larger view of Throughput"),
         (Tab::Network, View::Connections, "Talking"),
         (Tab::Disk, View::Find, "Choose the folder"),
