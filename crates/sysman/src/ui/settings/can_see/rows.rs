@@ -677,7 +677,8 @@ pub const NOT_KEPT: [&str; 3] = [
     "Talks with an assistant. They are gone once sysman is closed; the assistant itself can keep them.",
 ];
 
-pub const STAYS: &str = "All of this is on this computer only. sysman sends none of it anywhere by itself.";
+pub const STAYS: &str = "All of this is on this computer only. sysman sends none of it anywhere by itself. The histories of \
+                         programs and connections are on unless you switch them off; Change leads to their switches.";
 
 /// What is promised of an assistant here must be what Ask says before the first message.
 pub const TO_ASSISTANT: &str = "Nothing goes to an assistant before you have seen it and pressed Send. From then on it \

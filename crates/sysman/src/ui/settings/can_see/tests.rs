@@ -441,7 +441,14 @@ fn a_row_changes_when_the_collector_comes_and_goes(cx: &mut TestAppContext) {
         });
         settle(cx);
     };
+    let asked = |cx: &mut VisualTestContext| settings(cx).read_with(cx, |view, _| view.can_see.asked);
+    let before = asked(cx);
     tell(Conn::Connected, cx);
+    assert_ne!(
+        asked(cx),
+        before,
+        "its answers are asked for at once, not after a while"
+    );
     assert_eq!(state("Collector", cx), "On");
     assert_eq!(state("Connection history", cx), "On");
     tell(Conn::Waiting, cx);
