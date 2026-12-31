@@ -2258,6 +2258,12 @@ mod tests {
             rig.handle.crash(&events[0]);
             rig.handle.went_off(&events[2]);
             server.nothing_more();
+            let last = rig.history.try_iter().last().unwrap();
+            assert_eq!(
+                last["state"],
+                json!({POWER_LOSS: null}),
+                "it does not come up again tomorrow"
+            );
         }
         // said between the crash and the notice
         let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.settle = Duration::from_millis(400));
@@ -2342,8 +2348,11 @@ mod tests {
         let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.quiet = Duration::from_millis(1000));
         rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
         thread::sleep(Duration::from_millis(300));
+        // anything else that comes in wakes the thread
+        rig.handle.short_of_memory(0);
+        thread::sleep(Duration::from_millis(100));
         let _systemd = systemd(&bus, "", &[("drkonqi-coredump-launcher.socket", "listening")]);
-        thread::sleep(Duration::from_millis(700));
+        thread::sleep(Duration::from_millis(600));
         server.nothing_more();
     }
 
