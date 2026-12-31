@@ -224,7 +224,6 @@ impl Render for TextSheet {
 #[cfg(test)]
 mod tests {
     use gpui::{Task, TestAppContext};
-    use gpui_component::WindowExt as _;
 
     use super::*;
     use crate::ui::shell::{settle, test_window};

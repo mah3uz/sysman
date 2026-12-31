@@ -14,6 +14,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
     px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -678,6 +679,7 @@ impl Network {
                         )
                         .child(rate_cell(IconName::ArrowDown, t.green, p.net_rx_bps))
                         .child(rate_cell(IconName::ArrowUp, t.red, p.net_tx_bps))
+                        .test_support()
                 }))
                 .children((0..empty).map(|_| row()))
                 .into_any_element();
@@ -886,7 +888,8 @@ impl Network {
             )
             .on_click(move |_, _, cx| {
                 this.update(cx, |n: &mut Network, cx| n.toggle(name.clone(), cx)).ok();
-            });
+            })
+            .test_support();
 
         let asked = Subject::Device(format!("net:{}", a.name));
         let summary = summary.anchor_scroll(expanded.then(|| self.anchor.clone()));

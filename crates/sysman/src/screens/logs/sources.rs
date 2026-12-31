@@ -3,6 +3,7 @@ use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{Icon, Sizable};
@@ -276,6 +277,7 @@ impl Logs {
                     }))
                     .children(tally.map(|s| div().truncate().child(s))),
             )
+            .test_support()
     }
 
     fn saved_filters(&self, cx: &Context<Self>) -> Vec<AnyElement> {

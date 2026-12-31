@@ -5,6 +5,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
     prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Escape;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -332,7 +333,7 @@ impl Find {
                     .text_color(t.text_tertiary),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.begin(start, cx)));
-        ring(card, t.blue)
+        ring(card, t.blue).test_support()
     }
 
     fn folder(&self) -> std::path::PathBuf {

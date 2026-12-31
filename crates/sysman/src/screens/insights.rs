@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -620,6 +621,7 @@ impl Insights {
                 .text_color(t.ink(tint))
                 .child(insight.value.clone()),
         )
+        .test_support()
         .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
         .into_any_element()
     }
@@ -755,6 +757,7 @@ impl Insights {
                                         .child(format!("{} ago", short_duration((now - e.t).max(0.)))),
                                 ),
                         )
+                        .test_support()
                         .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
                 }))
                 .into_any_element()
@@ -879,6 +882,7 @@ impl Insights {
                     .child(stat(format!("~{}/min", bytes(g.slope_bps * 60.)), "Rate"))
                     .child(stat(bytes(g.now_bytes), "Now")),
             )
+            .test_support()
             .into_any_element()
     }
 
@@ -1059,6 +1063,7 @@ impl Insights {
                             .child(caption_line(c, metric)),
                     ),
             )
+            .test_support()
             .into_any_element()
     }
 }

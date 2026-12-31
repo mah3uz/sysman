@@ -23,6 +23,7 @@ use crate::data::history::{History, db_path};
 use crate::data::live::Live;
 use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::ring;
 
 mod alerts;
 mod programs;
@@ -393,20 +394,23 @@ impl CollectorForm {
                 .max_w_full()
                 .child(div().min_w_0().truncate().child(text))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("{key}{i}x")))
-                        .flex_shrink_0()
-                        .rounded(rem_px(3.))
-                        .text_color(t.text_secondary)
-                        .child(Icon::new(IconName::X).xsmall())
-                        .when(!off, |d| {
-                            d.hover(|d| d.text_color(t.text))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut entries = this.entries(&path, kind, &fallback);
-                                    entries.retain(|(k, _)| *k != name);
-                                    this.store(&path, kind, &entries, cx);
-                                }))
-                        }),
+                    ring::press(
+                        div().id(SharedString::from(format!("{key}{i}x"))),
+                        format!("Remove {name}"),
+                        t.blue,
+                    )
+                    .flex_shrink_0()
+                    .rounded(rem_px(3.))
+                    .text_color(t.text_secondary)
+                    .child(Icon::new(IconName::X).xsmall())
+                    .when(!off, |d| {
+                        d.hover(|d| d.text_color(t.text))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut entries = this.entries(&path, kind, &fallback);
+                                entries.retain(|(k, _)| *k != name);
+                                this.store(&path, kind, &entries, cx);
+                            }))
+                    }),
                 )
         });
         let body = div()

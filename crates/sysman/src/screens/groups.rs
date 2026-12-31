@@ -700,7 +700,8 @@ impl Groups {
                 .px(t.card_padding_x)
                 .rounded(t.card_radius)
                 .bg(if selected { t.card_hover } else { t.card })
-                .border_color(if selected { tint.opacity(0.55) } else { t.hairline }),
+                .border_color(if selected { tint.opacity(0.55) } else { t.hairline })
+                .test_support(),
             t.hairline_width,
         )
         .hover(move |s| s.bg(t.card_hover))
@@ -1534,7 +1535,8 @@ impl Editor {
                             r.not = !r.not;
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             )
             .child(
                 Button::new(("field", id))

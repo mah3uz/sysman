@@ -6,6 +6,8 @@ pub mod actions;
 pub mod ask;
 pub mod context;
 pub mod keys_sheet;
+#[cfg(test)]
+mod named;
 pub mod palette;
 pub mod places;
 pub mod raise;

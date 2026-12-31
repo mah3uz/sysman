@@ -2,6 +2,7 @@ use gpui::{
     Anchor, AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px, relative,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
@@ -369,6 +370,7 @@ impl Logs {
                 .child(name)
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.zoom(to, cx)))
+                .test_support()
         };
         let step = || div().flex_shrink_0().child("›");
         let mut whole = self.scope_name();
@@ -540,9 +542,10 @@ impl Logs {
         let logs = cx.entity().downgrade();
         match offered {
             Some(choice) => menu_by_key(item)
+                .test_support()
                 .context_menu(move |menu, window, cx| choice_menu(menu, &logs, |_| vec![choice.clone()], window, cx))
                 .into_any_element(),
-            None => item.into_any_element(),
+            None => item.test_support().into_any_element(),
         }
     }
 
