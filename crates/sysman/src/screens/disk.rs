@@ -1,3 +1,4 @@
+pub(crate) mod item;
 mod who;
 
 use std::cell::RefCell;
@@ -22,7 +23,7 @@ use schema::series::escape;
 use schema::storage::{Drive, Smart, StorageMeta};
 
 use self::who::{AskPath, WORTH_TELLING};
-pub(crate) use self::who::{Question, WhoUses};
+pub(crate) use self::who::{Question, WhoUses, entered, pick};
 use crate::charts::format::{self, Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale};
@@ -34,6 +35,7 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
+use crate::screens::find::{self, Find};
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
@@ -313,6 +315,9 @@ pub struct Disk {
     sensors: Option<HwmonMeta>,
     /// Made on first visit, so the scan starts only when the map is wanted.
     map: Option<Entity<DiskMap>>,
+    /// There only while it is shown, so that leaving it ends its search.
+    find: Option<Entity<Find>>,
+    found: Option<find::Kept>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,
     /// The filesystem the user picked; without one the largest on the disk is shown.
@@ -336,6 +341,7 @@ pub struct Kept {
     disk: Option<String>,
     mount: Option<String>,
     path: String,
+    found: Option<find::Kept>,
 }
 
 impl Keep for Disk {
@@ -346,6 +352,11 @@ impl Keep for Disk {
             disk: self.selected.clone(),
             mount: self.mount.clone(),
             path: places::text(self.ask.read(cx).text()),
+            found: self
+                .find
+                .as_ref()
+                .map(|find| find.read(cx).keep(cx))
+                .or_else(|| self.found.clone()),
         }
     }
 }
@@ -400,13 +411,44 @@ impl Disk {
             drives: None,
             sensors: None,
             map: None,
+            find: None,
+            found: kept.found,
             focus: match &link.subject {
                 Some(Subject::Mount(mount)) => Some(mount.clone()),
                 _ => None,
             },
         };
         this.refresh(cx);
+        if let Some(Subject::Folder(folder)) = &link.subject {
+            this.follow(folder, cx);
+        }
         this
+    }
+
+    /// Takes a folder to the view that is open.
+    pub fn follow(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        match views::current(Tab::Disk, cx) {
+            View::Find => self.finding(cx).update(cx, |find, cx| find.look_in(folder, cx)),
+            View::DiskMap => self.mapped(cx).update(cx, |map, cx| map.show_folder(folder, cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn mapped(&mut self, cx: &mut Context<Self>) -> Entity<DiskMap> {
+        let (live, feed) = (self.live.clone(), self.feed.clone());
+        let map = self
+            .map
+            .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
+        map.clone()
+    }
+
+    fn finding(&mut self, cx: &mut Context<Self>) -> Entity<Find> {
+        let (feed, kept) = (self.feed.clone(), &mut self.found);
+        let find = self
+            .find
+            .get_or_insert_with(|| cx.new(|cx| Find::new(feed, kept.take(), cx)));
+        find.clone()
     }
 
     /// Every module the screen shows is in, and the history read for the current disk and range has returned.
@@ -1733,18 +1775,18 @@ impl Disk {
 impl Render for Disk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
-        let map = views::current(Tab::Disk, cx) == View::DiskMap;
-        let body = if map {
-            let (live, feed) = (self.live.clone(), self.feed.clone());
-            let map = self
-                .map
-                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
-            // most samples change nothing on it, and a map of a whole disk is not drawn again for them
-            AnyView::from(map.clone())
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element()
-        } else {
-            self.overview(sample.as_deref(), cx).into_any_element()
+        let view = views::current(Tab::Disk, cx);
+        if view != View::Find
+            && let Some(find) = self.find.take()
+        {
+            self.found = Some(find.read(cx).keep(cx));
+        }
+        // most samples change nothing on these two, and a map of a whole disk is not drawn again for them
+        let whole = StyleRefinement::default().size_full();
+        let body = match view {
+            View::DiskMap => AnyView::from(self.mapped(cx)).cached(whole).into_any_element(),
+            View::Find => AnyView::from(self.finding(cx)).cached(whole).into_any_element(),
+            _ => self.overview(sample.as_deref(), cx).into_any_element(),
         };
         div().size_full().flex().flex_col().child(body)
     }

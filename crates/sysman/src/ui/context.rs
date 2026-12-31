@@ -1,10 +1,12 @@
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 use jiff::tz::TimeZone;
 
 use crate::data::logs::{Moment, Part, time, written};
 use crate::data::open_files::start_time;
 use crate::ui::shell::Tab;
+use crate::ui::views::View;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Link {
@@ -26,6 +28,8 @@ pub enum Subject {
     },
     User(u32),
     Mount(String),
+    /// For Disk: where to find something, or what to show in the map.
+    Folder(PathBuf),
     Device(String),
     Series(String),
     LogQuery(String),
@@ -134,6 +138,14 @@ pub fn drive_logs(disk: &str) -> (Tab, Link) {
     };
     let query = format!("unit:kernel /\\b{names}\\b/");
     (Tab::Logs, Subject::LogQuery(query).into())
+}
+
+pub fn find_in(folder: PathBuf) -> (Tab, View, Link) {
+    (Tab::Disk, View::Find, Subject::Folder(folder).into())
+}
+
+pub fn on_the_map(folder: PathBuf) -> (Tab, View, Link) {
+    (Tab::Disk, View::DiskMap, Subject::Folder(folder).into())
 }
 
 pub fn app_connections(comm: &str, instance: (u32, u64)) -> (Tab, Link) {
