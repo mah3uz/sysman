@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub use areas::{Area, Areas};
 use facts::Stop;
 pub use facts::{AskedLine, Machine};
-pub use live::Live;
+pub use live::{Live, unit_of};
 
 use super::changes::{self, Change, Changes, Kind as ChangeKind};
 use super::hardware::gib;

@@ -16,7 +16,7 @@ use crate::data::about::units_line;
 use crate::data::activity::Subject as Whose;
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
-use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
+use crate::data::units::{self, ActError, Details, Unit, Verb, offered};
 use crate::data::why::unescape;
 use crate::screens::processes::{Icons, cpu_time, unit_logs_query, wall_clock};
 use crate::ui::ask;
@@ -183,14 +183,6 @@ pub(super) fn length(us: u64) -> String {
     }
 }
 
-fn how(e: Exit) -> String {
-    match e.code {
-        1 => units::log::exit_status(e.status),
-        3 => format!("the program crashed ({})", units::log::signal(e.status)),
-        _ => format!("the program was ended by {}", units::log::signal(e.status)),
-    }
-}
-
 /// The state in one sentence, for someone who has never heard of the unit.
 pub(super) fn sentence(u: &Unit) -> String {
     match &u.details {
@@ -201,7 +193,10 @@ pub(super) fn sentence(u: &Unit) -> String {
     let at = |word: &str| u.since.map(|us| format!("{word} {}", when(us)));
     match (u.active.as_str(), u.sub.as_str(), u.load.as_str()) {
         ("failed", ..) => {
-            let why = units::log::why(u.result.as_deref().unwrap_or_default(), u.exit.map(how).as_deref());
+            let why = units::log::why(
+                u.result.as_deref().unwrap_or_default(),
+                u.exit.map(units::log::how).as_deref(),
+            );
             format!("{}: {why}.", at("Failed").unwrap_or_else(|| "Failed".into()))
         }
         ("activating", "auto-restart", _) => {
@@ -590,19 +585,10 @@ impl Services {
         let kv = |label: &'static str, value: Option<String>| {
             fact(label, value.unwrap_or_else(|| missing.to_owned()), FACT_LABEL, cx)
         };
-        let starts = u.file_state.as_deref().map(|state| {
-            match state {
-                "enabled" | "enabled-runtime" if u.user => "Yes, when you sign in",
-                "enabled" | "enabled-runtime" => "Yes, with the machine",
-                "disabled" => "No, only when something asks for it",
-                "static" => "Only when something asks for it",
-                "indirect" => "Through another unit that is enabled with it",
-                "generated" => "Set by another file, such as fstab or autostart",
-                "transient" => "No, a program made it for this run only",
-                other => list::enabled(other),
-            }
-            .to_owned()
-        });
+        let starts = u
+            .file_state
+            .as_deref()
+            .map(|state| units::starts(state, u.user).to_owned());
         let lives = u.active != "inactive" && u.active != "failed";
         let live = |label: &'static str, value: Option<String>| {
             (lives && (u.kind == "service" || value.is_some())).then(|| kv(label, value))

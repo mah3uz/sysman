@@ -1,9 +1,13 @@
 mod about;
 mod changes;
 mod common;
+mod connections;
+mod here;
 mod logs;
 mod moment;
 mod now;
+mod processes;
+mod services;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -12,11 +16,14 @@ use common::{Format, Options, Report};
 
 const HELP: &str = "sysmanctl - the state of this computer, read only.
 
-  about     what this computer is            sysmanctl about
-  now       what needs attention now         sysmanctl now
-  changes   what changed, newest first       sysmanctl changes --since 2h
-  logs      search the system log            sysmanctl logs unit:sshd since:1h
-  moment    what went on at one time         sysmanctl moment 19:40
+  about        what this computer is              sysmanctl about
+  now          what needs attention now           sysmanctl now
+  processes    what is running and what it uses   sysmanctl processes --by memory
+  services     services, failed ones first        sysmanctl services --failed
+  connections  who talks to whom, open ports      sysmanctl connections --listening
+  changes      what changed, newest first         sysmanctl changes --since 2h
+  logs         search the system log              sysmanctl logs unit:sshd since:1h
+  moment       what went on at one time           sysmanctl moment 19:40
 
 Options of every command:
   --json       one JSON object instead of text
@@ -27,6 +34,9 @@ sysmanctl <command> --help tells more. sysmanctl --version";
 enum Command {
     About,
     Now,
+    Processes,
+    Services,
+    Connections,
     Changes,
     Logs,
     Moment,
@@ -37,6 +47,9 @@ impl Command {
         match word {
             "about" => Some(Self::About),
             "now" => Some(Self::Now),
+            "processes" => Some(Self::Processes),
+            "services" => Some(Self::Services),
+            "connections" => Some(Self::Connections),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -44,10 +57,20 @@ impl Command {
         }
     }
 
+    fn takes_words(self) -> bool {
+        matches!(
+            self,
+            Self::Processes | Self::Services | Self::Connections | Self::Logs | Self::Moment
+        )
+    }
+
     fn help(self) -> &'static str {
         match self {
             Self::About => about::HELP,
             Self::Now => now::HELP,
+            Self::Processes => processes::HELP,
+            Self::Services => services::HELP,
+            Self::Connections => connections::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -82,8 +105,16 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                         .clone(),
                 );
             }
+            "--by" if command == Some(Command::Processes) => {
+                let by = args.next().and_then(|by| processes::By::named(by));
+                options.by = by.ok_or("--by needs cpu, memory, disk or started.")?;
+            }
+            "--failed" if command == Some(Command::Services) => options.failed = true,
+            "--all" if command == Some(Command::Services) => options.all = true,
+            "--user" if command == Some(Command::Services) => options.user = true,
+            "--listening" if command == Some(Command::Connections) => options.listening = true,
             "--similar" if command == Some(Command::Logs) => options.similar = true,
-            word if matches!(command, Some(Command::Logs | Command::Moment)) && !word.starts_with("--") => {
+            word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
                 options.words.push(word.to_owned());
             }
             word if command.is_none() && !word.starts_with('-') => {
@@ -108,6 +139,10 @@ fn parse(args: &[String]) -> Result<Asked, String> {
 }
 
 fn main() -> ExitCode {
+    for (name, value) in here::missing_variables() {
+        // SAFETY: nothing has started a thread yet.
+        unsafe { std::env::set_var(name, value) };
+    }
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -118,22 +153,28 @@ fn main() -> ExitCode {
     };
     let report = match asked {
         Asked::Print(text) => Report { text, answered: true },
-        Asked::Run(command, options) => match command {
-            Command::About => about::run(&options),
-            Command::Now => now::run(&options),
-            Command::Changes => match changes::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-            Command::Logs => match logs::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-            Command::Moment => match moment::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-        },
+        Asked::Run(command, mut options) => {
+            options.here = here::look();
+            match command {
+                Command::About => about::run(&options),
+                Command::Now => now::run(&options),
+                Command::Processes => processes::run(&options),
+                Command::Services => services::run(&options),
+                Command::Connections => connections::run(&options),
+                Command::Changes => match changes::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+                Command::Logs => match logs::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+                Command::Moment => match moment::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+            }
+        }
     };
     let mut out = std::io::stdout().lock();
     match writeln!(out, "{}", report.text).and_then(|()| out.flush()) {
@@ -176,7 +217,16 @@ mod tests {
 
     #[test]
     fn each_command_has_its_own_help_with_an_example() {
-        for name in ["about", "now", "changes", "logs", "moment"] {
+        for name in [
+            "about",
+            "now",
+            "processes",
+            "services",
+            "connections",
+            "changes",
+            "logs",
+            "moment",
+        ] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
             };

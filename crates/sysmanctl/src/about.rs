@@ -13,6 +13,7 @@ use sysman_data::now::{TIME_SERVICES, ejectable, watched};
 use sysman_data::units::{self, Listed};
 
 use crate::common::{self, More, NotRead, Options, Report, outside};
+use crate::here::{Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl about [--limit N] [--json]
 What this computer is: system, hardware, disks, network, and which programs do which job.
@@ -301,26 +302,39 @@ fn notes(path: &PathBuf, not_read: &mut Vec<NotRead>) -> Vec<String> {
     }
 }
 
-fn gather() -> Data {
+fn collector(socket: Option<PathBuf>, not_read: &mut Vec<NotRead>) -> Option<&'static str> {
+    let Some(socket) = socket else {
+        let why = "XDG_RUNTIME_DIR is not set, so its socket cannot be found";
+        not_read.push(NotRead::new("collector", why));
+        return None;
+    };
+    match UnixStream::connect(socket) {
+        Ok(_) => Some("running"),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            not_read.push(NotRead::new("collector", REFUSED));
+            None
+        }
+        Err(_) => Some("not running"),
+    }
+}
+
+fn gather(here: &Here) -> Data {
     let mut not_read = Vec::new();
     let inventory = hardware::read_inventory();
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let units = units::connect(false)
         .and_then(|m| m.list_units())
-        .map_err(|why| not_read.push(NotRead::new("services", outside(&why))))
+        .map_err(|why| {
+            let why = if here.system_bus_refused {
+                REFUSED.into()
+            } else {
+                outside(&why)
+            };
+            not_read.push(NotRead::new("services", why));
+        })
         .ok();
-    let collector = match sysman_config::socket_path() {
-        Some(socket) => Some(match UnixStream::connect(socket) {
-            Ok(_) => "running",
-            Err(_) => "not running",
-        }),
-        None => {
-            let why = "XDG_RUNTIME_DIR is not set, so its socket cannot be found";
-            not_read.push(NotRead::new("collector", why));
-            None
-        }
-    };
+    let collector = collector(sysman_config::socket_path(), &mut not_read);
     let helper = units.as_ref().map(|all| {
         let on = |u: &Listed| u.name == sysman_data::systemd::HELPER.name && u.active == "active";
         if all.iter().any(on) { "running" } else { "not running" }
@@ -343,6 +357,9 @@ fn gather() -> Data {
         String::new()
     });
     let jobs = jobs(units.as_deref(), &mut not_read);
+    if here.own_processes {
+        not_read.push(NotRead::new("init", "not seen from here"));
+    }
     let user_notes = notes(&sysman_data::prefs::config_dir().join("notes.md"), &mut not_read);
     Data {
         system: inventory.os.as_deref().map(outside),
@@ -360,7 +377,9 @@ fn gather() -> Data {
         disks: disks(&mountinfo),
         network: interfaces(Path::new("/sys/class/net")),
         package_managers: MANAGERS.iter().filter(|m| on_path(m.0)).map(|m| m.1).collect(),
-        init: file("/proc/1/comm").map(|c| outside(&c)),
+        init: file("/proc/1/comm")
+            .filter(|_| !here.own_processes)
+            .map(|c| outside(&c)),
         jobs,
         collector,
         helper,
@@ -463,14 +482,12 @@ fn report(data: Data, options: &Options, now_us: u64) -> Report {
     let data = limited(data, options.limit.unwrap_or(LIMIT));
     Report {
         answered: true,
-        text: common::render(options.format, "about", (now_us, &TimeZone::system()), &data, || {
-            text(&data)
-        }),
+        text: common::render(options, "about", (now_us, &TimeZone::system()), &data, || text(&data)),
     }
 }
 
 pub fn run(options: &Options) -> Report {
-    report(gather(), options, common::now_us())
+    report(gather(&options.here), options, common::now_us())
 }
 
 #[cfg(test)]
@@ -508,6 +525,31 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_is_said_first_in_text_and_as_its_own_field_in_json() {
+        let here = Here {
+            limited: true,
+            ..Here::default()
+        };
+        let asked = |format| {
+            let options = Options {
+                format,
+                here,
+                ..Options::default()
+            };
+            report(made_up(), &options, 0).text
+        };
+        let text = asked(Format::Text);
+        assert!(
+            text.starts_with(&format!("{}\nSystem: ", crate::here::LIMITED)),
+            "{text}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&asked(Format::Json)).unwrap();
+        assert_eq!(json["limited"], crate::here::LIMITED);
+        assert!(!shown(Format::Text, 1).contains("sandbox"));
+        assert!(!shown(Format::Json, 1).contains("limited"));
+    }
+
+    #[test]
     fn text_and_json_tell_the_same_and_the_users_words_are_marked_as_theirs() {
         let text = shown(Format::Text, 1);
         assert!(text.contains("Disk: / ext4, 1.0 GB free of 2.0 GB\n"), "{text}");
@@ -526,6 +568,23 @@ mod tests {
         assert_eq!(json["disks"].as_array().unwrap().len(), 1);
         assert_eq!(json["user_notes"][0], "the backup disk is in the drawer");
         assert_eq!(json["not_read"][0]["why"], "no systemd");
+    }
+
+    #[test]
+    fn a_socket_that_refuses_is_not_told_as_a_collector_that_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sysman.sock");
+        let asked = |socket: &Path| {
+            let mut not_read = Vec::new();
+            (collector(Some(socket.into()), &mut not_read), not_read)
+        };
+        assert_eq!(asked(&socket), (Some("not running"), Vec::new()));
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        // root may open anything
+        if !rustix::process::getuid().is_root() {
+            assert_eq!(asked(&socket), (None, vec![NotRead::new("collector", REFUSED)]));
+        }
     }
 
     #[test]

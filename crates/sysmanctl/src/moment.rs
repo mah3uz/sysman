@@ -281,7 +281,7 @@ fn report(ask: &Ask, options: &Options, log: impl FnOnce(&str, usize) -> Result<
     let (data, answered) = data(ask, log);
     Report {
         answered,
-        text: common::render(options.format, "moment", (ask.now_us, ask.tz), &data, || text(&data)),
+        text: common::render(options, "moment", (ask.now_us, ask.tz), &data, || text(&data)),
     }
 }
 
@@ -309,7 +309,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
             };
             return Ok(Report {
                 answered: false,
-                text: common::render(options.format, "moment", (now_us, &tz), &data, || state),
+                text: common::render(options, "moment", (now_us, &tz), &data, || state),
             });
         }
     };
@@ -328,7 +328,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use sysman_data::logs::fake::entry;
     use sysman_data::processes_at::tests::{T, history, scans};
 
@@ -376,7 +376,7 @@ mod tests {
     }
 
     /// Takes a command line apart as a shell would, and hands it to sysmanctl's own parser.
-    fn understood(command: &str) {
+    pub(crate) fn understood(command: &str) {
         let mut words = Vec::new();
         let (mut word, mut quoted) = (String::new(), false);
         for c in command.chars() {
@@ -404,6 +404,7 @@ mod tests {
             crate::Command::Changes => {
                 changes::when(options.since.as_deref().unwrap(), now, &TimeZone::UTC).expect(command);
             }
+            crate::Command::Processes | crate::Command::Services | crate::Command::Connections => {}
             _ => panic!("{command}"),
         }
     }

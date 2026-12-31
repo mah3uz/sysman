@@ -149,6 +149,35 @@ fn kind(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, k)| k)
 }
 
+/// What the unit file's state means for when it starts.
+pub fn enabled(state: &str) -> &str {
+    match state {
+        "enabled" | "enabled-runtime" => "Yes",
+        "disabled" => "No",
+        "static" => "Static",
+        "indirect" => "Indirect",
+        "masked" | "masked-runtime" => "Masked",
+        "generated" => "Generated",
+        "transient" => "Transient",
+        "linked" | "linked-runtime" => "Linked",
+        other => other,
+    }
+}
+
+/// [`enabled`] as an answer to "does it start by itself?".
+pub fn starts(state: &str, user: bool) -> &str {
+    match state {
+        "enabled" | "enabled-runtime" if user => "Yes, when you sign in",
+        "enabled" | "enabled-runtime" => "Yes, with the machine",
+        "disabled" => "No, only when something asks for it",
+        "static" => "Only when something asks for it",
+        "indirect" => "Through another unit that is enabled with it",
+        "generated" => "Set by another file, such as fstab or autostart",
+        "transient" => "No, a program made it for this run only",
+        other => enabled(other),
+    }
+}
+
 pub fn rank(u: &Unit) -> u8 {
     match (u.active.as_str(), u.sub.as_str()) {
         ("failed", _) => 0,

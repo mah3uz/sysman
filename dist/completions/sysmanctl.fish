@@ -1,5 +1,7 @@
 function __sysmanctl_option -a condition option
     switch $option
+        case by
+            complete -c sysmanctl -n $condition -l $option -xa 'cpu memory disk started'
         case limit since
             complete -c sysmanctl -n $condition -l $option -x
         case '*'
@@ -21,6 +23,9 @@ end
 
 __sysmanctl_command about 'what this computer is' json limit help
 __sysmanctl_command now 'what needs attention now' json limit help
+__sysmanctl_command processes 'what is running and what it uses' by json limit help
+__sysmanctl_command services 'services, failed ones first' failed all user json limit help
+__sysmanctl_command connections 'who talks to whom, open ports' listening json limit help
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help

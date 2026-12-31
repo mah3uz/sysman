@@ -9,6 +9,7 @@ fn run(args: &[&str]) -> Output {
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("config"))
         .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_RUNTIME_DIR", home.path().join("run"))
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -25,8 +26,23 @@ fn a_bare_session_without_a_collector_still_gets_an_answer_and_is_told_what_is_m
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(text.contains("Kernel: "), "{text}");
-    assert!(text.contains("Not read:\n"), "{text}");
-    assert!(text.contains("collector: XDG_RUNTIME_DIR is not set"), "{text}");
+    assert!(text.contains("Collector: not running"), "{text}");
+}
+
+#[test]
+fn an_empty_environment_still_finds_the_users_own_folders() {
+    let out = Command::new(env!("CARGO_BIN_EXE_sysmanctl"))
+        .arg("about")
+        .env_clear()
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let uid = rustix::process::getuid().as_raw();
+    if std::path::Path::new(&format!("/run/user/{uid}")).is_dir() {
+        assert!(!text.contains("XDG_RUNTIME_DIR is not set"), "{text}");
+    }
 }
 
 #[test]

@@ -219,7 +219,8 @@ fn answer(
                 count: g.count,
                 first: rfc3339(g.first_us, tz),
                 last: rfc3339(g.last_us, tz),
-                program: outside(&g.source),
+                // the grouping's mark for a number is no unit name
+                program: outside(&g.source).replace("‹#›", "*"),
                 level: level(g.worst),
                 quoted: outside(&g.example),
                 priority: g.worst,
@@ -372,7 +373,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
     let (data, answered) = read(&typed, options.similar, options.limit, now_us, &tz)?;
     Ok(Report {
         answered,
-        text: common::render(options.format, "logs", (now_us, &tz), &data, || text(&data)),
+        text: common::render(options, "logs", (now_us, &tz), &data, || text(&data)),
     })
 }
 
@@ -447,7 +448,16 @@ mod tests {
     }
 
     fn shown(data: &Data, format: Format) -> String {
-        common::render(format, "logs", (NOW, &TimeZone::UTC), data, || text(data))
+        common::render(
+            &Options {
+                format,
+                ..Options::default()
+            },
+            "logs",
+            (NOW, &TimeZone::UTC),
+            data,
+            || text(data),
+        )
     }
 
     #[test]
@@ -557,6 +567,15 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("disk is gone"), "{out}");
+    }
+
+    #[test]
+    fn numbered_units_are_named_with_a_star_and_not_with_the_groupings_mark() {
+        let entries: Vec<Entry> = (1..=3)
+            .map(|n| logged(n, 3, &format!("systemd-coredump@{n}-{n}00-0"), "dumped core"))
+            .collect();
+        let out = shown(&asked("", &entries, true, GROUPS, usize::MAX), Format::Text);
+        assert!(out.contains("systemd-coredump@*") && !out.contains('‹'), "{out}");
     }
 
     #[test]

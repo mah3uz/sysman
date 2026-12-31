@@ -248,7 +248,7 @@ fn report(read: &Changes, from_us: u64, options: &Options, command: &str, now_us
     let nothing_read = !read.checked.is_empty() && read.checked.iter().all(|c| c.unread.is_some());
     Report {
         answered: !(nothing_read && read.changes.is_empty()),
-        text: common::render(options.format, "changes", (now_us, tz), &data, || text(&data)),
+        text: common::render(options, "changes", (now_us, tz), &data, || text(&data)),
     }
 }
 

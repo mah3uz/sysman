@@ -20,6 +20,18 @@ which job.
 \fBnow\fR
 What needs attention now, worst first.
 .TP
+\fBprocesses\fR [\fIWORDS\fR] [\fB\-\-by\fR \fIcpu\fR|\fImemory\fR|\fIdisk\fR|\fIstarted\fR]
+The programs running now and what they use.
+.TP
+\fBservices\fR [\fIWORDS\fR] [\fB\-\-failed\fR|\fB\-\-all\fR] [\fB\-\-user\fR]
+Services, failed ones first. An exact name, such as sshd.service, tells more
+about that one.
+.TP
+\fBconnections\fR [\fIWORDS\fR] [\fB\-\-listening\fR]
+Who talks to whom now, or with
+.B \-\-listening
+the open ports. Addresses are not looked up.
+.TP
 \fBchanges\fR [\fB\-\-since\fR \fIWHEN\fR]
 What changed, newest first; without a time, the last 24 hours.
 \fIWHEN\fR is such as 2h, 3d, yesterday, tue or 2026\-12\-01.
@@ -44,6 +56,29 @@ Lines of each list.
 From when
 .B changes
 looks.
+.TP
+\fB\-\-by\fR \fIORDER\fR
+Order of
+.BR processes :
+cpu, memory, disk or started.
+.TP
+\fB\-\-failed\fR
+Only failed
+.BR services .
+.TP
+\fB\-\-all\fR
+Stopped
+.B services
+too.
+.TP
+\fB\-\-user\fR
+Only the
+.B services
+of your own sign-in.
+.TP
+\fB\-\-listening\fR
+Open ports instead of
+.BR connections .
 .TP
 \fB\-\-similar\fR
 For

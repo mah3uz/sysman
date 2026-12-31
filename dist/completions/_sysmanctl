@@ -4,6 +4,9 @@ local -a table=(
     # command  description                    options
     about      'what this computer is'        '--json --limit --help'
     now        'what needs attention now'     '--json --limit --help'
+    processes  'what is running and what it uses' '--by --json --limit --help'
+    services   'services, failed ones first' '--failed --all --user --json --limit --help'
+    connections 'who talks to whom, open ports' '--listening --json --limit --help'
     changes    'what changed, newest first'   '--since --json --limit --help'
     logs       'search the system log'        '--similar --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'
@@ -19,6 +22,7 @@ for name description flags in "${table[@]}"; do
 done
 
 case ${words[CURRENT-1]} in
+--by) compadd cpu memory disk started && return ;;
 --limit | --since) return 1 ;;
 esac
 for word in "${(@)words[2,CURRENT-1]}"; do

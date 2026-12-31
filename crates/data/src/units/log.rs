@@ -6,7 +6,7 @@ use journal::findings::trusted_manager_entry;
 use journal::reader::{Access, Fields, Filter, Seek};
 use serde::Deserialize;
 
-use super::Id;
+use super::{Exit, Id};
 use crate::logs::{access, open_journal};
 
 pub const STARTING: &str = "7d4958e842da4a758f6c1cdc7b36dcc5";
@@ -578,6 +578,14 @@ pub fn exit_status(status: i32) -> String {
         || format!("the program exited with status {status}"),
         |reason| format!("{reason} (status {status})"),
     )
+}
+
+pub fn how(e: Exit) -> String {
+    match e.code {
+        1 => exit_status(e.status),
+        3 => format!("the program crashed ({})", signal(e.status)),
+        _ => format!("the program was ended by {}", signal(e.status)),
+    }
 }
 
 /// `exit` is what is known of the main process, which says more than systemd's one word.

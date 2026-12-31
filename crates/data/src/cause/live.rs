@@ -175,7 +175,8 @@ fn program_name(comm: &str, exe: Option<&str>) -> String {
     clean(known.unwrap_or(comm))
 }
 
-fn unit_of(cgroup: &str) -> Option<(String, bool)> {
+/// The unit named by the text of `/proc/<pid>/cgroup`, and whether it is the user's manager that runs it.
+pub fn unit_of(cgroup: &str) -> Option<(String, bool)> {
     let path = cgroup
         .lines()
         .find_map(|l| l.strip_prefix("0::").or_else(|| l.strip_prefix("1:name=systemd:")))?;
