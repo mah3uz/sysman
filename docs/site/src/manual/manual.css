@@ -1,3 +1,11 @@
+html {
+  scroll-behavior: auto;
+}
+/* these stay in view, so focus must not scroll the page to get them out of the scroll padding */
+:is(header:has(> nav), .side, .fold) :is(a, button, summary) {
+  scroll-margin-top: -8rem;
+}
+
 .manual-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
