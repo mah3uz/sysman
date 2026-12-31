@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fsync, mkdirat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fstat, fsync, mkdirat,
     openat, openat2, renameat_with, statat, statx, unlinkat,
 };
 use rustix::io::Errno;
@@ -198,7 +198,7 @@ struct Look<'a> {
 /// Looks at everything inside and returns its size, or why it may not be touched.
 pub(super) fn inspect(held: &Held, uid: u32, no_profile: bool, stop: &Stop) -> Result<u64, String> {
     let dir = openat(&held.dir, ".", LIST, Mode::empty()).map_err(why)?;
-    let top = rustix::fs::fstat(&dir).map_err(why)?;
+    let top = fstat(&dir).map_err(why)?;
     let mut look = Look {
         uid,
         dev: top.st_dev,
@@ -257,7 +257,8 @@ pub(super) struct Bin {
 }
 
 pub(super) const ELSEWHERE: &str =
-    "The Trash is on another disk, so moving it there would copy it and free nothing here.";
+    
+    "The Trash is on another disk, or another part of this one, so moving it there would copy it and free nothing.";
 
 impl Bin {
     /// `data` is the folder the Trash stands in; what is missing of the Trash is made.
@@ -352,7 +353,7 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
 
 #[derive(Default)]
 pub(super) struct Emptied {
-    pub gone: usize,
+    pub gone: u64,
     pub left: Vec<(PathBuf, String)>,
 }
 
@@ -376,11 +377,17 @@ pub(super) fn empty(held: &Held, inside: &[(OsString, Id)], uid: u32, stop: &Sto
         found => found.map_err(why)?,
     };
     let info = below(&held.dir, OsStr::new("info"), LIST).ok();
-    let stat = rustix::fs::fstat(&files).map_err(why)?;
+    let stat = fstat(&files).map_err(why)?;
     if stat.st_uid != uid {
         return Err("It belongs to another user.".into());
     }
     let mut out = Emptied::default();
+    let mut remover = Remover {
+        uid,
+        dev: stat.st_dev,
+        stop,
+        gone: 0,
+    };
     for (name, id) in inside {
         if stop.check().is_err() {
             break;
@@ -394,9 +401,8 @@ pub(super) fn empty(held: &Held, inside: &[(OsString, Id)], uid: u32, stop: &Sto
                 continue;
             }
         }
-        match remove(&files, name, (uid, stat.st_dev), 0, stop) {
+        match remover.remove(&files, name, 0) {
             Ok(()) => {
-                out.gone += 1;
                 if let Some(info) = &info {
                     let _ = unlinkat(info, with(name, ".trashinfo"), AtFlags::empty());
                 }
@@ -404,47 +410,61 @@ pub(super) fn empty(held: &Held, inside: &[(OsString, Id)], uid: u32, stop: &Sto
             Err(why) => out.left.push((name.into(), why)),
         }
     }
+    out.gone = remover.gone;
     Ok(out)
 }
 
-/// Goes on past what can't be removed and returns the first reason.
-fn remove(dir: &OwnedFd, name: &OsStr, own: (u32, u64), depth: usize, stop: &Stop) -> Result<(), String> {
-    stop.check()?;
-    let gone = |done: Result<(), Errno>| match done {
-        Ok(()) | Err(Errno::NOENT) => Ok(()),
-        Err(e) => Err(why(e)),
-    };
-    let found = match stat(dir, name) {
-        Err(Errno::NOENT) => return Ok(()),
-        found => found.map_err(why)?,
-    };
-    if found.st_uid != own.0 {
-        return Err("Some of it belongs to another user.".into());
-    }
-    if !is_dir(&found) {
-        return gone(unlinkat(dir, name, AtFlags::empty()));
-    }
-    if depth > DEEPEST {
-        return Err("Its folders go too deep.".into());
-    }
-    let inner = below(dir, name, LIST).map_err(why)?;
-    let now = rustix::fs::fstat(&inner).map_err(why)?;
-    if (now.st_uid, now.st_dev) != own {
-        return Err("Another disk or another user's folder is inside it.".into());
-    }
-    // some programs write-protect their own folders, and nothing in one can be removed until that is lifted
-    if now.st_mode & 0o300 != 0o300 {
-        fchmod(&inner, Mode::RWXU).map_err(why)?;
-    }
-    let mut first = Ok(());
-    let inside: Result<Vec<OsString>, Errno> = names(&inner).and_then(|names| names.collect());
-    for name in inside.map_err(why)? {
-        let done = remove(&inner, &name, own, depth + 1, stop);
-        if stop.check().is_err() {
-            return done.and(stop.check());
+pub(super) struct Remover<'a> {
+    pub uid: u32,
+    pub dev: u64,
+    pub stop: &'a Stop<'a>,
+    /// Everything that went, at any depth.
+    pub gone: u64,
+}
+
+impl Remover<'_> {
+    fn unlink(&mut self, dir: &OwnedFd, name: &OsStr, flags: AtFlags) -> Result<(), String> {
+        match unlinkat(dir, name, flags) {
+            Ok(()) => self.gone += 1,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(why(e)),
         }
-        first = first.and(done);
+        Ok(())
     }
-    first?;
-    gone(unlinkat(dir, name, AtFlags::REMOVEDIR))
+
+    /// Goes on past what can't be removed and returns the first reason.
+    pub(super) fn remove(&mut self, dir: &OwnedFd, name: &OsStr, depth: usize) -> Result<(), String> {
+        self.stop.check()?;
+        let found = match stat(dir, name) {
+            Err(Errno::NOENT) => return Ok(()),
+            found => found.map_err(why)?,
+        };
+        if found.st_uid != self.uid {
+            return Err("Some of it belongs to another user.".into());
+        }
+        if !is_dir(&found) {
+            return self.unlink(dir, name, AtFlags::empty());
+        }
+        if depth > DEEPEST {
+            return Err("Its folders go too deep.".into());
+        }
+        let inner = below(dir, name, LIST).map_err(why)?;
+        let now = fstat(&inner).map_err(why)?;
+        if (now.st_uid, now.st_dev) != (self.uid, self.dev) {
+            return Err("Another disk or another user's folder is inside it.".into());
+        }
+        // some programs write-protect their own folders, and nothing in one can be removed until that is lifted
+        if now.st_mode & 0o300 != 0o300 {
+            fchmod(&inner, Mode::RWXU).map_err(why)?;
+        }
+        let mut first = Ok(());
+        let inside: Result<Vec<OsString>, Errno> = names(&inner).and_then(|names| names.collect());
+        for name in inside.map_err(why)? {
+            let done = self.remove(&inner, &name, depth + 1);
+            self.stop.check()?;
+            first = first.and(done);
+        }
+        first?;
+        self.unlink(dir, name, AtFlags::REMOVEDIR)
+    }
 }

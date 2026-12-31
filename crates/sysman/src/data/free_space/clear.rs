@@ -13,7 +13,7 @@ use super::{Disk, Doubt, Env, Item, Place, Removal, Space, caches, cargo, develo
 #[cfg(test)]
 mod tests;
 
-const STEP_LIMIT: Duration = Duration::from_secs(10 * 60);
+const STEP_LIMIT: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_millis(100);
 const LOOK_AFTER: Duration = Duration::from_secs(10);
 const REPLACED: &str = "Another folder has taken its place since sysman looked.";

@@ -294,20 +294,17 @@ pub enum Part {
 
 /// The item a path of the Disk Map belongs to.
 pub fn item_at<'a>(items: &'a [Item], path: &Path) -> Option<(&'a Item, Part)> {
-    items.iter().find_map(|item| {
-        let part = if item.paths.iter().any(|p| p == path) {
-            if item.paths.len() == 1 {
-                Part::Whole
-            } else {
-                Part::OneOf
-            }
-        } else if item.paths.iter().any(|p| path.starts_with(p)) {
-            Part::Inside
-        } else {
-            return None;
-        };
-        Some((item, part))
-    })
+    let all = items.iter().flat_map(|item| item.paths.iter().map(move |p| (item, p)));
+    // one item can lie inside another, and the nearest is the one that is meant
+    let (item, found) = all
+        .filter(|(_, p)| path.starts_with(p))
+        .max_by_key(|(_, p)| p.components().count())?;
+    let part = match item.paths.len() {
+        _ if found != path => Part::Inside,
+        1 => Part::Whole,
+        _ => Part::OneOf,
+    };
+    Some((item, part))
 }
 
 #[derive(Debug)]

@@ -1,5 +1,6 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
 
 use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
@@ -273,6 +274,15 @@ fn an_odd_path_stops_and_widens_nothing() {
         item.paths = vec![path.clone()];
         assert_eq!(one(&f, &item).outcome, Outcome::Left, "{path:?}");
     }
+    let precious = f.write("home/Documents/files/thesis", 100);
+    throw_away(&f, "old", 10);
+    let mut bin = item(&f, "trash");
+    let folder = f.path("home/Documents");
+    bin.seen[0].id = hold::Id::at(&folder).unwrap();
+    bin.seen[0].inside = hold::listed(&folder);
+    bin.paths = vec![folder];
+    assert_eq!(one(&f, &bin).outcome, Outcome::Left);
+    assert!(precious.exists(), "a folder that is no Trash was emptied");
     for home in ["", "/", "home"] {
         let here = |_| {
             let mut env = f.env(&[]);
@@ -399,7 +409,32 @@ fn what_belongs_to_another_user_is_not_removed() {
             .unwrap_err()
             .contains("another user")
     );
-    assert!(bin.join("files/old").exists());
+    f.write(&format!("{TRASH}/files/folder/a"), 10);
+    let files: OwnedFd = fs::File::open(bin.join("files")).unwrap().into();
+    let dev = fs::metadata(&bin).unwrap().dev();
+    for (uid, dev, name) in [(me + 1, dev, "old"), (me, dev + 1, "folder")] {
+        let stop = &stop;
+        let mut remover = hold::Remover { uid, dev, stop, gone: 0 };
+        assert!(remover.remove(&files, name.as_ref(), 0).is_err());
+    }
+    assert!(bin.join("files/old").exists() && bin.join("files/folder/a").exists());
+}
+
+#[test]
+fn what_is_only_partly_removed_is_not_called_untouched() {
+    let f = fixture();
+    throw_away(&f, "folder/a", 10);
+    f.text(&format!("{TRASH}/info/folder.trashinfo"), "[Trash Info]\n");
+    f.write(&format!("{TRASH}/files/folder/closed/b"), 10);
+    let bin = item(&f, "trash");
+    let closed = f.path(&format!("{TRASH}/files/folder/closed"));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+    let done = one(&f, &bin);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(done.outcome, Outcome::Partly, "{done:?}");
+    assert!(!f.path(&format!("{TRASH}/files/folder/a")).exists() && closed.join("b").exists());
+    // the note is what lets the rest be put back
+    assert!(f.path(&format!("{TRASH}/info/folder.trashinfo")).exists());
 }
 
 #[test]
@@ -570,6 +605,7 @@ fn a_tool_that_would_clean_elsewhere_is_refused() {
         let app = items.iter().find(|i| i.id == id).unwrap();
         let said = app.refused.clone().unwrap_or_default();
         assert!(said.contains(why), "{why}: {said}");
+        assert_eq!(app.handling().command, None);
         assert!(!app.can_tick() && Plan::of([app]).steps().is_empty());
         assert_eq!(Plan::of([app]).left_out()[0].1, said);
     };
@@ -606,6 +642,11 @@ fn a_tool_that_would_clean_elsewhere_is_refused() {
         refused(file.rsplit('/').next().unwrap(), &same);
         fs::remove_file(f.path(file)).unwrap();
     }
+    refused("a file of the project itself", &|env| {
+        fs::create_dir_all(f.path("home/code/app/bin")).unwrap();
+        fs::copy(f.path("bin/cargo"), f.path("home/code/app/bin/cargo")).unwrap();
+        env.vars.insert("PATH".into(), f.path("home/code/app/bin").into());
+    });
     f.text("home/code/app/.cargo/config.toml", "[build]\ntarget-dir = \"target\"\n");
     assert_eq!(item(&f, &id).refused, None);
     // a folder of that name that cargo did not make may hold anything
@@ -627,6 +668,12 @@ fn what_changed_about_a_project_since_stops_the_tool() {
     f.text("home/.cargo/config.toml", "[build]\ntarget-dir = \"/shared\"\n");
     left(&one(&f, &app), "another folder");
     fs::remove_file(f.path("home/.cargo/config.toml")).unwrap();
+
+    let mut other = app.clone();
+    let program = "cargo";
+    let words = cargo::words(&f.path("home/code/other/target"));
+    other.removal = Removal::Tool { program, words };
+    left(&one(&f, &other), "not the one for this folder");
 
     // a build begins while sysman still looks through the folder
     let asked = std::cell::Cell::new(0);
@@ -799,6 +846,11 @@ fn the_screen_finds_its_disks_projects_and_places() {
     // ticking this one would take `b` with it
     assert_eq!(at("home/.cache/a"), Some(("cache:other".into(), Part::OneOf)));
     assert_eq!(at("home/big"), None);
+    let mut outer = Item::new("outer", "outer", super::super::Group::ComesBack);
+    outer.paths = vec![f.path("home/big")];
+    let nested = [vec![outer], all.clone()].concat();
+    let (nearest, _) = item_at(&nested, &f.path("home/big/node_modules")).unwrap();
+    assert_ne!(nearest.id, "outer");
 
     assert!(nothing_worth(&all) && nothing_worth(&[]));
     let mut large = all.clone();
@@ -868,7 +920,8 @@ fn a_real_disk_inside_is_found_without_the_list_of_mounts() {
     let bin = item(&f, "trash");
     mount_bind(f.path("home/Documents"), f.path(&format!("{TRASH}/files/folder/share"))).unwrap();
     let done = one(&f, &bin);
-    left(&done, "Another disk");
+    assert_eq!(done.outcome, Outcome::Partly, "{done:?}");
+    assert!(done.text.contains("Another disk"));
     assert!(precious.exists());
 }
 
@@ -880,6 +933,10 @@ fn a_trash_on_another_disk_is_refused_and_nothing_is_copied() {
     let f = fixture();
     let editor = editor(&f);
     let trash = f.path(TRASH);
+    attach(&f.path("home/.local/share"), c"size=100m");
+    left(&one(&f, &editor), "on another disk");
+    assert!(!trash.exists(), "a Trash was made where it is of no use");
+    rustix::mount::unmount(f.path("home/.local/share"), rustix::mount::UnmountFlags::empty()).unwrap();
     attach(&trash, c"size=100m");
     assert!(item(&f, "cache:editor").refused.unwrap().contains("on another disk"));
     left(&one(&f, &editor), "on another disk");

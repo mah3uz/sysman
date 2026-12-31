@@ -114,7 +114,8 @@ impl Item {
             undo: self.removal == Removal::Trash,
             short,
             text,
-            command,
+            // one that would act on another folder is not handed out to be run by hand either
+            command: command.filter(|_| self.refused.is_none()),
             blocked,
         }
     }
