@@ -27,6 +27,8 @@ actions!(
         PreviousError,
         NextFinding,
         PreviousFinding,
+        PreviousMoment,
+        NextMoment,
         HideApp,
         OnlyApp,
         SelectAll,
@@ -119,6 +121,12 @@ pub fn commands() -> Vec<Binding> {
             .unless_typing()
             .on_screen(),
         Binding::new("[", PreviousFinding, "Previous finding")
+            .unless_typing()
+            .on_screen(),
+        Binding::new(",", PreviousMoment, "Previous recorded moment")
+            .unless_typing()
+            .on_screen(),
+        Binding::new(".", NextMoment, "Next recorded moment")
             .unless_typing()
             .on_screen(),
         Binding::new("x", HideApp, "Hide this app").unless_typing().on_screen(),

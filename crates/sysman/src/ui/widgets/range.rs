@@ -441,6 +441,12 @@ fn read_limits(cx: &mut App) {
     .detach();
 }
 
+/// How many days process detail is kept.
+pub fn process_days(cx: &App) -> u32 {
+    cx.try_global::<Limits>()
+        .map_or_else(|| Retention::default().proc_rollup_days, |l| l.0.proc_rollup_days)
+}
+
 /// Said where the range asked for is shorter than any a screen offers.
 pub fn shortest(scope: Scope, least: Range, cx: &App) -> Option<Div> {
     let short = matches!(period(scope, cx), Period::Last(r) if r.span_s() < least.span_s());

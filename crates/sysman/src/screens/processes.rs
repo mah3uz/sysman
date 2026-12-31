@@ -1,5 +1,6 @@
 mod calm;
 mod files;
+mod past;
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use self::calm::{Calm, marks_of};
 use self::files::{Of, OpenFiles};
+use self::past::{NO_PORTS, NOT_RECORDED, OFF, Past, UNREAD};
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
@@ -44,13 +46,14 @@ use crate::data::history::{Bucket, History, ProcField, bucket_width, db_path};
 use crate::data::live::{Live, socket_path};
 use crate::data::prefs::{Prefs, prefs};
 use crate::data::process::{ProcessFeed, listeners};
+use crate::data::processes_at::{Change, Instance};
 use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
 use crate::ui::actions::{
-    ContinueProcess, CopyRow, EndProcess, KillProcess, PauseProcess, RestoreProcess, SlowProcess, ToggleDetails,
-    ToggleHierarchy,
+    ContinueProcess, CopyRow, EndProcess, KillProcess, NextMoment, PauseProcess, PreviousMoment, RestoreProcess,
+    SlowProcess, ToggleDetails, ToggleHierarchy,
 };
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
@@ -70,7 +73,7 @@ use crate::ui::widgets::inspector::{
 };
 use crate::ui::widgets::layout;
 use crate::ui::widgets::listening::{in_order, sockets};
-use crate::ui::widgets::mark::dot;
+use crate::ui::widgets::mark::{badge, dot};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
@@ -135,6 +138,8 @@ pub enum Col {
     Started,
     Pid,
     Ppid,
+    /// Shown only beside a past moment that is compared with another.
+    Change,
 }
 
 impl Col {
@@ -222,6 +227,7 @@ impl table::Col for Col {
             Self::Started => "started",
             Self::Pid => "pid",
             Self::Ppid => "ppid",
+            Self::Change => "change",
         }
     }
 
@@ -248,6 +254,7 @@ impl table::Col for Col {
             Self::Started => "Started",
             Self::Pid => "PID",
             Self::Ppid => "PPID",
+            Self::Change => "Change",
         }
     }
 
@@ -271,6 +278,7 @@ impl table::Col for Col {
             Self::Priority => 80.,
             Self::Started => 88.,
             Self::Pid | Self::Ppid => 76.,
+            Self::Change => 104.,
         }
     }
 
@@ -316,7 +324,7 @@ pub fn compare(a: &Process, b: &Process, col: Col) -> Ordering {
         Col::Nice => a.nice.cmp(&b.nice),
         Col::Priority => a.priority.cmp(&b.priority),
         Col::Started => a.start_time.cmp(&b.start_time),
-        Col::Pid => Ordering::Equal,
+        Col::Pid | Col::Change => Ordering::Equal,
         Col::Ppid => a.ppid.cmp(&b.ppid),
     };
     primary.then(a.pid.cmp(&b.pid))
@@ -784,6 +792,16 @@ pub fn tree(table: &[Process], order: &[usize], collapsed: &HashSet<Key>) -> Vec
     out
 }
 
+/// What rose comes first, then what is new, which has no rise to rank by, then the rest.
+fn moved(change: Option<&Change>) -> (u8, f64) {
+    match change {
+        Some(&Change::By(d)) if d > 0. => (2, d),
+        Some(Change::New) => (1, 0.),
+        Some(&Change::By(d)) => (0, d),
+        None => (0, f64::NEG_INFINITY),
+    }
+}
+
 /// What the table shows: the latest scan, filtered, sorted, optionally as a tree, and the selection by key.
 pub struct Model {
     pub table: Vec<Process>,
@@ -794,6 +812,7 @@ pub struct Model {
     pub collapsed: HashSet<Key>,
     pub selected: Option<Key>,
     pub lines: Vec<Line>,
+    pub changes: HashMap<Instance, Change>,
 }
 
 impl Model {
@@ -807,6 +826,7 @@ impl Model {
             collapsed: HashSet::new(),
             selected: None,
             lines: Vec::new(),
+            changes: HashMap::new(),
         }
     }
 
@@ -819,7 +839,14 @@ impl Model {
         let table = &self.table;
         let mut order: Vec<usize> = (0..table.len()).filter(|&i| matches(&table[i], &self.filter)).collect();
         order.sort_by(|&a, &b| {
-            let o = compare(&table[a], &table[b], self.sort);
+            let (x, y) = (&table[a], &table[b]);
+            let o = match self.sort {
+                Col::Change => moved(self.changes.get(&key(x)))
+                    .partial_cmp(&moved(self.changes.get(&key(y))))
+                    .unwrap_or(Ordering::Equal)
+                    .then(x.pid.cmp(&y.pid)),
+                col => compare(x, y, col),
+            };
             if self.descending { o.reverse() } else { o }
         });
         self.lines = if self.hierarchy {
@@ -1008,6 +1035,10 @@ pub struct ProcessRows {
     mem_total: Option<u64>,
     /// The inspected process's "If you end it" line, when it says the process comes back.
     comes_back: Option<(Key, String)>,
+    /// The rows are what ran at a past moment.
+    past: bool,
+    /// The column the change is in.
+    by: Col,
     calm: Entity<Calm>,
     marks: Rc<[Mark]>,
 }
@@ -1051,7 +1082,9 @@ impl table::Rows for ProcessRows {
     fn set_sort(&mut self, sort: (Col, bool)) {
         (self.model.sort, self.model.descending) = sort;
         self.model.rebuild();
-        store(|p| save_sort(p, sort));
+        if sort.0 != Col::Change {
+            store(|p| save_sort(p, sort));
+        }
     }
 
     fn cell(&self, row_ix: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {
@@ -1063,7 +1096,37 @@ impl table::Rows for ProcessRows {
         let unreadable = || not_permitted(row_ix, col, cx);
         let count = |n: String| number(n, cx);
         let rate = |v: Option<u64>| v.map_or_else(unreadable, |n| count(Unit::BytesPerSec.format(n as f64)));
+        if self.past {
+            let why = match col {
+                Col::Path
+                | Col::Virtual
+                | Col::CpuTime
+                | Col::State
+                | Col::Nice
+                | Col::Priority
+                | Col::NetRx
+                | Col::NetTx => Some(NOT_RECORDED),
+                Col::Ppid if p.ppid == 0 => Some(NOT_RECORDED),
+                Col::Fds if p.fds.is_none() => Some(UNREAD),
+                Col::Read if p.read_bps.is_none() => Some(UNREAD),
+                Col::Write if p.write_bps.is_none() => Some(UNREAD),
+                _ => None,
+            };
+            if let Some(why) = why {
+                return table::absent_because(row_ix, col, why, cx);
+            }
+        }
         match col {
+            Col::Change => match self.model.changes.get(&key(p)) {
+                Some(Change::New) => div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .child(badge("new", t.blue, cx))
+                    .into_any_element(),
+                Some(&Change::By(d)) => count(change_text(self.by, d)),
+                None => table::absent_because(row_ix, col, "nothing to compare with", cx),
+            },
             Col::Process => {
                 let row_key = key(p);
                 let open = line.children.then(|| !self.model.collapsed.contains(&row_key));
@@ -1098,6 +1161,7 @@ impl table::Rows for ProcessRows {
                     .children(
                         marks_of(&self.marks, p.pid)
                             .first()
+                            .filter(|_| !self.past)
                             .map(|mark| calm::cell(row_ix, mark, &self.calm, cx)),
                     )
                     .into_any_element()
@@ -1142,6 +1206,23 @@ impl table::Rows for ProcessRows {
         let Some(p) = self.model.process(row).cloned() else {
             return menu;
         };
+        let copy = |label: &'static str, text: String| {
+            PopupMenuItem::new(label)
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        };
+        if self.past {
+            let off = |label: &'static str| PopupMenuItem::new(label).disabled(true);
+            return menu
+                .item(copy("Copy name", p.comm.clone()))
+                .item(copy("Copy PID", p.pid.to_string()))
+                .item(copy("Copy command line", p.cmdline.clone()))
+                .separator()
+                .item(off(calm::PAUSE))
+                .item(off(calm::SLOW))
+                .item(off(Signal::Term.label()))
+                .item(off(Signal::Kill.label()))
+                .item(off("Off: this is the past, not what runs now"));
+        }
         let allowed = may_signal(&p, self.me.as_deref());
         let returns = self.returns(&p);
         let paused = self.paused(&p);
@@ -1159,10 +1240,6 @@ impl table::Rows for ProcessRows {
                         None => act(c, picked, window, cx),
                     })
                 })
-        };
-        let copy = |label: &'static str, text: String| {
-            PopupMenuItem::new(label)
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         };
         let end = |signal: Signal, p: Process| {
             let (returns, paused) = (returns.clone(), paused.clone());
@@ -1186,6 +1263,19 @@ impl table::Rows for ProcessRows {
 
     fn empty(&self) -> &'static str {
         "No matching processes"
+    }
+}
+
+fn change_text(by: Col, d: f64) -> String {
+    let amount = match by {
+        Col::Cpu => format!("{:.1}%", d.abs()),
+        _ => bytes(d.abs()),
+    };
+    // a change too small to show has no direction
+    match d.abs() < if by == Col::Cpu { 0.05 } else { 1. } {
+        true => amount,
+        false if d < 0. => format!("−{amount}"),
+        false => format!("+{amount}"),
     }
 }
 
@@ -1378,10 +1468,18 @@ pub struct Kept {
     filter: String,
     port_search: Option<PortSearch>,
     wanted: Option<Wanted>,
+    moment: Option<i64>,
 }
 
 impl Kept {
-    fn at(self, link: &Link) -> Self {
+    /// A link with a time opens at it; one to a process without a time is to the one that runs now.
+    fn at(mut self, link: &Link) -> Self {
+        let at = link.at_us.map(|us| (us / 1_000_000) as i64);
+        match (&link.subject, at) {
+            (None | Some(Subject::Process { .. }), Some(_)) => self.moment = at,
+            (Some(Subject::Process { .. }), None) => self.moment = None,
+            _ => {}
+        }
         match &link.subject {
             Some(Subject::Process { comm, instance }) => Self {
                 filter: instance.map_or_else(|| named(comm), |_| String::new()),
@@ -1389,6 +1487,7 @@ impl Kept {
                     instance: *instance,
                     comm: Some(comm.clone()),
                 }),
+                moment: self.moment,
                 ..Self::default()
             },
             _ => self,
@@ -1447,6 +1546,7 @@ pub struct Processes {
     files: Entity<OpenFiles>,
     calm: Entity<Calm>,
     keys: FocusHandle,
+    past: Past,
     #[cfg(debug_assertions)]
     dev_select: Option<String>,
 }
@@ -1470,6 +1570,7 @@ impl Keep for Processes {
     fn keep(&self, cx: &App) -> Kept {
         let model = &self.rows(cx).model;
         Kept {
+            moment: self.past.chosen,
             filter: places::text(&model.filter),
             port_search: self.port_search.clone(),
             wanted: self.wanted.clone().or(model.selected.map(|instance| Wanted {
@@ -1549,6 +1650,8 @@ impl Processes {
                 me: current_user(),
                 mem_total: None,
                 comes_back: None,
+                past: false,
+                by: Col::Cpu,
                 calm: calm.clone(),
                 marks: Rc::from([]),
             }),
@@ -1566,6 +1669,7 @@ impl Processes {
             files: cx.new(|_| OpenFiles::new()),
             calm,
             keys: cx.focus_handle(),
+            past: Past::new(kept.moment),
             search: None,
             period: period(Scope::Processes, cx),
             cards_stored: None,
@@ -1624,6 +1728,11 @@ impl Processes {
             this.set_query(query, cx);
         }
         this.on_feed(cx);
+        this.refresh(cx);
+        #[cfg(debug_assertions)]
+        if let Ok(asked) = std::env::var("SYSMAN_DEV_PROC_CHANGE") {
+            this.set_compare(past::Compare::from_env(&asked), cx);
+        }
         this
     }
 
@@ -1636,8 +1745,9 @@ impl Processes {
             && self.dev_select.is_none()
             && !self.cards_loading
             && !self.loading
+            && !self.past.loading
             && self.cards_attempt.is_some_and(|(period, _)| period == self.period)
-            && selected.is_none_or(|selected| {
+            && selected.filter(|_| self.past.at.is_none()).is_none_or(|selected| {
                 self.attempt
                     .is_some_and(|(period, key, _)| period == self.proc_period && key == selected)
                     && self.why.as_ref().is_some_and(|e| e.key == selected && e.complete)
@@ -1670,13 +1780,21 @@ impl Processes {
         let picked = self.picked(cx);
         // columns the user chose are scrolled to rather than left out
         if self.columns.is_some() {
-            return picked;
+            return self.with_change(picked);
         }
         let needed: Vec<Col> = Col::NEEDED.into_iter().filter(|c| picked.contains(c)).collect();
         let mut cols = table::fitting(&picked, &needed, 1, room - table::SCROLLBAR);
         // one direction alone reads as if the other were nothing
         if !cols.contains(&Col::NetTx) {
             cols.retain(|c| *c != Col::NetRx);
+        }
+        self.with_change(cols)
+    }
+
+    fn with_change(&self, mut cols: Vec<Col>) -> Vec<Col> {
+        if let Some(compare) = self.past.compare {
+            let at = cols.iter().position(|&c| c == compare.by).map_or(cols.len(), |i| i + 1);
+            cols.insert(at, Col::Change);
         }
         cols
     }
@@ -1703,25 +1821,14 @@ impl Processes {
         let Some((t, table)) = self.feed.read(cx).latest.clone() else {
             return;
         };
-        self.with_rows(cx, |delegate| delegate.model.set_table(table.rows));
         self.calm.update(cx, |calm, cx| calm.refresh(cx));
+        if self.past.at.is_some() {
+            return self.refresh(cx);
+        }
+        self.with_rows(cx, |delegate| delegate.model.set_table(table.rows));
         self.select_wanted(cx);
         #[cfg(debug_assertions)]
-        if let Some(name) = self.dev_select.take() {
-            let line = self.with_rows(cx, |d| {
-                let line = d.model.lines.iter().position(|l| d.model.table[l.row].comm == name)?;
-                d.model.selected = d.model.process(line).map(key);
-                Some(line)
-            });
-            match line {
-                Some(line) => {
-                    if let Some(table) = &self.table {
-                        table.update(cx, |state, cx| state.scroll_to_row(line, cx));
-                    }
-                }
-                None => self.dev_select = Some(name),
-            }
-        }
+        self.dev_pick(cx);
         self.sync_selection(cx);
         if let Some(k) = self.rerun.take()
             && self.rows(cx).model.selected_process().is_some_and(|p| key(p) == k)
@@ -1734,6 +1841,24 @@ impl Processes {
             self.inspected = Some(p);
         }
         self.refresh(cx);
+    }
+
+    #[cfg(debug_assertions)]
+    fn dev_pick(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.dev_select.take() else { return };
+        let line = self.with_rows(cx, |d| {
+            let line = d.model.lines.iter().position(|l| d.model.table[l.row].comm == name)?;
+            d.model.selected = d.model.process(line).map(key);
+            Some(line)
+        });
+        match line {
+            Some(line) => {
+                if let Some(table) = &self.table {
+                    table.update(cx, |state, cx| state.scroll_to_row(line, cx));
+                }
+            }
+            None => self.dev_select = Some(name),
+        }
     }
 
     fn select_wanted(&mut self, cx: &mut Context<Self>) {
@@ -1752,6 +1877,10 @@ impl Processes {
         let selected = self.rows(cx).model.selected;
         if selected == self.inspected.as_ref().map(key) {
             return;
+        }
+        if self.past.at.is_some() {
+            self.follow_past(cx);
+            return self.refresh(cx);
         }
         self.inspected = self.rows(cx).model.selected_process().cloned();
         self.trail.clear();
@@ -1832,6 +1961,10 @@ impl Processes {
             table.model.filter = query;
             table.model.rebuild();
         });
+        if let Some(search) = self.port_search.as_mut().filter(|_| self.past.at.is_some()) {
+            search.line = Some((NO_PORTS.into(), false));
+            return;
+        }
         let Some(port) = self.port_search.as_ref().map(|s| s.port) else {
             return;
         };
@@ -1954,6 +2087,9 @@ impl Processes {
     }
 
     fn run_unit(&mut self, selected: Key, verb: UnitVerb, unit: String, user: bool, cx: &mut Context<Self>) {
+        if self.past.at.is_some() {
+            return;
+        }
         self.unit_action = Some((selected, verb, None));
         cx.notify();
         let task = cx.background_executor().spawn(async move {
@@ -2016,6 +2152,9 @@ impl Processes {
     }
 
     fn ask_to_end(&mut self, signal: Signal, window: &mut Window, cx: &mut Context<Self>) {
+        if self.past.at.is_some() {
+            return Self::refuse(window, cx);
+        }
         let rows = self.rows(cx);
         if let Some(p) = rows.model.selected_process().cloned() {
             let (returns, paused) = (rows.returns(&p), rows.paused(&p));
@@ -2058,7 +2197,12 @@ impl Processes {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.period = period(Scope::Processes, cx);
+        let cards = period(Scope::Processes, cx);
+        if cards != self.period {
+            self.past.chosen = None;
+            self.period = cards;
+        }
+        self.sync_past(cx);
         self.proc_period = period(Scope::Process, cx);
         let now = self.now(cx);
         let cards_stale = self
@@ -2336,7 +2480,13 @@ impl Processes {
             Some(label) => spark.caption(label),
             None => spark,
         };
-        let count = self.feed.read(cx).table().map(|t| t.count);
+        let past = self.past.at.is_some();
+        let count = match past {
+            true => Some(self.rows(cx).model.table.len() as u64).filter(|&n| n > 0),
+            false => self.feed.read(cx).table().map(|t| t.count),
+        };
+        // the cards' big figures are read now, whatever the table shows
+        let now = |detail: Option<String>| if past { Some("now".into()) } else { detail };
         let cpu_color = cpu_colour(total.unwrap_or(0.), t);
         let cards = room - t.page_padding * 2.;
         let whole = !layout::short(window) || layout::one_row(4, cards, window);
@@ -2366,7 +2516,11 @@ impl Processes {
                     .child(
                         card("card-cpu", "CPU usage", cpu_color, cx)
                             .on_click(self.expand(Card::Cpu))
-                            .child(value_row(total.map_or("–".into(), |v| format!("{v:.0}%")), split, cx))
+                            .child(value_row(
+                                total.map_or("–".into(), |v| format!("{v:.0}%")),
+                                now(split),
+                                cx,
+                            ))
                             .child(with_peak(
                                 self.spark(Card::Cpu, cpu_color).fixed(100., "100%"),
                                 peak(Card::Cpu, Unit::Percent),
@@ -2383,7 +2537,7 @@ impl Processes {
                             .on_click(self.expand(Card::Load))
                             .child(value_row(
                                 load.map_or("–".into(), |l| format!("{:.2}", l[0])),
-                                load.map(|l| format!("5 min {:.2} · 15 min {:.2}", l[1], l[2])),
+                                now(load.map(|l| format!("5 min {:.2} · 15 min {:.2}", l[1], l[2]))),
                                 cx,
                             ))
                             .child(with_peak(
@@ -2396,7 +2550,7 @@ impl Processes {
                             .on_click(self.expand(Card::Temp))
                             .child(value_row(
                                 temp.map_or("–".into(), |v| Unit::Celsius.format(v)),
-                                None,
+                                now(None),
                                 cx,
                             ))
                             .child(with_peak(
@@ -2680,7 +2834,10 @@ impl Processes {
             .stored
             .as_ref()
             .filter(|s| s.period == self.proc_period && s.key == key(p));
-        let status = if !running {
+        let past = self.past.at.is_some();
+        let status = if past {
+            Some(if running { OFF } else { "Not recorded at this moment." })
+        } else if !running {
             Some("This process has exited; its last values are shown.")
         } else if stored.is_some_and(|s| s.proc_id.is_none()) {
             Some("No recorded history yet (it started less than 10 s ago); showing live samples only.")
@@ -2694,9 +2851,36 @@ impl Processes {
             .as_ref()
             .filter(|w| w.0 == key(p))
             .and_then(|w| w.1.as_deref());
-        let details = facts_card(cx)
+        let command = copyable(
+            "copy-command",
+            "Command line",
+            Some(p.cmdline.clone()).filter(|c| !c.is_empty()),
+            &format!("[{}]", p.comm),
+            cx,
+        );
+        let amount = |v: Option<u64>| v.map_or_else(|| "–".into(), |v| Unit::BytesPerSec.format(v as f64));
+        let known = facts_card(cx)
             .child(kv("User", p.user.clone().unwrap_or_else(|| "–".into())))
-            .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")))
+            .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")));
+        let recorded = past.then(|| {
+            facts_card(cx)
+                .child(kv("User", p.user.clone().unwrap_or_else(|| "–".into())))
+                .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")))
+                .child(kv("CPU", format!("{:.1}%", p.cpu_pct)))
+                .child(kv("Memory", bytes(p.rss_bytes as f64)))
+                .child(kv("Threads", p.threads.to_string()))
+                .child(kv("FDs", p.fds.map_or_else(|| "–".into(), |n| n.to_string())))
+                .child(kv("Read", amount(p.read_bps)))
+                .child(kv("Write", amount(p.write_bps)))
+                .child(copyable(
+                    "copy-command-then",
+                    "Command line",
+                    Some(p.cmdline.clone()).filter(|c| !c.is_empty()),
+                    &format!("[{}]", p.comm),
+                    cx,
+                ))
+        });
+        let details = known
             .child(kv("State", format!("{} · {}", p.state, state_meaning(&p.state))))
             .child(kv(
                 "Nice",
@@ -2721,13 +2905,11 @@ impl Processes {
                 },
                 cx,
             ))
-            .child(copyable(
-                "copy-command",
-                "Command line",
-                Some(p.cmdline.clone()).filter(|c| !c.is_empty()),
-                &format!("[{}]", p.comm),
-                cx,
-            ));
+            .child(command);
+        let details = match recorded {
+            Some(recorded) => running.then_some(recorded),
+            None => Some(details),
+        };
         let swatch = |color: Hsla, label: &'static str| {
             div()
                 .flex()
@@ -2769,14 +2951,21 @@ impl Processes {
             },
             cx,
         ))
-        .child(widgets::about::what_is_it(what, None, cx))
-        .children(why)
-        .child(actions().child(ask::action("process-ask", asked_of(p), None)))
-        .children((running && self.calm.read(cx).aimed()).then(|| self.calm.clone()))
-        .child(details)
-        .children(self.listening_section(p, cx))
-        .child(self.files.clone())
-        .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.ink(t.orange))))
+        .when(!past, |d| {
+            d.child(widgets::about::what_is_it(what, None, cx))
+                .children(why)
+                .child(actions().child(ask::action("process-ask", asked_of(p), None)))
+                .children((running && self.calm.read(cx).aimed()).then(|| self.calm.clone()))
+        })
+        .when(past, |d| {
+            d.children(status.map(|s| caption(s, cx).text_color(t.ink(t.orange))))
+        })
+        .children(details)
+        .when(!past, |d| {
+            d.children(self.listening_section(p, cx))
+                .child(self.files.clone())
+                .children(status.map(|s| caption(s, cx).text_color(t.ink(t.orange))))
+        })
         .child(div().flex().child(range_picker(Scope::Process)))
         .children(not_kept(Scope::Process, cx))
         .when(runs > 0, |d| {
@@ -2894,9 +3083,11 @@ impl Render for Processes {
                 .into_any_element()
         });
         let inspector = sidebar::sidebar(&self.inspector, inspector, window, cx);
+        let bar = self.past_bar(cx);
         let rows = self.rows(cx);
         let selected = rows.model.selected_process();
-        let endable = selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
+        let past = self.past.at.is_some();
+        let endable = !past && selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
         let calm = self.calm.read(cx);
@@ -2928,6 +3119,16 @@ impl Render for Processes {
                     this.calm.update(cx, |c, cx| c.undo(&mark, window, cx))
                 }))
             })
+            .when(past, |d| {
+                d.on_action(|_: &EndProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(|_: &KillProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(|_: &PauseProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(|_: &SlowProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(|_: &ContinueProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(|_: &RestoreProcess, window, cx| Self::refuse(window, cx))
+                    .on_action(cx.listener(|this, _: &PreviousMoment, _, cx| this.move_in_time(false, cx)))
+                    .on_action(cx.listener(|this, _: &NextMoment, _, cx| this.move_in_time(true, cx)))
+            })
             .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
             .when(self.inspected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
@@ -2946,6 +3147,7 @@ impl Render for Processes {
                 match list_key(e) {
                     Some(ListKey::Close) if selected => this.deselect(cx),
                     _ if this.typing(window, cx) => return,
+                    Some(ListKey::Close) if this.past.chosen.is_some() => this.back_to_live(cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),
                     Some(ListKey::Open) if on_list && selected && !this.inspector_open() => this.toggle_inspector(cx),
                     Some(ListKey::Copy) if on_list && selected => this.copy_row(cx),
@@ -2974,14 +3176,15 @@ impl Render for Processes {
                             Some((line, false)) => strip.child(caption(line.clone(), cx)),
                         }
                     }))
-                    .children(calm::strip(&self.calm, cx).map(|strip| {
+                    .children(bar)
+                    .children(calm::strip(&self.calm, cx).filter(|_| !past).map(|strip| {
                         strip
                             .px(rem_px(12.))
                             .py(rem_px(3.))
                             .border_b_1()
                             .border_color(t.hairline)
                     }))
-                    .when(!helper::running(sample.as_deref()), |d| {
+                    .when(!past && !helper::running(sample.as_deref()), |d| {
                         d.child(
                             div()
                                 .px(rem_px(12.))
@@ -2995,7 +3198,10 @@ impl Render for Processes {
                                 )),
                         )
                     })
-                    .child(table::table(&table, &self.keys, cx)),
+                    .child(match self.past_instead(cx) {
+                        Some(instead) => instead.into_any_element(),
+                        None => table::table(&table, &self.keys, cx).into_any_element(),
+                    }),
             )
             .child(inspector)
     }

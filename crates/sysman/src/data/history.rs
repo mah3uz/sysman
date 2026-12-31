@@ -268,6 +268,10 @@ impl History {
         self.reader.scan(&self.conn, Kind::ProcMinute, Ids::All, from, to, each)
     }
 
+    pub fn proc_readings(&self, kind: Kind, ids: Ids, from: i64, to: i64, each: impl FnMut(&Readings)) -> Result<()> {
+        self.reader.scan(&self.conn, kind, ids, from, to, each)
+    }
+
     /// Every series path that starts with `prefix`.
     pub fn paths(&self, prefix: &str) -> Result<Vec<String>> {
         let mut stmt = self
@@ -376,7 +380,7 @@ impl History {
         Ok(Some(Origin { cgroup, chain }))
     }
 
-    fn origin_columns(&self) -> Result<bool> {
+    pub(crate) fn origin_columns(&self) -> Result<bool> {
         if let Some(known) = self.has_origin.get() {
             return Ok(known);
         }
