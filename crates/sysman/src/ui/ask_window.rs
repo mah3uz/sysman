@@ -143,8 +143,11 @@ impl AskWindow {
         let controls = title_controls("ask-controls")
             .children(new)
             .child(
-                round("ask-open", IconName::ExternalLink, "Open in sysman")
-                    .on_click(|_, _, cx| navigate(Tab::Help, View::Main, Link::default(), cx)),
+                round("ask-open", IconName::ExternalLink, "Open in sysman").on_click(|_, window, cx| {
+                    navigate(Tab::Help, View::Main, Link::default(), cx);
+                    // once sysman shows the talk, this window can go without ending it
+                    window.defer(cx, |window, cx| windows::close(Which::Ask, window, cx));
+                }),
             )
             .child(
                 round("ask-close", IconName::X, "Close")

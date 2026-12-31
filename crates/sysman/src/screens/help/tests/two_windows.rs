@@ -376,10 +376,22 @@ fn pop_out_and_open_in_sysman_lead_from_one_to_the_other(cx: &mut TestAppContext
     assert!(close(cx));
     draw(&mut small);
     click("ask-open", &mut small);
-    let help = small.read(|cx| windows::help(Which::Main, cx)).expect("at the talk");
-    help.read_with(&small, |help, cx| {
+    assert!(window(Which::Ask, cx).is_none(), "the talk is in sysman now");
+    let help = cx.read(|cx| windows::help(Which::Main, cx)).expect("at the talk");
+    help.read_with(cx, |help, cx| {
         assert_eq!(help.assistant.read(cx).talk.asked.len(), 1);
     });
+}
+
+#[gpui::test]
+fn open_in_sysman_ends_no_talk_and_asks_nothing(cx: &mut TestAppContext) {
+    let scene = Scene::command(COMMAND, cx);
+    scene.cx.cx.update(windows::pop_out);
+    let mut small = window(Which::Ask, scene.cx).unwrap();
+    draw(&mut small);
+    click("ask-open", &mut small);
+    assert!(window(Which::Ask, scene.cx).is_none());
+    assert!(scene.cx.cx.update(help::at_work).is_some(), "the assistant goes on");
 }
 
 #[gpui::test]
