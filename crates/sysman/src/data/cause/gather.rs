@@ -44,7 +44,7 @@ pub enum Part {
     StartUp(Read<StartUp>),
     Holders(String, Read<Vec<Holder>>),
     About(Vec<String>),
-    Run(Id, Read<UnitFact>, Option<Read<Option<Failed>>>),
+    Run(Id, Box<Read<UnitFact>>, Option<Read<Option<Failed>>>),
     Path(PathFact),
     Port(u16, Read<PortFact>),
     Package(Id, Option<String>),
@@ -155,7 +155,7 @@ impl Gather {
             Part::Units(true, units) => f.user_units = Some(units),
             Part::Run(id, unit, run) => {
                 f.runs.extend(run.map(|r| (id.clone(), r)));
-                f.details.insert(id, unit);
+                f.details.insert(id, *unit);
             }
             Part::Path(path) => drop(f.paths.insert(path.path.clone(), path)),
             Part::Port(port, fact) => drop(f.ports.insert(port, fact)),
@@ -215,7 +215,7 @@ impl Gather {
                         moment.is_some() || u.active != "active" || looping(u, m.now_us())
                     });
                     let run = run.map(|u| m.failed_run(u, moment));
-                    Part::Run(Id { name, user }, unit, run)
+                    Part::Run(Id { name, user }, Box::new(unit), run)
                 });
             }
         }

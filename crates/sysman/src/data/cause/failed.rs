@@ -284,15 +284,18 @@ impl Scope<'_> {
             if repair && !runs {
                 out.extend(restart.into_iter().map(then));
             }
+        } else if runs {
+            out.push(say(
+                "Nothing has to be done now. It runs, so look into it when it fails again.",
+            ));
+            out.extend(spoke.then(|| say(search)));
         } else if again {
             out.push(say(
                 "Do not count on a restart. Its last starts all failed, so the next one would most likely fail too.",
             ));
             out.extend(spoke.then(|| say(search)));
         } else {
-            if !runs {
-                out.extend(restart);
-            }
+            out.extend(restart);
             out.extend(spoke.then(|| say(search)));
         }
         out.extend(looks);

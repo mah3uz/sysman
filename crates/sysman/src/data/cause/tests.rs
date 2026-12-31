@@ -760,6 +760,23 @@ fn a_service_that_failed_then_and_runs_now_is_told_why_and_not_to_be_restarted()
     assert!(cause.sentence.contains("ended with error 1"), "{cause:?}");
     assert!(cause.why.iter().any(|w| w.contains("It runs again")), "{cause:?}");
     assert!(!tries(&cause).contains("systemctl restart"), "{cause:?}");
+    assert!(tries(&cause).starts_with("Nothing has to be done now"), "{cause:?}");
+}
+
+#[test]
+fn another_failure_in_the_same_minute_is_only_a_possible_cause() {
+    let mut asked = fixture("a_line_of_the_log_and_another_service_that_failed_then");
+    asked.line = None;
+    let mut web = fixture("a_web_server_does_not_start_because_another_holds_its_port");
+    asked.unit.append(&mut web.unit);
+    asked.run.append(&mut web.run);
+    asked.thing = web.thing;
+    asked.moment_us = Some(NOW_US - 6 * 60_000_000);
+    asked.change.iter_mut().for_each(|c| c.at_us = NOW_US - 6 * 60_000_000);
+    let causes = ask(asked, &Areas::built_in()).causes;
+    let sure = |name: &str| causes.iter().find(|c| c.label == name).map(|c| c.sure);
+    assert_eq!(sure("nginx.service"), Some(Sure::Likely), "{causes:?}");
+    assert_eq!(sure("backup.service"), Some(Sure::Possible), "{causes:?}");
 }
 
 #[test]
