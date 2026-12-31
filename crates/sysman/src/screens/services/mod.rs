@@ -11,6 +11,7 @@ pub(crate) use inspector::{came_of, label as verb_label};
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ pub use self::startup::Startup;
 use self::frame::{Frame, Framed};
 use self::list::{Col, Filter, Kind, Owner, Status, UnitRows};
 use crate::charts::trend::{ChartState, ago_label, clock, clock_ticks, relative_ticks};
+use crate::data::about::{About as What, Target};
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{self, Log, LogError};
 use crate::data::units::usage::{self, Failures, Usage, usage};
@@ -38,6 +40,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets;
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -85,6 +88,8 @@ struct Inspected {
     log: Option<Result<Log, LogError>>,
     usage: Option<Result<Usage, String>>,
     ports: Option<Result<Vec<Listener>, String>>,
+    what: Option<Arc<What>>,
+    what_asked: bool,
     /// The state the journal was read in; another state means another line in it.
     seen: (String, String, Option<String>),
 }
@@ -313,6 +318,8 @@ impl Services {
             log: None,
             usage: None,
             ports: None,
+            what: None,
+            what_asked: false,
             seen: Default::default(),
         });
         self.sync_inspector(cx);
@@ -327,8 +334,25 @@ impl Services {
         let seen = (u.active.clone(), u.sub.clone(), u.invocation.clone());
         let failed_run = (units::rank(u) == 0).then(|| u.invocation.clone()).flatten();
         let unread = u.details == units::Details::Unread;
+        let fragment = u.fragment.clone();
         let Some(i) = &mut self.inspected else { return };
-        if unread || i.seen == seen {
+        if unread {
+            return;
+        }
+        if !std::mem::replace(&mut i.what_asked, true) {
+            let id = i.id.clone();
+            widgets::about::ask(
+                Target::Unit { fragment },
+                move |this: &Self| this.inspected.as_ref().is_some_and(|i| i.id == id),
+                |this, what| {
+                    if let Some(i) = &mut this.inspected {
+                        i.what = Some(what);
+                    }
+                },
+                cx,
+            );
+        }
+        if i.seen == seen {
             return;
         }
         i.seen = seen;

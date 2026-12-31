@@ -10,6 +10,7 @@ use super::list::{self, Kind, display_name, noun, word};
 use super::{Id, Inspected, Services};
 use crate::charts::format::{Unit as Figure, bytes, duration};
 use crate::charts::trend::{TrendChart, YScale, clock};
+use crate::data::about::units_line;
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
 use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
@@ -19,6 +20,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::about::what_is_it;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
@@ -436,7 +438,10 @@ impl Services {
         };
         let u = &u;
         let (tone, word) = word(u);
+        let needed = i.about.as_ref().and_then(|a| a.as_ref().ok());
+        let needed = needed.and_then(|a| units_line(&a.wanted_by));
         body.child(head)
+            .child(what_is_it(i.what.as_deref(), needed, cx))
             .child(
                 div()
                     .flex()

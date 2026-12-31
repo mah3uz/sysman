@@ -59,7 +59,11 @@ fn pac(root: &Path, name: &str, extra: &str, files: &[&str]) {
         &format!("{dir}/desc"),
         &format!("%NAME%\n{name}\n\n%VERSION%\n1.0-1\n\n%DESC%\nThe {name} thing\n\n{extra}"),
     );
-    put(root, &format!("{dir}/files"), &format!("%FILES%\n{}\n", files.join("\n")));
+    put(
+        root,
+        &format!("{dir}/files"),
+        &format!("%FILES%\n{}\n", files.join("\n")),
+    );
     for file in files {
         put(root, file, "");
     }
@@ -69,12 +73,27 @@ fn arch() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     pac(root, "base", "%DEPENDS%\nbash\n", &[]);
-    pac(root, "bash", "%DEPENDS%\nreadline>=8\n\n%PROVIDES%\nsh\n", &["usr/bin/bash"]);
+    pac(
+        root,
+        "bash",
+        "%DEPENDS%\nreadline>=8\n\n%PROVIDES%\nsh\n",
+        &["usr/bin/bash"],
+    );
     pac(root, "readline", "%REASON%\n1\n", &["usr/lib/libreadline.so"]);
     pac(root, "htop", "", &["usr/bin/htop"]);
     pac(root, "lsof", "%REASON%\n1\n", &["usr/bin/lsof"]);
-    pac(root, "tool", "%DEPENDS%\nlibfoo.so=1-64\n\n%OPTDEPENDS%\nlsof: to list files\n", &["usr/bin/tool"]);
-    pac(root, "foo", "%REASON%\n1\n\n%PROVIDES%\nlibfoo.so=1-64\n", &["usr/bin/foo"]);
+    pac(
+        root,
+        "tool",
+        "%DEPENDS%\nlibfoo.so=1-64\n\n%OPTDEPENDS%\nlsof: to list files\n",
+        &["usr/bin/tool"],
+    );
+    pac(
+        root,
+        "foo",
+        "%REASON%\n1\n\n%PROVIDES%\nlibfoo.so=1-64\n",
+        &["usr/bin/foo"],
+    );
     put(
         root,
         "var/log/pacman.log",
@@ -107,7 +126,10 @@ fn a_need_through_a_provided_name_is_not_missed() {
 fn an_optional_use_is_said_beside_no_requirement() {
     let dir = arch();
     let answer = run(dir.path(), "/usr/bin/lsof").answer;
-    assert!(answer.contains("No other installed package requires it. tool can use it"), "{answer}");
+    assert!(
+        answer.contains("No other installed package requires it. tool can use it"),
+        "{answer}"
+    );
 }
 
 #[test]
@@ -134,7 +156,10 @@ fn a_file_no_package_ships_is_a_fact_with_its_folder() {
     let dir = arch();
     put(dir.path(), "opt/mine/run", "");
     let answer = run(dir.path(), "/opt/mine/run").answer;
-    assert!(answer.starts_with("Not from a package: it is in /opt/mine."), "{answer}");
+    assert!(
+        answer.starts_with("Not from a package: it is in /opt/mine."),
+        "{answer}"
+    );
 }
 
 #[test]
@@ -143,7 +168,10 @@ fn a_replaced_or_deleted_file_is_said() {
     let about = run(dir.path(), "/usr/bin/htop (deleted)");
     assert!(about.notes[0].starts_with("Its file was replaced"));
     assert!(about.package.is_some());
-    assert_eq!(run(dir.path(), "/usr/bin/gone (deleted)").notes, ["Its file was deleted after it started."]);
+    assert_eq!(
+        run(dir.path(), "/usr/bin/gone (deleted)").notes,
+        ["Its file was deleted after it started."]
+    );
 }
 
 #[test]
@@ -168,8 +196,14 @@ fn an_interpreter_is_answered_about_its_script() {
 #[test]
 fn scripts_are_found_past_the_interpreters_options() {
     let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-    assert_eq!(script("python3.14", &args("python -W ignore -m http.server")), Runs::Module("http.server"));
-    assert_eq!(script("java", &args("java -Xmx1g -cp a.jar -jar app.jar")), Runs::File("app.jar"));
+    assert_eq!(
+        script("python3.14", &args("python -W ignore -m http.server")),
+        Runs::Module("http.server")
+    );
+    assert_eq!(
+        script("java", &args("java -Xmx1g -cp a.jar -jar app.jar")),
+        Runs::File("app.jar")
+    );
     assert_eq!(script("java", &args("java -cp a.jar org.Main")), Runs::Nothing);
     assert_eq!(script("sh", &args("sh -c sleep")), Runs::Nothing);
 }
@@ -179,7 +213,11 @@ fn a_unit_file_is_answered_by_the_package_that_ships_it() {
     let dir = arch();
     pac(dir.path(), "cronie", "", &["usr/lib/systemd/system/cronie.service"]);
     fs::create_dir_all(dir.path().join("etc/systemd/system")).unwrap();
-    symlink("/usr/lib/systemd/system/cronie.service", dir.path().join("etc/systemd/system/cron.service")).unwrap();
+    symlink(
+        "/usr/lib/systemd/system/cronie.service",
+        dir.path().join("etc/systemd/system/cron.service"),
+    )
+    .unwrap();
     let unit = |path: &str| Target::Unit {
         fragment: Some(path.into()),
     };
@@ -192,7 +230,10 @@ fn a_unit_file_is_answered_by_the_package_that_ships_it() {
 #[test]
 fn only_units_that_rest_on_a_service_are_named() {
     let names = ["multi-user.target".to_owned(), "docker.service".to_owned()];
-    assert_eq!(units_line(&names).as_deref(), Some("systemd: docker.service asks for it."));
+    assert_eq!(
+        units_line(&names).as_deref(),
+        Some("systemd: docker.service asks for it.")
+    );
     assert_eq!(units_line(&names[..1]), None);
 }
 
@@ -204,7 +245,10 @@ fn a_desktop_entry_gives_the_apps_name() {
         "usr/share/applications/htop.desktop",
         "[Desktop Entry]\nName=Htop\nComment=Show system processes\nExec=htop\n",
     );
-    assert_eq!(run(dir.path(), "/usr/bin/htop").title.as_deref(), Some("Htop: Show system processes"));
+    assert_eq!(
+        run(dir.path(), "/usr/bin/htop").title.as_deref(),
+        Some("Htop: Show system processes")
+    );
 }
 
 // dpkg's formats as documented; not checked on a real Debian
@@ -213,7 +257,9 @@ fn debian_needs_base_and_choice_come_from_dpkg_and_apt() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let stanza = |name: &str, more: &str| {
-        format!("Package: {name}\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2\nDescription: The {name}\n long text\n{more}\n")
+        format!(
+            "Package: {name}\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2\nDescription: The {name}\n long text\n{more}\n"
+        )
     };
     let status = [
         stanza("dash", "Essential: yes\nDepends: libc6 (>= 2.34)\n"),
@@ -224,13 +270,33 @@ fn debian_needs_base_and_choice_come_from_dpkg_and_apt() {
     ]
     .join("\n");
     put(root, "var/lib/dpkg/status", &status);
-    put(root, "var/lib/apt/extended_states", "Package: libssl\nArchitecture: amd64\nAuto-Installed: 1\n");
-    put(root, "var/log/dpkg.log", "2026-03-03 10:00:00 install curl:amd64 <none> 2\n");
-    for (name, file) in [("libc6", "usr/lib/libc.so"), ("curl", "usr/bin/curl"), ("libssl", "usr/lib/libssl.so")] {
-        put(root, &format!("var/lib/dpkg/info/{name}:amd64.list"), &format!("/{file}\n"));
+    put(
+        root,
+        "var/lib/apt/extended_states",
+        "Package: libssl\nArchitecture: amd64\nAuto-Installed: 1\n",
+    );
+    put(
+        root,
+        "var/log/dpkg.log",
+        "2026-03-03 10:00:00 install curl:amd64 <none> 2\n",
+    );
+    for (name, file) in [
+        ("libc6", "usr/lib/libc.so"),
+        ("curl", "usr/bin/curl"),
+        ("libssl", "usr/lib/libssl.so"),
+    ] {
+        put(
+            root,
+            &format!("var/lib/dpkg/info/{name}:amd64.list"),
+            &format!("/{file}\n"),
+        );
         put(root, file, "");
     }
-    assert!(run(root, "/usr/lib/libc.so").answer.starts_with("Part of the base system."));
+    assert!(
+        run(root, "/usr/lib/libc.so")
+            .answer
+            .starts_with("Part of the base system.")
+    );
     let curl = run(root, "/usr/bin/curl");
     assert_eq!(curl.package.as_deref(), Some("curl 2: The curl"));
     assert_eq!(
@@ -238,7 +304,12 @@ fn debian_needs_base_and_choice_come_from_dpkg_and_apt() {
         "You, or whoever set up this computer, installed it on 3 March. No other installed package requires it."
     );
     let ssl = run(root, "/usr/lib/libssl.so").answer;
-    assert!(ssl.starts_with("It was installed because something else needed it. 1 installed package needs it: curl."), "{ssl}");
+    assert!(
+        ssl.starts_with(
+            "It was installed as a dependency of something else, not by name. 1 installed package needs it: curl."
+        ),
+        "{ssl}"
+    );
 }
 
 // rpm query formats as documented; not checked on a real Fedora or openSUSE
@@ -252,8 +323,14 @@ fn rpm_needs_through_files_and_protected_packages() {
     put(root, "usr/bin/sudo", "");
     let owner = |name: &'static str, path: &'static str| (name, path);
     let rpm = Recorded(vec![
-        owner("-qf --qf [%{=NAME}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\n] /usr/bin/python3", "python3\t/usr/bin/python3\t\n"),
-        owner("-qf --qf [%{=NAME}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\n] /usr/bin/sudo", "sudo\t/usr/bin/sudo\t\n"),
+        owner(
+            "-qf --qf [%{=NAME}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\n] /usr/bin/python3",
+            "python3\t/usr/bin/python3\t\n",
+        ),
+        owner(
+            "-qf --qf [%{=NAME}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\n] /usr/bin/sudo",
+            "sudo\t/usr/bin/sudo\t\n",
+        ),
         owner("RECOMMENDNAME", ""),
         owner(
             "REQUIRENAME",
@@ -273,20 +350,39 @@ fn rpm_needs_through_files_and_protected_packages() {
 fn apps_from_outside_the_packages_say_where_they_are_from() {
     let dir = arch();
     let root = dir.path();
-    put(root, "snap/firefox/current/meta/snap.yaml", "name: firefox\nversion: '1.2'\nsummary: A browser\n");
+    put(
+        root,
+        "snap/firefox/current/meta/snap.yaml",
+        "name: firefox\nversion: '1.2'\nsummary: A browser\n",
+    );
     let snap = run(root, "/snap/firefox/12/usr/lib/firefox");
     assert_eq!(snap.package.as_deref(), Some("firefox 1.2: A browser"));
     assert!(snap.answer.starts_with("A Snap,"));
-    let store = run(root, "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-ripgrep-14.1.0/bin/rg");
+    let store = run(
+        root,
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-ripgrep-14.1.0/bin/rg",
+    );
     assert_eq!(store.package.as_deref(), Some("ripgrep 14.1.0"));
     put(root, "proc/7/environ", "HOME=/h\0APPIMAGE=/h/Apps/x.AppImage\0");
-    assert!(run(root, "/tmp/.mount_x1/usr/bin/x").answer.contains("/h/Apps/x.AppImage"));
-    put(root, "proc/7/root/.flatpak-info", "[Application]\nname=org.gnome.Calculator\n");
+    assert!(
+        run(root, "/tmp/.mount_x1/usr/bin/x")
+            .answer
+            .contains("/h/Apps/x.AppImage")
+    );
+    put(
+        root,
+        "proc/7/root/.flatpak-info",
+        "[Application]\nname=org.gnome.Calculator\n",
+    );
     let flatpak = Recorded(vec![(
         "flatpak info",
         "\nCalculator - Perform arithmetic\n\n          ID: org.gnome.Calculator\n     Version: 47.0\n",
     )]);
-    let app = ask(root, &flatpak, &process("/app/bin/gnome-calculator", "gnome-calculator"));
+    let app = ask(
+        root,
+        &flatpak,
+        &process("/app/bin/gnome-calculator", "gnome-calculator"),
+    );
     assert_eq!(app.title.as_deref(), Some("Calculator: Perform arithmetic"));
     assert_eq!(app.package.as_deref(), Some("org.gnome.Calculator 47.0"));
 }

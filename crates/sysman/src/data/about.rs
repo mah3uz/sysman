@@ -63,8 +63,11 @@ impl Runner for Within {
 
 type Stamp = (Option<SystemTime>, Option<SystemTime>);
 
-static KEPT: LazyLock<Mutex<HashMap<(Target, Stamp), Arc<About>>>> = LazyLock::new(Mutex::default);
-static GRAPH: Mutex<Option<(Option<SystemTime>, Arc<Result<Graph, String>>)>> = Mutex::new(None);
+type Kept = HashMap<(Target, Stamp), Arc<About>>;
+type KeptGraph = (Option<SystemTime>, Arc<Result<Graph, String>>);
+
+static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+static GRAPH: Mutex<Option<KeptGraph>> = Mutex::new(None);
 
 /// Blocking; answers are kept until the file or the package database changes.
 pub fn read(target: &Target) -> Arc<About> {
@@ -101,7 +104,13 @@ pub fn units_line(wanted_by: &[String]) -> Option<String> {
         .filter(|n| !n.ends_with(".target"))
         .map(|n| unescape(n))
         .collect();
-    (!names.is_empty()).then(|| format!("systemd: {} {} it.", listed(&names), verb(names.len(), "asks for", "ask for")))
+    (!names.is_empty()).then(|| {
+        format!(
+            "systemd: {} {} it.",
+            listed(&names),
+            verb(names.len(), "asks for", "ask for")
+        )
+    })
 }
 
 fn verb(n: usize, one: &'static str, many: &'static str) -> &'static str {
@@ -136,7 +145,9 @@ fn need(record: &Record, today: Date) -> String {
     } else {
         match record.chosen {
             Some(true) => out.push(format!("You, or whoever set up this computer, installed it{on}.")),
-            Some(false) => out.push(format!("It was installed{on} because something else needed it.")),
+            Some(false) => out.push(format!(
+                "It was installed{on} as a dependency of something else, not by name."
+            )),
             None => {
                 if !on.is_empty() {
                     out.push(format!("It was installed{on}."));
@@ -147,8 +158,16 @@ fn need(record: &Record, today: Date) -> String {
     }
     let n = record.needed_by.len();
     if n > 0 {
-        let count = if n == 1 { "1 installed package".to_owned() } else { format!("{n} installed packages") };
-        out.push(format!("{count} {} it: {}.", verb(n, "needs", "need"), listed(&record.needed_by)));
+        let count = if n == 1 {
+            "1 installed package".to_owned()
+        } else {
+            format!("{n} installed packages")
+        };
+        out.push(format!(
+            "{count} {} it: {}.",
+            verb(n, "needs", "need"),
+            listed(&record.needed_by)
+        ));
     } else {
         out.push("No other installed package requires it.".to_owned());
         if !record.used_by.is_empty() {
@@ -267,7 +286,9 @@ impl Env<'_> {
             return said("It has no unit file, so where it came from isn't known.");
         };
         if path.starts_with("/run/systemd/generator") {
-            return said("systemd made it from another file, such as fstab or an autostart entry. No package ships it.");
+            return said(
+                "systemd made it from another file, such as fstab or an autostart entry. No package ships it.",
+            );
         }
         if path.starts_with("/run/systemd/transient") {
             return said("A program made it for this run only. It is gone after a restart.");
@@ -334,13 +355,19 @@ impl Env<'_> {
             return about;
         }
         let name = file_name(&path);
-        let interpreter = if is_interpreter(&name) { name.clone() } else { String::new() };
+        let interpreter = if is_interpreter(&name) {
+            name.clone()
+        } else {
+            String::new()
+        };
         let mut about = match (!interpreter.is_empty()).then(|| script(&interpreter, &args)) {
             Some(Runs::File(file)) => {
                 let full = if file.starts_with('/') {
                     Some(PathBuf::from(file))
                 } else {
-                    fs::read_link(self.at(&format!("proc/{pid}/cwd"))).ok().map(|cwd| cwd.join(file))
+                    fs::read_link(self.at(&format!("proc/{pid}/cwd")))
+                        .ok()
+                        .map(|cwd| cwd.join(file))
                 };
                 match full.filter(|f| self.at(&f.to_string_lossy()).is_file()) {
                     Some(full) => {
@@ -444,8 +471,11 @@ impl Env<'_> {
         let program = program.to_lowercase();
         let mut found = Vec::new();
         for dir in &self.data_dirs {
-            let Ok(entries) = fs::read_dir(self.root.join(dir.strip_prefix("/").unwrap_or(dir)).join("applications"))
-            else {
+            let Ok(entries) = fs::read_dir(
+                self.root
+                    .join(dir.strip_prefix("/").unwrap_or(dir))
+                    .join("applications"),
+            ) else {
                 continue;
             };
             for path in entries.flatten().map(|e| e.path()) {

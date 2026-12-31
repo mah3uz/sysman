@@ -108,7 +108,12 @@ impl Graph {
             for group in &self.packages[i].depends {
                 let mut met: Vec<usize> = group.iter().filter_map(|n| self.by_name.get(n)).copied().collect();
                 if met.is_empty() {
-                    met = group.iter().filter_map(|n| self.providers.get(n)).flatten().copied().collect();
+                    met = group
+                        .iter()
+                        .filter_map(|n| self.providers.get(n))
+                        .flatten()
+                        .copied()
+                        .collect();
                 }
                 met.sort_unstable();
                 met.dedup();
@@ -167,7 +172,10 @@ fn installed(manager: Manager, root: &Path, name: &str) -> Option<Date> {
         for line in String::from_utf8_lossy(&bytes).lines() {
             let after = match manager {
                 Manager::Pacman => line.split_once("[ALPM] installed ").map(|(_, rest)| rest),
-                _ => line.split_once(" install ").map(|(_, rest)| rest).filter(|r| r.contains(" <none> ")),
+                _ => line
+                    .split_once(" install ")
+                    .map(|(_, rest)| rest)
+                    .filter(|r| r.contains(" <none> ")),
             };
             let Some(rest) = after else { continue };
             if rest.split([' ', ':']).next() == Some(name) {
@@ -256,14 +264,16 @@ fn dpkg(root: &Path) -> Result<Vec<Package>, String> {
             version: field(stanza, "Version").unwrap_or_default().to_owned(),
             summary: field(stanza, "Description").unwrap_or_default().to_owned(),
             depends,
-            optional: list("Recommends").into_iter().chain(list("Suggests")).flatten().collect(),
+            optional: list("Recommends")
+                .into_iter()
+                .chain(list("Suggests"))
+                .flatten()
+                .collect(),
             provides: list("Provides").into_iter().flatten().collect(),
             root_of_base: field(stanza, "Essential") == Some("yes")
                 || field(stanza, "Protected") == Some("yes")
                 || field(stanza, "Priority") == Some("required"),
-            chosen: auto
-                .as_ref()
-                .map(|a| !a.contains(&(name.to_owned(), arch.to_owned()))),
+            chosen: auto.as_ref().map(|a| !a.contains(&(name.to_owned(), arch.to_owned()))),
         });
     }
     Ok(out)
@@ -320,7 +330,10 @@ fn rpm(root: &Path, runner: &dyn Runner) -> Result<Vec<Package>, String> {
             name: name.to_owned(),
             version: version.to_owned(),
             summary: summary.to_owned(),
-            depends: list(parts.next().unwrap_or_default()).into_iter().map(|d| vec![d]).collect(),
+            depends: list(parts.next().unwrap_or_default())
+                .into_iter()
+                .map(|d| vec![d])
+                .collect(),
             optional: hints.get(name).cloned().unwrap_or_default(),
             provides: list(parts.next().unwrap_or_default()),
             root_of_base: protected.contains(name),
