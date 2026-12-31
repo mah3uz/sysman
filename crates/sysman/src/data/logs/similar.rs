@@ -26,6 +26,7 @@ const TEXT_LIMIT: usize = 64 * 1024;
 const EARLIER_MAX: u64 = 200_000;
 const DAY_US: u64 = 86_400 * 1_000_000;
 const UPDATES_US: u64 = 90 * DAY_US;
+const RUN_GAP_US: u64 = 10 * 60 * 1_000_000;
 const SEPARATOR: &str = r"\s+";
 const WORD: &str = r"\S+";
 const WORDS: &str = r".*";
@@ -416,12 +417,12 @@ impl Update {
 }
 
 fn together(mut changes: Vec<Change>) -> Vec<Update> {
-    // What the system stands on names an update better than the first package in the alphabet.
-    changes.sort_by_key(|c| (c.when.from_us, c.role.is_none()));
     let upgraded = |c: &Change| {
         let kinds = [PackageChange::Upgraded, PackageChange::InstalledOrUpgraded];
         kinds.map(Kind::Package).contains(&c.kind)
     };
+    // What the system stands on names an update better than the first package in the alphabet.
+    changes.sort_by_key(|c| (c.when.from_us, c.role.is_none(), !upgraded(c)));
     changes
         .chunk_by(|a, b| a.when == b.when)
         .map(|c| Update {
@@ -468,11 +469,23 @@ fn demo_updates(dir: &std::path::Path, from_us: u64, to_us: u64) -> Vec<Update> 
         .collect()
 }
 
+/// One update can be many transactions: packages built one after another, or a second package manager.
+fn last_run(updates: &[Update]) -> Option<u64> {
+    let mut upgrades = updates.iter().rev().filter(|u| u.upgrade).map(|u| u.from_us);
+    let last = upgrades.next()?;
+    let near = upgrades.scan(last, |at, us| {
+        let near = at.saturating_sub(us) <= RUN_GAP_US;
+        *at = us;
+        near.then_some(us)
+    });
+    Some(near.last().unwrap_or(last))
+}
+
 /// When packages were last updated, and what may have been missed where nothing is found.
 pub fn last_update(now_us: u64) -> Result<u64, String> {
     let from = now_us.saturating_sub(UPDATES_US);
-    if let Some(u) = updates(from, now_us).iter().rev().find(|u| u.upgrade) {
-        return Ok(u.from_us);
+    if let Some(us) = last_run(&updates(from, now_us)) {
+        return Ok(us);
     }
     let checked = changes::load_packages(from, now_us, &AtomicBool::new(false)).checked;
     let unread = checked.into_iter().filter_map(|c| c.unread);
@@ -589,6 +602,20 @@ mod tests {
             "it was there, though not told apart from others"
         );
         assert!(new.incomplete, "so nobody can say that this is all");
+    }
+
+    #[test]
+    fn an_update_begins_with_the_first_of_its_transactions() {
+        const MINUTE: u64 = 60 * SECOND;
+        let at = |minutes: u64, upgrade| Update {
+            from_us: minutes * MINUTE,
+            what: String::new(),
+            more: 0,
+            upgrade,
+        };
+        let updates = [at(0, true), at(60, true), at(65, true), at(72, true), at(90, false)];
+        assert_eq!(last_run(&updates), Some(60 * MINUTE), "a removal is no update");
+        assert_eq!(last_run(&updates[4..]), None);
     }
 
     #[test]

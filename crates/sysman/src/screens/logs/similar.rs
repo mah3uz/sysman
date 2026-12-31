@@ -619,6 +619,9 @@ impl Logs {
         if self.similar.stopped {
             out += &format!(" · stopped at {}", self.at_time(groups.oldest_us));
         }
+        if groups.rest > 0 {
+            out += &format!(" · {} of them in everything else", thousands(groups.rest));
+        }
         if groups.gone > 0 {
             out += &format!(" · {} have left the journal", thousands(groups.gone));
         }
