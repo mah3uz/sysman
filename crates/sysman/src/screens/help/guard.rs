@@ -46,6 +46,11 @@ impl Guard {
         }
     }
 
+    /// The window came up anew, maybe under a pointer that was about to click there.
+    pub fn restart(&mut self) {
+        (self.at, self.still_since) = (None, None);
+    }
+
     pub fn is_read(&self, mark: Mark) -> bool {
         self.mark == Some(mark) && self.read
     }

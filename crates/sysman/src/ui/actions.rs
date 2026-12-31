@@ -7,6 +7,7 @@ use crate::ui::settings;
 use crate::ui::shell::{self, Tab};
 use crate::ui::views;
 use crate::ui::widgets::popover;
+use crate::ui::windows::{self, Which};
 
 actions!(
     sysman,
@@ -196,7 +197,12 @@ pub fn install(cx: &mut App) {
     }));
     cx.bind_keys(["enter", "space"].map(|key| KeyBinding::new(key, gpui::NoAction, Some(popover::PRESSING))));
     cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
-    cx.on_action(|_: &Search, cx| unless_dialog(cx, shell::search));
+    cx.on_action(|_: &Search, cx| {
+        if cx.active_window().is_some_and(|w| windows::is(Which::Ask, w, cx)) {
+            return cx.defer(|cx| windows::type_a_question(Which::Ask, cx));
+        }
+        unless_dialog(cx, shell::search);
+    });
     cx.on_action(|_: &ShowKeys, cx| unless_dialog(cx, keys_sheet::open));
     cx.on_action(|_: &OpenSettings, cx| unless_dialog(cx, |_, cx| settings::open(cx)));
     cx.on_action(|_: &GoBack, cx| unless_dialog(cx, |_, cx| shell::step(NavigationDirection::Back, cx)));
@@ -213,6 +219,10 @@ fn unless_dialog(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static
     let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
         return;
     };
+    // the small window has no other screens, and an answer in it is not to be left by a slip
+    if windows::is(Which::Ask, handle, cx) {
+        return;
+    }
     // A key is dispatched while its window is borrowed, so the window is updated once that returns.
     cx.defer(move |cx| {
         handle

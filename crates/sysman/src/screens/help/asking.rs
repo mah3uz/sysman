@@ -30,13 +30,10 @@ impl Drop for Search {
 #[derive(Default)]
 pub struct Asking {
     pub asked: Vec<Asked>,
-    /// The question asked about something, which stands in the field with what it is about.
+    /// While its words stand in the field unchanged, asking again is still about the same thing.
     pub about: Option<(String, Start)>,
-    /// What stands in the field for a question.
     pub question: SharedString,
-    /// What stands in the field for the assistant.
     pub words: SharedString,
-    /// Another one for each question, and for each new start.
     pub round: u64,
     search: Option<Search>,
 }

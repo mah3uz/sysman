@@ -31,7 +31,7 @@ use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, Paste, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Icon, Sizable, WindowExt};
+use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::data::cause::{self, Cause, SinceYesterday, Start, Thing, only_changes};
@@ -50,6 +50,7 @@ use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::text::body;
 use crate::ui::widgets::toolbar::{field, toolbar};
+use crate::ui::windows;
 
 use assistant::{Assistant, assistant};
 use page::{Page, Row, column, spoken_by};
@@ -171,7 +172,9 @@ pub struct Help {
     ready: Option<cards::Ready>,
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
-    guards_closing: bool,
+    watches_focus: bool,
+    /// It is the whole of a window, and not a tab.
+    alone: bool,
     /// The height of the page, as it was drawn last.
     room: Pixels,
 }
@@ -184,7 +187,7 @@ struct Seen {
     offered: bool,
 }
 
-/// The text that a field of this window and the talk last had in common. Where they differ, another window wrote.
+/// What a field and the talk last had in common: where the talk differs, another window wrote or it was sent.
 #[derive(Default)]
 struct Agreed {
     question: SharedString,
@@ -230,7 +233,8 @@ impl Help {
             ready: None,
             guard: Rc::default(),
             pending: None,
-            guards_closing: false,
+            watches_focus: false,
+            alone: false,
             room: Pixels::ZERO,
         };
         this.read_findings(cx);
@@ -247,6 +251,41 @@ impl Help {
         this.ask_link(link, cx);
         this.catch_up(cx);
         this
+    }
+
+    pub fn in_own_window(live: Entity<Live>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Self {
+            alone: true,
+            ..Self::new(live, link, cx)
+        }
+    }
+
+    /// A yes waits again: the window came up by itself, maybe under a pointer that was about to click.
+    pub fn seen_anew(&mut self, cx: &mut Context<Self>) {
+        self.guard.borrow_mut().restart();
+        cx.notify();
+    }
+
+    pub fn started(&self, cx: &App) -> bool {
+        !self.assistant.read(cx).talk.asked.is_empty()
+    }
+
+    /// Takes away what is being written; false when that is nothing.
+    pub fn clear_typed(&mut self, cx: &mut Context<Self>) -> bool {
+        self.assistant.update(cx, |a, cx| {
+            if a.offer.is_some() {
+                a.not_now(cx);
+                return true;
+            }
+            let talks = a.talking.as_ref().is_some_and(|t| t.ending().is_none());
+            let typed = if talks { &mut a.talk.words } else { &mut a.talk.question };
+            let had = !std::mem::take(typed).is_empty();
+            if had && !talks {
+                a.talk.about = None;
+            }
+            cx.notify();
+            had
+        })
     }
 
     /// Brings to the top what was asked, answered or offered since, in whichever window.
@@ -410,7 +449,7 @@ impl Help {
         self.ask("Check again", question, Some(Rc::new(before)), None, cx);
     }
 
-    fn start_over(&mut self, cx: &mut Context<Self>) {
+    pub fn start_over(&mut self, cx: &mut Context<Self>) {
         self.leave_talk(Pending::StartOver, cx);
     }
 
@@ -452,7 +491,7 @@ impl Help {
                 let text = input.read(cx).value();
                 match event {
                     InputEvent::PressEnter { .. } => this.ask_words(&text, cx),
-                    InputEvent::Change => {
+                    InputEvent::Change if text != this.agreed.question => {
                         this.agreed.question = text.clone();
                         this.assistant.update(cx, |a, cx| a.type_question(text, cx));
                     }
@@ -479,8 +518,7 @@ impl Help {
         });
         self.ensure_boxes(window, cx);
         self.ensure_writing(window, cx);
-        if !std::mem::replace(&mut self.guards_closing, true) {
-            window.defer(cx, ask_before_closing);
+        if !std::mem::replace(&mut self.watches_focus, true) {
             // what had the keys is gone, such as the button of a card that was answered
             cx.on_focus_lost(window, |this, window, cx| {
                 let assistant = this.assistant.read(cx);
@@ -583,7 +621,7 @@ impl Help {
     }
 }
 
-fn ending(why: &'static str) -> Confirm {
+pub fn ending(why: impl Into<SharedString>) -> Confirm {
     Confirm {
         title: "End the talk?".into(),
         explain: why.into(),
@@ -592,25 +630,26 @@ fn ending(why: &'static str) -> Confirm {
     }
 }
 
-/// Closing the window ends the assistant, which can lose a command that runs.
-fn ask_before_closing(window: &mut Window, cx: &mut App) {
-    window.on_window_should_close(cx, |window, cx| {
-        let assistant = assistant(cx);
-        let Some(why) = assistant.read(cx).unfinished() else {
-            return true;
-        };
-        if !window.has_active_dialog(cx) {
-            ending(why).ask(
-                move |window, cx| {
-                    assistant.update(cx, |a, cx| a.clear(cx));
-                    window.remove_window();
-                },
-                window,
-                cx,
-            );
-        }
-        false
-    });
+pub struct AtWork {
+    /// What its end would lose.
+    pub why: SharedString,
+    /// What becomes of it when only a window is closed.
+    pub goes_on: SharedString,
+}
+
+pub fn at_work(cx: &mut App) -> Option<AtWork> {
+    assistant(cx).read(cx).at_work()
+}
+
+pub fn end_talk(cx: &mut App) {
+    assistant(cx).update(cx, |a, cx| a.clear(cx));
+}
+
+fn pop_out(cx: &App) -> Button {
+    labelled(Button::new("help-pop-out").ghost().small(), "Pop out", cx)
+        .debug_selector(|| "help-pop-out".into())
+        .icon(Icon::new(IconName::PictureInPicture2))
+        .on_click(|_, _, cx| windows::pop_out(cx))
 }
 
 impl Render for Help {
@@ -622,13 +661,14 @@ impl Render for Help {
         if let Some(row) = self.bring.take() {
             self.page.show(&row);
         }
-        let started = !self.assistant.read(cx).talk.asked.is_empty();
+        let started = self.started(cx);
         let narrow = stacked(window);
         let mut running = self.running(cx);
         let bar = toolbar(cx)
             .children(views::switch(Tab::Help, cx))
             .child(div().flex_1())
-            .children(running.take_if(|_| !narrow))
+            .children(running.take_if(|_| !narrow && !self.alone))
+            .child(pop_out(cx))
             .when(started, |d| {
                 d.child(
                     button("help-new", "New question", cx)
@@ -665,7 +705,7 @@ impl Render for Help {
                 this.take_in(files.map(tray::Source::File).collect(), cx);
                 this.focus_field(window, cx);
             }))
-            .child(bar)
+            .when(!self.alone, |d| d.child(bar))
             .children(running.map(|running| toolbar(cx).child(running.w_full())))
             .children(self.spoken(cx).map(|said| Self::announcer("help-announce", said)))
             .children(

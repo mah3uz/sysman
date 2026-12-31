@@ -53,8 +53,9 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
+use crate::ui::windows::{self, Which};
 
-const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
+pub(crate) const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
 const STRIP_HEIGHT: Rems = rem_px(36.);
 const STRIP_INSET: Rems = rem_px(3.);
 const TAB_PADDING_X: Rems = rem_px(18.);
@@ -132,13 +133,27 @@ struct Navigator(WeakEntity<Shell>);
 
 impl Global for Navigator {}
 
+pub fn current(cx: &App) -> Option<Entity<Shell>> {
+    cx.try_global::<Navigator>().and_then(|n| n.0.upgrade())
+}
+
+/// Deferred: a click may be handled inside the screen being left, which cannot be read until that returns.
 pub fn navigate(tab: Tab, view: View, link: Link, cx: &mut App) {
-    with_shell(cx, move |shell, cx| shell.show(tab, view, &link, cx));
+    cx.defer(move |cx| {
+        let from_ask = cx.active_window().is_some_and(|w| windows::is(Which::Ask, w, cx));
+        match current(cx).filter(|_| !from_ask) {
+            Some(shell) => shell.update(cx, |shell, cx| shell.show(tab, view, &link, cx)),
+            None if windows::handle(Which::Ask, cx).is_some() => {
+                let token = windows::token_for(Which::Main, cx);
+                windows::show_main(Some((tab, view, link)), token.as_deref(), cx);
+            }
+            None => {}
+        }
+    });
 }
 
 pub fn find(window: &mut Window, cx: &mut App) {
-    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
-    if let Some(shell) = shell {
+    if let Some(shell) = current(cx) {
         let live = shell.update(cx, |shell, cx| {
             // what the screen can do is asked of what has the keys
             if !shell.body.contains_focused(window, cx) {
@@ -152,8 +167,7 @@ pub fn find(window: &mut Window, cx: &mut App) {
 
 /// The first field in the order of Tab is the screen's search; a screen without one has the palette.
 pub fn search(window: &mut Window, cx: &mut App) {
-    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
-    let Some(body) = shell.map(|s| s.read(cx).body.clone()) else {
+    let Some(body) = current(cx).map(|s| s.read(cx).body.clone()) else {
         return;
     };
     let before = window.focused(cx);
@@ -172,25 +186,11 @@ pub fn search(window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(SelectAll), cx);
 }
 
-pub fn type_a_question(window: &mut Window, cx: &mut App) {
-    let shell = cx.try_global::<Navigator>().and_then(|n| n.0.upgrade());
-    let help = shell.and_then(|s| s.read(cx).screen::<Help>());
-    if let Some(help) = help.filter(|_| !window.has_active_dialog(cx)) {
-        help.update(cx, |help, cx| help.focus_field(window, cx));
-    }
-}
-
 pub fn step(direction: NavigationDirection, cx: &mut App) {
-    with_shell(cx, move |shell, cx| shell.step(direction, cx));
-}
-
-/// Deferred: a click may be handled inside the screen being left, which cannot be read until that returns.
-fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static) {
-    let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) else {
-        return;
-    };
     cx.defer(move |cx| {
-        shell.update(cx, f).ok();
+        if let Some(shell) = current(cx) {
+            shell.update(cx, |shell, cx| shell.step(direction, cx));
+        }
     });
 }
 
@@ -259,7 +259,7 @@ impl TitlebarDrag {
         }
     }
 
-    fn load() -> Self {
+    pub fn load() -> Self {
         prefs().lock().ok().and_then(|p| p.get(Self::KEY)).unwrap_or_default()
     }
 
@@ -287,8 +287,7 @@ fn title_bar_press(
     fullscreen: bool,
     clicks: usize,
 ) -> Press {
-    let tiled = matches!(decorations, Decorations::Client { tiling } if tiling.is_tiled());
-    if setting == TitlebarDrag::Never || tiled || maximized || fullscreen {
+    if setting == TitlebarDrag::Never || tiled(decorations) || maximized || fullscreen {
         Press::Nothing
     } else if clicks >= 2 {
         Press::Maximize
@@ -311,6 +310,10 @@ impl PauseAfter {
     ];
     const KEY: &str = "app.pause_after";
 
+    pub fn time(self) -> Option<Duration> {
+        self.0
+    }
+
     pub fn label(self) -> SharedString {
         match self.0 {
             Some(d) => format!("After {} min", d.as_secs() / 60).into(),
@@ -319,7 +322,7 @@ impl PauseAfter {
     }
 
     /// Stored as seconds, 0 for never.
-    fn load() -> Self {
+    pub fn load() -> Self {
         let secs = prefs().lock().ok().and_then(|p| p.get::<u64>(Self::KEY));
         Self::CHOICES
             .into_iter()
@@ -336,14 +339,14 @@ impl PauseAfter {
 
 /// Whether live work should stop: at once while the window is hidden, or once it has been unfocused for `after`.
 #[derive(Debug, Clone, Copy)]
-struct Idle {
+pub(crate) struct Idle {
     after: Option<Duration>,
     visible: bool,
     unfocused_since: Option<Instant>,
 }
 
 impl Idle {
-    fn new(after: Option<Duration>) -> Self {
+    pub fn new(after: Option<Duration>) -> Self {
         Self {
             after,
             visible: true,
@@ -351,7 +354,7 @@ impl Idle {
         }
     }
 
-    fn focus(&mut self, focused: bool, now: Instant) {
+    pub fn focus(&mut self, focused: bool, now: Instant) {
         if focused {
             self.unfocused_since = None;
         } else if self.unfocused_since.is_none() {
@@ -359,7 +362,19 @@ impl Idle {
         }
     }
 
-    fn paused(&self, now: Instant) -> bool {
+    pub fn show(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    /// How long until it is paused, if nothing changes.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        let (after, since) = self.after.zip(self.unfocused_since)?;
+        after
+            .checked_sub(now.duration_since(since))
+            .filter(|left| self.visible && !left.is_zero())
+    }
+
+    pub fn paused(&self, now: Instant) -> bool {
         !self.visible
             || self
                 .after
@@ -375,6 +390,21 @@ impl Global for Paused {}
 
 pub fn paused(cx: &App) -> bool {
     cx.try_global::<Paused>().is_some_and(|p| p.0)
+}
+
+/// Set while the small window is hidden or was left alone for long.
+pub struct AskUnused(pub bool);
+
+impl Global for AskUnused {}
+
+/// Nobody looks at any window, for what both of them show.
+pub fn resting(cx: &App) -> bool {
+    let unused = cx.try_global::<AskUnused>().is_some_and(|u| u.0);
+    match (windows::handle(Which::Main, cx), windows::handle(Which::Ask, cx)) {
+        (_, None) => paused(cx),
+        (None, _) => unused,
+        _ => paused(cx) && unused,
+    }
 }
 
 pub struct Shell {
@@ -418,7 +448,7 @@ fn view_for(link: &Link, view: View) -> View {
 }
 
 impl Shell {
-    pub fn new(open: Option<(Tab, Link)>, cx: &mut Context<Self>) -> Self {
+    pub fn new(open: Option<(Tab, View, Link)>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
         cx.set_global(navigator);
         let live = cx.new(|_| Live::default());
@@ -435,8 +465,9 @@ impl Shell {
         .detach();
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
-        let (tab, link) = open.unzip();
-        let place = tab.map(|tab| (tab, link.as_ref().map_or(View::Main, |l| view_for(l, View::Main))));
+        let (place, link) = open
+            .map(|(tab, view, link)| ((tab, view_for(&link, view)), link))
+            .unzip();
         #[cfg(debug_assertions)]
         let place = place.or_else(|| {
             std::env::var("SYSMAN_DEV_TAB")
@@ -484,6 +515,12 @@ impl Shell {
             frames: std::env::var_os("SYSMAN_DEV_FRAMES").map(|_| (Instant::now(), 0)),
         };
         shell.sync_feed(cx);
+        cx.on_release(|shell, cx| {
+            cx.set_global(Paused(false));
+            // a feed that rests does not notice that nobody listens
+            shell.feed_interval.store(1, Ordering::Relaxed);
+        })
+        .detach();
         shell
     }
 
@@ -548,6 +585,7 @@ impl Shell {
     }
 
     fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        windows::main_opened(window, cx);
         let now = Instant::now();
         self.idle.focus(window.is_window_active(), now);
         self.idle.visible = window.is_visible();
@@ -725,7 +763,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
         // the lines that lead here are shared by screens that open a tab's main view
         let view = view_for(link, view);
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
@@ -801,28 +839,6 @@ impl Shell {
         let compact = strip_width(window, t) > window.viewport_size().width - SIDE_WIDTH.to_pixels(rem) * 2.;
         let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t).w(CONTROL_HEIGHT);
         let gear = named(gear, "Settings").on_click(|_, _, cx| settings::open(cx));
-        let setting = self.drag;
-        let drag = move |id: &'static str| {
-            div()
-                .id(id)
-                .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag)
-                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, _| {
-                    let press = title_bar_press(
-                        setting,
-                        window.window_decorations(),
-                        window.is_maximized(),
-                        window.is_fullscreen(),
-                        e.click_count,
-                    );
-                    match press {
-                        Press::Move => window.start_window_move(),
-                        Press::Maximize => window.zoom_window(),
-                        Press::Nothing => {}
-                    }
-                })
-        };
         let way = |id: &'static str, icon, tooltip: &'static str, direction| {
             named(pill(Button::new(id).ghost().icon(Icon::new(icon)), t), tooltip)
                 .w(CONTROL_HEIGHT)
@@ -852,7 +868,7 @@ impl Shell {
             .flex_shrink_0()
             .h(TITLE_BAR_HEIGHT)
             .child(
-                drag("drag-left")
+                drag_area("drag-left", self.drag)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -861,7 +877,7 @@ impl Shell {
             )
             .child(self.tab_strip(compact, cx))
             .child(
-                drag("drag-right")
+                drag_area("drag-right", self.drag)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1029,7 +1045,7 @@ impl Render for Shell {
 }
 
 /// The bordered round control of the title bar's right side.
-fn title_controls(id: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn title_controls(id: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -1038,6 +1054,38 @@ fn title_controls(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .gap(rem_px(6.))
         // it sits inside a drag area, which a press must not reach
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Empty title-bar space, by which the window is moved.
+pub(crate) fn drag_area(id: &'static str, setting: TitlebarDrag) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, _| {
+            let press = title_bar_press(
+                setting,
+                window.window_decorations(),
+                window.is_maximized(),
+                window.is_fullscreen(),
+                e.click_count,
+            );
+            match press {
+                Press::Move => window.start_window_move(),
+                Press::Maximize => window.zoom_window(),
+                Press::Nothing => {}
+            }
+        })
+}
+
+/// Whether the desktop, and not the user, decides on the size of the window.
+pub(crate) fn laid_out(window: &Window) -> bool {
+    window.is_maximized() || window.is_fullscreen() || tiled(window.window_decorations())
+}
+
+fn tiled(decorations: Decorations) -> bool {
+    matches!(decorations, Decorations::Client { tiling } if tiling.is_tiled())
 }
 
 pub(crate) fn pill(button: Button, t: &Theme) -> Button {

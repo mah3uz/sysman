@@ -27,6 +27,7 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;
+use crate::ui::windows;
 
 mod collector;
 mod owners;
@@ -198,15 +199,16 @@ pub fn open_new_alert(series: impl Into<String>, cx: &mut App) {
 }
 
 fn open_at(target: Option<Target>, cx: &mut App) {
-    let Some(host) = cx.try_global::<Host>() else {
-        return;
-    };
-    let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        return;
-    };
-    let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
     // A click handler runs while its window is borrowed, so the window is updated once it returns.
     cx.defer(move |cx| {
+        let handle = windows::main_in_front(cx).or_else(|| cx.active_window());
+        let Some(handle) = handle.or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        let Some(host) = cx.try_global::<Host>() else {
+            return;
+        };
+        let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
         let opened = handle.update(cx, |_, window, cx| {
             let shown = cx.global::<Host>().open.as_ref().and_then(WeakEntity::upgrade);
             let view = shown.unwrap_or_else(|| show(live, shell, runner, window, cx));

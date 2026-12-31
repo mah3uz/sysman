@@ -4,7 +4,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use crate::ui::shell::paused;
+use crate::ui::shell::resting;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline_bottom;
@@ -78,7 +78,7 @@ pub fn reading(what: impl Into<SharedString>, cx: &App) -> Div {
 
 pub fn spinner(cx: &App) -> AnyElement {
     let t = theme(cx);
-    if paused(cx) {
+    if resting(cx) {
         Icon::new(gpui_component::IconName::Loader)
             .small()
             .text_color(t.text_tertiary)

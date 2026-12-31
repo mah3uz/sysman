@@ -4,6 +4,7 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
 pub mod ask;
+pub mod ask_window;
 pub mod context;
 pub mod keys_sheet;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub mod shell;
 pub mod theme;
 pub mod views;
 pub mod widgets;
+pub mod windows;
 
 gpui_kit_assets::icon_assets!(
     AppIcons,

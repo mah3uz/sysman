@@ -4,7 +4,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 
 use super::{Now, Target};
 use crate::data::events::Event;
-use crate::ui::shell::paused;
+use crate::ui::shell::resting;
 
 const EVERY: Duration = Duration::from_secs(300);
 /// For a screen just opened: what it listed may have been put right meanwhile.
@@ -39,7 +39,7 @@ pub fn follow<S: 'static>(cx: &mut Context<S>) -> Entity<Watch> {
         loop {
             cx.background_executor().timer(LOOK_EVERY).await;
             let open = screen.update(cx, |_, cx| {
-                if !paused(cx) {
+                if !resting(cx) {
                     followed.update(cx, |watch, cx| watch.ask(EVERY, cx));
                 }
             });

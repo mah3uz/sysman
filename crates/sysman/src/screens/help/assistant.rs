@@ -8,7 +8,7 @@ use gpui::{App, AppContext, Context, Entity, FocusHandle, Global, PathPromptOpti
 
 use super::asking::Asking;
 use super::tray::{self, Source, Tray};
-use super::{Asked, POLL, Question, Reply};
+use super::{Asked, AtWork, POLL, Question, Reply};
 use crate::data::agent::{Message, Use};
 use crate::data::assist::{
     self, Assist, Attachment, Attachments, Body, Card, CardState, Choice, Ending, Item, MOST_FILES, Matter, Notice,
@@ -766,6 +766,25 @@ impl Assistant {
 
     pub fn unfinished(&self) -> Option<&'static str> {
         self.talking.as_ref()?.unfinished()
+    }
+
+    /// What closing a window would end or leave behind, also while the assistant only works.
+    pub fn at_work(&self) -> Option<AtWork> {
+        let talking = self.talking.as_ref()?;
+        let name = &talking.assist.name;
+        let (why, now) = match talking.unfinished() {
+            Some(why) if self.open_card().is_some() => (why.into(), "A question still waits for your answer".into()),
+            Some(why) => (why.into(), "A command that you allowed is still running".into()),
+            None if talking.working() => (
+                format!("{name} is still working. It is ended too, and what it has not said yet is lost.").into(),
+                format!("{name} is still working"),
+            ),
+            None => return None,
+        };
+        Some(AtWork {
+            why,
+            goes_on: format!("{now}. The talk goes on in the main window of sysman, under Ask.").into(),
+        })
     }
 
     #[cfg(any(test, debug_assertions))]

@@ -1,14 +1,16 @@
-use gpui::{
-    App, AppContext, Bounds, Entity, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
-};
-use gpui_component::Root;
+use gpui::App;
 
 use sysman::data::agent::keep;
+#[cfg(debug_assertions)]
 use sysman::data::history::db_path;
 use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
 use sysman::ui;
+#[cfg(debug_assertions)]
 use sysman::ui::shell::Shell;
+#[cfg(debug_assertions)]
+use sysman::ui::views::View;
+use sysman::ui::windows::{self, Which};
 
 const USAGE: &str = "\
 usage: sysman                          open sysman, or bring its window to the front
@@ -21,7 +23,8 @@ usage: sysman                          open sysman, or bring its window to the f
        sysman ask --event KIND KEY     ask about an event of the history, as notifications do
        COMMAND 2>&1 | sysman ask       ask about what a command says
 
-sysman runs once: a second start hands its request to the window that is open.
+sysman runs once: a second start hands its request to the one that runs.
+What you ask opens in a small window of its own.
 A request only opens a screen and fills it in. It never changes anything.";
 
 #[derive(Debug, PartialEq)]
@@ -109,14 +112,10 @@ fn main() {
         request,
         token: Token::from_environment(),
     };
-    let (inbox, mut notice) = match running::start(&message) {
+    let (inbox, notice) = match running::start(&message) {
         Start::HandedOver => return,
         Start::Open { inbox, notice } => (inbox, notice),
     };
-    let (place, missing) = message.request.arrive(&db_path());
-    if let Some(missing) = missing {
-        notice = Some(notice.map_or_else(|| missing.to_owned(), |n| format!("{n} {missing}")));
-    }
     if let Some(notice) = &notice {
         eprintln!("sysman: {notice}");
     }
@@ -127,13 +126,12 @@ fn main() {
             ui::theme::init(cx);
             ui::actions::install(cx);
 
-            let shell = cx.new(|cx| Shell::new(place, cx));
             #[cfg(debug_assertions)]
             if std::env::var_os("SYSMAN_DEV_OPEN_AFTER_DATA").is_some() {
-                open_when_ready(shell, inbox, notice, cx);
+                open_when_ready(message, inbox, notice, cx);
                 return;
             }
-            open(shell, inbox, notice, cx);
+            open(message, inbox, notice, cx);
             #[cfg(debug_assertions)]
             match std::env::var("SYSMAN_DEV_SETTINGS").as_deref() {
                 Ok("connections") => sysman::ui::settings::open_connections(cx),
@@ -145,7 +143,11 @@ fn main() {
 
 /// Development aid: a locked Hyprland session draws only a window's first frame, so open once that frame has data.
 #[cfg(debug_assertions)]
-fn open_when_ready(shell: Entity<Shell>, inbox: Inbox, notice: Option<String>, cx: &mut App) {
+fn open_when_ready(message: Message, inbox: Inbox, notice: Option<String>, cx: &mut App) {
+    use gpui::AppContext;
+
+    let (place, _) = message.request.arrive(&db_path());
+    let shell = cx.new(|cx| Shell::new(place.map(|(tab, link)| (tab, View::Main, link)), cx));
     cx.spawn(async move |cx| {
         let started = std::time::Instant::now();
         while !cx.update(|cx| shell.read(cx).ready(cx)) {
@@ -157,45 +159,28 @@ fn open_when_ready(shell: Entity<Shell>, inbox: Inbox, notice: Option<String>, c
                 .timer(std::time::Duration::from_millis(100))
                 .await;
         }
-        cx.update(|cx| open(shell, inbox, notice, cx));
+        cx.update(|cx| {
+            windows::open_main(shell, cx);
+            opened(Which::Main, inbox, notice, cx);
+        });
     })
     .detach();
 }
 
-fn open(shell: Entity<Shell>, inbox: Inbox, notice: Option<String>, cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1280.), px(720.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(860.), px(520.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("sysman".into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
-        app_id: Some(app_id()),
-        window_decorations: Some(WindowDecorations::Client),
-        ..Default::default()
-    };
-    let window = cx
-        .open_window(options, |window, cx| {
-            window.set_window_title("sysman");
-            cx.new(|cx| Root::new(shell, window, cx))
-        })
-        .expect("open window");
-    ui::requests::listen(inbox, notice, window.into(), cx);
-    cx.activate(true);
+fn open(message: Message, inbox: Inbox, notice: Option<String>, cx: &mut App) {
+    // GPUI hands the token of the start to the first window itself
+    let message = Message { token: None, ..message };
+    let which = ui::requests::carry_out(message, cx);
+    opened(which, inbox, notice, cx);
 }
 
-/// Debug builds can take another app id so a compositor rule can route test windows off-screen.
-fn app_id() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(id) = std::env::var("SYSMAN_DEV_APP_ID") {
-        return id;
+fn opened(which: Which, inbox: Inbox, notice: Option<String>, cx: &mut App) {
+    assert!(!cx.windows().is_empty(), "no window could be opened");
+    if let Some(notice) = notice {
+        windows::tell(which, notice, cx);
     }
-    "sysman".to_string()
+    ui::requests::listen(inbox, cx);
+    cx.activate(true);
 }
 
 #[cfg(test)]

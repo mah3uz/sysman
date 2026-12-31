@@ -435,11 +435,13 @@ impl Help {
                 InputEvent::PressEnter { shift: false, .. } => this.say(cx),
                 InputEvent::Change => {
                     let text = field.read(cx).value();
-                    this.agreed.words = text.clone();
-                    this.assistant.update(cx, |a, cx| {
-                        a.talk.words = text;
-                        cx.notify();
-                    });
+                    if text != this.agreed.words {
+                        this.agreed.words = text.clone();
+                        this.assistant.update(cx, |a, cx| {
+                            a.talk.words = text;
+                            cx.notify();
+                        });
+                    }
                 }
                 _ => {}
             })
