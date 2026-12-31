@@ -21,7 +21,7 @@ use sysman_config::edit::write_atomic;
 pub use autostart::disable;
 pub use others::{items as items_of, others};
 pub(crate) use owners::owner;
-pub(crate) use schema::startup::clean;
+pub use schema::startup::clean;
 pub use units::Session;
 
 use super::systemd::Runner;

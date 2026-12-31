@@ -15,6 +15,7 @@ use gpui_kit_assets::IconName;
 
 use super::guard::{Mark, REST};
 use super::{Help, Open};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::assist::{self, About, Card, CardState, End, Outcome, Way, What};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};

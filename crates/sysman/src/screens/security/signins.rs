@@ -7,6 +7,7 @@ use gpui::{
 
 use super::Security;
 use super::list::{Col, Key, Line, when};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{duration, thousands};
 use crate::data::connections::Network;
 use crate::data::logs::{Part as Word, now_us, written};

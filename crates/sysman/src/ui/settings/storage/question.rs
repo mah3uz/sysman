@@ -13,6 +13,7 @@ use schema::history::{CRASH_LOG, History};
 
 use super::eraser::{Eraser, moment, problem, progress, words};
 use super::name;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::bytes;
 use crate::data::deletion::{Plan, Problem, Room, all_kinds, days_ago};
 use crate::data::logs::{Moment, now_us, time};

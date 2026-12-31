@@ -6,6 +6,7 @@ use gpui_kit_assets::IconName;
 use super::Security;
 use super::list::{Col, Key, Line, List, exactly, network_label, open_logs, outcome_label, tone, when};
 use super::signins::plural;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::thousands;
 use crate::data::checks::{Guard, Guards};
 use crate::data::connections::Network;

@@ -5,6 +5,9 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;
 
+use crate::ui::now::ItemLook as _;
+use crate::ui::now::ItemPlace as _;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::now::{Item, Now, Verdict};
 use crate::ui::ask;
 use crate::ui::context::{Link, free_space};

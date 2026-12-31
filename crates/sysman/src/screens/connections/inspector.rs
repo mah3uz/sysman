@@ -12,6 +12,7 @@ use super::model::{Key, Named, Phase, Port, PortKey, Row, Sum, TRAIL_S, directio
 use super::table::asked_of;
 use super::table::{plural, program_icon, round_trip};
 use super::{Connections, Show};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{Unit, bytes, thousands};
 use crate::charts::trend::{TrendChart, YScale};
 use crate::data::connections::{Network, look_up, network, service};

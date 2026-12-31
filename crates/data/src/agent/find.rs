@@ -280,7 +280,7 @@ pub struct Launch {
 #[cfg(any(test, debug_assertions, feature = "test-support"))]
 impl Launch {
     /// Of an assistant that is not there: there is nothing that could be started.
-    pub(crate) fn nowhere() -> Self {
+    pub fn nowhere() -> Self {
         Self {
             program: "/nonexistent".into(),
             args: vec![],

@@ -238,7 +238,7 @@ fn bits(mask: u64) -> impl Iterator<Item = u32> {
     (0..64).filter(move |i| mask & (1 << i) != 0)
 }
 
-pub(crate) fn list(items: &[String]) -> String {
+pub fn list(items: &[String]) -> String {
     match items {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => items.concat(),

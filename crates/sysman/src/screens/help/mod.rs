@@ -36,7 +36,7 @@ use crate::data::cause::{self, Cause, SinceYesterday, Start, Thing, only_changes
 use crate::data::insights::Insight;
 use crate::data::live::Live;
 use crate::data::logs::now_us;
-use crate::data::now::{Watch, follow};
+use crate::ui::now::{Watch, follow};
 use crate::data::units::{ActError, Id, Verb};
 use crate::ui::context::Link;
 use crate::ui::shell::Tab;

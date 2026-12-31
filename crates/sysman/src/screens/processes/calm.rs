@@ -10,6 +10,7 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use super::Key;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::calm::{self, Group, Kind, Live, Mark};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::button;
@@ -24,8 +25,17 @@ const NOT_PAUSED: &str = "It can't be paused.";
 const NOT_SLOWED: &str = "It can't be given less.";
 const NEITHER: &str = "It can't be paused or slowed.";
 
-impl Kind {
-    pub fn word(self) -> &'static str {
+pub trait MarkLook {
+    fn word(self) -> &'static str;
+    fn tone(self) -> Tone;
+    fn colour(self, t: &Theme) -> gpui::Hsla;
+    fn back(self) -> &'static str;
+    fn back_icon(self) -> IconName;
+    fn says(self, name: &str) -> String;
+}
+
+impl MarkLook for Kind {
+    fn word(self) -> &'static str {
         match self {
             Self::Paused => "Paused",
             Self::Slowed => "Slowed",
@@ -43,7 +53,7 @@ impl Kind {
         self.tone().colour(t)
     }
 
-    pub fn back(self) -> &'static str {
+    fn back(self) -> &'static str {
         match self {
             Self::Paused => "Continue",
             Self::Slowed => "Back to normal",

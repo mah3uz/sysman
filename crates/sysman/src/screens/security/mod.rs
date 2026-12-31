@@ -27,6 +27,7 @@ use self::activity::{Activity, Leaving};
 use self::checks::{Checks, Shown};
 use self::list::{Cond, Filters, Key, List, network_label, open_logs, outcome_label, tone, when};
 use self::signins::plural;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::thousands;
 use crate::charts::trend::clock;
 use crate::data::checks::Kind;

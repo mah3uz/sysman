@@ -12,7 +12,9 @@ use gpui_kit_assets::IconName;
 use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
 
-use crate::data::desktop::{IconIndex, Program, Shown};
+use crate::ui::looks::Looks as _;
+use crate::data::desktop::IconIndex;
+use crate::ui::looks::{Program, Shown};
 use crate::ui::theme::{rem_px, theme};
 
 /// The size a card is drawn for; any other is a scaled one, so that its edge stays in proportion.

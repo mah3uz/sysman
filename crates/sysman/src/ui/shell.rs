@@ -205,7 +205,7 @@ pub fn left(before: Kept, cx: &mut App) {
 
 /// After space came free. Other screens read it when they are opened.
 pub fn space_changed(cx: &mut App) {
-    crate::data::now::again(cx);
+    crate::ui::now::again(cx);
     with_shell(cx, |shell, cx| {
         if let Some(disk) = shell.screen::<Disk>() {
             disk.update(cx, |disk, cx| disk.reread(cx));

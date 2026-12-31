@@ -46,6 +46,6 @@ impl Text {
     }
 }
 
-fn cut() -> String {
+pub fn cut() -> String {
     format!("Only the first {} KB were taken.", TEXT_MAX / 1024)
 }

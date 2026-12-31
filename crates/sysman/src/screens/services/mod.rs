@@ -9,6 +9,7 @@ mod tests;
 
 pub(crate) use inspector::{came_of, label as verb_label};
 
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring;
 use std::cell::RefCell;
 use std::rc::Rc;

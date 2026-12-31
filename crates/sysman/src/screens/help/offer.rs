@@ -9,6 +9,7 @@ use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
 use super::{Agreed, Asked, Help, Open, Reply};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;

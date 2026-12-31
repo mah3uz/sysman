@@ -12,6 +12,7 @@ use journal::findings::{FindingKind, Severity};
 use journal::reader::{Access, Backend};
 
 use super::{Logs, model};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::logs::Problem;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};

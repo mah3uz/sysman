@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_component::menu::PopupMenu;
 use gpui_kit_assets::IconName;
 
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::bytes;
 use crate::data::units::{self, Details, Id, State, Unit, Units};
 use crate::data::why::unescape;

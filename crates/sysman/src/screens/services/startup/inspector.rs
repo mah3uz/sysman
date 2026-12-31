@@ -6,6 +6,7 @@ use super::super::frame::Framed;
 use super::super::inspector::{FACT_LABEL, when};
 use super::list::{Row, Show, colour, icon, noun};
 use super::{Off, Startup};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::diskmap::show_in_file_manager;
 use crate::data::startup::{Item, Kind, Owner};
 use crate::data::units::about::{self, CutsOff};

@@ -12,6 +12,7 @@ use jiff::tz::TimeZone;
 use super::passed;
 #[cfg(debug_assertions)]
 use super::{LEAST_S, Period, Scope, pick};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::trend::clock;
 use crate::data::logs::{now_us, time};
 use crate::ui::theme::{rem_px, theme};

@@ -17,6 +17,8 @@ use schema::Sample;
 use schema::cpu::CpuMeta;
 use schema::processes::Process;
 
+use crate::ui::events::EventLook as _;
+use crate::ui::events::EventPlace as _;
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes, duration};
 use crate::charts::sparkline::Sparkline;
@@ -25,7 +27,7 @@ use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::{Conn, Live};
-use crate::data::now::{Watch, follow};
+use crate::ui::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};

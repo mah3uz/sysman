@@ -11,6 +11,7 @@ use super::charts::{NOTE, short};
 use super::list::{priority_label, priority_tone};
 use super::model::{self, thousands};
 use super::sources::category_icon;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::temperature;
 use crate::data::history::Bucket;
 use crate::data::logs::{BootEnd, bucket_span};

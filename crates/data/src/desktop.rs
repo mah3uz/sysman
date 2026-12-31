@@ -50,7 +50,7 @@ pub fn parse_entry(text: &str) -> Option<Entry> {
     (!keys.is_empty()).then_some(Entry { keys, icon })
 }
 
-fn is_electron(name: &str) -> bool {
+pub fn is_electron(name: &str) -> bool {
     name.trim_end_matches(|c: char| c.is_ascii_digit()) == "electron"
 }
 

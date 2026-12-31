@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use self::calm::{Calm, marks_of};
 use self::files::{Of, OpenFiles};
 use self::past::{NO_PORTS, NOT_RECORDED, OFF, Past, UNREAD};
+use crate::screens::processes::calm::MarkLook as _;
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;

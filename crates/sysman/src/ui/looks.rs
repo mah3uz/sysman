@@ -6,7 +6,7 @@ use std::sync::{LazyLock, OnceLock};
 use appmarks::Look;
 use schema::processes::Process;
 
-use crate::data::desktop::{IconIndex, KEPT, file_name, given, runs_others};
+use crate::data::desktop::{IconIndex, KEPT, file_name, given, is_electron, runs_others};
 use crate::data::why::unescape;
 
 /// What stands for a program or a service beside its name.

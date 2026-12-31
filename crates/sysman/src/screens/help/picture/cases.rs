@@ -7,6 +7,7 @@ use gpui_component::button::Button;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;

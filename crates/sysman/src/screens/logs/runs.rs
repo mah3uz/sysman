@@ -10,6 +10,7 @@ use journal::findings::FindingKind;
 use super::list::{priority_label, priority_tone};
 use super::menu::{Choice, Verb};
 use super::{Card, Inspected, Logs, model, now_us, with_fetcher};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::logs::session::{self, Session};
 use crate::data::logs::time::elapsed;
 use crate::data::logs::{Index, Part, Scan, Stop, Tally, tokens};

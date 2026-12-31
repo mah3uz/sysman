@@ -13,6 +13,7 @@ use gpui_base::TestSupportExt as _;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::ui::events::EventLook as _;
 use crate::charts::format::Unit;
 use crate::data::events::{Event, Kind};
 pub use crate::data::format::clock;

@@ -8,6 +8,7 @@ use gpui_component::{Disableable, Sizable};
 use jiff::tz::TimeZone;
 
 use super::{Logs, chips, model};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::logs::{Moment, booted_us, now_us, time, without_times};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;

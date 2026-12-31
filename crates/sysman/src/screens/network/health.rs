@@ -11,6 +11,7 @@ use gpui_kit_assets::IconName;
 use schema::Sample;
 
 use super::{Key, Network, PREFIX, wall_clock};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{Unit, thousands};
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::connections::{Client, Problem};

@@ -4,6 +4,7 @@ mod list;
 #[cfg(test)]
 mod tests;
 
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::actions::RunScheduled;
 use crate::ui::widgets::ring;
 #[cfg(not(test))]

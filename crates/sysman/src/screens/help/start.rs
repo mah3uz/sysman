@@ -9,6 +9,8 @@ use gpui_kit_assets::IconName;
 
 use super::page::column;
 use super::{CHANGES, Help, Question};
+use crate::ui::now::ItemLook as _;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
 use crate::data::marks::{self, Mark};

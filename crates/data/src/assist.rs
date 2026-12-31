@@ -63,7 +63,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    pub(crate) fn of(found: agent::Agent) -> Self {
+    pub fn of(found: agent::Agent) -> Self {
         let name = found.name;
         let maker = match name {
             "Claude" => Some("Anthropic"),

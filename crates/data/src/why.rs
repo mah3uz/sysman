@@ -470,7 +470,7 @@ fn bus(system: bool) -> Result<zbus::blocking::Connection, String> {
     bus_within(system, TIMEOUT)
 }
 
-pub(crate) fn bus_within(system: bool, timeout: Duration) -> Result<zbus::blocking::Connection, String> {
+pub fn bus_within(system: bool, timeout: Duration) -> Result<zbus::blocking::Connection, String> {
     let builder = if system {
         zbus::blocking::connection::Builder::system()
     } else {

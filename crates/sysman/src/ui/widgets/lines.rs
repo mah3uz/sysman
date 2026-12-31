@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
 

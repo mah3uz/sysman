@@ -27,6 +27,7 @@ use self::history::{History, When};
 use self::inspector::Inspected;
 use self::model::{Controls, Id, Key, Phase, PortControls, PortKey, Query, Reach, direction_label};
 use self::table::{Col, Listening, PortCol, Talking, plural};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{Unit, thousands};
 use crate::charts::trend::{ChartState, clock};
 use crate::data::asn::{self, Owners};

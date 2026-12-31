@@ -10,7 +10,7 @@ use schema::open_files::{Answer, Entry, Kind};
 
 use super::Key;
 use crate::charts::format::thousands;
-use crate::data::lookup::Lookup;
+use crate::ui::lookup::Lookup;
 use crate::data::open_files::{Found, open_of};
 use crate::ui::context::Subject;
 use crate::ui::shell::{Tab, navigate};

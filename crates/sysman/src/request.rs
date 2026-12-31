@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use journal::files::text::{clean, clean_str};
+use journal::files::text::clean;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use schema::db::ASKED_KEY_MAX;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use crate::data::events;
 use crate::data::history::{History, db_path};
 use crate::data::open_files::start_time;
 pub use crate::data::text::{TEXT_MAX, Text};
+use crate::data::text::cut;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 
@@ -283,7 +284,7 @@ pub fn from_standard_input() -> Option<Text> {
         eprintln!("sysman: standard input: {note}");
     }
     let text = Text::with_note(&String::from_utf8_lossy(&bytes), note.as_deref());
-    Some(text).filter(|t| !t.0.is_empty())
+    Some(text).filter(|t| !t.as_str().is_empty())
 }
 
 fn take(input: impl AsFd, first: Duration, whole: Duration) -> io::Result<(Vec<u8>, End)> {

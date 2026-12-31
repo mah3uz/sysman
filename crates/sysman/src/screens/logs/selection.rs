@@ -8,6 +8,7 @@ use gpui_kit_assets::IconName;
 use super::list::{priority_label, priority_tone};
 use super::model::{self, Item, thousands};
 use super::{Chosen, Logs, only};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::logs::time::elapsed;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
