@@ -160,7 +160,13 @@ impl Fake {
             let result = match method {
                 "initialize" => {
                     let version = if manner == "other version" { 2 } else { 1 };
-                    json!({ "protocolVersion": version, "agentCapabilities": {} })
+                    let takes = json!({ "image": manner.contains("pictures"), "embeddedContext": true });
+                    json!({ "protocolVersion": version, "agentCapabilities": { "promptCapabilities": takes } })
+                }
+                "session/prompt" if manner == "refuses pictures" && request.to_string().contains("\"image\"") => {
+                    let error = json!({ "code": -32602, "message": "This model does not support image input" });
+                    self.write(&json!({ "id": id, "error": error }));
+                    continue;
                 }
                 "session/new" if manner == "no login" => {
                     let error = json!({ "code": -32000, "message": "Authentication required" });
@@ -195,7 +201,7 @@ impl Fake {
         let always = json!({ "optionId": "always", "name": "Always", "kind": "allow_always" });
         let no = json!({ "optionId": "no", "name": "No", "kind": "reject_once" });
         match manner {
-            "echo" => self.text(&request["params"].to_string()),
+            "echo" | "echo with pictures" | "refuses pictures" => self.text(&request["params"].to_string()),
             "asks" | "asks to leave asking" => {
                 let kind = if manner == "asks" { "execute" } else { "switch_mode" };
                 let outcome = self.ask(kind, &json!([always, once, no]));

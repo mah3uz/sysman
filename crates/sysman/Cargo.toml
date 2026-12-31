@@ -11,6 +11,7 @@ store.workspace = true
 sysman-config.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
+base64.workspace = true
 flate2.workspace = true
 journal.workspace = true
 grep-matcher.workspace = true
@@ -22,6 +23,7 @@ gpui-component.workspace = true
 gpui-base.workspace = true
 gpui-kit-assets.workspace = true
 ignore.workspace = true
+image.workspace = true
 jiff.workspace = true
 libc.workspace = true
 md-5.workspace = true
@@ -46,4 +48,5 @@ x11rb.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }
 tempfile = "3"
+zbus = { workspace = true, features = ["p2p"] }
 zstd.workspace = true

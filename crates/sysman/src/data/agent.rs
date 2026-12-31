@@ -11,6 +11,7 @@ pub(super) mod tree;
 
 pub use find::{Agent, Hosting, Launch, Missing, find};
 pub use limit::{Held, Power, held};
+pub(super) use message::{Content, Part};
 pub use message::{Message, Quote};
 pub use step::{Change, Given, Kind, State, Step};
 pub use talk::{Answer, Ask, Event, Stop, Talk, Trouble};

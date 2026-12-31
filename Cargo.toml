@@ -16,6 +16,7 @@ journal = { path = "crates/journal", package = "sysman-journal" }
 redact = { path = "crates/redact", package = "sysman-redact" }
 anyhow = "1"
 async-channel = "2"
+base64 = "0.22"
 crc32fast = "1"
 jiff = "0.2"
 flate2 = "1"
@@ -31,6 +32,7 @@ gpui-component = "=0.7.0"
 gpui-base = "=0.7.0"
 gpui-kit-assets = "=0.7.0"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 libloading = "0.8"
 md-5 = "0.10"

@@ -5,6 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +16,7 @@ use super::find::{Launch, SETTINGS, TEMPORARY, environment};
 use super::group::Group;
 use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
 use super::limit::{self, Held, Power};
-use super::message::{Message, last_words, plain};
+use super::message::{Message, Takes, last_words, plain};
 use super::step::{Fields, Given, Kind, Step, begins};
 use super::tree::{self, Use};
 use crate::data::router::{self, Way};
@@ -141,6 +142,7 @@ pub struct Talk {
     orders: Sender<In>,
     keeper: i32,
     folder: PathBuf,
+    takes: Arc<OnceLock<Takes>>,
 }
 
 impl Talk {
@@ -183,7 +185,9 @@ impl Talk {
         thread::spawn(move || tx.send(read_errors(stderr)));
         let (out, lines) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || while lines.recv().is_ok_and(|line| stdin.write_all(&line).is_ok()) {});
+        let takes = Arc::new(OnceLock::new());
         let session = Session {
+            takes: takes.clone(),
             launch: launch.clone(),
             folder: place.work.clone(),
             held,
@@ -208,7 +212,13 @@ impl Talk {
             stray: 0,
         };
         thread::spawn(move || session.run((child, control), &place, &inbox, &credits, &said));
-        Ok((Self { orders, keeper, folder }, outbox))
+        let talk = Self {
+            orders,
+            keeper,
+            folder,
+            takes,
+        };
+        Ok((talk, outbox))
     }
 
     /// Waits its turn while the agent still works on the one before.
@@ -229,6 +239,11 @@ impl Talk {
     /// Stops what it does now. Open questions are closed as not allowed.
     pub fn stop(&self) {
         self.order(Order::Stop);
+    }
+
+    /// `None` until the agent has said it, which is before [`Event::Ready`].
+    pub fn takes_pictures(&self) -> Option<bool> {
+        self.takes.get().map(|takes| takes.pictures)
     }
 
     pub fn usage(&self) -> Option<Use> {
@@ -394,6 +409,7 @@ struct Asked {
 }
 
 struct Session {
+    takes: Arc<OnceLock<Takes>>,
     launch: Launch,
     folder: PathBuf,
     held: Held,
@@ -636,6 +652,12 @@ impl Session {
         let Some(message) = self.queue.pop_front() else {
             return;
         };
+        let Some(prompt) = message.prompt(self.takes.get().copied().unwrap_or_default()) else {
+            self.tell(Event::TurnFailed(Trouble::Failed(
+                "It does not take pictures.".to_owned(),
+            )));
+            return self.next();
+        };
         self.phase = Phase::Working;
         (self.received, self.retained, self.stray) = (0, 0, 0);
         self.steps.retain(|_, fields| !fields.finished());
@@ -644,10 +666,7 @@ impl Session {
         self.message = None;
         self.request(
             "session/prompt",
-            json!({
-                "sessionId": self.session,
-                "prompt": [{ "type": "text", "text": message.as_str() }],
-            }),
+            json!({ "sessionId": self.session, "prompt": prompt }),
             self.patience.turn,
         );
     }
@@ -704,10 +723,12 @@ impl Session {
         };
         match self.phase {
             Phase::Starting => {
-                let version = result?.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
+                let result = result?;
+                let version = result.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
                 if version != PROTOCOL {
                     return Err(Trouble::OtherVersion(version));
                 }
+                self.takes.set(Takes::of(result)).ok();
                 self.phase = Phase::Opening;
                 let mut params = json!({ "cwd": self.folder, "mcpServers": [] });
                 if let Some(meta) = self.launch.meta.take() {
