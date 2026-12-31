@@ -56,7 +56,6 @@ impl AskWindow {
         read_once(&live, cx);
         let help = cx.new(|cx| Help::in_own_window(live, link, cx));
         windows::ask_opened(&help, window, cx);
-        window.defer(cx, |_, cx| windows::type_a_question(Which::Ask, cx));
         theme::window_appearance(window.appearance(), cx);
         cx.set_global(shell::AskUnused(false));
         Self {
@@ -221,5 +220,19 @@ impl Render for AskWindow {
             }))
             .child(bar)
             .child(div().flex_1().min_h_0().child(self.help.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A file edited by hand, or one from another version, must not give a window that cannot be used.
+    #[test]
+    fn a_kept_size_is_never_smaller_than_what_fits_a_card() {
+        assert_eq!(fits(None), USUAL);
+        assert_eq!(fits(Some((700., 900.))), size(px(700.), px(900.)));
+        assert_eq!(fits(Some((10., 900.))), size(LEAST.width, px(900.)));
+        assert_eq!(fits(Some((f32::NAN, 900.))), USUAL);
     }
 }

@@ -1578,7 +1578,10 @@ under an unusual name in one that a rule names is not noticed. It can be put bac
 ## One running program
 
 A start of `sysman` that finds another one hands it its request and ends. `running.rs` finds and speaks to it,
-`request.rs` is what can be asked, `ui/requests.rs` carries it out and `ui/raise.rs` brings the window to the front.
+`request.rs` is what can be asked, `ui/requests.rs` carries it out, `ui/windows.rs` opens the main window or the small
+one, each once at most, and `ui/raise.rs` brings it to the front. What was asked and what is being written belong to the
+`Assistant` of the program, so both windows show the same talk; scrolling, focus and the wait before Allow belong to
+each window.
 
 - **One per display and build.** The names of the lock and the socket in `$XDG_RUNTIME_DIR` hold a hash of the display
   the window would open on (`WAYLAND_DISPLAY`, else `DISPLAY`), the version and a hash of the program file's time and

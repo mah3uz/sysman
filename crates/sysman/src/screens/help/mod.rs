@@ -485,6 +485,7 @@ impl Help {
     }
 
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new = self.input.is_none();
         let input = self.input.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx));
             cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
@@ -499,7 +500,6 @@ impl Help {
                 }
             })
             .detach();
-            input.focus_handle(cx).focus(window, cx);
             input
         });
         let talk = &self.assistant.read(cx).talk;
@@ -520,6 +520,9 @@ impl Help {
         });
         self.ensure_boxes(window, cx);
         self.ensure_writing(window, cx);
+        if new {
+            self.focus_field(window, cx);
+        }
         if !std::mem::replace(&mut self.watches_focus, true) {
             // what had the keys is gone, such as the button of a card that was answered
             cx.on_focus_lost(window, |this, window, cx| {

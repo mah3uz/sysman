@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ask Sysman
+GenericName=Computer Help
+Comment=Ask what is wrong with this computer, in your own words
+Exec=sysman ask
+Icon=sysman-ask
+Terminal=false
+StartupNotify=true
+StartupWMClass=sysman-ask
+Categories=System;Monitor;
+Keywords=help;problem;error;fault;slow;sound;why;question;fix;repair;troubleshoot;assistant;

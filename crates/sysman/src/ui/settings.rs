@@ -27,6 +27,7 @@ use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;
+use crate::ui::widgets::state;
 use crate::ui::windows;
 
 mod collector;
@@ -95,7 +96,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 18] = [
+const PLACES: [(&str, &str, Tab); 19] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -103,6 +104,7 @@ const PLACES: [(&str, &str, Tab); 18] = [
     ("Pause when not focused", "idle background battery", Tab::General),
     ("Drag window from title bar", "move tiled", Tab::General),
     ("Reset layout", "sidebar widths columns defaults", Tab::General),
+    ("Ask from anywhere", "keyboard shortcut hotkey sysman ask", Tab::General),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
     ("Sampling", "collector interval seconds", Tab::Collector),
     (
@@ -705,6 +707,26 @@ impl Settings {
             footnote(
                 "Auto moves the window from empty title-bar space only while it floats, never while it is tiled, \
                  maximised or fullscreen. Choose Never if your compositor still moves tiled windows.",
+                cx,
+            )
+            .into_any_element(),
+            group_title("Ask Sysman", cx).into_any_element(),
+            group(
+                vec![row(
+                    "Ask from anywhere",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem_px(4.))
+                        .children(state::command("sysman ask", cx)),
+                    cx,
+                )],
+                cx,
+            )
+            .into_any_element(),
+            footnote(
+                "Add this command as a shortcut in the keyboard settings of your desktop.",
                 cx,
             )
             .into_any_element(),

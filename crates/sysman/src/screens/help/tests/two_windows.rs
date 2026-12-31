@@ -363,6 +363,17 @@ fn pop_out_and_open_in_sysman_lead_from_one_to_the_other(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn whoever_opens_it_can_type_at_once(cx: &mut TestAppContext) {
+    let mut scene = Scene::command(COMMAND, cx);
+    scene.cx.cx.update(windows::pop_out);
+    draw(scene.cx);
+    let mut small = window(Which::Ask, scene.cx).unwrap();
+    small.simulate_input("Look");
+    draw(scene.cx);
+    assert_eq!(scene.written(), "Look");
+}
+
+#[gpui::test]
 fn all_that_can_be_pressed_in_the_small_window_has_a_name(cx: &mut TestAppContext) {
     use crate::data::assist::made_up;
     let scene = Scene::picture("before", cx);
