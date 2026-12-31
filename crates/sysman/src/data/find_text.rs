@@ -263,9 +263,7 @@ fn back_to_char(bytes: &[u8], mut at: usize) -> usize {
 fn printable(c: char) -> char {
     match c {
         '\t' => ' ',
-        // direction marks would reorder the text around the match
-        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
-        c if c.is_control() => '\u{fffd}',
+        c if c.is_control() || find_files::turns(c) => '\u{fffd}',
         c => c,
     }
 }

@@ -102,10 +102,16 @@ impl Hit {
     }
 }
 
-/// A path or name as safe text: no control characters, bytes that are not UTF-8 replaced.
+/// A path or name as safe text: no control characters, what turns the text round or is not UTF-8 replaced.
 pub fn shown(text: impl AsRef<OsStr>) -> String {
     let text = text.as_ref().to_string_lossy();
-    text.chars().filter(|c| !c.is_control()).collect()
+    let kept = text.chars().filter(|c| !c.is_control());
+    kept.map(|c| if turns(c) { '\u{fffd}' } else { c }).collect()
+}
+
+/// A mark that would reorder the text around it.
+pub(super) fn turns(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

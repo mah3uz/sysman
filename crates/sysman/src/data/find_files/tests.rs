@@ -65,7 +65,11 @@ fn hidden_and_git_ignored_files_are_found() {
     let (hits, _) = search(&query);
     assert_eq!(names(root, &hits), [".hidden/secret.log", "secret.log"]);
     query.hidden = false;
-    assert_eq!(names(root, &search(&query).0), ["secret.log"], "nor what is below a hidden folder");
+    assert_eq!(
+        names(root, &search(&query).0),
+        ["secret.log"],
+        "nor what is below a hidden folder"
+    );
 }
 
 #[test]
@@ -337,4 +341,9 @@ fn shares_and_kernel_folders_are_left_out_until_asked_and_named() {
 #[test]
 fn a_name_shown_on_screen_has_no_control_characters() {
     assert_eq!(shown(OsStr::from_bytes(b"a\x1b[2J\nb\xff")), "a[2Jb\u{fffd}");
+    assert_eq!(
+        shown("invoice\u{202e}fdp.exe"),
+        "invoice\u{fffd}fdp.exe",
+        "it must not read as a .pdf"
+    );
 }
