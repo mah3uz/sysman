@@ -108,7 +108,7 @@ impl table::Col for Col {
             Self::Terminal | Self::Through => 92.,
             Self::Count => 62.,
             Self::What => 240.,
-            Self::Stopper => 84.,
+            Self::Stopper => 96.,
             Self::First | Self::Last => 104.,
         }
     }
