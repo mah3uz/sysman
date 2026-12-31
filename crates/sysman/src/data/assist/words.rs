@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use super::card::{Card, CardState, What};
 use super::run::{End, LONGEST, Outcome};
 use crate::data::agent::{Held, Kind, Power, Step, Trouble};
 
@@ -93,7 +94,7 @@ fn no_network_now(name: &str) -> Notice {
     )
 }
 
-fn minutes(time: Duration) -> String {
+pub(super) fn minutes(time: Duration) -> String {
     match time.as_secs() {
         0..=119 => format!("{} seconds", time.as_secs()),
         secs => format!("{} minutes", secs / 60),
@@ -143,10 +144,12 @@ pub fn limits(held: &Held, name: &str) -> Vec<Limit> {
     } else {
         say(false, format!("{name} could stop programs that you have open."));
     }
-    say(
-        true,
-        format!("{name} gets no administrator rights, and sysman never asks you for a password."),
-    );
+    let root = if held.stops(Power::AskPrograms) {
+        format!("{name} gets no administrator rights, and sysman never asks you for a password.")
+    } else {
+        format!("sudo gives {name} nothing here, and sysman never asks you for a password.")
+    };
+    say(true, root);
     say(
         false,
         format!("{name} can read every file that you can read, also private ones."),
@@ -194,21 +197,68 @@ pub(super) fn step(step: &Step) -> String {
     }
 }
 
-/// In a sentence of its own, for the user and for the assistant.
+const BLIND: &str = "Other programs' details are hidden from commands run by sysman, so this can leave out who uses \
+                     something. The user can see them in sysman's Connections.";
+
+/// How a command went, for the user and for the assistant.
 pub fn outcome(done: &Outcome) -> String {
     let how = match &done.end {
-        End::Code(0) => "It was done.".to_owned(),
-        End::Code(code) => format!("It did not work: the command ended with error {code}."),
+        End::Code(0) => "It ended without an error.".to_owned(),
+        End::Code(code) => format!("It ended with code {code}. For some commands that only means no."),
         End::Signal(signal) => format!("The command was ended from outside or crashed (signal {signal})."),
         End::TookTooLong => format!("It was ended because it took longer than {}.", minutes(LONGEST)),
         End::Stopped => "It was stopped before it was finished. A part of it may have been done.".to_owned(),
-        End::NotStarted(why) => format!("It could not be started: {why}."),
+        End::NotStarted(why) => format!("It did not run: {why}."),
     };
     if done.gone {
         how
     } else {
         format!("{how} Something that it started may still be running.")
     }
+}
+
+/// For the assistant, which would take what is hidden for what is not there.
+pub(super) fn told_outcome(done: &Outcome) -> String {
+    match &done.end {
+        End::NotStarted(why) => format!("The user allowed it, but it did not run: {why}."),
+        _ => {
+            let blind = if done.blind { format!(" {BLIND}") } else { String::new() };
+            format!(
+                "The user allowed it, and sysman ran it once. You were told no only so that it is not run twice: do \
+                 not run it again. {}{blind}",
+                outcome(done)
+            )
+        }
+    }
+}
+
+/// What became of a question, once it is answered.
+pub fn answered(card: &Card) -> Option<String> {
+    Some(match &card.state {
+        CardState::Open => return None,
+        CardState::Taking => "You allowed this once. It has not started yet.".into(),
+        CardState::Running(_) => "You allowed this once. It is under way.".into(),
+        CardState::Done(done) if matches!(done.end, End::NotStarted(_)) => {
+            format!("You allowed this once. {}", outcome(done))
+        }
+        CardState::Done(done) if done.blind => format!(
+            "You allowed this once. {} Details of other programs were hidden from it. Connections shows them.",
+            outcome(done)
+        ),
+        CardState::Done(done) => format!("You allowed this once. {}", outcome(done)),
+        CardState::Changed(_, None) => match &*card.what {
+            What::Files(all) if all.len() > 1 => "You allowed this once. The files hold the new text now.".into(),
+            _ => "You allowed this once. The file holds the new text now.".into(),
+        },
+        CardState::Changed(files, Some(why)) if files.is_empty() => {
+            format!("You allowed this once, but nothing was changed. {why}")
+        }
+        CardState::Changed(_, Some(why)) => format!("You allowed this once, but only a part of it was done. {why}"),
+        CardState::Allowed => "You allowed this once.".into(),
+        CardState::Refused => "You said no, so it was not done.".into(),
+        CardState::YouDid => "You did it yourself in a terminal.".into(),
+        CardState::Closed => "It was closed before you answered, so it was not done.".into(),
+    })
 }
 
 #[cfg(test)]
@@ -221,8 +271,8 @@ mod tests {
         let stopped: Vec<_> = old.iter().filter(|l| l.stopped).collect();
         assert_eq!(stopped.len(), 1, "{stopped:?}");
         assert!(
-            stopped[0].text.contains("administrator"),
-            "sudo gives nothing on any kernel"
+            stopped[0].text.starts_with("sudo gives Claude nothing"),
+            "Docker or a service of the system could still do something as root for it: {stopped:?}"
         );
         assert!(
             old.iter()
@@ -236,5 +286,23 @@ mod tests {
                 assert!(all.iter().any(|l| !l.stopped && l.text.contains(never)), "{never}");
             }
         }
+    }
+
+    #[test]
+    fn a_result_is_told_as_it_is_and_not_judged() {
+        let ended = |code, blind| Outcome {
+            end: End::Code(code),
+            output: String::new(),
+            cut: false,
+            gone: true,
+            blind,
+        };
+        let no = outcome(&ended(1, false));
+        assert!(!no.contains("work"), "grep without a hit did work: {no}");
+        assert!(!outcome(&ended(0, false)).contains("done"), "`false; true` did nothing");
+        assert!(told_outcome(&ended(0, true)).contains("Connections"));
+        assert!(!told_outcome(&ended(0, false)).contains("hidden"));
+        let never = told_outcome(&Outcome::not_started("x"));
+        assert!(!never.contains("once") && never.contains("did not run"), "{never}");
     }
 }

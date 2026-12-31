@@ -246,6 +246,26 @@ impl Fake {
                 }
                 self.text(&format!("told: {answer}"));
             }
+            "asks many times" | "asks and withdraws" => {
+                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                let Ok(call) = serde_json::from_str::<Value>(text) else {
+                    self.text(&format!("heard: {text}"));
+                    return "end_turn";
+                };
+                let all = call["times"].as_u64().unwrap();
+                for n in 0..all {
+                    let mut call: Value = serde_json::from_str(&text.replace("{n}", &n.to_string())).unwrap();
+                    call["toolCallId"] = format!("t{n}").into();
+                    let id = format!("q{n}");
+                    self.request(&id, &call, &json!([always, once, no]));
+                    if manner == "asks and withdraws" {
+                        self.write(&json!({ "method": "$/cancel_request", "params": { "requestId": id } }));
+                    }
+                }
+                for _ in 0..all {
+                    self.read();
+                }
+            }
             "asks in the title" => {
                 self.write(&json!({
                     "id": "q", "method": "session/request_permission",

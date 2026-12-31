@@ -1,22 +1,26 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
-use super::card::{Act, Card, FileChange, Ground, card, still_as_shown};
+use super::card::{Act, Card, FileChange, Ground, What, card, still_as_shown};
 use super::own::{self, OwnFiles};
 use super::run::{self, Around, Outcome, Running};
-use super::text::{Masker, masked_end};
+use super::text::{Masker, masked_end, short};
 use super::words::{self, Notice};
-use crate::data::agent::message::masked;
+use crate::data::agent::message::{masked, masked_settings};
 use crate::data::agent::step::OUTPUT_BYTES;
-use crate::data::agent::{Change, Event, Held, State, Step, Stop, Talk, Trouble, limit};
+use crate::data::agent::{Ask, Change, Event, Held, State, Step, Stop, Talk, Trouble, limit};
 use crate::data::cause;
 
 const TEXT_AT_ONCE: usize = 64 * 1024;
 const DETAIL_BYTES: usize = 64 * 1024;
+const STEP_BYTES: usize = 128 * 1024;
+const OPEN_CARDS: usize = 5;
+const OPEN_BYTES: usize = 8 << 20;
 
 /// Something that the assistant does by itself, as it tells it. Without passwords.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,29 +39,26 @@ pub struct StepItem {
 
 impl StepItem {
     fn of(step: &Step) -> Self {
-        let short = |text: &str| {
-            let mut text = masked(text);
-            if text.len() > DETAIL_BYTES {
-                text.truncate(text.floor_char_boundary(DETAIL_BYTES));
-                text.push('…');
-            }
-            text
-        };
-        let change = |c: &Change| FileChange {
-            file: short(&c.file),
-            before: c.before.as_deref().map(short),
-            after: short(&c.after),
+        let mut left = STEP_BYTES;
+        let mut take = |text: &str, hide: fn(&str) -> String| {
+            let text = short(text, left.min(DETAIL_BYTES));
+            left -= text.len().min(left);
+            hide(&text)
         };
         Self {
             id: step.id.clone(),
-            text: short(&words::step(step)),
+            text: take(&words::step(step), masked),
             state: step.state,
-            title: short(&step.title),
-            command: step.command.as_deref().map(short),
-            files: step.files.iter().map(|file| short(file)).collect(),
-            changes: step.changes.iter().map(change).collect(),
-            input: step.input.as_deref().map(short),
+            title: take(&step.title, masked),
+            command: step.command.as_deref().map(|text| take(text, masked)),
+            files: step.files.iter().map(|file| take(file, masked)).collect(),
+            input: step.input.as_deref().map(|text| take(text, masked_settings)),
             output: masked_end(&step.output, step.output.len() + 4 > OUTPUT_BYTES),
+            changes: step
+                .changes
+                .iter()
+                .map(|change| shown(change).answered(&mut left))
+                .collect(),
         }
     }
 
@@ -75,6 +76,22 @@ impl StepItem {
     }
 }
 
+fn shown(change: &Change) -> FileChange {
+    FileChange {
+        file: change.file.clone(),
+        before: change.before.clone(),
+        after: change.after.clone(),
+    }
+}
+
+/// Why a question was refused before the user saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unasked {
+    Twice,
+    TooMany,
+    TooLarge,
+}
+
 pub(super) enum News {
     Started(Talk),
     Ready(Held),
@@ -86,8 +103,13 @@ pub(super) enum News {
     },
     Step(StepItem),
     Card(Box<Card>, String),
+    Unasked(u64, Unasked),
     Closed(u64),
     Taken(u64),
+    /// Whether sysman did the same before. That can change while the question is open.
+    Repeats(u64, bool),
+    /// The note and the rest of an answered card, without passwords.
+    Masked(u64, Option<String>, Box<What>),
     Running(u64, Running),
     Done(u64, Outcome),
     Changed(u64, Vec<String>, Option<&'static str>),
@@ -98,17 +120,32 @@ pub(super) enum News {
     Ended(Option<Notice>, bool, OwnFiles),
 }
 
-/// Cards whose command the user stopped, which may be before it runs.
+/// What must not start any more, or not go on.
 #[derive(Clone, Default)]
-pub(super) struct Stops(Arc<Mutex<HashSet<u64>>>);
+pub(super) struct Stops(Arc<Mutex<Stopped>>);
+
+#[derive(Default)]
+struct Stopped {
+    all: bool,
+    ids: HashSet<u64>,
+}
 
 impl Stops {
     pub fn add(&self, id: u64) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(id);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).ids.insert(id);
+    }
+
+    pub fn all(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).all = true;
     }
 
     pub fn has(&self, id: u64) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+        let stopped = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        stopped.all || stopped.ids.contains(&id)
+    }
+
+    pub fn has_all(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).all
     }
 }
 
@@ -116,6 +153,8 @@ type Open = Box<dyn FnOnce() -> Result<(Talk, Receiver<Event>), Trouble> + Send>
 
 pub(super) struct Begin {
     pub name: String,
+    /// Who gets what is sent.
+    pub reader: String,
     pub needs_network: bool,
     pub online: fn() -> bool,
     /// The assistant's own folders and files.
@@ -142,68 +181,157 @@ pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
         }
     };
     let writable = own();
-    let mut desk = Desk {
-        ground: Ground {
-            talk: talk.folder().to_owned(),
-            around: Around::here(&writable),
-            writable,
-            home: home.clone(),
-        },
+    let ground = Arc::new(Ground {
         name: begin.name.clone(),
+        reader: begin.reader.clone(),
         longest: begin.longest,
-        news: news.clone(),
-        stops,
-        acts: HashMap::new(),
-        done: vec![],
-        paragraph: 0,
-        masker: Masker::default(),
-    };
+        talk: talk.folder().to_owned(),
+        around: Around::here(&writable),
+        writable,
+        home: home.clone(),
+    });
     if news.send(News::Started(talk)).is_err() {
         return;
     }
-    let mut next = None;
-    while let Some(event) = next.take().or_else(|| events.recv().ok()) {
-        let event = match event {
-            Event::Text(paragraph, mut text) => {
-                while text.len() < TEXT_AT_ONCE {
-                    match events.try_recv() {
-                        Ok(Event::Text(same, more)) if same == paragraph => text.push_str(&more),
-                        Ok(other) => {
-                            next = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                desk.text(paragraph, &text)
+    let (inbox, coming) = mpsc::channel();
+    let (asks, asked) = mpsc::channel();
+    let withdrawn = Stops::default();
+    let tx = inbox.clone();
+    thread::spawn(move || {
+        for event in events {
+            if tx.send(In::Event(event)).is_err() {
+                return;
             }
-            Event::Ended { trouble, gone } => {
+        }
+        tx.send(In::Last).ok();
+    });
+    let (tx, all, gone) = (inbox.clone(), ground.clone(), withdrawn.clone());
+    thread::spawn(move || make_cards(&asked, &tx, &all, &gone));
+    let mut desk = Desk {
+        ground,
+        news: news.clone(),
+        stops,
+        inbox,
+        asks,
+        withdrawn,
+        making: HashSet::new(),
+        open: HashMap::new(),
+        done: vec![],
+        runs: 0,
+        over: false,
+        paragraph: 0,
+        masker: Masker::default(),
+    };
+    let mut line = Line::default();
+    while !(desk.over && desk.runs == 0) {
+        let Some(next) = line.next(&coming) else {
+            return;
+        };
+        let news = match next {
+            In::Event(Event::Ended { trouble, gone }) => {
+                desk.making.clear();
                 let mut places = own();
                 places.push(desk.ground.talk.clone());
                 let own = own::compare(&before, &own::list(&places));
-                let notice = trouble.map(|trouble| words::notice(&trouble, &desk.name));
-                News::Ended(notice, gone, own)
+                let notice = trouble.map(|trouble| words::notice(&trouble, &desk.ground.name));
+                Some(News::Ended(notice, gone, own))
             }
-            other => match desk.take(other) {
-                Some(news) => news,
-                None => continue,
-            },
+            other => desk.take(other),
         };
-        if news.send(event).is_err() {
+        if news.is_some_and(|told| desk.news.send(told).is_err()) {
             return;
         }
     }
 }
 
+/// On a thread of its own: to look at a file can take long, and for ever where its disk is gone.
+fn make_cards(asked: &Receiver<Ask>, made: &Sender<In>, ground: &Ground, withdrawn: &Stops) {
+    for ask in asked {
+        if withdrawn.has(ask.id) {
+            continue;
+        }
+        let (card, act) = card(&ask, ground);
+        if made.send(In::Made(Box::new(card), act, ask.step.id)).is_err() {
+            return;
+        }
+    }
+}
+
+pub(super) enum In {
+    Event(Event),
+    Made(Box<Card>, Option<Act>, String),
+    /// A command that was allowed has ended or did not start.
+    Over(u64, Outcome),
+    /// No more events come.
+    Last,
+}
+
+/// What came in and is not looked at yet. The end of a question goes first: a yes does not wait for what is told.
+#[derive(Default)]
+pub(super) struct Line {
+    first: VecDeque<In>,
+    rest: VecDeque<In>,
+}
+
+impl Line {
+    fn add(&mut self, new: In) {
+        let first = matches!(new, In::Event(Event::Taken(_) | Event::Closed(_)));
+        let new = match (self.rest.back_mut(), new) {
+            (Some(In::Event(Event::Text(paragraph, text))), In::Event(Event::Text(same, more)))
+                if *paragraph == same && text.len() < TEXT_AT_ONCE =>
+            {
+                return text.push_str(&more);
+            }
+            // Each time a step is told it is told whole.
+            (Some(In::Event(Event::Step(step))), In::Event(Event::Step(newer))) if step.id == newer.id => {
+                *step = newer;
+                return;
+            }
+            (_, new) => new,
+        };
+        if first {
+            self.first.push_back(new);
+        } else {
+            self.rest.push_back(new);
+        }
+    }
+
+    pub fn next(&mut self, coming: &Receiver<In>) -> Option<In> {
+        if self.first.is_empty() && self.rest.is_empty() {
+            self.add(coming.recv().ok()?);
+        }
+        while let Ok(new) = coming.try_recv() {
+            self.add(new);
+        }
+        self.first.pop_front().or_else(|| self.rest.pop_front())
+    }
+}
+
+/// A question that the user can answer.
+struct Opened {
+    /// What a yes would do.
+    act: Option<Act>,
+    mark: Option<u64>,
+    what: Arc<What>,
+    bytes: usize,
+    repeats: bool,
+}
+
 struct Desk {
-    ground: Ground,
-    name: String,
-    longest: Duration,
+    ground: Arc<Ground>,
     news: SyncSender<News>,
     stops: Stops,
-    /// What a yes to each open card would do. Taken out before it is done, so none is done twice.
-    acts: HashMap<u64, Act>,
-    done: Vec<Act>,
+    inbox: Sender<In>,
+    asks: Sender<Ask>,
+    /// Questions that are closed already and so need no card.
+    withdrawn: Stops,
+    making: HashSet<u64>,
+    /// Taken out before it is done, so none is done twice.
+    open: HashMap<u64, Opened>,
+    /// By the number of the card and the mark of what was done.
+    done: Vec<(u64, u64)>,
+    runs: usize,
+    over: bool,
     paragraph: u64,
     masker: Masker,
 }
@@ -221,58 +349,141 @@ impl Desk {
         }
     }
 
-    fn take(&mut self, event: Event) -> Option<News> {
+    fn take(&mut self, new: In) -> Option<News> {
+        let event = match new {
+            In::Event(event) => event,
+            In::Made(card, act, step) => return self.made(card, act, step),
+            In::Over(id, outcome) => {
+                self.runs -= 1;
+                if matches!(outcome.end, run::End::NotStarted(_)) {
+                    self.done.retain(|(card, _)| *card != id);
+                    self.compare();
+                }
+                return Some(News::Done(id, outcome));
+            }
+            In::Last => {
+                self.over = true;
+                return None;
+            }
+        };
         Some(match event {
+            // Nobody reads it any more, and the end is not to wait for it.
+            Event::Text(..) | Event::Step(_) | Event::Ask(_) if self.stops.has_all() => return None,
             Event::Ready(held) => News::Ready(held),
+            Event::Text(paragraph, text) => self.text(paragraph, &text),
             Event::Step(step) => News::Step(StepItem::of(&step)),
             Event::Ask(ask) => {
-                let (card, act) = card(&ask, &self.ground, &self.done);
-                if let Some(act) = act {
-                    self.acts.insert(ask.id, act);
+                if self.withdrawn.has(ask.id) {
+                    return None;
                 }
-                News::Card(Box::new(card), ask.step.id)
+                if self.open.len() + self.making.len() >= OPEN_CARDS {
+                    return Some(News::Unasked(ask.id, Unasked::TooMany));
+                }
+                self.making.insert(ask.id);
+                self.asks.send(ask).ok()?;
+                return None;
             }
             Event::Closed(id) => {
-                self.acts.remove(&id);
+                if self.open.remove(&id).is_none() {
+                    self.making.remove(&id);
+                    self.withdrawn.add(id);
+                    return None;
+                }
                 News::Closed(id)
             }
             Event::Taken(id) => {
-                let act = self.acts.remove(&id);
+                let opened = self.open.remove(&id);
                 self.news.send(News::Taken(id)).ok()?;
-                self.carry_out(id, act?)?
+                self.carry_out(id, opened?.act?)?
             }
             Event::RefusedForGood(step) => News::Refused(Notice {
-                details: Some(masked(step.command.as_deref().unwrap_or(&step.title))),
+                details: Some(masked(&short(
+                    step.command.as_deref().unwrap_or(&step.title),
+                    DETAIL_BYTES,
+                ))),
                 ..Notice::new(
-                    format!("{} asked for more than one yes can give", self.name),
+                    format!("{} asked for more than one yes can give", self.ground.name),
                     "It wanted a permission that lasts or that sysman can't limit to this once. It was refused.",
                 )
             }),
             Event::TurnOver(stop) => News::TurnOver(stop),
-            Event::TurnFailed(trouble) => News::TurnFailed(words::notice(&trouble, &self.name)),
-            Event::Text(..) | Event::Ended { .. } => return None,
+            Event::TurnFailed(trouble) => News::TurnFailed(words::notice(&trouble, &self.ground.name)),
+            Event::Ended { .. } => return None,
         })
     }
 
-    fn carry_out(&mut self, id: u64, act: Act) -> Option<News> {
-        if let Act::Command { command, .. } = &act {
-            let why = if self.stops.has(id) {
-                Some("you stopped it before that")
-            } else if !still_as_shown(command, &self.ground) {
-                Some("the files that it uses are not the same any more")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                return Some(News::Done(id, Outcome::not_started(why)));
+    fn made(&mut self, mut card: Box<Card>, act: Option<Act>, step: String) -> Option<News> {
+        if !self.making.remove(&card.id) {
+            return None;
+        }
+        let same = |open: &Opened| match (&open.act, &act) {
+            (Some(one), Some(other)) => one == other,
+            (None, None) => open.what == card.what,
+            _ => false,
+        };
+        if self.open.values().any(same) {
+            return Some(News::Unasked(card.id, Unasked::Twice));
+        }
+        let bytes = card.bytes() + act.as_ref().map_or(0, Act::bytes);
+        if self.open.values().map(|open| open.bytes).sum::<usize>() + bytes > OPEN_BYTES {
+            return Some(News::Unasked(card.id, Unasked::TooLarge));
+        }
+        let mark = act.as_ref().map(Act::mark);
+        let repeats = self.did(mark);
+        card.repeats(repeats);
+        let opened = Opened {
+            act,
+            mark,
+            what: card.what.clone(),
+            bytes,
+            repeats,
+        };
+        self.open.insert(card.id, opened);
+        Some(News::Card(card, step))
+    }
+
+    fn did(&self, mark: Option<u64>) -> bool {
+        mark.is_some_and(|mark| self.done.iter().any(|(_, done)| *done == mark))
+    }
+
+    /// After something was done, or turned out not to have been.
+    fn compare(&mut self) {
+        let mut changed = vec![];
+        for (id, open) in &self.open {
+            let now = self.did(open.mark);
+            if now != open.repeats {
+                changed.push((*id, now));
             }
         }
-        self.done.push(act.clone());
+        for (id, now) in changed {
+            if let Some(open) = self.open.get_mut(&id) {
+                open.repeats = now;
+            }
+            self.news.send(News::Repeats(id, now)).ok();
+        }
+    }
+
+    fn carry_out(&mut self, id: u64, act: Act) -> Option<News> {
+        let mark = act.mark();
         match act {
-            Act::Command { command, reach } => {
-                let news = self.news.clone();
-                let done = move |outcome| _ = news.send(News::Done(id, outcome));
-                let running = run::start(&command, reach, &self.ground.around, self.longest, done)?;
+            Act::Command { command, reach, blind } => {
+                let same = still_as_shown(&command, &self.ground);
+                let why = if self.stops.has(id) {
+                    Some("it was stopped before that")
+                } else if !same {
+                    Some("the files that it uses are not the same any more")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    return Some(News::Done(id, Outcome::not_started(why)));
+                }
+                self.done.push((id, mark));
+                self.compare();
+                self.runs += 1;
+                let inbox = self.inbox.clone();
+                let done = move |outcome| _ = inbox.send(In::Over(id, Outcome { blind, ..outcome }));
+                let running = run::start(&command, reach, &self.ground.around, self.ground.longest, done)?;
                 if self.stops.has(id) {
                     running.stop();
                 }
@@ -282,6 +493,10 @@ impl Desk {
                 let mut changed = vec![];
                 let mut why = edits.iter().find_map(|edit| edit.check().err());
                 for edit in edits.iter().take_while(|_| why.is_none()) {
+                    if self.stops.has(id) {
+                        why = Some("It was stopped before that.");
+                        break;
+                    }
                     match edit.apply() {
                         Ok(()) => changed.push(edit.path.to_string_lossy().into_owned()),
                         Err(e) => {
@@ -289,6 +504,10 @@ impl Desk {
                             break;
                         }
                     }
+                }
+                if why.is_none() {
+                    self.done.push((id, mark));
+                    self.compare();
                 }
                 Some(News::Changed(id, changed, why))
             }

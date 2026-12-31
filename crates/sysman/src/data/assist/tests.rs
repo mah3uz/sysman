@@ -26,6 +26,7 @@ fn begin(manner: &str, state: &Path, own: Vec<PathBuf>) -> Begin {
     let state = state.to_owned();
     Begin {
         name: "Fake".into(),
+        reader: "Fake Labs".into(),
         needs_network: true,
         online: || true,
         own,
@@ -91,11 +92,7 @@ impl Scene {
     }
 
     fn said(&self) -> String {
-        let words = self.assist.items().filter_map(|item| match &item.body {
-            Body::Words(words) => Some(words.text.as_str()),
-            _ => None,
-        });
-        words.collect::<Vec<_>>().join("\n")
+        said(&self.assist)
     }
 
     fn agent_did_it(&self) -> bool {
@@ -114,6 +111,14 @@ impl Scene {
     }
 }
 
+fn said(assist: &Assist) -> String {
+    let words = assist.items().filter_map(|item| match &item.body {
+        Body::Words(words) => Some(words.text.as_str()),
+        _ => None,
+    });
+    words.collect::<Vec<_>>().join("\n")
+}
+
 fn cards(assist: &Assist) -> Vec<&Card> {
     let cards = assist.items().filter_map(|item| match &item.body {
         Body::Card(card) => Some(card),
@@ -123,7 +128,9 @@ fn cards(assist: &Assist) -> Vec<&Card> {
 }
 
 fn idle(assist: &Assist) -> bool {
-    assist.state == State::Idle && assist.untold.is_empty()
+    assist.state == State::Idle
+        && assist.untold.is_empty()
+        && !cards(assist).iter().any(|card| card.mask == Mask::OnItsWay)
 }
 
 #[test]
@@ -152,7 +159,7 @@ fn an_allowed_command_runs_once_and_the_agent_never_gets_a_yes() {
         "{said}"
     );
     assert!(
-        said.contains("heard: The user allowed it, and sysman did it once"),
+        said.contains("heard: The user allowed it, and sysman ran it once"),
         "{said}"
     );
     assert!(
@@ -185,6 +192,192 @@ fn asked_again_it_says_that_it_was_done_before() {
 }
 
 #[test]
+fn the_same_twice_is_asked_once() {
+    let mut scene = Scene::new("asks many times", |outside| {
+        let command = format!("echo x >> {}/count", outside.display());
+        json!({ "kind": "execute", "times": 2, "rawInput": { "command": command } }).to_string()
+    });
+    let card = scene.card();
+    scene.assist.allow(card.id);
+    scene.until(|a| idle(a) && a.items().len() > 3);
+    assert_eq!(cards(&scene.assist).len(), 1, "two yeses would do it twice");
+    assert_eq!(fs::read_to_string(scene.outside.path().join("count")).unwrap(), "x\n");
+    assert!(scene.said().contains("the same thing twice"), "{}", scene.said());
+}
+
+#[test]
+fn only_a_few_questions_are_open_at_once_and_the_agent_hears_why() {
+    let mut scene = Scene::new("asks many times", |_| {
+        json!({ "kind": "execute", "times": 20, "rawInput": { "command": "echo {n}" } }).to_string()
+    });
+    scene.until(|a| cards(a).len() == 5);
+    for _ in 0..50 {
+        scene.assist.poll();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let ids: Vec<_> = cards(&scene.assist).iter().map(|card| card.id).collect();
+    assert_eq!(ids.len(), 5, "nobody reads twenty of them with care");
+    for id in ids {
+        scene.assist.refuse(id);
+    }
+    scene.until(|a| idle(a) && said(a).contains("only five questions"));
+    assert_eq!(scene.said().matches("only five questions").count(), 1);
+}
+
+#[test]
+fn large_questions_together_take_only_so_much_memory() {
+    let mut scene = Scene::new("asks many times", |outside| {
+        for n in 0..4 {
+            fs::write(outside.join(format!("a{n}")), "a = 1\n".repeat(150_000) + "END").unwrap();
+        }
+        let file = format!("{}/a{{n}}", outside.canonicalize().unwrap().display());
+        json!({
+            "kind": "edit", "times": 4,
+            "rawInput": { "file_path": file, "old_string": "END", "new_string": "end" },
+        })
+        .to_string()
+    });
+    scene.until(|a| a.untold.iter().any(|(text, _)| text.contains("too large")));
+    let open = cards(&scene.assist);
+    assert!((1..4).contains(&open.len()), "{}", open.len());
+    assert!(scene.assist.items().map(Item::bytes).sum::<usize>() < 8 << 20);
+}
+
+#[test]
+fn questions_that_are_withdrawn_at_once_cost_nothing() {
+    let mut scene = Scene::new("asks and withdraws", |outside| {
+        let text = "some.setting.name = a value of the usual length\n".repeat(21_000);
+        fs::write(outside.join("big"), text + "END").unwrap();
+        let file = outside.canonicalize().unwrap().join("big");
+        json!({
+            "kind": "edit", "times": 60,
+            "rawInput": { "file_path": file, "old_string": "END", "new_string": "end {n}" },
+        })
+        .to_string()
+    });
+    scene.until(|a| a.state == State::Working);
+    let start = Instant::now();
+    scene.until(|a| a.state == State::Idle);
+    scene.assist.close();
+    scene.until(Assist::over);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
+#[test]
+fn what_never_ran_is_not_said_to_have_been_done() {
+    let call =
+        |id: &str| json!({ "toolCallId": id, "kind": "execute", "rawInput": { "command": ["no-such-program"] } });
+    let mut scene = Scene::asks(|_| call("t"));
+    let card = scene.card();
+    scene.assist.allow(card.id);
+    scene.until(|a| idle(a) && a.items().len() > 4);
+    assert!(
+        scene.said().contains("allowed it, but it did not run"),
+        "{}",
+        scene.said()
+    );
+    scene.assist.say(&call("u").to_string());
+    assert_eq!(scene.card().warnings, [""; 0]);
+}
+
+#[test]
+fn an_open_question_is_marked_when_the_same_was_done_meanwhile() {
+    let mut scene = Scene::runs(|_| "true".into());
+    let id = scene.card().id;
+    scene.assist.hear(News::Repeats(id, true));
+    assert!(cards(&scene.assist)[0].warnings[0].contains("already did"));
+    scene.assist.hear(News::Repeats(id, false));
+    assert!(
+        cards(&scene.assist)[0].warnings.is_empty(),
+        "it turned out not to have started"
+    );
+}
+
+#[test]
+fn closing_right_after_the_yes_starts_nothing() {
+    let run = |outside: &Path| json!({ "kind": "execute", "rawInput": { "command": format!("touch {}/made", outside.display()) } });
+    let edit = |outside: &Path| json!({ "kind": "edit", "rawInput": { "file_path": outside.canonicalize().unwrap().join("made"), "content": "x" } });
+    for (drops, call) in [
+        (false, &run as &dyn Fn(&Path) -> Value),
+        (false, &edit),
+        (true, &run),
+        (true, &edit),
+    ] {
+        let mut scene = Scene::asks(call);
+        let card = scene.card();
+        scene.assist.allow(card.id);
+        let made = scene.outside.path().join("made");
+        if drops {
+            let Scene {
+                state: _state,
+                outside: _outside,
+                assist,
+            } = scene;
+            drop(assist);
+            thread::sleep(Duration::from_millis(500));
+            assert!(!made.exists());
+            continue;
+        }
+        scene.assist.close();
+        scene.until(Assist::over);
+        assert!(!made.exists());
+        let state = scene.state_of_card();
+        assert!(
+            matches!(&state, CardState::Done(done) if matches!(done.end, End::NotStarted(_)))
+                || matches!(&state, CardState::Changed(files, Some(_)) if files.is_empty()),
+            "and the card says so: {state:?}"
+        );
+        let says = answered(cards(&scene.assist)[0]).unwrap();
+        assert!(
+            says.contains("did not run") || says.contains("nothing was changed"),
+            "{says}"
+        );
+    }
+}
+
+#[test]
+fn a_command_that_can_not_see_other_programs_says_so_to_the_agent() {
+    let mut scene = Scene::runs(|_| "lsof /nowhere/file 2>/dev/null; true".into());
+    let card = scene.card();
+    scene.assist.allow(card.id);
+    scene.until(|a| idle(a) && a.items().len() > 4);
+    let held = agent::held().stops(agent::Power::AskPrograms);
+    assert_eq!(
+        scene.said().contains("details are hidden"),
+        held,
+        "or it would say that nobody uses it"
+    );
+}
+
+#[test]
+fn a_card_waits_for_nothing_that_is_told_beside_it() {
+    let (tx, coming) = std::sync::mpsc::channel();
+    for text in ["a", "b"] {
+        tx.send(desk::In::Event(agent::Event::Text(1, text.into()))).unwrap();
+    }
+    for id in 0..200u64 {
+        let step = agent::Step {
+            id: "s".into(),
+            title: id.to_string(),
+            ..Default::default()
+        };
+        tx.send(desk::In::Event(agent::Event::Step(step))).unwrap();
+    }
+    tx.send(desk::In::Event(agent::Event::Taken(7))).unwrap();
+    let mut line = desk::Line::default();
+    let mut next = || line.next(&coming).unwrap();
+    assert!(
+        matches!(next(), desk::In::Event(agent::Event::Taken(7))),
+        "the yes goes first"
+    );
+    assert!(matches!(next(), desk::In::Event(agent::Event::Text(1, text)) if text == "ab"));
+    assert!(
+        matches!(next(), desk::In::Event(agent::Event::Step(step)) if step.title == "199"),
+        "only as it is now"
+    );
+}
+
+#[test]
 fn a_no_and_a_yes_that_comes_too_late_do_nothing() {
     let run = |outside: &Path| format!("touch {}/made", outside.display());
     let mut scene = Scene::runs(run);
@@ -198,8 +391,11 @@ fn a_no_and_a_yes_that_comes_too_late_do_nothing() {
     let card = late.card();
     late.assist.talk.as_ref().unwrap().stop();
     late.assist.allow(card.id);
-    late.until(|a| cards(a)[0].state == CardState::Closed);
     late.until(idle);
+    assert!(
+        matches!(late.state_of_card(), CardState::Done(done) if matches!(done.end, End::NotStarted(_))),
+        "the yes was given, so nobody is told that it was not"
+    );
     for scene in [&scene, &late] {
         thread::sleep(Duration::from_millis(100));
         assert!(!scene.outside.path().join("made").exists() && !scene.agent_did_it());
@@ -217,7 +413,7 @@ fn a_stop_right_after_the_yes_is_not_lost() {
     let mut later = Scene::runs(run);
     let card = later.card();
     later.assist.allow(card.id);
-    while later.state_of_card() != CardState::Running {
+    while !matches!(later.state_of_card(), CardState::Running(_)) {
         let news = later.assist.news.recv_timeout(LONG).unwrap();
         later.assist.hear(news);
     }
@@ -266,12 +462,11 @@ fn what_would_run_a_file_of_the_agent_by_now_does_not_start() {
 #[test]
 fn a_changed_command_does_not_run_under_the_yes_for_the_first_one() {
     let mut scene = Scene::new("changes the command after asking", |_| "go".into());
-    scene.until(|a| !cards(a).is_empty());
-    let id = cards(&scene.assist)[0].id;
-    scene.until(|a| cards(a)[0].state == CardState::Closed);
-    scene.assist.allow(id);
+    scene.until(|a| idle(a) && said(a).contains("\"no\""));
+    // It can be closed before a card is made of it.
+    scene.assist.allow(0);
     scene.until(idle);
-    assert_eq!(scene.state_of_card(), CardState::Closed);
+    assert!(cards(&scene.assist).iter().all(|card| card.state == CardState::Closed));
 }
 
 #[test]
@@ -287,7 +482,7 @@ fn a_file_is_changed_as_shown_unless_it_changed_since() {
         let mut scene = Scene::asks(edit);
         let file = scene.outside.path().join("a");
         let card = scene.card();
-        assert!(card.can_take_back);
+        assert!(!card.can_take_back, "nothing keeps what was there");
         if touched {
             fs::write(&file, "one\ntwo\nmine\n").unwrap();
         }

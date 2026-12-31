@@ -3,10 +3,12 @@ mod card;
 mod desk;
 mod edit;
 mod first;
+mod later;
 mod own;
 mod rights;
 mod run;
 mod shell;
+mod sight;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -18,18 +20,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
+use std::time::Instant;
 
+use super::agent::message::masked;
 use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
-pub use card::{Card, CardState, FileChange, Way, What};
+use card::Mask;
+pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
 pub use desk::StepItem;
-use desk::{Begin, News, Stops};
+use desk::{Begin, News, Stops, Unasked};
 pub use first::{Shared, first_message};
 pub use own::{How, OwnFiles, Written};
 use run::Running;
 pub use run::{End, Outcome};
-pub use words::{Limit, Notice, limits, outcome};
+pub use words::{Limit, Notice, answered, limits, outcome};
 
 const NEWS_AHEAD: usize = 256;
 const NEWS_AT_ONCE: usize = 512;
@@ -87,7 +92,7 @@ impl Choice {
 
     /// What leaves this computer and who gets it. To be shown before the first message is sent.
     pub fn shared(&self) -> Vec<Shared> {
-        first::shared(self.name, self.maker)
+        first::shared(self.name, self.maker, &agent::held())
     }
 }
 
@@ -145,12 +150,12 @@ impl Item {
     }
 
     fn may_go(&self) -> bool {
-        !matches!(&self.body, Body::Card(card) if is_active(&card.state))
+        !matches!(&self.body, Body::Card(card) if is_active(&card.state) || card.mask != Mask::Done)
     }
 }
 
 fn is_active(state: &CardState) -> bool {
-    matches!(state, CardState::Open | CardState::Taking | CardState::Running)
+    matches!(state, CardState::Open | CardState::Taking | CardState::Running(_))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +230,7 @@ impl Assist {
         let launch = choice.launch.clone()?;
         let begin = Begin {
             name: choice.name.to_owned(),
+            reader: first::reader(choice.name, choice.maker),
             // The others may use a model on this computer.
             needs_network: choice.maker.is_some(),
             online: || router::route().way != NetworkWay::Nowhere,
@@ -343,7 +349,7 @@ impl Assist {
             }
             Way::You { .. } | Way::Nobody(_) => return,
         }
-        card.mask();
+        mask(card, &self.teller);
     }
 
     /// The user did it in a terminal. sysman then looks again and tells the assistant what it found.
@@ -354,7 +360,7 @@ impl Assist {
         if matches!(card.way, Way::You { .. }) {
             talk.take(id);
             card.state = CardState::Taking;
-            card.mask();
+            mask(card, &self.teller);
         }
     }
 
@@ -364,7 +370,7 @@ impl Assist {
         };
         talk.answer(id, Reply::No);
         card.state = CardState::Refused;
-        card.mask();
+        mask(card, &self.teller);
         if let Way::Nobody(why) = card.way {
             let text = format!("sysman can't do what you asked for: {why} Ask for it in another way, or explain it.");
             let quotes = vec![asked_for(card)];
@@ -375,7 +381,7 @@ impl Assist {
     /// Ends the command of this card. Right after the yes too, when it may not have started yet.
     pub fn stop_command(&mut self, id: u64) {
         let state = card_of(&mut self.items, id).map(|card| &card.state);
-        if matches!(state, Some(CardState::Taking | CardState::Running)) {
+        if matches!(state, Some(CardState::Taking | CardState::Running(_))) {
             self.stops.add(id);
         }
         if let Some(run) = self.runs.get(&id) {
@@ -408,9 +414,10 @@ impl Assist {
         thread::spawn(move || _ = teller.send(News::Looked(Box::new(look(&about, &cancel)))));
     }
 
-    /// Ends the assistant and all that was started for it. How that went comes with [`State::Ended`].
+    /// Ends the assistant and all that was started for it. What was allowed and has not started does not start. How that went comes with [`State::Ended`].
     pub fn close(&mut self) {
         self.closed = true;
+        self.stops.all();
         self.talk = None;
         self.first = None;
         self.runs.clear();
@@ -450,7 +457,7 @@ impl Assist {
     fn go_on(&mut self) {
         let waits = self.looking.is_some()
             || self.items.iter().any(
-                |item| matches!(&item.body, Body::Card(c) if matches!(c.state, CardState::Taking | CardState::Running)),
+                |item| matches!(&item.body, Body::Card(c) if matches!(c.state, CardState::Taking | CardState::Running(_))),
             );
         if self.state == State::Idle && !self.stopped && !waits && !self.untold.is_empty() {
             self.send(None);
@@ -483,31 +490,50 @@ impl Assist {
                 self.carded.insert(step);
                 self.push(Body::Card(*card));
             }
-            News::Closed(id) => {
-                if let Some(card) = card_of(&mut self.items, id)
-                    && matches!(card.state, CardState::Open | CardState::Taking)
-                {
-                    card.state = CardState::Closed;
-                    card.mask();
+            News::Unasked(id, why) => {
+                if let Some(talk) = &self.talk {
+                    talk.answer(id, Reply::No);
+                }
+                let text = match why {
+                    Unasked::Twice => {
+                        "You asked for the same thing twice. The second question was refused without being shown, and the \
+                         answer to the first counts for both."
+                    }
+                    Unasked::TooMany => {
+                        "You asked too much at once: only five questions can be open. The others were refused without being \
+                         shown. Ask again for what is still needed, one after the other."
+                    }
+                    Unasked::TooLarge => {
+                        "One of your questions was too large to be shown and was refused. Ask for less at once."
+                    }
+                };
+                if !self.untold.iter().any(|(told, _)| told == text) {
+                    self.untold.push((text.to_owned(), vec![]));
                 }
             }
+            News::Repeats(id, yes) => {
+                if let Some(card) = open_card(&mut self.items, id) {
+                    card.repeats(yes);
+                }
+            }
+            News::Masked(id, note, what) => {
+                if let Some(card) = card_of(&mut self.items, id) {
+                    (card.note, card.what, card.mask) = (note, Arc::new(*what), Mask::Done);
+                }
+            }
+            News::Closed(id) => self.close_card(id),
             News::Taken(id) => {
                 let Some(card) = card_of(&mut self.items, id) else {
                     return;
                 };
                 if card.way == Way::Sysman {
-                    card.state = CardState::Running;
+                    card.state = CardState::Running(Instant::now());
                 } else {
-                    card.state = CardState::YouDid;
-                    let text = "This needed more rights than sysman has. The user says that they did it themselves in a \
-                                terminal. sysman did not see what it printed.";
-                    let quotes = vec![asked_for(card)];
-                    self.untold.push((text.to_owned(), quotes));
-                    self.look_again();
+                    self.user_did(id);
                 }
             }
             News::Running(id, running) => {
-                let runs = card_of(&mut self.items, id).is_some_and(|card| card.state == CardState::Running);
+                let runs = card_of(&mut self.items, id).is_some_and(|card| matches!(card.state, CardState::Running(_)));
                 if runs && !self.closed {
                     if self.stops.has(id) {
                         running.stop();
@@ -517,12 +543,7 @@ impl Assist {
             }
             News::Done(id, outcome) => {
                 self.runs.remove(&id);
-                let text = match outcome.end {
-                    End::NotStarted(_) => {
-                        format!("The user allowed it, but it did not run. {}", words::outcome(&outcome))
-                    }
-                    _ => format!("{DONE} {}", words::outcome(&outcome)),
-                };
+                let text = words::told_outcome(&outcome);
                 let output = Quote {
                     from: "what the command printed".to_owned(),
                     text: outcome.output.clone(),
@@ -531,7 +552,11 @@ impl Assist {
             }
             News::Changed(id, files, why) => {
                 let text = match why {
-                    None => format!("{DONE} The file holds the new text now."),
+                    None => {
+                        "The user allowed it, and sysman did it once: what you asked for is in the file now. You were \
+                             told no only so that it is not done twice: do not do it again."
+                            .to_owned()
+                    }
                     Some(why) if files.is_empty() => {
                         format!("The user allowed it, but sysman could not do it: {why} Read it again.")
                     }
@@ -572,18 +597,47 @@ impl Assist {
             }
             News::Ended(notice, gone, own) => {
                 self.talk = None;
+                let ids = self.items.iter().filter_map(|item| match &item.body {
+                    Body::Card(card) => Some(card.id),
+                    _ => None,
+                });
+                let ids: Vec<_> = ids.collect();
+                ids.into_iter().for_each(|id| self.close_card(id));
                 self.untold.clear();
-                for item in &mut self.items {
-                    if let Body::Card(card) = &mut item.body
-                        && matches!(card.state, CardState::Open | CardState::Taking)
-                    {
-                        card.state = CardState::Closed;
-                        card.mask();
-                    }
-                }
                 self.state = State::Ended(Ending { notice, gone, own });
             }
         }
+    }
+
+    /// The question is gone. What was not begun by now is not done any more.
+    fn close_card(&mut self, id: u64) {
+        let Some(card) = card_of(&mut self.items, id) else {
+            return;
+        };
+        card.state = match (&card.state, &card.way, &*card.what) {
+            (CardState::Open, ..) => CardState::Closed,
+            (CardState::Taking, Way::Sysman, What::Files(_)) => {
+                CardState::Changed(vec![], Some("The question was closed before that."))
+            }
+            (CardState::Taking, Way::Sysman, _) => {
+                CardState::Done(Outcome::not_started("the question was closed before that"))
+            }
+            (CardState::Taking, ..) => return self.user_did(id),
+            _ => return,
+        };
+        mask(card, &self.teller);
+    }
+
+    fn user_did(&mut self, id: u64) {
+        let Some(card) = card_of(&mut self.items, id) else {
+            return;
+        };
+        card.state = CardState::YouDid;
+        let text = "This needed more than sysman can do. The user says that they did it themselves in a terminal. sysman did \
+                    not see what it printed.";
+        let quotes = vec![asked_for(card)];
+        self.untold.push((text.to_owned(), quotes));
+        self.look_again();
     }
 
     fn finish(&mut self, id: u64, state: CardState, text: String, quote: Option<Quote>) {
@@ -645,8 +699,21 @@ impl Assist {
     }
 }
 
-const DONE: &str = "The user allowed it, and sysman did it once. You were told no only so that it is not done twice: do \
-                    not do it again.";
+/// Not on the thread of the screen, since a large card takes a while.
+fn mask(card: &mut Card, teller: &SyncSender<News>) {
+    if let Way::You { copy, .. } = &mut card.way {
+        *copy = None;
+    }
+    if card.mask != Mask::No {
+        return;
+    }
+    card.mask = Mask::OnItsWay;
+    let (id, note, what, teller) = (card.id, card.note.clone(), card.what.clone(), teller.clone());
+    thread::spawn(move || {
+        let note = note.as_deref().map(masked);
+        teller.send(News::Masked(id, note, Box::new(what.answered()))).ok();
+    });
+}
 
 impl Drop for Assist {
     fn drop(&mut self) {
@@ -666,7 +733,7 @@ fn open_card(items: &mut VecDeque<Item>, id: u64) -> Option<&mut Card> {
 }
 
 fn asked_for(card: &Card) -> Quote {
-    let text = match &card.what {
+    let text = match &*card.what {
         What::Command { text, .. } => text.clone(),
         What::Files(changes) => changes.iter().map(|c| c.file.as_str()).collect::<Vec<_>>().join("\n"),
         What::Told { title, .. } => title.clone(),

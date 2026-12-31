@@ -13,7 +13,7 @@ const TOO_LONG: &str = "It is too long to check.";
 const TOO_MANY: &str = "It changes too many files at once to check them.";
 const TWO_WAYS: &str = "The request says two different things about what would be done.";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Line {
     Shell(String),
     Words(Vec<String>),
@@ -29,7 +29,7 @@ impl Line {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Command {
     pub line: Line,
     pub folder: Option<PathBuf>,

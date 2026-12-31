@@ -42,8 +42,8 @@ pub(super) fn doubt(command: &Command, text: &str, script: &Script, ground: &Gro
 }
 
 /// The folders that a part of the command may run in.
-struct Places {
-    all: Vec<PathBuf>,
+pub(super) struct Places {
+    pub all: Vec<PathBuf>,
     /// There may be others.
     unknown: bool,
     /// It goes to a folder that only the shell can name, where settings could have any program run another.
@@ -51,7 +51,7 @@ struct Places {
 }
 
 impl Places {
-    fn of(script: &Script, start: Option<&PathBuf>, home: &Path) -> Self {
+    pub fn of(script: &Script, start: Option<&PathBuf>, home: &Path) -> Self {
         let mut places = Self {
             all: start.into_iter().cloned().collect(),
             unknown: script.moves,
@@ -100,7 +100,7 @@ fn without_links(path: &Path) -> PathBuf {
     plain
 }
 
-fn from_home(word: &str, home: &Path) -> PathBuf {
+pub(super) fn from_home(word: &str, home: &Path) -> PathBuf {
     let below = ["~", "$HOME"].iter().find_map(|start| word.strip_prefix(start));
     match below {
         Some("") => home.to_owned(),
@@ -217,7 +217,7 @@ fn opens_process(words: &BTreeSet<String>, script: &Script, places: &Places) -> 
     paths.into_iter().any(of_a_process) || places.all.iter().any(|place| place.starts_with("/proc"))
 }
 
-fn interprets(name: &str) -> bool {
+pub(super) fn interprets(name: &str) -> bool {
     let versioned = name.starts_with("python") || name.starts_with("lua");
     versioned || SHELLS.contains(&name) || INTERPRETERS.contains(&name)
 }
