@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, SharedString,
+    Task, UniformListScrollHandle, Window,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};
@@ -533,6 +533,18 @@ impl Find {
             let table = grid::state(Table::new(rows), None, window, cx);
             cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
             self.files.state = Some(table);
+        }
+        // the table takes Tab for its columns, and what comes after it would be out of reach
+        if self
+            .files
+            .state
+            .as_ref()
+            .is_some_and(|t| t.focus_handle(cx).is_focused(window))
+        {
+            match window.modifiers().shift {
+                true => window.focus_prev(cx),
+                false => window.focus_next(cx),
+            }
         }
         if std::mem::take(&mut self.unfocused) {
             let listed = self.count(cx) > 0;

@@ -316,7 +316,7 @@ pub struct Disk {
     /// Made on first visit, so the scan starts only when the map is wanted.
     map: Option<Entity<DiskMap>>,
     /// There only while it is shown, so that leaving it ends its search.
-    find: Option<Entity<Find>>,
+    pub(super) find: Option<Entity<Find>>,
     found: Option<find::Kept>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,

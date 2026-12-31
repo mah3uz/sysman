@@ -3,10 +3,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::model::Changed;
 use super::*;
+use crate::screens::disk::Disk;
+use crate::ui::context::{Link, find_in as link_to};
+use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
+use crate::ui::views::View;
 
 const SECRET: &str = "correct-horse-battery";
 
@@ -361,4 +365,88 @@ fn nothing_is_searched_until_something_is_asked() {
     form.folder = "not/a/full/path".into();
     form.picked = None;
     assert!(form.asked(Order::Newest, &now).is_err());
+}
+
+fn go((tab, view, link): (Tab, View, Link), cx: &mut VisualTestContext) {
+    cx.update(|_, cx| navigate(tab, view, link, cx));
+    settle(cx);
+}
+
+fn open(shell: &Entity<Shell>, cx: &VisualTestContext) -> Option<Entity<Find>> {
+    let disk: Entity<Disk> = shell.read_with(cx, |shell, _| shell.screen().expect("Disk is open"));
+    disk.read_with(cx, |disk, _| disk.find.clone())
+}
+
+#[gpui::test]
+fn turning_to_the_map_stops_the_search_and_a_link_starts_afresh(cx: &mut TestAppContext) {
+    let folder = folder_with(&[("apple.txt", ""), ("pear.txt", "")]);
+    let (shell, cx) = test_window(cx);
+    go(link_to(folder.path().into()), cx);
+    let find = open(&shell, cx).unwrap();
+    find.update(cx, |find, cx| {
+        find.refine(|form| form.name = "apple".into(), cx);
+        assert!(find.run.is_some());
+    });
+    let gone = find.downgrade();
+    drop(find);
+
+    let map = (Tab::Disk, View::DiskMap, Link::default());
+    go(map, cx);
+    assert!(open(&shell, cx).is_none() && gone.upgrade().is_none());
+
+    go((Tab::Disk, View::Find, Link::default()), cx);
+    open(&shell, cx).unwrap().read_with(cx, |find, _| {
+        assert!(find.run.is_none());
+        assert_eq!(find.form.name, "apple", "what was asked is still there");
+    });
+    let other = tempfile::tempdir().unwrap();
+    go(link_to(other.path().into()), cx);
+    open(&shell, cx).unwrap().read_with(cx, |find, _| {
+        assert_eq!(find.form, Form::of(other.path().into()));
+        assert!(find.shown.is_none(), "what was found elsewhere is not in this folder");
+    });
+}
+
+#[gpui::test]
+fn tab_goes_past_the_table_to_the_actions_and_back(cx: &mut TestAppContext) {
+    let folder = folder_with(&[("apple.txt", "")]);
+    let (shell, cx) = test_window(cx);
+    go(link_to(folder.path().into()), cx);
+    let find = open(&shell, cx).unwrap();
+    find.update(cx, |find, cx| {
+        find.form.name = "apple".into();
+        find.start(cx);
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    while find.read_with(cx, |find, _| find.run.is_some()) {
+        assert!(Instant::now() < end);
+        sleep(Duration::from_millis(5));
+        settle(cx);
+    }
+    find.update(cx, |find, cx| find.files.step(1, cx));
+    settle(cx);
+    let table = find.read_with(cx, |find, cx| find.files.state.as_ref().unwrap().focus_handle(cx));
+    let mut around = |shift: bool| {
+        cx.simulate_modifiers_change(Modifiers {
+            shift,
+            ..Modifiers::default()
+        });
+        let mut seen = Vec::new();
+        loop {
+            cx.simulate_keystrokes(if shift { "shift-tab" } else { "tab" });
+            settle(cx);
+            let at = cx.update(|window, cx| window.focused(cx)).unwrap();
+            assert!(at != table, "the table would keep Tab to itself");
+            if seen.contains(&at) {
+                return seen.len();
+            }
+            seen.push(at);
+        }
+    };
+    let there = around(false);
+    assert!(
+        there > 10,
+        "all of the screen is reached, not only what comes before the table: {there}"
+    );
+    assert_eq!(around(true), there);
 }
