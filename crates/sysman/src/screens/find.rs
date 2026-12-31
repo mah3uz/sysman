@@ -532,18 +532,6 @@ impl Find {
             cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
             self.files.state = Some(table);
         }
-        // the table takes Tab for its columns, and what comes after it would be out of reach
-        if self
-            .files
-            .state
-            .as_ref()
-            .is_some_and(|t| t.focus_handle(cx).is_focused(window))
-        {
-            match window.modifiers().shift {
-                true => window.focus_prev(cx),
-                false => window.focus_next(cx),
-            }
-        }
         if std::mem::take(&mut self.unfocused) {
             let listed = self.count(cx) > 0;
             match &self.inputs {

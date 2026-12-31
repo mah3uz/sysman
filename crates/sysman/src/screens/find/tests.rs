@@ -411,6 +411,8 @@ fn turning_to_the_map_stops_the_search_and_a_link_starts_afresh(cx: &mut TestApp
 fn tab_goes_past_the_table_to_the_actions_and_back(cx: &mut TestAppContext) {
     let folder = folder_with(&[("apple.txt", "")]);
     let (shell, cx) = test_window(cx);
+    // a window that is not the active one hears nothing about the focus
+    cx.update(|window, _| window.activate_window());
     go(link_to(folder.path().into()), cx);
     let find = open(&shell, cx).unwrap();
     find.update(cx, |find, cx| {

@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
@@ -148,6 +148,13 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
         if let Some(row) = show {
             state.scroll_to_row(row, cx);
         }
+        let handle = state.focus_handle(cx);
+        // the component would keep Tab for its columns, and what comes after it would be out of reach
+        cx.on_focus(&handle, window, |_, window, cx| match window.modifiers().shift {
+            true => window.focus_prev(cx),
+            false => window.focus_next(cx),
+        })
+        .detach();
         state
     })
 }
