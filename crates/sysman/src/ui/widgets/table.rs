@@ -149,8 +149,7 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
             state.scroll_to_row(row, cx);
         }
         let handle = state.focus_handle(cx);
-        // the component would keep Tab for its columns, and what comes after it would be out of reach
-        // only for Tab: a click gives the table the focus too
+        // the component keeps Tab for its columns, and a click must not be passed on as a Tab is
         cx.on_focus(&handle, window, |_, window, cx| {
             match (window.last_input_was_keyboard(), window.modifiers().shift) {
                 (true, true) => window.focus_prev(cx),
