@@ -94,6 +94,7 @@ pub struct Alerts {
     pub oom: bool,
     pub drive_health: bool,
     pub drive_temp: bool,
+    pub new_port: bool,
     /// Mount points or block devices.
     pub mute: Vec<String>,
     #[serde(deserialize_with = "rules")]
@@ -109,6 +110,7 @@ impl Default for Alerts {
             oom: true,
             drive_health: true,
             drive_temp: true,
+            new_port: false,
             mute: Vec::new(),
             custom: BTreeMap::new(),
         }
@@ -443,6 +445,7 @@ mod tests {
         // a user who never writes [alerts] must still hear about a full disk
         let a = Config::parse("").unwrap().alerts;
         assert!(a.enabled && a.disk_space && a.memory && a.oom && a.drive_health && a.drive_temp);
+        assert!(!a.new_port, "a file from before the rule must not start sending it");
         let a = Config::parse("[alerts]\nmemory = false\nmute = [\"/mnt/a\"]")
             .unwrap()
             .alerts;

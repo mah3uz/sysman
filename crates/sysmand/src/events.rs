@@ -24,6 +24,8 @@ use serde_json::{Map, Value, json};
 use crate::accounts::{self, Watch};
 use crate::daemon::unix_now;
 use crate::notify::Handle;
+use crate::ports;
+use crate::sys::Sys;
 
 const STREAM_IDS: &[&str] = &[
     ids::COREDUMP,
@@ -46,6 +48,8 @@ const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
 const ROTATED_MARGIN: Duration = Duration::from_secs(600);
 const FILES_EVERY: Duration = Duration::from_secs(60);
 const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
+// two readings this far apart, so a port open for less than about a minute says nothing
+const PORTS_EVERY: Duration = Duration::from_secs(60);
 const AROUND_US: u64 = 60_000_000;
 const AROUND_MOST: usize = 2000;
 const KERNEL_HEAD: usize = 8;
@@ -78,6 +82,7 @@ pub struct State {
     packages_us: Option<u64>,
     /// The accounts and keys last seen.
     accounts: Option<String>,
+    ports: Option<String>,
 }
 
 impl State {
@@ -89,6 +94,7 @@ impl State {
             boot_us: us("boot_us"),
             packages_us: us("packages_us"),
             accounts: rows.get("accounts").cloned(),
+            ports: rows.get("ports").cloned(),
         }
     }
 
@@ -101,8 +107,10 @@ impl State {
             "packages_us": us(self.packages_us),
         });
         // a null would delete the row
-        if let Some(accounts) = &self.accounts {
-            rows["accounts"] = accounts.as_str().into();
+        for (name, kept) in [("accounts", &self.accounts), ("ports", &self.ports)] {
+            if let Some(kept) = kept {
+                rows[name] = kept.as_str().into();
+            }
         }
         rows
     }
@@ -641,6 +649,7 @@ struct Out {
     said_own_only: bool,
     /// Where new OOM kills are announced.
     kills: Option<Handle>,
+    opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
 }
 
@@ -651,17 +660,23 @@ impl Out {
             return Ok(());
         }
         let mut r = record(&events, state, error);
-        // far larger than the rest, so written only when it changed
-        if state.accounts == self.saved.accounts
-            && let Some(rows) = r["state"].as_object_mut()
-        {
-            rows.remove("accounts");
+        // far larger than the rest, so written only when they changed
+        if let Some(rows) = r["state"].as_object_mut() {
+            if state.accounts == self.saved.accounts {
+                rows.remove("accounts");
+            }
+            if state.ports == self.saved.ports {
+                rows.remove("ports");
+            }
         }
         self.tx
             .send(r)
             .map_err(|_| anyhow!("the database writer has stopped"))?;
         for kill in events.iter().filter(|e| e.kind == "oom") {
             self.kills.iter().for_each(|h| h.kill(kill));
+        }
+        for port in events.iter().filter(|e| e.kind == "port") {
+            self.opened.iter().for_each(|h| h.port(port));
         }
         self.saved = state.clone();
         Ok(())
@@ -673,6 +688,7 @@ pub fn spawn(
     state: State,
     events_days: u32,
     kills: Option<Handle>,
+    opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
 ) {
     let out = Out {
@@ -680,6 +696,7 @@ pub fn spawn(
         saved: state,
         said_own_only: false,
         kills,
+        opened,
         kernel_error,
     };
     thread::Builder::new()
@@ -749,6 +766,8 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut watch = Watch::new(Path::new("/"), &home, unsafe { libc::geteuid() });
     let mut accounts_due = Instant::now();
+    let mut ports = ports::Watch::new(Sys::host());
+    let mut ports_due = Instant::now();
     // Set once caught up and following on a handle restricted to the files that can still grow.
     let mut following: Option<Vec<(PathBuf, u64)>> = None;
     let dirs = journal_dirs();
@@ -782,6 +801,13 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
             say_who(&mut found, rec.state.accounts.as_deref());
             events.extend(found);
             accounts_due = Instant::now() + ACCOUNTS_EVERY;
+        }
+        if Instant::now() >= ports_due {
+            let accounts = rec.state.accounts.as_deref();
+            events.extend(ports.read(&mut rec.state.ports, unix_now() as i64, |uid| {
+                accounts::name_of(accounts, uid)
+            }));
+            ports_due = Instant::now() + PORTS_EVERY;
         }
         out.send(events, &rec.state, None)?;
         change = Change::Nothing;
@@ -991,10 +1017,12 @@ mod tests {
             saved: State::default(),
             said_own_only: false,
             kills: None,
+            opened: None,
             kernel_error: Arc::default(),
         };
         let state = State {
             accounts: Some("{}".into()),
+            ports: Some("[]".into()),
             ..State::default()
         };
         let change = Event {
@@ -1015,6 +1043,7 @@ mod tests {
         out.send(Vec::new(), &later, None).unwrap();
         let second = rx.recv().unwrap();
         assert_eq!(second["state"].get("accounts"), None, "not written again");
+        assert_eq!(second["state"].get("ports"), None);
         db.write(&second).unwrap();
         db.write(&first).unwrap();
         assert_eq!(
@@ -1022,6 +1051,7 @@ mod tests {
             state.accounts,
             "and not deleted"
         );
+        assert_eq!(State::from_rows(&db.events_state().unwrap()).ports, state.ports);
         assert_eq!(db.events("account", 0).unwrap().len(), 1);
     }
 

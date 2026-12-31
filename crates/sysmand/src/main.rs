@@ -18,6 +18,7 @@ mod helper;
 mod listeners;
 mod notify;
 mod pool;
+mod ports;
 mod socket;
 mod sys;
 #[cfg(test)]
@@ -216,6 +217,7 @@ fn run() -> Result<()> {
     let mut alerts = alerts::Alerts::new(daemon.config(), open_alerts, counters);
     let rules = &daemon.config().alerts;
     let announce_kills = rules.enabled && rules.oom;
+    let announce_ports = rules.enabled && rules.new_port;
     let mut history = db::Writer::spawn(db);
     let notifier = notify::spawn(history.sender(), open, kills, notify::Options::default());
     let mut feed = notifier.feed();
@@ -237,7 +239,8 @@ fn run() -> Result<()> {
         history.sender(),
         events_state,
         events_days,
-        announce_kills.then_some(notifier),
+        announce_kills.then(|| notifier.clone()),
+        announce_ports.then_some(notifier),
         kernel_error.clone(),
     );
     if daemon.config().connections.enabled {

@@ -34,10 +34,10 @@ const ESTABLISHED: u8 = 1;
 pub const SYN_SENT: u8 = 2;
 const FIN_WAIT1: u8 = 4;
 const FIN_WAIT2: u8 = 5;
-const CLOSE: u8 = 7;
+pub const CLOSE: u8 = 7;
 const CLOSE_WAIT: u8 = 8;
 const LAST_ACK: u8 = 9;
-const LISTEN: u8 = 10;
+pub const LISTEN: u8 = 10;
 const CLOSING: u8 = 11;
 
 /// TIME_WAIT and half-open requests are left out: the kernel keeps no owner for them and reports uid 0.
@@ -269,7 +269,7 @@ pub struct TcpInfo {
 }
 
 impl Sock {
-    fn listens(&self) -> bool {
+    pub fn listens(&self) -> bool {
         matches!((self.proto, self.state), (Proto::Tcp, LISTEN) | (Proto::Udp, CLOSE))
     }
 
@@ -331,7 +331,7 @@ pub fn dump_all(
     }
 }
 
-fn retry(mut dump: impl FnMut() -> Result<Option<Vec<Sock>>>) -> Result<Vec<Sock>> {
+pub fn retry(mut dump: impl FnMut() -> Result<Option<Vec<Sock>>>) -> Result<Vec<Sock>> {
     for _ in 0..ATTEMPTS {
         if let Some(socks) = dump()? {
             return Ok(socks);

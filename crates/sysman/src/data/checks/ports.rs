@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use schema::listeners::{Listener, Listeners};
+use schema::listeners::{Listener, Listeners, reachable as reachable_at};
 
 use super::{Check, Kind, Machine, SECOND, State, clean, count, listed};
 use crate::charts::trend::clock;
@@ -24,7 +24,7 @@ const PRIVATE: [(u16, &str); 11] = [
 /// TCP sockets other computers can reach, by port. UDP is left out: programs open it for their own questions too.
 pub(super) fn reachable(all: &Listeners) -> BTreeMap<u16, Vec<&Listener>> {
     let mut out: BTreeMap<u16, Vec<&Listener>> = BTreeMap::new();
-    let far = |l: &&Listener| is_tcp(l.protocol) && !l.address.to_canonical().is_loopback();
+    let far = |l: &&Listener| is_tcp(l.protocol) && reachable_at(l.address);
     for l in all.listeners.iter().filter(far) {
         out.entry(l.port).or_default().push(l);
     }
