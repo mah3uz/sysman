@@ -34,9 +34,9 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::Tab;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
@@ -46,6 +46,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1312,6 +1313,18 @@ impl Disk {
                     .child(caption_label("SMART", cx))
                     .child(caption("No SMART reading for this drive", cx)),
             })
+            .children(disk.map(|disk| {
+                let (tab, link) = context::drive_logs(disk);
+                link_line(
+                    "drive-logs",
+                    IconName::FileText,
+                    t.blue,
+                    "Kernel messages about this drive",
+                    cx,
+                )
+                .mx(rem_px(-6.))
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+            }))
     }
 
     fn free_space_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> impl IntoElement {
@@ -1459,10 +1472,13 @@ impl Disk {
         let top = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|(r, n)| (r.comm.clone(), Unit::BytesPerSec.format(n as f64)))
+            .map(|(r, n)| {
+                let instance = (r.pid, r.start_time);
+                (r.comm.clone(), Unit::BytesPerSec.format(n as f64), instance)
+            })
             .collect();
         section(IconName::List, "Top disk processes", cx)
-            .child(top_list(top, "No disk activity", cx))
+            .child(top_list("disk-top", top, "No disk activity", cx))
             .child(caption("Read plus write per process.", cx))
             .when(helper::missing(self.live.read(cx)), |d| {
                 d.child(helper_hint(

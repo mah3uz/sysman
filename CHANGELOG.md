@@ -64,6 +64,8 @@
   earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **Links between screens** open at the right moment: from Explorer, log entries, top processes, drives, app traffic, alerts and
+  failed sign-ins.
 - **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
   lists the kinds of warnings and errors that were not there before the previous boot, yesterday, the last update or a time
   you choose.

@@ -42,7 +42,7 @@ use crate::screens::processes::Processes;
 use crate::screens::security::Security;
 use crate::screens::services::{Boot, Scheduled, Services, Startup};
 use crate::ui::actions::{GoBack, GoForward};
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
@@ -716,6 +716,11 @@ impl Shell {
     }
 
     fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
+        // the lines that lead here are shared by screens that open a tab's main view
+        let view = match link.subject {
+            Some(Subject::SignIns) => View::Security,
+            _ => view,
+        };
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
             return;
         }
@@ -1028,7 +1033,7 @@ fn mount(
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Startup => return keeping(kept, cx, Startup::new),
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
-        View::Security => return keeping(kept, cx, Security::new),
+        View::Security => return keeping(kept, cx, |kept, cx| Security::new(kept, link, cx)),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
         View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
         #[cfg(debug_assertions)]

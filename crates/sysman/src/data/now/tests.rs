@@ -105,12 +105,17 @@ fn every_item_leads_to_a_place_with_a_filter_that_place_understands() {
         target,
     };
     let times = Target::Times { from_us: 1, to_us: 9 };
+    let (_, link) = item(Kind::FailedSignIns, times.clone()).screen();
+    assert_eq!(
+        link.subject,
+        Some(context::Subject::SignIns),
+        "the failures themselves, over the day"
+    );
     let (tab, _) = item(Kind::MemoryPressure, Target::None).screen();
     assert_eq!(tab, Tab::Processes, "which program holds the memory");
     for (item, query, at_us) in [
         (item(Kind::MemoryKills, times.clone()), KILL_QUERY, Some(9)),
         (item(Kind::Crashes, times.clone()), "cat:crashes", Some(9)),
-        (item(Kind::FailedSignIns, times), "cat:signins", Some(9)),
         (item(Kind::Restart, Target::None), "cat:packages", None),
         (item(Kind::Clock, Target::None), TIME_SERVICES, None),
     ] {

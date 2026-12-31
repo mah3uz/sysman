@@ -3,9 +3,10 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use super::*;
 use crate::data::logs::Query;
 use crate::data::security::tests as logged;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::range::{self, picked};
 use crate::ui::widgets::table::Rows;
 
 fn go(tab: Tab, view: View, link: Link, cx: &mut VisualTestContext) {
@@ -194,6 +195,19 @@ fn a_long_history_never_draws_more_bars_than_fit() {
 
 fn screen(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Security> {
     shell.read_with(cx, |shell, _| shell.screen().expect("Security is open"))
+}
+
+#[gpui::test]
+fn the_line_about_failed_sign_ins_shows_the_days_failures_and_moves_no_range(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    let before = cx.update(|_, cx| picked(range::Scope::Dashboard, cx));
+    go(Tab::Logs, View::Main, Subject::SignIns.into(), cx);
+    screen(&shell, cx).read_with(cx, |this, cx| {
+        let list = this.list.read(cx);
+        assert_eq!((list.part, this.since), (Part::SignIns, Since::Day));
+        assert_eq!(list.filters.conds, [list::Cond::Outcome(Outcome::Failed)]);
+    });
+    cx.update(|_, cx| assert_eq!(picked(range::Scope::Dashboard, cx), before));
 }
 
 #[gpui::test]
