@@ -19,7 +19,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, state_line, title};
 use crate::ui::widgets::link_line::link_line;
-use crate::ui::widgets::text::{caption, footnote};
+use crate::ui::widgets::text::{caption, caption_said, footnote_said};
 
 const CHAIN: &str = "What the end of the start waited for, one after the other. Each came after the one above it.";
 
@@ -73,7 +73,7 @@ impl Boot {
                 "It was not started while this computer started, or it was started again since. \
                  systemd keeps only the latest start."
             };
-            return body.child(head).child(footnote(text, cx)).into_any_element();
+            return body.child(head).child(footnote_said(text, cx)).into_any_element();
         };
         let axis = rows.axis;
         let word = match u.length_us {
@@ -88,7 +88,7 @@ impl Boot {
             .child(fact("Began at", axis.since(u.start_us), FACT_LABEL, cx))
             .children(ready.map(|at| fact("Ready at", at, FACT_LABEL, cx)))
             .children(u.length_us.map(|us| fact("Took", time(us), FACT_LABEL, cx)))
-            .child(caption("Counted from the beginning of the start", cx));
+            .child(caption_said("Counted from the beginning of the start", cx));
         body.child(head)
             .child(
                 div()
@@ -132,7 +132,13 @@ impl Boot {
         let selected = rows.selected.as_deref() == Some(name);
         let took = rows.get(name).and_then(|u| u.length_us).filter(|us| *us > 0).map(time);
         let to = name.to_owned();
+        let name_said = match &took {
+            Some(took) => format!("{}, took {took}", display_name(name)),
+            None => display_name(name),
+        };
         link_line(id, kind(name).icon(), t.text_secondary, display_name(name), cx)
+            .aria_label(name_said)
+            .aria_selected(selected)
             .when(selected, |d| d.bg(t.row_selected))
             .children(took.map(|took| caption(took, cx).flex_shrink_0().font_features(t.numbers.clone())))
             .on_click(cx.listener(move |this, _, window, cx| this.go_to(to.clone(), window, cx)))
@@ -146,7 +152,7 @@ impl Boot {
             .map(|(i, name)| self.to_unit(("boot-chain", i), name, cx))
             .collect();
         section(IconName::Waypoints, "Critical chain", cx)
-            .child(caption(CHAIN, cx))
+            .child(caption_said(CHAIN, cx))
             .child(div().flex().flex_col().children(lines))
     }
 }

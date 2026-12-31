@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::{Anchor, AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
@@ -39,7 +40,7 @@ impl Logs {
             .ghost()
             .small()
             .icon(Icon::new(IconName::SquareTerminal))
-            .tooltip("Copy as journalctl");
+            .map(|b| crate::ui::widgets::button::named(b, "Copy as journalctl"));
         popover("logs-command", theme(cx))
             .anchor(Anchor::TopRight)
             .trigger(button)

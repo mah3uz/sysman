@@ -242,7 +242,7 @@ impl DiskMap {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Info))
-                    .tooltip("About this scan"),
+                    .map(|b| crate::ui::widgets::button::named(b, "About this scan")),
             )
             .content(move |_, _, cx| {
                 div()

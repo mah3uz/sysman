@@ -9,6 +9,7 @@ mod tests;
 
 pub(crate) use inspector::{came_of, label as verb_label};
 
+use crate::ui::widgets::ring;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -580,8 +581,12 @@ impl Services {
                 let id = self.failed_id(&f.unit, cx);
                 let known = id.is_some();
                 let name = f.unit.strip_suffix(".service").unwrap_or(&f.unit).to_owned();
-                div()
-                    .id(("services-lane", i))
+                let line = div().id(("services-lane", i));
+                let line = match known {
+                    true => ring::press(line, format!("{name}, {what} {} times", f.at.len()), t.blue),
+                    false => line,
+                };
+                line
                     .flex()
                     .flex_row()
                     .items_center()

@@ -763,7 +763,7 @@ impl Security {
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
                             .disabled(self.reading.is_some())
-                            .tooltip("Read the journal again")
+                            .map(|b| crate::ui::widgets::button::named(b, "Read the journal again"))
                             .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
                     ),
             )

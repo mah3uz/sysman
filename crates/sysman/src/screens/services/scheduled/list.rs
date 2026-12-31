@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use gpui::App;
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
@@ -620,6 +621,24 @@ impl table::Rows for ScheduleRows {
     fn set_sort(&mut self, sort: (Col, bool)) {
         self.sort = sort;
         self.rebuild();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(r) = self.row(row) else {
+            return String::new();
+        };
+        let mut said = format!("{}, {}", r.name(), r.word().1.to_lowercase());
+        let words = r.words();
+        if !words.is_empty() {
+            said = format!("{said}, {words}");
+        }
+        if let Some(&us) = r.next.first() {
+            said = format!("{said}, next {}", near(us, wall_clock()));
+        }
+        if let Some(us) = r.last() {
+            said = format!("{said}, last ran {}", near(us, wall_clock()));
+        }
+        said
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {

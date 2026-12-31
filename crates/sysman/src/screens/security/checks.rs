@@ -411,7 +411,7 @@ impl Security {
                         .xsmall()
                         .icon(Icon::new(IconName::RefreshCw))
                         .disabled(busy)
-                        .tooltip("Check again")
+                        .map(|b| crate::ui::widgets::button::named(b, "Check again"))
                         .on_click(cx.listener(|this, _, _, cx| this.read_checks(cx))),
                 ),
         )

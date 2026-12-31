@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 
+use gpui::App;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_kit_assets::IconName;
 
@@ -288,6 +289,17 @@ impl table::Rows for UnitRows {
     fn set_sort(&mut self, sort: (Col, bool)) {
         self.sort = sort;
         self.rebuild();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(u) = self.row(row) else {
+            return String::new();
+        };
+        let took = u.length_us.map(time);
+        let took = took.map_or_else(|| "not finished".into(), |took| format!("took {took}"));
+        let chain = if self.in_chain(&u.name) { ", in the critical chain" } else { "" };
+        let name = display_name(&u.name);
+        format!("{name}, began at {}, {took}{chain}", self.axis.since(u.start_us))
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {

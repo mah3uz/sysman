@@ -577,11 +577,11 @@ impl Connections {
                         .small()
                         .icon(Icon::new(IconName::ListTree))
                         .selected(grouped)
-                        .tooltip(if grouped {
+                        .map(|b| crate::ui::widgets::button::named(b, if grouped {
                             "Show every connection on its own"
                         } else {
                             "Group by app and address"
-                        })
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.current_mut().with(cx, |t| {
                                 t.model.grouped = !t.model.grouped;

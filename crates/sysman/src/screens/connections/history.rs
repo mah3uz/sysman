@@ -531,7 +531,7 @@ impl Connections {
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
                             .disabled(self.history.asked.is_some())
-                            .tooltip("Read the records again")
+                            .map(|b| crate::ui::widgets::button::named(b, "Read the records again"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.read_past(true, Duration::ZERO, cx);
                                 cx.notify();

@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, px,
 };
+use crate::ui::widgets::ring;
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -30,7 +31,7 @@ use crate::ui::widgets::inspector::{
 use crate::ui::widgets::listening::{in_order, socket, sockets};
 use crate::ui::widgets::mark::{Tone, row_mark};
 use crate::ui::widgets::range::{Scope, not_kept, range_picker};
-use crate::ui::widgets::text::{caption, footnote, mono};
+use crate::ui::widgets::text::{caption, footnote, mono, caption_said};
 use crate::ui::widgets::text_sheet::{self, Head};
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
@@ -280,7 +281,7 @@ pub(super) fn lines(heading: &'static str, lines: &[Line], cx: &App) -> Div {
                     .flex_shrink_0(),
             )
     });
-    facts_card(cx).child(caption(heading, cx)).children(rows)
+    facts_card(cx).child(caption_said(heading, cx)).children(rows)
 }
 
 pub(crate) fn came_of(id: &Id, verb: Verb, result: Option<&Result<(), ActError>>) -> Outcome {
@@ -739,8 +740,7 @@ impl Services {
                     name: name.clone(),
                     user,
                 };
-                div()
-                    .id(("services-relation", n))
+                ring::press(div().id(("services-relation", n)), unescape(name), t.blue)
                     .max_w_full()
                     .truncate()
                     .text_color(t.ink(t.blue))
@@ -755,7 +755,7 @@ impl Services {
                 .flex_1()
                 .min_w_0()
                 .children(links)
-                .children((more > 0).then(|| caption(format!("and {more} more"), cx)));
+                .children((more > 0).then(|| caption_said(format!("and {more} more"), cx)));
             (!names.is_empty()).then(|| {
                 div()
                     .flex()

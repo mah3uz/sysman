@@ -981,7 +981,7 @@ impl Explorer {
         let span = self.view.span;
         let live = self.view.live;
         let tool = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id).small().icon(Icon::new(icon)).tooltip(tip)
+            Button::new(id).small().icon(Icon::new(icon)).map(|b| crate::ui::widgets::button::named(b, tip))
         };
         let me = cx.entity().downgrade();
         let goto = popover("goto-popover", t)
@@ -1329,7 +1329,7 @@ impl Explorer {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(Icon::new(IconName::X))
-                                                .tooltip("Remove from comparison")
+                                                .map(|b| crate::ui::widgets::button::named(b, "Remove from comparison"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_proc(proc.clone(), cx)
                                                 })),
@@ -1518,11 +1518,11 @@ impl Explorer {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Maximize2))
-                    .tooltip(if self.focused == Some(id) {
+                    .map(|b| crate::ui::widgets::button::named(b, if self.focused == Some(id) {
                         "Back to all charts"
                     } else {
                         "Expand chart"
-                    })
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.focused = if this.focused == Some(id) { None } else { Some(id) };
                         this.selected_chart = Some(id);
@@ -1800,7 +1800,7 @@ impl Explorer {
             .or_else(|| self.visible_charts().first().map(|c| c.id))
             .and_then(chart);
         let icon_button = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip)
+            Button::new(id).ghost().xsmall().icon(Icon::new(icon)).map(|b| crate::ui::widgets::button::named(b, tip))
         };
         let mut col = div()
             .flex()
@@ -1911,7 +1911,7 @@ impl Explorer {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Bell))
-                                    .tooltip("Alert me…")
+                                    .map(|b| crate::ui::widgets::button::named(b, "Alert me…"))
                                     .on_click(move |_, _, cx| settings::open_new_alert(series.clone(), cx))
                             })),
                     )
@@ -2076,6 +2076,7 @@ impl Explorer {
                             )
                             .child(
                                 Button::new(("compare", p.id as u64))
+                    .accessibility_label("Compare")
                                     .ghost()
                                     .xsmall()
                                     .icon(

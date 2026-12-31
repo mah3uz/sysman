@@ -3,12 +3,14 @@ mod list;
 #[cfg(test)]
 mod tests;
 
+use crate::ui::actions::TurnOffStartup;
+use crate::ui::actions::ExpectStartup;
 use std::path::{Path, PathBuf};
 
 use gpui::Div;
 use gpui::{
     AnyElement, App, Context, FocusHandle, Global, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement as _, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
 use gpui_component::{Disableable, Icon, Sizable};
@@ -26,7 +28,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, sidebar_list};
 use crate::ui::widgets::state::{State, banner, reading, state};
-use crate::ui::widgets::text::caption;
+use crate::ui::widgets::text::caption_said;
 use crate::ui::widgets::{hairline_bottom, hairline_top};
 
 /// Beside the details in a small window, whole sentences would take more room than the list.
@@ -323,7 +325,7 @@ impl Startup {
                     .small()
                     .ml_auto()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .tooltip(read)
+                    .map(|b| crate::ui::widgets::button::named(b, read))
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.read(cx);
@@ -472,7 +474,7 @@ impl Startup {
             )
         });
         let notes: Vec<String> = [cut, more].into_iter().flatten().collect();
-        (!notes.is_empty()).then(|| bar().child(caption(notes.join(" "), cx)).into_any_element())
+        (!notes.is_empty()).then(|| bar().child(caption_said(notes.join(" "), cx)).into_any_element())
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -647,12 +649,24 @@ impl Render for Startup {
         let body = self.body(cx);
         let foot = self.foot(cx);
         let toolbar = self.toolbar(cx);
-        self.page(
+        let selected = self.selected_item(cx);
+        let page = self.page(
             toolbar,
             banners,
             panes,
             [Some(head), Some(body), foot].into_iter().flatten(),
             cx,
-        )
+        );
+        page.when_some(selected, |page, (item, name, off, expected)| {
+            let turned = item.clone();
+            page.when(off, |page| {
+                page.on_action(cx.listener(move |this, _: &TurnOffStartup, window, cx| {
+                    this.ask_to_turn_off(&turned, name.clone(), window, cx)
+                }))
+            })
+            .when(item.enabled, |page| {
+                page.on_action(cx.listener(move |this, _: &ExpectStartup, _, cx| this.expect(&item, !expected, cx)))
+            })
+        })
     }
 }

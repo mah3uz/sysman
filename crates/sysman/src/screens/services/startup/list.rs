@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use gpui::App;
 use std::collections::HashSet;
 
 use gpui::{AnyElement, Context, IntoElement, Styled, div};
@@ -545,6 +546,21 @@ impl table::Rows for StartupRows {
     fn set_sort(&mut self, sort: (Col, bool)) {
         self.sort = sort;
         self.rebuild();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(r) = self.row(row) else {
+            return String::new();
+        };
+        let mut said = format!("{}, {}", r.name(), r.word().1.to_lowercase());
+        let from = r.from();
+        if !from.is_empty() {
+            said = format!("{said}, from {from}");
+        }
+        if r.is(Show::Changed) {
+            said.push_str(", changed");
+        }
+        said
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<table::State<Self>>) -> AnyElement {

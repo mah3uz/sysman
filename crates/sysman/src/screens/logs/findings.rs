@@ -449,7 +449,7 @@ impl Logs {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Show all entries")
+                            .map(|b| crate::ui::widgets::button::named(b, "Show all entries"))
                             .on_click(cx.listener(|this, _, _, cx| this.set_finding(None, cx))),
                     ),
             )

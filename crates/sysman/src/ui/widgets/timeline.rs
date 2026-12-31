@@ -15,6 +15,7 @@ use gpui_kit_assets::IconName;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
 use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::rows::menu_by_key;
 
 const BARS_HEIGHT: f32 = 40.;
 const COLUMNS_HEIGHT: f32 = 76.;
@@ -315,7 +316,7 @@ pub fn columns<const N: usize>(
                 Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
             })
             .on_click(move |_, window, cx| on_click(i, window, cx));
-        ring(column, t.blue).context_menu(move |shown, _, _| menu(i, shown))
+        menu_by_key(ring(column, t.blue)).context_menu(move |shown, _, _| menu(i, shown))
     });
     div()
         .relative()

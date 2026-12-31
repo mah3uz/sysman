@@ -236,7 +236,7 @@ impl DiskMap {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
-                .tooltip(tooltip)
+                .map(|b| crate::ui::widgets::button::named(b, tooltip))
                 .disabled(to.is_none())
                 .tab_stop(to.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.retrace(by, cx)))

@@ -448,3 +448,29 @@ fn a_job_is_opened_and_copied_from_the_list(cx: &mut TestAppContext) {
     let copied = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(copied.as_deref(), Some("backup.timer"));
 }
+
+#[gpui::test]
+fn run_now_is_reached_from_the_palette_and_asks_first(cx: &mut TestAppContext) {
+    use crate::ui::widgets::table::Rows;
+    use crate::ui::widgets::{met, nameless};
+
+    let f = found(vec![failed("backup")], cron::Table::default(), Vec::new());
+    let (view, cx) = open(f, to("backup.timer"), cx);
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    settle(cx);
+    assert_eq!(nameless(&met(cx)), Vec::<String>::new());
+    let row = view.read_with(cx, |v, cx| v.rows(cx).name(0, cx));
+    assert!(row.starts_with("backup, failed"), "{row}");
+
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    cx.simulate_input("Run the selected schedule");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(
+        cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)),
+        "the question of the button"
+    );
+    assert!(fake::asked().is_empty(), "nothing starts before the answer");
+}

@@ -912,7 +912,7 @@ impl Groups {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Trash))
-                    .tooltip("Delete")
+                    .map(|b| crate::ui::widgets::button::named(b, "Delete"))
                     .on_click(cx.listener(move |this, _, window, cx| this.confirm_delete(i, window, cx))),
             )
     }
@@ -1579,7 +1579,7 @@ impl Editor {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Remove condition")
+                    .map(|b| crate::ui::widgets::button::named(b, "Remove condition"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.rows.retain(|r| r.id != id);
                         cx.notify();

@@ -25,7 +25,7 @@ use crate::ui::widgets::inspector::{
 };
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::command;
-use crate::ui::widgets::text::{caption, footnote, mono};
+use crate::ui::widgets::text::{caption, mono, caption_said, footnote_said};
 use crate::ui::widgets::text_sheet::{self, Head};
 
 const SAME_RUN_US: u64 = 5_000_000;
@@ -162,6 +162,22 @@ pub fn log_query(row: &Row) -> Option<String> {
 }
 
 impl Scheduled {
+    /// The timer of the selected row, while the "Run now" button would take a press.
+    pub(super) fn runnable(&self, cx: &App) -> Option<Id> {
+        let rows = self.rows(cx);
+        let Item::Timer(t) = &rows.get(rows.selected.as_ref()?)?.item else {
+            return None;
+        };
+        let id = Id {
+            name: t.name.clone(),
+            user: t.user,
+        };
+        let of = unit(t);
+        let busy = self.action.as_ref().is_some_and(|a| a.id == of && a.result.is_none());
+        let running = matches!(&t.run, Some(r) if r.outcome == Outcome::Running);
+        (can_run(t) && !busy && !running).then_some(id)
+    }
+
     pub(super) fn ask_to_run(&self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let key = Key::Timer(id.clone());
         let Some(Item::Timer(t)) = self.rows(cx).get(&key).map(|r| &r.item) else {
@@ -202,7 +218,7 @@ impl Scheduled {
             let icon = Icon::new(IconName::Timer).size_6().text_color(t.text_secondary);
             return body
                 .child(title(icon, name, "", close, cx))
-                .child(footnote("It is no longer scheduled here.", cx))
+                .child(footnote_said("It is no longer scheduled here.", cx))
                 .into_any_element();
         };
         let row = &row;
@@ -227,7 +243,7 @@ impl Scheduled {
                     .gap(rem_px(8.))
                     .child(state_line(colour, word, of, String::new(), cx))
                     .child(div().text_size(t.caption).child(sentence(row, found)))
-                    .children(matches!(row.item, Item::Job(_)).then(|| caption(DAEMON, cx)))
+                    .children(matches!(row.item, Item::Job(_)).then(|| caption_said(DAEMON, cx)))
                     .children(self.failed_lines(i, row, cx))
                     .child(self.buttons(row, cx))
                     .children(self.outcome(row, cx)),
@@ -250,8 +266,8 @@ impl Scheduled {
                 "Its log is not permitted: join the systemd-journal group and sign in again to read it.",
                 cx,
             )),
-            Some(Err(LogError::Failed(e))) => Some(caption(format!("Its log could not be read: {e}"), cx)),
-            None if failed => Some(caption("Reading its log…", cx)),
+            Some(Err(LogError::Failed(e))) => Some(caption_said(format!("Its log could not be read: {e}"), cx)),
+            None if failed => Some(caption_said("Reading its log…", cx)),
             _ => None,
         }
     }
@@ -337,7 +353,7 @@ impl Scheduled {
             section(IconName::Layers, "At the same time", cx).child(
                 facts_card(cx)
                     .children(rows)
-                    .children((more > 0).then(|| caption(format!("and {more} more times"), cx))),
+                    .children((more > 0).then(|| caption_said(format!("and {more} more times"), cx))),
             ),
         )
     }
@@ -357,7 +373,7 @@ fn facts(row: &Row, cx: &App) -> Option<Div> {
                 .flex()
                 .flex_row()
                 .gap(rem_px(8.))
-                .child(label.child(footnote("Written as", cx)))
+                .child(label.child(footnote_said("Written as", cx)))
                 .child(mono(original, cx).flex_1().min_w_0()),
         );
     }
@@ -435,7 +451,7 @@ fn past(i: &Inspected, row: &Row, found: &Found, cx: &App) -> Option<Div> {
         })
         .collect();
     let all = format!("{} in the log since {}.", row.starts.len(), when(since));
-    history("Starts", &past, cx).map(|d| d.child(caption(all, cx)))
+    history("Starts", &past, cx).map(|d| d.child(caption_said(all, cx)))
 }
 
 fn written(row: &Row, cx: &App) -> Option<Div> {
@@ -482,7 +498,7 @@ fn written(row: &Row, cx: &App) -> Option<Div> {
             .flex_row()
             .items_center()
             .gap(rem_px(6.))
-            .child(footnote(format!("Line {line} of your own crontab. To change it:"), cx))
+            .child(footnote_said(format!("Line {line} of your own crontab. To change it:"), cx))
             .children(command("crontab -e", cx))
     };
     Some(

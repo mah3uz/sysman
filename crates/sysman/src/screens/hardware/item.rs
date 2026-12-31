@@ -535,7 +535,7 @@ impl Hardware {
                             .small()
                             .ghost()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip("Copy the properties as text")
+                            .map(|b| crate::ui::widgets::button::named(b, "Copy the properties as text"))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()))
                             }),
