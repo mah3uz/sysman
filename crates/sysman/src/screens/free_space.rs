@@ -29,6 +29,7 @@ use crate::data::desktop::{Program, Who};
 use crate::data::free_space::{self, Group, Item, Removal, Way, item_at, projects, totals};
 use crate::screens::disk_map::{modified_text, now_s};
 use crate::screens::processes::Icons;
+use crate::ui::looks::Looks as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;

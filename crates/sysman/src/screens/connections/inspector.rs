@@ -28,6 +28,7 @@ use crate::ui::widgets::app_icon;
 use crate::ui::widgets::inspector::{
     action, actions, chart_section, copyable, fact, facts_card, section, sections, state_line, title,
 };
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::text::caption;
 

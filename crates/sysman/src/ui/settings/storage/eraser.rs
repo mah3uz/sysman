@@ -13,6 +13,7 @@ use crate::ui::shell::Shell;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::{self, RESTART, needs_newer};
 use crate::ui::widgets::text::footnote_said;
 

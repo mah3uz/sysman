@@ -36,6 +36,7 @@ use crate::ui::widgets::chip::{chip, words as said};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{self as panel, action, actions, copyable, fact, facts_card, sections, state_line};
 use crate::ui::widgets::layout;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{Scope, range_picker};
 use crate::ui::widgets::ring::{press, ring};

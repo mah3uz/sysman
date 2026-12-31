@@ -9,12 +9,15 @@ use crate::data::now::{Item, Now, Verdict};
 use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{Link, free_space};
+use crate::ui::now::ItemLook as _;
+use crate::ui::now::ItemPlace as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::inspector::action;
 use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::footnote_said;
 

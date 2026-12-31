@@ -27,6 +27,7 @@ use crate::ui::widgets::chain::{Part, chain};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, outcome};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};

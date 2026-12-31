@@ -11,7 +11,7 @@ use crate::data::desktop::Who;
 use crate::data::why::unescape;
 use crate::screens::processes::Icons;
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::widgets::app_icon::{Looks, card};
+use crate::ui::widgets::app_icon::{RowLooks, card};
 use crate::ui::widgets::mark::badge;
 use crate::ui::widgets::table::{self, absent_because, number};
 use crate::ui::widgets::timeline::{Span, spans};
@@ -175,7 +175,7 @@ pub struct Counts {
 }
 
 pub struct UnitRows {
-    pub looks: Looks<usize>,
+    pub looks: RowLooks<usize>,
     pub units: Vec<Activation>,
     pub chain: Vec<Link>,
     pub axis: Axis,
@@ -189,7 +189,7 @@ pub struct UnitRows {
 impl UnitRows {
     pub fn new(filter: Filter, selected: Option<String>) -> Self {
         Self {
-            looks: Looks::default(),
+            looks: RowLooks::default(),
             units: Vec::new(),
             chain: Vec::new(),
             axis: Axis::default(),
@@ -216,7 +216,7 @@ impl UnitRows {
     }
 
     pub fn rebuild(&mut self) {
-        self.looks = Looks::default();
+        self.looks = RowLooks::default();
         let of = |f: &Filter| self.units.iter().filter(|u| self.takes(f, u)).count();
         let plain = Filter {
             query: String::new(),

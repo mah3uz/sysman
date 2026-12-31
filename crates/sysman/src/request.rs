@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use journal::files::text::{clean, clean_str};
+use journal::files::text::clean;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use schema::db::ASKED_KEY_MAX;
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::data::events;
 use crate::data::history::{History, db_path};
 use crate::data::open_files::start_time;
+use crate::data::text::cut;
+pub use crate::data::text::{TEXT_MAX, Text};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 
-pub const TEXT_MAX: usize = 64 * 1024;
 const TOKEN_MAX: usize = 1024;
 const UNIT_MAX: usize = 255;
 /// From 2000 to 2100: outside of it a number is no time of a log.
@@ -160,7 +161,7 @@ impl Request {
             Self::Open(Screen::Explorer) => (Tab::Explorer, None),
             Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
             Self::Ask(About::Nothing) => (Tab::Help, None),
-            Self::Ask(About::Question(Text(text))) => (Tab::Help, Some(Subject::Question(text))),
+            Self::Ask(About::Question(text)) => (Tab::Help, Some(Subject::Question(text.as_str().to_owned()))),
             Self::Ask(About::Unit { name, user }) => (Tab::Help, Some(Subject::Unit { name: name.0, user })),
             Self::Ask(About::Process { pid, start_time }) => {
                 let comm = fs::read(format!("/proc/{pid}/comm"))
@@ -197,53 +198,6 @@ impl Request {
         let start_time = start_time(pid)?;
         Some(Self::Ask(About::Process { pid, start_time }))
     }
-}
-
-/// Someone else's words: bounded, and with nothing in them that a terminal acts on or that reorders the text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "String")]
-pub struct Text(String);
-
-impl From<String> for Text {
-    fn from(text: String) -> Self {
-        Self::with_note(&text, None)
-    }
-}
-
-impl Text {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn of(text: &str) -> Option<Self> {
-        Some(Self::from(text.to_owned())).filter(|t| !t.0.is_empty())
-    }
-
-    fn with_note(text: &str, note: Option<&str>) -> Self {
-        let cut = cut();
-        let note = if text.len() > TEXT_MAX {
-            Some(cut.as_str())
-        } else {
-            note
-        };
-        let note = note.map(|n| format!("\n[{n}]")).unwrap_or_default();
-        let text = &text[..text.floor_char_boundary(TEXT_MAX - note.len())];
-        let lines: Vec<String> = text.split('\n').map(clean_str).collect();
-        let mut text = lines.join("\n");
-        text.retain(
-            |c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'),
-        );
-        let text = text.trim();
-        Self(if text.is_empty() {
-            String::new()
-        } else {
-            format!("{text}{note}")
-        })
-    }
-}
-
-fn cut() -> String {
-    format!("Only the first {} KB were taken.", TEXT_MAX / 1024)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -330,7 +284,7 @@ pub fn from_standard_input() -> Option<Text> {
         eprintln!("sysman: standard input: {note}");
     }
     let text = Text::with_note(&String::from_utf8_lossy(&bytes), note.as_deref());
-    Some(text).filter(|t| !t.0.is_empty())
+    Some(text).filter(|t| !t.as_str().is_empty())
 }
 
 fn take(input: impl AsFd, first: Duration, whole: Duration) -> io::Result<(Vec<u8>, End)> {
@@ -384,7 +338,7 @@ mod tests {
     }
 
     fn text(json: &str) -> String {
-        serde_json::from_value::<Text>(json.into()).unwrap().0
+        serde_json::from_value::<Text>(json.into()).unwrap().as_str().to_owned()
     }
 
     #[test]
@@ -426,7 +380,8 @@ mod tests {
         assert!(got.ends_with("[Only the first 64 KB were taken.]"));
         assert_eq!(text(&got), got, "once more on the other side changes nothing");
         // what is not text grows when it is replaced
-        let Text(got) = Text::with_note(&String::from_utf8_lossy(&vec![0xff; TEXT_MAX]), None);
+        let got = Text::with_note(&String::from_utf8_lossy(&vec![0xff; TEXT_MAX]), None);
+        let got = got.as_str();
         assert!(got.len() <= TEXT_MAX && got.ends_with("taken.]"));
         assert_eq!(text("short"), "short");
     }

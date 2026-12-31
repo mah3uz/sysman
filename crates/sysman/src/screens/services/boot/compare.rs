@@ -32,6 +32,7 @@ use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel;
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::state::{State, banner, reading, state};

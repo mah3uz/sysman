@@ -15,15 +15,16 @@ use schema::open_files::{Entry, Kind, Missed, Use};
 
 use crate::charts::format::{bytes, plural, thousands};
 use crate::data::connections::command_line;
-use crate::data::desktop::{self, IconIndex};
+use crate::data::desktop::IconIndex;
 use crate::data::logs::user_name;
-use crate::data::lookup::Lookup;
 use crate::data::open_files::{Cancel, Target, deleted_held, started_at, users_of};
 use crate::data::process::ProcessFeed;
 use crate::data::startup::clean;
 use crate::data::why::{self, Cause};
 use crate::screens::processes::Icons;
 use crate::ui::context::Subject;
+use crate::ui::looks::Program as Shows;
+use crate::ui::lookup::Lookup;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
@@ -373,7 +374,7 @@ impl WhoUses {
         };
         let line = program(
             id("program"),
-            app_icon(desktop::Program::new(&p.comm, &p.command), icons, 18.),
+            app_icon(Shows::new(&p.comm, &p.command), icons, 18.),
             p.comm.clone(),
             who,
             does,

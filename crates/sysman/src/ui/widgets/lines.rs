@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 
 /// A longer line goes on in the next row, so that no row is slow to draw.
 const ROW_BYTES: usize = 1000;

@@ -18,6 +18,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::theme;
 use crate::ui::views::View;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::save::Export;
 use crate::ui::widgets::table::{self, State, absent_because, disclosure, number, text};

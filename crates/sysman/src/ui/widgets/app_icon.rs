@@ -14,8 +14,10 @@ use gpui_kit_assets::IconName;
 use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
 
-use crate::data::desktop::{IconIndex, Program, Shown, Who};
+use crate::data::desktop::{IconIndex, Program, Who};
 use crate::screens::processes::Icons;
+use crate::ui::looks::Looks as _;
+use crate::ui::looks::Shown;
 use crate::ui::theme::{rem_px, theme};
 
 /// The size a card is drawn for; any other is a scaled one, so that its edge stays in proportion.
@@ -28,15 +30,15 @@ const ICON: f32 = 0.78;
 pub const TITLE: f32 = 28.;
 
 /// The looks of a list's rows by their keys, each found once and not at every drawing.
-pub struct Looks<K>(RefCell<(Arc<IconIndex>, HashMap<K, Shown>)>);
+pub struct RowLooks<K>(RefCell<(Arc<IconIndex>, HashMap<K, Shown>)>);
 
-impl<K> Default for Looks<K> {
+impl<K> Default for RowLooks<K> {
     fn default() -> Self {
         Self(RefCell::new((Arc::default(), HashMap::new())))
     }
 }
 
-impl<K: Eq + Hash> Looks<K> {
+impl<K: Eq + Hash> RowLooks<K> {
     pub fn of(&self, key: K, who: Who, icons: &Arc<IconIndex>) -> Shown {
         let mut known = self.0.borrow_mut();
         if !Arc::ptr_eq(&known.0, icons) {
@@ -278,7 +280,7 @@ mod tests {
     #[test]
     fn a_rows_look_is_found_once_until_the_icons_are_read() {
         // a list draws all its rows again at every step of scrolling
-        let (looks, icons) = (Looks::default(), Arc::default());
+        let (looks, icons) = (RowLooks::default(), Arc::default());
         let of = |name, icons| looks.of(7, Who::Program(Program::new(name, "")), icons);
         let git = of("git", &icons);
         assert_eq!(of("docker", &icons), git, "not looked for again");

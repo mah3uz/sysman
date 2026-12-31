@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/config", "crates/journal", "crates/redact", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
+members = ["crates/config", "crates/data", "crates/journal", "crates/redact", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
 
 [workspace.package]
 edition = "2024"
@@ -12,10 +12,11 @@ license = "MIT"
 schema = { path = "crates/schema", package = "sysman-schema" }
 store = { path = "crates/store", package = "sysman-store" }
 sysman-config = { path = "crates/config" }
+sysman-data = { path = "crates/data" }
 journal = { path = "crates/journal", package = "sysman-journal" }
 redact = { path = "crates/redact", package = "sysman-redact" }
 anyhow = "1"
-appmarks = { git = "https://github.com/mah3uz/appmarks", rev = "5865e6c8d5e66c68a3a1c028880ed55e9094eccf" }
+appmarks = { git = "https://github.com/mah3uz/appmarks", rev = "44904efa1b2aef53950fe1f8f4ade4549748b4d6" }
 async-channel = "2"
 base64 = "0.22"
 crc32fast = "1"

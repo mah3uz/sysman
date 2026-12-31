@@ -25,6 +25,7 @@ use crate::ui::widgets::inspector::{
     action, actions, copyable, fact, facts_card, outcome, section, sections, state_line, title,
 };
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::command;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono};
 use crate::ui::widgets::text_sheet::{self, Head};

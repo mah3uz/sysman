@@ -15,7 +15,7 @@ use crate::data::activity::{self as data, LANES, LaneKind, Node};
 use crate::data::desktop::Who;
 use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::app_icon::{Looks, card, no_app_icon, room};
+use crate::ui::widgets::app_icon::{RowLooks, card, no_app_icon, room};
 use crate::ui::widgets::table::{self, State, absent_because, disclosure, text};
 
 const ICON: f32 = 18.;
@@ -138,7 +138,7 @@ pub struct List {
     pub read: Option<Rc<data::Activity>>,
     pub only: Option<LaneKind>,
     pub lines: Vec<Line>,
-    pub looks: Looks<Key>,
+    pub looks: RowLooks<Key>,
     pub selected: Option<Key>,
     pub sort: (Col, bool),
     pub screen: WeakEntity<Activity>,
@@ -146,7 +146,7 @@ pub struct List {
 
 impl List {
     pub fn rebuild(&mut self) {
-        self.looks = Looks::default();
+        self.looks = RowLooks::default();
         let Some(read) = self.read.clone() else {
             self.lines.clear();
             return;
@@ -433,7 +433,7 @@ pub type NodeKey = (u32, i64, bool);
 #[derive(Default)]
 pub struct Tree {
     pub read: Option<Rc<data::Tree>>,
-    pub looks: Looks<NodeKey>,
+    pub looks: RowLooks<NodeKey>,
     pub closed: HashSet<NodeKey>,
     /// Places in the tree that are not inside a closed one.
     pub lines: Vec<usize>,
@@ -447,7 +447,7 @@ pub fn node_key(n: &Node) -> NodeKey {
 impl Tree {
     pub fn rebuild(&mut self) {
         self.lines.clear();
-        self.looks = Looks::default();
+        self.looks = RowLooks::default();
         let Some(read) = &self.read else { return };
         let mut under: Option<usize> = None;
         for (i, n) in read.nodes.iter().enumerate() {

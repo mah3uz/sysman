@@ -1,6 +1,7 @@
 use crate::data::desktop::{Program, Who};
 use crate::screens::processes::Icons;
 use crate::ui::widgets::app_icon::known_icon;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,

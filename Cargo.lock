@@ -234,7 +234,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "appmarks"
 version = "0.1.0"
-source = "git+https://github.com/mah3uz/appmarks?rev=5865e6c8d5e66c68a3a1c028880ed55e9094eccf#5865e6c8d5e66c68a3a1c028880ed55e9094eccf"
+source = "git+https://github.com/mah3uz/appmarks?rev=44904efa1b2aef53950fe1f8f4ade4549748b4d6#44904efa1b2aef53950fe1f8f4ade4549748b4d6"
 dependencies = [
  "resvg 0.46.0",
  "serde_json",
@@ -7155,6 +7155,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sysman-config",
+ "sysman-data",
  "sysman-journal",
  "sysman-redact",
  "sysman-schema",
@@ -7180,6 +7181,39 @@ dependencies = [
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "toml_edit 0.25.17+spec-1.1.0",
+]
+
+[[package]]
+name = "sysman-data"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "flate2",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "image",
+ "jiff",
+ "libc",
+ "md-5",
+ "regex",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysman-config",
+ "sysman-journal",
+ "sysman-redact",
+ "sysman-schema",
+ "sysman-store",
+ "tempfile",
+ "toml 1.1.8+spec-1.1.0",
+ "zbus",
+ "zstd",
 ]
 
 [[package]]

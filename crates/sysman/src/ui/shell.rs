@@ -20,6 +20,7 @@ use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
 use crate::charts::format::TempUnit;
+use crate::data::first_start;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Event, Live};
 use crate::data::prefs::prefs;
@@ -50,10 +51,11 @@ use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
-use crate::ui::widgets::button::named;
-use crate::ui::widgets::hairline;
+use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::text::said;
+use crate::ui::widgets::{hairline, hairline_bottom};
 use crate::ui::windows::{self, Which};
 
 pub(crate) const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
@@ -203,7 +205,7 @@ pub fn left(before: Kept, cx: &mut App) {
 
 /// After space came free. Other screens read it when they are opened.
 pub fn space_changed(cx: &mut App) {
-    crate::data::now::again(cx);
+    crate::ui::now::again(cx);
     with_shell(cx, |shell, cx| {
         if let Some(disk) = shell.screen::<Disk>() {
             disk.update(cx, |disk, cx| disk.reread(cx));
@@ -458,6 +460,8 @@ pub struct Shell {
     paused: bool,
     /// Window activation and visibility observers, made on the first render, which is the first to see the window.
     watching: Vec<Subscription>,
+    /// The way to what sysman can read is offered, as this is its first start here.
+    first_look: bool,
     #[cfg(debug_assertions)]
     frames: Option<(Instant, u32)>,
 }
@@ -534,6 +538,7 @@ impl Shell {
             idle: Idle::new(idle_after),
             paused: false,
             watching: Vec::new(),
+            first_look: first_start::offered(),
             #[cfg(debug_assertions)]
             frames: std::env::var_os("SYSMAN_DEV_FRAMES").map(|_| (Instant::now(), 0)),
         };
@@ -1051,6 +1056,7 @@ impl Render for Shell {
             .font_weight(t.weight_body)
             .child(self.title_bar(window, cx))
             .when(waiting, |d| d.child(banner(cx)))
+            .when(self.first_look, |d| d.child(first_look(cx)))
             .child(
                 div()
                     .flex_1()
@@ -1202,7 +1208,8 @@ fn strip_width(window: &mut Window, t: &Theme) -> Pixels {
         })
 }
 
-fn banner(cx: &App) -> impl IntoElement {
+fn banner(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let show = answered(true, cx);
     let t = theme(cx);
     let path = live::socket_path().map_or("XDG_RUNTIME_DIR is not set".into(), |p| p.display().to_string());
     div()
@@ -1216,13 +1223,66 @@ fn banner(cx: &App) -> impl IntoElement {
         .border_b_1()
         .border_color(t.orange.opacity(0.3))
         .text_size(t.caption)
-        .child(div().size(rem_px(6.)).rounded_full().bg(t.orange))
-        .child(div().font_weight(t.weight_semibold).child("Collector not running"))
+        .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(t.orange))
         .child(
             div()
+                .flex_shrink_0()
+                .font_weight(t.weight_semibold)
+                .child("Collector not running"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .text_color(t.text_secondary)
                 .child(format!("waiting for sysmand at {path}")),
         )
+        .child(button("banner-can-see", "What is missing", cx).on_click(show))
+}
+
+/// The way to what sysman can read, taken or closed, is not offered again.
+fn answered(show: bool, cx: &mut Context<Shell>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _, _, cx| {
+        first_start::done();
+        shell.first_look = false;
+        if show {
+            settings::open_can_see(cx);
+        }
+        cx.notify();
+    })
+}
+
+fn first_look(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let (show, close) = (answered(true, cx), answered(false, cx));
+    let t = theme(cx);
+    hairline_bottom(
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(rem_px(8.))
+            .px(t.page_padding)
+            .py(rem_px(6.))
+            .bg(t.panel)
+            .text_size(t.caption),
+        t,
+    )
+    .child(
+        Icon::new(IconName::Eye)
+            .small()
+            .flex_shrink_0()
+            .text_color(t.text_secondary),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(said("See what sysman can read and what it keeps")),
+    )
+    .child(button("first-look-show", "Show", cx).on_click(show))
+    .child(button("first-look-close", "Close", cx).on_click(close))
 }
 
 /// Development aid: presses `keys`, written as in a binding with spaces between, once the screen has been drawn.
@@ -1394,6 +1454,54 @@ mod tests {
     use crate::data::logs::fake;
 
     const MINUTE: Duration = Duration::from_secs(60);
+
+    fn offered(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx) = test_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.first_look = true;
+            cx.notify();
+        });
+        settle(cx);
+        (shell, cx)
+    }
+
+    fn at(label: &str, cx: &mut VisualTestContext) -> Option<gpui::Point<Pixels>> {
+        let all = crate::ui::widgets::met(cx);
+        let found = all.iter().find(|e| e.label() == Some(label));
+        found.map(|e| e.bounds().center())
+    }
+
+    #[gpui::test]
+    fn the_first_look_waits_without_taking_the_keys_and_goes_with_either_answer(cx: &mut TestAppContext) {
+        // a hint that comes back, or that swallows what is typed, is an advert
+        for (answer, opens) in [("Show", true), ("Close", false)] {
+            let (shell, cx) = offered(cx);
+            assert!(at("Show", cx).is_some());
+            assert_eq!(
+                crate::ui::widgets::nameless(&crate::ui::widgets::met(cx)),
+                Vec::<String>::new()
+            );
+            let held = crate::ui::widgets::met(cx)
+                .iter()
+                .any(|e| matches!(e.label(), Some("Show" | "Close")) && e.focused() == Some(true));
+            assert!(!held, "Enter must not answer it by accident");
+            let button = at(answer, cx).expect("the button");
+            cx.simulate_click(button, Modifiers::default());
+            settle(cx);
+            assert!(at("Show", cx).is_none(), "{answer}");
+            assert_eq!(at("Access", cx).is_some(), opens, "{answer}");
+            assert!(!first_start::offered(), "the next window must not have it either");
+            shell.update(cx, |_, cx| cx.notify());
+            settle(cx);
+            assert!(at("Show", cx).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn an_ordinary_start_offers_no_first_look(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        assert!(at("Show", cx).is_none());
+    }
 
     #[gpui::test]
     fn no_letter_is_a_key_while_text_is_typed(cx: &mut TestAppContext) {

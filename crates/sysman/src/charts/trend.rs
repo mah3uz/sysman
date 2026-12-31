@@ -15,8 +15,10 @@ use jiff::tz::TimeZone;
 
 use crate::charts::format::Unit;
 use crate::data::events::{Event, Kind};
+pub use crate::data::format::clock;
 use crate::data::history::Bucket;
 use crate::ui::context::Link;
+use crate::ui::events::EventLook as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, theme};
 use crate::ui::views::View;
@@ -153,12 +155,6 @@ pub fn nothing(reading: bool) -> &'static str {
     } else {
         "Nothing was recorded in this time"
     }
-}
-
-pub fn clock(t: f64, pattern: &str) -> String {
-    Timestamp::from_second(t as i64)
-        .map(|ts| ts.to_zoned(TimeZone::system()).strftime(pattern).to_string())
-        .unwrap_or_default()
 }
 
 /// [`time_ticks`] by this computer's clock, with their labels.

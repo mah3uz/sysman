@@ -13,6 +13,7 @@ use crate::data::logs::{JOURNAL, Part, Query, Token, now_us, same_value, time, t
 use crate::ui::theme::theme;
 use crate::ui::widgets::chip::chip;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 
 const RUN_SHOWN: usize = 8;
 

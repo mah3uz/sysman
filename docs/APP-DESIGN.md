@@ -18,11 +18,14 @@ Guard against two gpui copies: CI step `cargo tree -d --depth 0 -p sysman | grep
 ## 2. Architecture
 
 ```
-crates/sysman/src/
+crates/data/src/     `sysman-data`: reads the system and the history, knows nothing of windows
+  live.rs            socket client thread: subscribe → latest record + in-memory ring per series, 30 min
+  history.rs         read-only history.db; queries run on the background executor
+  process.rs         socket `processes` + procs/proc_points queries
+crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `crates/data/src/…`
   main.rs            app + window
-  data/live.rs       socket client thread: subscribe → Live entity (latest record + in-memory ring per series, 30 min)
-  data/history.rs    read-only history.db; queries run on the background executor
-  data/process.rs    socket `processes` + procs/proc_points queries
+  ui/events.rs, ui/now.rs, ui/looks.rs, ui/lookup.rs
+                     what an event, a finding or a program looks like and leads to, and a question's task
   ui/shell.rs        title bar, tab strip, refresh control; mounts only the active tab
   ui/theme.rs        tokens (§4)
   ui/widgets/        the pieces screens are built from (§4, Components)
@@ -53,6 +56,14 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
+- Settings, Access is the page "What sysman can see" (`settings/can_see`): a row
+  for each thing sysman needs a right, a service or a program for, with its
+  state, what is missing without it and how to change that, then what is kept
+  and for how long. It only asks how things are: nothing is started, no command
+  is run for the person and no password is asked for. What isn't known is "Not
+  known", never "On" or "Off", and an optional part that is absent is grey.
+- A new installation is offered that page once, in a strip under the title bar
+  (`data/first_start.rs`). It takes no focus and goes with either answer.
 - Settings, Storage shows what the history takes and how far back it goes (one
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,
@@ -214,7 +225,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The arrow to a chart's larger view, where the chart has no `panel` of its own | `panel::expand` |
 | A panel a button opens | `popover::popover`; `segmented::segment` is its button where it sits beside a segmented control |
 | Sockets something listens on | `listening::sockets`, after `in_order`: port or address, protocol, and who can reach it |
-| Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `data::lookup::Lookup` runs the search and stops it when dropped |
+| Files a program has open, and the programs that have one open | `open_files`: `program` is a program with what it does there, `files` the lines under it, `limits` what could not be read or checked with the way to the helper, `look_again` the time of the answer and the button that repeats it. `ui::lookup::Lookup` runs the search and stops it when dropped |
 | What a field offers while typing | `popover::dropdown` of `option`s under the field, which keeps the focus |
 | A list with no rows | `state::reading` while it loads, else `state::state` with `Nothing`, `NotPermitted`, `Unavailable` or `Failed`. The detail says what was looked at or what is missing; a button goes in as a child |
 | A limit on everything below it | `state::banner`, with `state::command` when a command lifts it (also for any command to copy) |
@@ -234,7 +245,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The way from a thing to what it did | `did::action` in a details pane, `did::menu_item` in a menu, `did::person` for a user known by name |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
-| A program or a service, beside its name | `app_icon::app_icon`, `service_icon` for a unit, or `who_icon` where it may be either: its card from `appmarks`, drawn as that crate gives it; else the app's icon from the desktop's theme on a plain card of the same shape; else a glyph on that card. The size is the height: 18 in a table, 16 in a dense list, `TITLE` above details. Never choose a look by a part of a name. A name nobody knows the owner of has `no_app_icon`; among names with cards, one that is of no program has `room` before it. A long list keeps the looks of its rows in `Looks`. An icon that tells a kind or a state stays where it is; the card goes beside the name, and with `known_icon` only where it is known |
+| A program or a service, beside its name | `app_icon::app_icon`, `service_icon` for a unit, or `who_icon` where it may be either: its card from `appmarks`, drawn as that crate gives it; else the app's icon from the desktop's theme on a plain card of the same shape; else a glyph on that card. The size is the height: 18 in a table, 16 in a dense list, `TITLE` above details. Never choose a look by a part of a name. A name nobody knows the owner of has `no_app_icon`; among names with cards, one that is of no program has `room` before it. A long list keeps the looks of its rows in `RowLooks`. An icon that tells a kind or a state stays where it is; the card goes beside the name, and with `known_icon` only where it is known |
 | A choice of many rows | `tick::tick`: a box with a name, pressed with the pointer; Space ticks the row the arrow keys are on |
 | How full something is, by parts | `meter::meter`: a thin track with a part for each colour; what is left is free |
 | A dialog as high as what it holds | `sheet::growing`: one view from edge to edge, which scrolls inside itself. Enter does not close it |

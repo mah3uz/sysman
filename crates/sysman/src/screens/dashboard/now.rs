@@ -11,6 +11,7 @@ use crate::data::now::{Now, Verdict};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict, with_way};
 use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::text::{footnote, footnote_said, said};
@@ -151,8 +152,9 @@ mod tests {
 
     use super::*;
     use crate::data::insights::Severity;
-    use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
+    use crate::data::now::{Check, Item, Kind, Subject, Target};
     use crate::screens::help::Help;
+    use crate::ui::now::fake;
     use crate::ui::shell::{settle, test_window};
     use crate::ui::widgets::{met, nameless, press};
 

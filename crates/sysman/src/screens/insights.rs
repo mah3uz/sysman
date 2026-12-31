@@ -1,4 +1,5 @@
 use crate::ui::widgets::app_icon::known_icon;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
 use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
@@ -22,19 +23,21 @@ use store::proc_minute::{COUNT, CPU_AVG, READ_AVG, RSS_AVG, RSS_MAX, WRITE_AVG};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
-use crate::data::desktop::{IconIndex, Program};
+use crate::data::desktop::IconIndex;
 use crate::data::history::{Bucket, History, Proc, bucket_width, db_path};
 use crate::data::insights::{
     self, Event, GPU_WINDOW_S, Growth, Insight, Kind, PRESSURE_BUCKETS, PRESSURE_WINDOW_S, Target, band_label,
     short_duration,
 };
 use crate::data::live::Live;
-use crate::data::now::{Now, Watch, follow};
+use crate::data::now::Now;
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
+use crate::ui::looks::Program;
+use crate::ui::now::{Watch, follow};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};

@@ -13,6 +13,7 @@ use crate::ui::ask;
 use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::service_icon;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, Col as _, absent, number, text};
 

@@ -21,6 +21,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::inspector::{action, facts_card};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::permission::{note, notice};
 use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};

@@ -15,6 +15,7 @@ use crate::data::open_files::start_time;
 #[cfg(test)]
 use crate::data::systemd::Ran;
 use crate::data::systemd::{Runner, System};
+pub(crate) use crate::data::units::restartable_unit;
 use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::shell::{Tab, navigate};
@@ -36,44 +37,6 @@ pub(super) enum Restart {
     Done(Result<(), String>),
     /// systemctl could not ask for a password: nothing on the desktop answers polkit.
     NoAgent,
-}
-
-/// Units whose restart ends the user's session or the desktop under them.
-const SESSION_UNITS: &[&str] = &[
-    "user",
-    "user-runtime-dir",
-    "display-manager",
-    "gdm",
-    "gdm3",
-    "sddm",
-    "lightdm",
-    "greetd",
-    "ly",
-    "dbus",
-    "dbus-broker",
-];
-
-/// A unit name that is safe to hand to `systemctl restart`: well formed, a service, socket or mount, and not one
-/// whose restart takes the session down. Transient D-Bus activated services come and go on their own.
-pub(crate) fn restartable_unit(name: &str) -> bool {
-    let Some(stem) = [".service", ".socket", ".mount"]
-        .into_iter()
-        .find_map(|s| name.strip_suffix(s))
-    else {
-        return false;
-    };
-    let well_formed = name.len() <= 255
-        && !name.starts_with('-')
-        && name.matches('@').count() <= 1
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b":-_.\\@".contains(&b));
-    let (prefix, instance) = stem.split_once('@').map_or((stem, None), |(p, i)| (p, Some(i)));
-    well_formed
-        && !prefix.is_empty()
-        && instance.is_none_or(|i| !i.is_empty())
-        && !SESSION_UNITS.contains(&prefix)
-        && !prefix.starts_with("dbus-:")
 }
 
 /// A unit a failure entry names, which the inspector may offer to restart.

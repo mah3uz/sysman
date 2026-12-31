@@ -21,6 +21,7 @@ use crate::data::prefs::prefs;
 use crate::screens::processes::Icons;
 use crate::ui::actions::commands;
 use crate::ui::context::{Link, Subject};
+use crate::ui::looks::Looks as _;
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
@@ -290,7 +291,7 @@ impl Palette {
         let e = &self.entries[self.found[at]];
         row(("found", at), at == self.selected, cx)
             .child(match &e.behind {
-                Some(behind) => card(Icons::index(cx).who(behind.who()), e.icon.clone(), CARD),
+                Some(behind) => card(Icons::index(cx).who(behind.who()), e.icon, CARD),
                 None => app_icon::room(CARD)
                     .flex()
                     .justify_center()

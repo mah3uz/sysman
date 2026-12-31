@@ -19,7 +19,8 @@ use crate::data::why::unescape;
 use crate::screens::processes::Icons;
 use crate::screens::processes::wall_clock;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::app_icon::{Looks, card, no_app_icon};
+use crate::ui::widgets::app_icon::{RowLooks, card, no_app_icon};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, absent, number, text};
 use crate::ui::widgets::text::mono;
@@ -459,7 +460,7 @@ impl table::Col for Col {
     fn width(self) -> f32 {
         match self {
             Self::State => 106.,
-            Self::Name => 190.,
+            Self::Name => 160.,
             Self::Schedule => 184.,
             Self::Original => 150.,
             Self::Next | Self::Last => 92.,
@@ -470,7 +471,8 @@ impl table::Col for Col {
 
     fn share(self) -> f32 {
         match self {
-            Self::Name | Self::Description => 1.,
+            Self::Name => 1.6,
+            Self::Description => 1.,
             Self::Schedule => 1.2,
             Self::Original => 0.8,
             _ => 0.,
@@ -522,7 +524,7 @@ pub struct Counts {
 }
 
 pub struct ScheduleRows {
-    pub looks: Looks<usize>,
+    pub looks: RowLooks<usize>,
     pub all: Vec<Row>,
     pub filter: Filter,
     pub selected: Option<Key>,
@@ -534,7 +536,7 @@ pub struct ScheduleRows {
 impl ScheduleRows {
     pub fn new(filter: Filter, selected: Option<Key>) -> Self {
         Self {
-            looks: Looks::default(),
+            looks: RowLooks::default(),
             all: Vec::new(),
             filter,
             selected,
@@ -545,7 +547,7 @@ impl ScheduleRows {
     }
 
     pub fn rebuild(&mut self) {
-        self.looks = Looks::default();
+        self.looks = RowLooks::default();
         let mut shown: Vec<usize> = (0..self.all.len())
             .filter(|i| self.filter.takes(&self.all[*i]))
             .collect();
