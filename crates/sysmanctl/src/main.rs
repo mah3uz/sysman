@@ -1,5 +1,6 @@
 mod about;
 mod agent;
+mod assistants;
 mod boot;
 mod case;
 mod changes;
@@ -29,8 +30,9 @@ use sysman_data::agent::keep;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
-const HELP: &str = "sysmanctl - the state of this computer. It reads only, with two exceptions:
-`case` keeps its own notes, and `agent` writes its own skill files when you agree.
+const HELP: &str = "sysmanctl - the state of this computer. It reads only, with three exceptions:
+`case` keeps its own notes, `agent` writes its own skill files and `assistants` installs what Ask
+uses, the last two when you agree.
 
   about        what this computer is              sysmanctl about
   now          what needs attention now           sysmanctl now
@@ -45,6 +47,7 @@ const HELP: &str = "sysmanctl - the state of this computer. It reads only, with 
   moment       what went on at one time           sysmanctl moment 19:40
   case         problems and what helped          sysmanctl case list
   agent        teach your AI agents this computer sysmanctl agent setup
+  assistants   the assistants that Ask can use  sysmanctl assistants
   mcp          the same as tools for AI agents    sysmanctl mcp --help
 
 Options of every command that answers:
@@ -68,11 +71,12 @@ enum Command {
     Moment,
     Case,
     Agent,
+    Assistants,
     Mcp,
 }
 
 impl Command {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::About,
         Self::Now,
         Self::Processes,
@@ -86,6 +90,7 @@ impl Command {
         Self::Moment,
         Self::Case,
         Self::Agent,
+        Self::Assistants,
         Self::Mcp,
     ];
 
@@ -104,6 +109,7 @@ impl Command {
             Self::Moment => "moment",
             Self::Case => "case",
             Self::Agent => "agent",
+            Self::Assistants => "assistants",
             Self::Mcp => "mcp",
         }
     }
@@ -114,7 +120,7 @@ impl Command {
 
     /// `None` for what must not be cut off: it writes, waits for a person, or runs as long as it is asked.
     fn limit(self) -> Option<Duration> {
-        (!matches!(self, Self::Case | Self::Agent | Self::Mcp)).then_some(LIMIT)
+        (!matches!(self, Self::Case | Self::Agent | Self::Assistants | Self::Mcp)).then_some(LIMIT)
     }
 
     fn takes_words(self) -> bool {
@@ -128,6 +134,7 @@ impl Command {
                 | Self::Logs
                 | Self::Moment
                 | Self::Agent
+                | Self::Assistants
         )
     }
 
@@ -146,6 +153,7 @@ impl Command {
             Self::Moment => moment::HELP,
             Self::Case => case::HELP,
             Self::Agent => agent::HELP,
+            Self::Assistants => assistants::HELP,
             Self::Mcp => mcp::HELP,
         }
     }
@@ -174,6 +182,8 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                 options.only = Some(args.next().ok_or("--for needs the name of an agent.")?.clone());
             }
             "--json" => options.format = Format::Json,
+            "--limit" if command == Some(Command::Assistants) => return Err("assistants has no --limit.".into()),
+            "--yes" if command == Some(Command::Assistants) => options.yes = true,
             "--limit" => {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
                 options.limit = Some(n.ok_or("--limit needs a number above 0.")?);
@@ -218,6 +228,9 @@ fn parse(args: &[String]) -> Result<Asked, String> {
     if command == Some(Command::Agent) && (options.format != Format::Text || options.limit.is_some()) {
         return Err("agent has no --json or --limit.".into());
     }
+    if command == Some(Command::Assistants) && options.limit.is_some() {
+        return Err("assistants has no --limit.".into());
+    }
     Ok(match command {
         Some(command) if help => Asked::Print(command.help().into()),
         Some(command) => Asked::Run(command, options),
@@ -245,6 +258,7 @@ fn answer(command: Command, mut options: Options) -> Result<Report, String> {
         Command::Logs => logs::run(&options),
         Command::Moment => moment::run(&options),
         Command::Case => case::run(&options),
+        Command::Assistants => assistants::run(&options),
         Command::Agent => unreachable!("answered before"),
         Command::Mcp => Err("mcp takes no options; sysmanctl mcp --help tells more.".into()),
     }
@@ -389,6 +403,7 @@ mod tests {
             "logs",
             "moment",
             "case",
+            "assistants",
             "mcp",
         ] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
@@ -404,7 +419,10 @@ mod tests {
         assert_eq!(within(short, || thread::sleep(Duration::from_secs(60))), None);
         assert_eq!(within(LIMIT, || 5), Some(5));
         for command in Command::ALL {
-            let writes = matches!(command, Command::Case | Command::Agent | Command::Mcp);
+            let writes = matches!(
+                command,
+                Command::Case | Command::Agent | Command::Assistants | Command::Mcp
+            );
             assert_eq!(command.limit().is_none(), writes, "{command:?}");
         }
         let said = |format| {
