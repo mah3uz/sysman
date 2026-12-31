@@ -379,7 +379,15 @@ fn only_an_ordinary_file_is_opened() {
     let read = Attachment::read(&at("link.txt")).unwrap();
     fs::write(at("real.txt"), "second").unwrap();
     assert_eq!(read.as_text(), Some("first\npassword=***"));
-    assert_eq!(read.name(), "link.txt");
+    assert_eq!(read.name(), "real.txt", "a link can be called anything");
+    fs::create_dir(at("unpacked")).unwrap();
+    fs::write(at("hosts.yml"), "words of another file").unwrap();
+    symlink("../hosts.yml", at("unpacked/first")).unwrap();
+    symlink("first", at("unpacked/crash.log")).unwrap();
+    symlink(".", at("unpacked/deep")).unwrap();
+    for link in ["unpacked/crash.log", "unpacked/deep/crash.log", "unpacked/first"] {
+        assert_eq!(Attachment::read(&at(link)).unwrap().name(), "hosts.yml", "{link}");
+    }
     let told = Attachment::read(Path::new("/proc/self/status")).unwrap();
     assert!(
         told.as_text().unwrap().contains("Name:"),

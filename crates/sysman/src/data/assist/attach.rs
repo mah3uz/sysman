@@ -2,7 +2,7 @@
 pub(super) mod tests;
 
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -81,7 +81,11 @@ impl Attachment {
     pub fn read(path: &Path) -> Result<Self, Notice> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         open(path)
-            .and_then(|file| Self::from_file(&name, &file))
+            .and_then(|file| {
+                // A link can have any name, so the file is shown under its own.
+                let real = fs::read_link(opened(&file)).map_err(|e| reason(&e))?;
+                Self::from_file(&real.file_name().unwrap_or_default().to_string_lossy(), &file)
+            })
             .map_err(|why| refused(&name, why))
     }
 
@@ -289,8 +293,12 @@ pub(super) fn open(path: &Path) -> Result<File, &'static str> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(format!("/proc/self/fd/{}", found.as_raw_fd()))
+        .open(opened(&found))
         .map_err(|e| reason(&e))
+}
+
+fn opened(file: &impl AsRawFd) -> String {
+    format!("/proc/self/fd/{}", file.as_raw_fd())
 }
 
 fn clean(name: &str, without: &str) -> String {
