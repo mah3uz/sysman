@@ -1833,6 +1833,20 @@ impl Explorer {
                     .child(clock(at, "%-d %b %Y at %H:%M:%S")),
             )
             .child(self.logs_line("explorer-logs", "Logs at this time".into(), None, cx))
+            .child(
+                link_line(
+                    "explorer-processes",
+                    IconName::List,
+                    t.blue,
+                    "Processes at this time",
+                    cx,
+                )
+                .mx(rem_px(-6.))
+                .on_click(move |_, _, cx| {
+                    let (tab, link) = context::processes_at(at.max(0.) as u64 * 1_000_000);
+                    navigate(tab, Screen::Main, link, cx)
+                }),
+            )
             .children(self.selected.iter().map(|s| {
                 let text = format!("Logs of {}", s.label());
                 self.logs_line(("explorer-proc-logs", s.proc.id as u64), text, Some(s.proc.pid), cx)

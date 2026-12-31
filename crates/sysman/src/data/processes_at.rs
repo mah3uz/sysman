@@ -12,7 +12,9 @@ use crate::data::history::History;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grain {
     /// One reading of every process, `every` seconds after the one before.
-    Scan { every: i64 },
+    Scan {
+        every: i64,
+    },
     Minute,
 }
 
@@ -456,7 +458,12 @@ pub(crate) mod tests {
             let (_dir, path) = history(&[((1, 1, T - 500, "init"), scans(T, T + 30), vec![])], extra);
             at(&path, t).found.unwrap_err()
         };
-        let event = |kind: &str| format!("INSERT INTO events VALUES ({}, '{kind}', 'k', NULL, '', '{{}}')", T + 40);
+        let event = |kind: &str| {
+            format!(
+                "INSERT INTO events VALUES ({}, '{kind}', 'k', NULL, '', '{{}}')",
+                T + 40
+            )
+        };
         assert_eq!(gap(&event("suspend"), T + 500), Gap::Asleep);
         assert_eq!(gap(&event("boot_end"), T + 500), Gap::Off);
         assert_eq!(gap(&event("resume"), T + 500), Gap::NoCollector);

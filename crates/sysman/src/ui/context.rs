@@ -141,6 +141,10 @@ pub fn logged_process(comm: &str, pid: u32, t_us: u64, started: Option<u64>) -> 
     (Tab::Explorer, Link::about(Subject::Logged { comm, pid }, t_us))
 }
 
+pub fn processes_at(t_us: u64) -> (Tab, Link) {
+    (Tab::Processes, Link::at(t_us))
+}
+
 pub fn logged_unit(name: &str, user: bool, t_us: u64) -> (Tab, Link) {
     let name = name.to_owned();
     (Tab::Services, Link::about(Subject::Unit { name, user }, t_us))
@@ -277,6 +281,13 @@ mod tests {
                 Tab::Explorer,
                 Some(US),
                 logged.clone(),
+            ),
+            (
+                "the processes at an entry's time",
+                processes_at(US),
+                Tab::Processes,
+                Some(US),
+                None,
             ),
             (
                 "an entry's unit",

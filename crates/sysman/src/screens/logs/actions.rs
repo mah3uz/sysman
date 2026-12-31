@@ -399,6 +399,13 @@ impl Logs {
             });
             out.push(button.into_any_element());
         }
+        let then = context::processes_at(t_us);
+        out.push(go(
+            "logs-processes-then",
+            IconName::Clock,
+            "Processes at this time",
+            then,
+        ));
         if let Some((name, user)) = service_of(e, unsafe { libc::getuid() }) {
             let to = context::logged_unit(&name, user, t_us);
             out.push(go("logs-service", IconName::Layers, "Service", to));
