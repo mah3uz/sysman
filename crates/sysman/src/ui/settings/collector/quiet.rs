@@ -83,7 +83,7 @@ fn socket(_cx: &App) -> Option<PathBuf> {
     live::socket_path()
 }
 
-/// What the collector holds back and says of crashes; it lives as long as the Alerts tab is shown.
+/// Made anew each time the Alerts tab is opened, so what it shows was read just then.
 pub struct QuietList {
     socket: Option<PathBuf>,
     conn: Conn,
@@ -195,7 +195,6 @@ fn setting(item: Option<&Item>) -> Setting {
     }
 }
 
-/// What the button under the sentence writes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Offer {
     Anyway,
@@ -371,7 +370,7 @@ impl CollectorForm {
     }
 }
 
-/// Read out like `said`, and found by the tests too.
+/// In place of `said`, whose words the tests cannot find.
 fn line(text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     let id = ElementId::Name(text.clone());
