@@ -1,4 +1,5 @@
 pub mod about;
+pub mod activity;
 pub mod agent;
 pub mod asn;
 pub mod assist;
