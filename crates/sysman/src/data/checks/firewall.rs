@@ -1,4 +1,4 @@
-use super::{Check, Family, Kind, Machine, State, count, why};
+use super::{Check, Family, Guard, Kind, Machine, State, count, why};
 
 enum Wall {
     Filters(&'static str, String),
@@ -113,6 +113,67 @@ fn walls(m: &Machine) -> Vec<Wall> {
         iptables_refuses,
     );
     [ufw(m), firewalld, nft, iptables].into_iter().flatten().collect()
+}
+
+/// Whether the firewall called `name` is set to log what it blocks; `None` when that can't be read.
+fn logs(m: &Machine, name: &str) -> Option<bool> {
+    let lines = |file: &str| -> Option<Vec<String>> {
+        let text = m.text(file).ok()?;
+        let lines = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or_default().trim().to_owned());
+        Some(lines.collect())
+    };
+    let value = |file: &str, key: &str| {
+        let lines = lines(file)?;
+        let found = lines
+            .iter()
+            .find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='));
+        Some(found.map(|v| v.trim_matches(['"', '\'', ' ']).to_lowercase()))
+    };
+    match name {
+        "ufw" => Some(value("etc/ufw/ufw.conf", "LOGLEVEL")?.as_deref() != Some("off")),
+        "firewalld" => Some(value("etc/firewalld/firewalld.conf", "LogDenied")?.is_some_and(|v| v != "off")),
+        _ => {
+            let files: &[&str] = match name {
+                "nftables" => &["etc/sysconfig/nftables.conf", "etc/nftables.conf"],
+                _ => &[
+                    "etc/iptables/iptables.rules",
+                    "etc/iptables/rules.v4",
+                    "etc/sysconfig/iptables",
+                ],
+            };
+            let rules = files.iter().find_map(|f| lines(f))?;
+            // rules taken from other files are not followed
+            if rules.iter().any(|l| l.starts_with("include ")) {
+                return None;
+            }
+            let logs = |l: &String| match name {
+                "nftables" => l.split_whitespace().any(|w| w == "log"),
+                _ => l.contains("-j LOG"),
+            };
+            Some(rules.iter().any(logs))
+        }
+    }
+}
+
+pub(super) fn guard(m: &Machine) -> Guard {
+    let walls = walls(m);
+    let running = walls.iter().find_map(|w| match w {
+        Wall::Filters(name, _) | Wall::Open(name, _) => Some(*name),
+        // the others are unsure only about what their rules keep out, ufw also about whether it runs
+        Wall::Unsure(name, _) if *name != "ufw" => Some(*name),
+        _ => None,
+    });
+    let unsure = walls.iter().any(|w| matches!(w, Wall::Unsure(..)));
+    match running {
+        Some(name) => Guard::On {
+            name,
+            logging: logs(m, name),
+        },
+        None if m.container || unsure || m.services.is_err() => Guard::Unknown,
+        None => Guard::Off,
+    }
 }
 
 pub(super) fn check(m: &Machine) -> Check {

@@ -4,6 +4,7 @@ use gpui::{AnyElement, App, Context, IntoElement, ParentElement, SharedString, S
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use jiff::tz::TimeZone;
 
+use super::blocked;
 use super::privileges;
 use super::signins::{self, plural};
 use crate::charts::format::thousands;
@@ -42,6 +43,8 @@ pub enum Col {
     Count,
     First,
     Last,
+    What,
+    Stopper,
 }
 
 impl Col {
@@ -58,7 +61,8 @@ impl Col {
             Self::By => Field::By,
             Self::Terminal => Field::Terminal,
             Self::Through => Field::Through,
-            Self::Count | Self::First | Self::Last => return None,
+            Self::Stopper => Field::Guard,
+            Self::What | Self::Count | Self::First | Self::Last => return None,
         })
     }
 }
@@ -86,6 +90,8 @@ impl table::Col for Col {
             Self::Count => "Count",
             Self::First => "First",
             Self::Last => "Last",
+            Self::What => "What happened",
+            Self::Stopper => "Stopped by",
         }
     }
 
@@ -101,6 +107,8 @@ impl table::Col for Col {
             Self::Group | Self::By => 90.,
             Self::Terminal | Self::Through => 92.,
             Self::Count => 62.,
+            Self::What => 240.,
+            Self::Stopper => 84.,
             Self::First | Self::Last => 104.,
         }
     }
@@ -112,6 +120,7 @@ impl table::Col for Col {
             Self::From => 2.2,
             Self::Result => 3.,
             Self::Command | Self::Change => 4.5,
+            Self::What => 8.,
             _ => 0.,
         }
     }
@@ -167,6 +176,9 @@ pub fn network_label(n: Network) -> &'static str {
 
 pub fn outcome_label(o: Outcome, part: Part) -> &'static str {
     match (o, part) {
+        (Outcome::Refused, Part::Blocked) => "Blocked",
+        (Outcome::Changed, Part::Blocked) => "Would be blocked",
+        (Outcome::Failed, Part::Blocked) => "Logged only",
         (Outcome::Allowed, Part::SignIns) => "Signed in",
         (Outcome::Allowed, _) => "Allowed",
         (Outcome::Failed, Part::SignIns) => "Did not get in",
@@ -192,6 +204,15 @@ pub fn field_label(field: Field, part: Part) -> &'static str {
         Field::Group => "group",
         Field::By => "by",
         Field::Key => "key",
+        Field::Guard => "stopped by",
+        Field::Program => "program",
+        Field::Rule => "rule",
+        Field::Wanted => "wanted",
+        Field::Operation => "operation",
+        Field::Object => "of type",
+        Field::Mask => "access",
+        Field::RuleFile => "rule file",
+        Field::To => "to",
     }
 }
 
@@ -312,6 +333,7 @@ impl List {
             Part::SignIns => signins::cols(room),
             Part::Rights => privileges::rights_cols(room),
             Part::Accounts => privileges::account_cols(room),
+            Part::Blocked => blocked::cols(room),
         }
     }
 
@@ -352,6 +374,7 @@ impl List {
         let lines: Vec<Line> = found.filter_map(|i| self.line(i)).collect();
         let (mut lines, mut folded) = match self.part {
             Part::SignIns => signins::fold_internet(lines, &self.groups, self.open),
+            Part::Blocked => (blocked::merge(lines), vec![]),
             _ => (lines, vec![]),
         };
         self.order(&mut lines);
@@ -382,6 +405,7 @@ impl List {
                 Col::First => a.first_us.cmp(&b.first_us),
                 Col::Last => a.last_us.cmp(&b.last_us),
                 Col::Result => rank(a).cmp(&rank(b)),
+                Col::What => blocked::say(a, &self.groups).cmp(&blocked::say(b, &self.groups)),
                 col => {
                     let value = |l: &Line| col.field().and_then(|f| l.get(f)).map(|v| v.to_lowercase());
                     value(a).cmp(&value(b))
@@ -404,10 +428,18 @@ impl List {
 
     pub fn logs_query(&self, line: &Line) -> String {
         let query = match line.groups[..] {
+            [one, ..] if self.part == Part::Blocked => self.groups[one].query.clone(),
             [one] => self.groups[one].query.clone(),
             _ => signins::internet_query(line),
         };
         between(&query, line.first_us, line.last_us, &TimeZone::system())
+    }
+
+    pub fn copied(&self, line: &Line) -> String {
+        match self.part {
+            Part::Blocked => format!("{}\n{}", blocked::say(line, &self.groups), details(line, self.part)),
+            part => details(line, part),
+        }
     }
 
     pub fn export(&self) -> Export {
@@ -443,12 +475,20 @@ impl List {
             Field::Terminal,
             Field::Through,
         ];
+        let stamp = |us: u64| jiff::Timestamp::from_microsecond(us as i64).map_or(String::new(), |t| t.to_string());
+        if self.part == Part::Blocked {
+            let rows = self.lines.iter().map(|l| blocked::row(l, &self.groups, stamp));
+            return Export {
+                head: &blocked::HEAD,
+                rows: rows.collect(),
+            };
+        }
         let part = match self.part {
+            Part::Blocked => "blocked",
             Part::SignIns => "sign-ins",
             Part::Rights => "administrator",
             Part::Accounts => "accounts",
         };
-        let stamp = |us: u64| jiff::Timestamp::from_microsecond(us as i64).map_or(String::new(), |t| t.to_string());
         let row = |l: &Line| {
             let values = FIELDS
                 .iter()
@@ -527,6 +567,10 @@ impl table::Rows for List {
         let beside = || div().w_full().flex().flex_row().items_center().gap_1p5().min_w_0();
         match col {
             Col::Count => number(thousands(line.count as i64), cx),
+            Col::What => beside()
+                .child(dot(tone(line.outcome).colour(t), 6.))
+                .child(text(blocked::say(line, &self.groups), main))
+                .into_any_element(),
             Col::First => number(when(line.first_us), cx),
             Col::Last => number(when(line.last_us), cx),
             Col::Result => {
@@ -573,7 +617,7 @@ impl table::Rows for List {
             return menu;
         };
         let query = self.logs_query(line);
-        let details = details(line, self.part);
+        let details = self.copied(line);
         menu.item(PopupMenuItem::new("Show in Logs").on_click(move |_, _, cx| open_logs(query.clone(), cx)))
             .item(PopupMenuItem::new("Copy details").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(details.clone()));

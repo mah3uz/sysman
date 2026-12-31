@@ -64,6 +64,7 @@ impl Security {
             };
         }
         match list.chosen() {
+            Some(line) if list.part == Part::Blocked => self.blocked_line(line, cx).into_any_element(),
             Some(line) => self.line(line, list.part, cx).into_any_element(),
             None => div().into_any_element(),
         }
@@ -137,6 +138,7 @@ impl Security {
             Part::SignIns => format!("From {}", lower_here(line.get(Field::From).map_or("", |v| v))),
             Part::Rights => "Administrator rights".to_owned(),
             Part::Accounts => "Account change".to_owned(),
+            Part::Blocked => String::new(),
         };
         let times = plural(line.count, "time", "times");
         let network = line.groups.first().and_then(|&g| list.groups[g].network);
@@ -195,8 +197,10 @@ impl Security {
             })
     }
 
-    fn only(&self, line: &Line, part: Part, cx: &Context<Self>) -> Option<Div> {
-        const FILTERS: [Field; 8] = [
+    pub(super) fn only(&self, line: &Line, part: Part, cx: &Context<Self>) -> Option<Div> {
+        const FILTERS: [Field; 10] = [
+            Field::Guard,
+            Field::Program,
             Field::User,
             Field::From,
             Field::How,
@@ -224,7 +228,7 @@ impl Security {
         )
     }
 
-    fn times(&self, line: &Line, cx: &Context<Self>) -> Div {
+    pub(super) fn times(&self, line: &Line, cx: &Context<Self>) -> Div {
         let list = self.list.read(cx);
         let mut times: Vec<Time> = line
             .groups

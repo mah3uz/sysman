@@ -1,3 +1,4 @@
+mod blocked;
 mod checks;
 mod inspector;
 mod list;
@@ -258,6 +259,7 @@ impl Security {
             match var("PART").as_deref() {
                 Some("rights") => kept.part = Part::Rights,
                 Some("accounts") => kept.part = Part::Accounts,
+                Some("blocked") => kept.part = Part::Blocked,
                 Some("checks") => kept.on_checks = true,
                 _ => {}
             }
@@ -523,7 +525,7 @@ impl Security {
 
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.input.is_none() {
-            let (text, hint) = (self.text.clone(), self.hint());
+            let (text, hint) = (self.text.clone(), self.hint(cx));
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text));
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -541,11 +543,11 @@ impl Security {
         }
     }
 
-    fn hint(&self) -> &'static str {
-        if self.on_checks {
-            "Search the checks"
-        } else {
-            "Search users, addresses, commands"
+    fn hint(&self, cx: &App) -> &'static str {
+        match self.list.read(cx).part {
+            _ if self.on_checks => "Search the checks",
+            Part::Blocked => "Search programs, files, ports",
+            _ => "Search users, addresses, commands",
         }
     }
 
@@ -557,6 +559,7 @@ impl Security {
             (Some(Part::SignIns), "Sign-ins"),
             (Some(Part::Rights), "Administrator"),
             (Some(Part::Accounts), "Accounts"),
+            (Some(Part::Blocked), "Blocked"),
             (None, "Checks"),
         ];
         let part = (!self.on_checks).then_some(list.part);
@@ -569,7 +572,7 @@ impl Security {
                         None => this.show_checks(cx),
                     }
                     if let Some(input) = &this.input {
-                        let hint = this.hint();
+                        let hint = this.hint(cx);
                         input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
                     }
                 })
@@ -651,6 +654,7 @@ impl Security {
             Part::SignIns => "sign-ins",
             Part::Rights => "administrator",
             Part::Accounts => "accounts",
+            Part::Blocked => "blocked",
         };
         let now = clock((now_us() / SECOND) as f64, "%Y%m%d-%H%M%S");
         let rows = if self.on_checks {
@@ -697,6 +701,16 @@ impl Security {
                 told
             }
             Part::Accounts => vec![say(count(Outcome::Changed, None), "changes", Outcome::Changed)],
+            Part::Blocked => [
+                (Outcome::Refused, "blocked"),
+                (Outcome::Changed, "would be blocked"),
+                (Outcome::Failed, "logged only"),
+            ]
+            .into_iter()
+            .map(|(o, label)| (count(o, None), label, o))
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, label, o)| say(n, label, o))
+            .collect(),
         };
         let exact = matches!(self.since, Since::Exact(..));
         let short = (self.since == Since::Day).then(|| shortest(range::Scope::Security, Range::H24, cx));
@@ -735,16 +749,17 @@ impl Security {
             )
     }
 
-    fn span(&self) -> Option<(u64, u64)> {
+    fn span(&self, cx: &App) -> Option<(u64, u64)> {
+        let blocked = self.list.read(cx).part == Part::Blocked;
         self.book
             .as_ref()
-            .map(|b| (b.from_us, b.to_us))
+            .map(|b| (if blocked { b.blocked.from_us } else { b.from_us }, b.to_us))
             .filter(|(from, to)| to > from)
     }
 
     fn strip(&self, cx: &Context<Self>) -> Option<Div> {
         let t = theme(cx);
-        let (from, to) = self.span()?;
+        let (from, to) = self.span(cx)?;
         let list = self.list.read(cx);
         let (stacks, of) = bars(list.part, &list.groups, from, to);
         if stacks.iter().flatten().all(|n| *n == 0) {
@@ -792,7 +807,7 @@ impl Security {
     }
 
     fn brushed(&mut self, brushed: Brushed, cx: &mut Context<Self>) {
-        let Some((from, to)) = self.span() else { return };
+        let Some((from, to)) = self.span(cx) else { return };
         match brushed {
             Brushed::Slice(a, b) => {
                 let at = |f: f32| from + ((to - from) as f64 * f64::from(f)) as u64;
@@ -831,10 +846,22 @@ impl Security {
         ];
         let outcomes = outcomes
             .into_iter()
-            .filter(|_| part != Part::Accounts)
+            .filter(|_| part != Part::Accounts && part != Part::Blocked)
             .map(|(o, icon)| {
                 let n = groups().filter(|g| g.outcome == o).map(size).sum();
                 entry(icon, outcome_label(o, part).into(), n, Cond::Outcome(o))
+            });
+        let stopped = [
+            (Outcome::Refused, IconName::Hand),
+            (Outcome::Changed, IconName::CircleStop),
+            (Outcome::Failed, IconName::FileText),
+        ];
+        let stopped = stopped
+            .into_iter()
+            .filter(|_| part == Part::Blocked)
+            .filter_map(|(o, icon)| {
+                let n: u64 = groups().filter(|g| g.outcome == o).map(size).sum();
+                (n > 0).then(|| entry(icon, outcome_label(o, part).into(), n, Cond::Outcome(o)))
             });
         let networks = [
             (Network::Machine, IconName::Monitor),
@@ -889,19 +916,26 @@ impl Security {
                 out.extend(values("By", Field::By, IconName::ShieldCheck));
                 out
             }
+            Part::Blocked => {
+                let mut out = values("Stopped by", Field::Guard, IconName::ShieldCheck);
+                out.extend(values("Program", Field::Program, IconName::SquareTerminal));
+                out
+            }
         };
         let title = match part {
             Part::SignIns => "Sign-ins",
             Part::Rights => "Administrator rights",
             Part::Accounts => "Accounts",
+            Part::Blocked => "Blocked",
         };
         sidebar_list("security-filters", cx)
             .child(group(title, cx))
             .child(all)
             .children(outcomes)
+            .children(stopped)
             .when(!networks.is_empty(), |d| d.child(group("From", cx)).children(networks))
             .children(sections)
-            .children(self.unknown(cx))
+            .when(part != Part::Blocked, |d| d.children(self.unknown(cx)))
             .into_any_element()
     }
 
@@ -946,6 +980,9 @@ impl Security {
     }
 
     fn banners(&self, cx: &App) -> Option<Div> {
+        if let Some(book) = self.book.as_ref().filter(|_| self.list.read(cx).part == Part::Blocked) {
+            return self.blocked_banners(book, cx);
+        }
         let own = self.own_only().then(|| {
             let text = "Showing only your own entries; who else signed in needs the system journal. To read it, join \
                         the systemd-journal group and sign in again:";
@@ -971,13 +1008,20 @@ impl Security {
         (!shown.is_empty()).then(|| div().flex().flex_col().flex_shrink_0().children(shown))
     }
 
-    fn looked_at(&self, book: &Book) -> String {
-        let read = match book.lines {
+    fn looked_at(&self, book: &Book, part: Part) -> String {
+        let blocked = part == Part::Blocked;
+        let (lines, from, short) = match blocked {
+            true => (book.blocked.lines, book.blocked.from_us, book.blocked.short),
+            false => (book.lines, book.from_us, book.short),
+        };
+        let read = match lines {
+            0 if blocked => "The journal has no kernel or audit lines".to_owned(),
+            n if blocked => plural(n, "kernel or audit line was read", "kernel and audit lines were read"),
             0 => "The journal has no lines about sign-ins or rights".to_owned(),
             n => plural(n, "journal line was read", "journal lines were read"),
         };
-        let mut text = format!("{read} from {} until {}.", when(book.from_us), when(book.to_us));
-        if book.short == Some(Short::Younger) {
+        let mut text = format!("{read} from {} until {}.", when(from), when(book.to_us));
+        if short == Some(Short::Younger) {
             text.push_str(" The journal holds nothing older.");
         }
         text
@@ -994,6 +1038,7 @@ impl Security {
                     cx,
                 ),
                 Some(why) => state(State::Failed, "The journal could not be read", why.clone(), cx),
+                None if list.part == Part::Blocked => reading("Reading the journal…", cx),
                 None => reading("Reading sign-ins from the journal…", cx),
             }
             .into_any_element();
@@ -1002,7 +1047,7 @@ impl Security {
             let table = self.list.state.as_ref().expect("built before the first draw");
             return grid::table(table, &self.keys, cx).into_any_element();
         }
-        let looked = self.looked_at(book);
+        let looked = self.looked_at(book, list.part);
         let any = list.groups.iter().any(|g| g.part == list.part);
         if any {
             let some = "Something was found, but none of it fits the search and the filters.";
@@ -1012,7 +1057,11 @@ impl Security {
             let detail = "Only your own entries can be read, and they say nothing about this.";
             return state(State::NotPermitted, "Not known", detail, cx).into_any_element();
         }
+        if list.part == Part::Blocked {
+            return self.blocked_empty(book, cx).into_any_element();
+        }
         let title = match list.part {
+            Part::Blocked => "",
             Part::SignIns => "No sign-ins in this time",
             Part::Rights => "Nobody used administrator rights in this time",
             Part::Accounts => "No account changes in this time",
@@ -1040,7 +1089,7 @@ impl Security {
                 format!(
                     "Read at {} · {}",
                     when(self.read_at),
-                    self.looked_at(book).trim_end_matches('.')
+                    self.looked_at(book, part).trim_end_matches('.')
                 ),
             ),
         };

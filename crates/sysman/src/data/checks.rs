@@ -353,6 +353,54 @@ fn running(root: &Path) -> Result<HashSet<String>, String> {
         .or_else(openrc)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Guard {
+    Off,
+    #[default]
+    Unknown,
+    On {
+        name: &'static str,
+        /// Whether it is set to log what it blocks; `None` when that can't be read.
+        logging: Option<bool>,
+    },
+}
+
+/// What could stop a program or a connection here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Guards {
+    pub apparmor: bool,
+    /// Whether it enforces, when it is on.
+    pub selinux: Option<bool>,
+    pub firewall: Guard,
+    /// It takes the audit messages into a file only an administrator can read.
+    pub auditd: bool,
+}
+
+fn guards_of(m: &Machine) -> Guards {
+    let read = |path| m.text(path).map(|v| v.trim().to_owned()).ok();
+    Guards {
+        apparmor: read("sys/module/apparmor/parameters/enabled").as_deref() == Some("Y"),
+        selinux: read("sys/fs/selinux/enforce").map(|v| v == "1"),
+        firewall: firewall::guard(m),
+        auditd: m.on("auditd.service") == Some(true),
+    }
+}
+
+pub fn guards() -> Guards {
+    let root = Path::new("/");
+    guards_of(&Machine {
+        root,
+        home: root,
+        now_us: 0,
+        os: Os::read(root),
+        container: super::now::in_container(root),
+        services: running(root),
+        ports: Err(String::new()),
+        packages: Changes::default(),
+        runner: &System,
+    })
+}
+
 /// Blocks, for up to tens of seconds on a slow machine: call it off the UI thread.
 pub fn load() -> Vec<Check> {
     #[cfg(debug_assertions)]

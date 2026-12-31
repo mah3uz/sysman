@@ -114,7 +114,7 @@ fn serial(e: &Entry, line: &str) -> Option<u64> {
 }
 
 fn unhex(value: &str) -> Option<String> {
-    if value.len() % 2 != 0 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !value.len().is_multiple_of(2) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
@@ -324,7 +324,11 @@ mod tests {
     }
 
     fn audited(line: &str) -> Option<Stop> {
-        stop(&entry(&[("_TRANSPORT", "audit"), ("_AUDIT_ID", "7"), ("MESSAGE", line)]))
+        stop(&entry(&[
+            ("_TRANSPORT", "audit"),
+            ("_AUDIT_ID", "7"),
+            ("MESSAGE", line),
+        ]))
     }
 
     fn armor(s: Option<Stop>) -> (Verdict, AppArmor) {
@@ -364,9 +368,7 @@ mod tests {
     #[test]
     fn apparmor_lines_from_both_transports_tell_the_same_and_complain_mode_is_no_block() {
         let body = r#"apparmor="DENIED" operation="open" class="file" profile="/usr/sbin/cupsd" name="/etc/shadow" pid=812 comm="cupsd" requested_mask="r" denied_mask="r" fsuid=0 ouid=0"#;
-        let (v, a) = armor(kernel(&format!(
-            "audit: type=1400 audit(1735600000.123:91): {body}"
-        )));
+        let (v, a) = armor(kernel(&format!("audit: type=1400 audit(1735600000.123:91): {body}")));
         assert_eq!(v, Verdict::Blocked);
         assert_eq!(
             (a.profile.as_str(), a.program.as_deref(), a.name.as_deref()),
@@ -467,14 +469,19 @@ mod tests {
             "SFW2-INext-DROP-DEFLT ",
             "denied ",
         ] {
-            assert_eq!(pkt(&ufw.replace("[UFW BLOCK] ", prefix)).0, Verdict::Blocked, "{prefix}");
+            assert_eq!(
+                pkt(&ufw.replace("[UFW BLOCK] ", prefix)).0,
+                Verdict::Blocked,
+                "{prefix}"
+            );
         }
         for prefix in ["[UFW ALLOW] ", "[UFW AUDIT] ", "incoming: ", ""] {
             assert_eq!(pkt(&ufw.replace("[UFW BLOCK] ", prefix)).0, Verdict::Logged, "{prefix}");
         }
         let out = "[UFW BLOCK] IN= OUT=wlan0 SRC=2001:db8::1 DST=2001:db8::2 LEN=80 TC=0 HOPLIMIT=64 FLOWLBL=0 PROTO=UDP SPT=5000 DPT=53 LEN=40 ";
         assert_eq!(pkt(out).1.way, Way::Out);
-        let docker = "drop: IN=docker0 OUT=eth0 SRC=172.17.0.2 DST=192.0.2.7 LEN=60 PROTO=ICMP TYPE=8 CODE=0 ID=1 SEQ=1 ";
+        let docker =
+            "drop: IN=docker0 OUT=eth0 SRC=172.17.0.2 DST=192.0.2.7 LEN=60 PROTO=ICMP TYPE=8 CODE=0 ID=1 SEQ=1 ";
         assert_eq!((pkt(docker).1.way, pkt(docker).1.dpt), (Way::Through, None));
         let late = "[UFW BLOCK] IN=eth0 OUT= MAC=aa SRC=198.51.100.4 DST=192.0.2.1 LEN=52 PROTO=TCP SPT=443 DPT=51234 WINDOW=0 RES=0x00 ACK FIN URGP=0 ";
         assert!(
