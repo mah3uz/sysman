@@ -209,7 +209,14 @@ impl Logs {
         });
         let entry = v.row;
         let time = model::clock(line.t_us, if dated { "%b %-d %H:%M:%S" } else { "%H:%M:%S" }, &self.tz);
+        let severity = match line.priority {
+            0..=3 => ", error",
+            4 => ", warning",
+            _ => "",
+        };
+        let said = message.as_ref().map_or_else(String::new, |(m, _)| format!(": {m}"));
         row(("logs-row", ix), selected, cx)
+            .aria_label(format!("{time}, {}{severity}{said}", line.source))
             .when(cursor && !selected, |d| d.bg(t.card_hover))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click_row(entry, e.modifiers(), cx)))
             .child(row_mark(priority_tone(line.priority), t))

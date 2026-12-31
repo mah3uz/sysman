@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::Role;
+use gpui::ElementId;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
@@ -789,9 +790,61 @@ fn group(rows: Vec<AnyElement>, cx: &App) -> Div {
 }
 
 /// Label at the left, control at the right.
+/// Where the open page is scrolled to, so a row that takes the keys below the fold can be brought up.
+struct Scrolled(ScrollHandle);
+
+impl gpui::Global for Scrolled {}
+
+#[derive(IntoElement)]
+struct Revealed {
+    id: SharedString,
+    content: gpui::Div,
+}
+
+impl gpui::RenderOnce for Revealed {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(ElementId::Name(self.id), cx, |_, cx| {
+            (cx.focus_handle(), None::<gpui::FocusHandle>)
+        });
+        let handle = state.read(cx).0.clone();
+        let within = handle.clone();
+        let seen = gpui::canvas(
+            move |bounds, window, cx| {
+                let focused = window.focused(cx).filter(|_| within.contains_focused(window, cx));
+                // brought up once, so that the wheel can still move away from it
+                if state.read(cx).1 == focused {
+                    return;
+                }
+                state.update(cx, |state, _| state.1 = focused.clone());
+                let Some(Scrolled(scroll)) = cx.try_global::<Scrolled>() else {
+                    return;
+                };
+                let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                if focused.is_none() || !window.last_input_was_keyboard() {
+                    return;
+                }
+                if bounds.bottom() > view.bottom() {
+                    offset.y -= bounds.bottom() - view.bottom();
+                } else if bounds.top() < view.top() {
+                    offset.y += view.top() - bounds.top();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        );
+        self.content
+            .track_focus(&handle)
+            .child(seen.absolute().top_0().left_0().size_full())
+    }
+}
+
 fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> AnyElement {
     let t = theme(cx);
-    div()
+    let label: SharedString = label.into();
+    let content = div()
         .min_h(rem_px(38.))
         .px(rem_px(12.))
         .py(rem_px(6.))
@@ -805,10 +858,10 @@ fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> A
                 .min_w_0()
                 .text_size(rem_px(ROW_LABEL))
                 .text_color(t.text)
-                .child(label.into()),
+                .child(label.clone()),
         )
-        .child(control)
-        .into_any_element()
+        .child(control);
+    Revealed { id: label, content }.into_any_element()
 }
 
 fn error_row(text: SharedString, cx: &App) -> AnyElement {
@@ -890,8 +943,15 @@ impl Render for Settings {
         let scroll = match self.tab {
             Tab::Alerts => Some(self.form.read(cx).scroll.clone()),
             Tab::Collector => Some(self.scroll.clone()),
-            _ => None,
+            tab => {
+                let id = SharedString::from(format!("settings-scroll-{}", tab.label()));
+                let held = window.use_keyed_state(ElementId::Name(id), cx, |_, _| ScrollHandle::new());
+                Some(held.read(cx).clone())
+            }
         };
+        if let Some(scroll) = &scroll {
+            cx.set_global(Scrolled(scroll.clone()));
+        }
         let t = theme(cx);
         div()
             .size_full()
@@ -920,5 +980,29 @@ impl Render for Settings {
                     ),
             )
             .children(footer)
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use gpui::{TestAppContext, px, size};
+
+    use super::*;
+    use crate::ui::shell::{settle, test_window};
+    use crate::ui::widgets::{met, nameless};
+
+    #[gpui::test]
+    fn a_setting_below_the_fold_comes_into_sight_when_tab_reaches_it(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        assert_eq!(nameless(&met(cx)), Vec::<String>::new());
+        let moved = (0..40).any(|_| {
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            cx.update(|_, cx| cx.global::<Scrolled>().0.offset().y < px(0.))
+        });
+        assert!(moved, "a control that has the keys out of sight helps nobody");
     }
 }

@@ -198,6 +198,7 @@ impl Security {
             Tone::Good
         };
         row(format!("session-{}", s.id), selected, cx)
+            .aria_label(format!("{}, session {}{}", s.user, s.id, if s.locked { ", locked" } else { "" }))
             .flex_shrink_0()
             .child(dot(used.colour(t), 6.))
             .child(

@@ -469,7 +469,7 @@ fn run_now_is_reached_from_the_palette_and_asks_first(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert!(
-        cx.update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)),
+        cx.update(gpui_component::WindowExt::has_active_dialog),
         "the question of the button"
     );
     assert!(fake::asked().is_empty(), "nothing starts before the answer");
