@@ -149,14 +149,17 @@ impl Crashes {
                 return Some(exe.to_owned());
             }
             let text = head(&file, SCRIPT_MAX).filter(|t| installed && t.starts_with("#!"))?;
-            // the script itself, as its interpreter is the program of others too
-            if is_called(&file, comm) {
-                return Some(format!("/{}", file.strip_prefix(&root).ok()?.display()));
+            if !is_called(&file, comm) {
+                return self.starts(&file, &text, Path::new(exe)).then(|| exe.to_owned());
             }
-            self.starts(&file, &text, Path::new(exe)).then(|| exe.to_owned())
+            // an interpreter is the program of many scripts
+            Some(match Path::new(exe).parent()?.ends_with("bin") {
+                true => format!("/{}", file.strip_prefix(&root).ok()?.display()),
+                false => exe.to_owned(),
+            })
         };
         let mut found: Vec<_> = entries.into_iter().filter_map(|e| Some((program(&e)?, e))).collect();
-        found.sort_by_key(|(_, e)| e.args);
+        found.sort_by_key(|(_, e)| (unlike(exe, &e.id, &e.name), e.args));
         found.into_iter().next().map(|(program, e)| (e.name, program))
     }
 
@@ -263,6 +266,7 @@ fn flatpak_id(unit: &str) -> Option<String> {
 /// What is needed of a `.desktop` file.
 #[derive(Debug, PartialEq)]
 struct Launcher {
+    id: String,
     name: String,
     program: String,
     args: usize,
@@ -295,10 +299,11 @@ impl Launcher {
         let args: Vec<String> = words.filter(|w| !w.starts_with('%')).collect();
         let flatpak = keys.get("X-Flatpak").map(|id| id.to_string());
         // `sh -c …` or `steam steam://…` is the program of many entries, and a crash of it is none of theirs
-        if flatpak.is_none() && args.iter().any(|a| !a.starts_with('-')) && !is_named(&program, id, &name) {
+        if flatpak.is_none() && args.iter().any(|a| !a.starts_with('-')) && unlike(&program, id, &name) == 2 {
             return None;
         }
         Some(Self {
+            id: id.to_owned(),
             name,
             program,
             args: args.len(),
@@ -307,21 +312,25 @@ impl Launcher {
     }
 }
 
-/// Whether an entry is called what its program is called.
-fn is_named(program: &str, id: &str, name: &str) -> bool {
+/// 0 for an entry named as its program is, 1 for one with that word in its name or id, 2 for any other.
+fn unlike(program: &str, id: &str, name: &str) -> u8 {
     let program = Path::new(program).file_name().unwrap_or_default().to_string_lossy();
-    let plain = |text: &str| -> String {
-        text.chars()
+    let same = |text: &str| {
+        let plain = text
+            .chars()
             .filter(|c| c.is_alphanumeric())
-            .collect::<String>()
-            .to_lowercase()
+            .flat_map(char::to_lowercase);
+        plain.eq(program
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase))
     };
-    let program = plain(&program);
-    let words = id
-        .split(['.', '-', '_'])
-        .chain(name.split_whitespace())
-        .chain([id, name]);
-    words.map(plain).any(|w| w == program)
+    let mut words = id.split(['.', '-', '_']).chain(name.split_whitespace()).chain([id]);
+    match same(name) {
+        true => 0,
+        false if words.any(same) => 1,
+        false => 2,
+    }
 }
 
 /// The words of an `Exec` line.
@@ -406,5 +415,48 @@ impl Told {
     pub fn note(&mut self, program: &str, now: i64, zone: TimeZone) {
         let until = day_end(now as f64, zone);
         self.0.insert(crc32fast::hash(program.as_bytes()), (now, until));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "reads this machine's journal"]
+    fn what_this_machine_would_have_told() {
+        use journal::reader::{Fields, Filter, Journal, Seek};
+        let days: i64 = 30;
+        let mut journal = Journal::open().unwrap();
+        journal
+            .set_filter(&Filter::default().any([("MESSAGE_ID", ids::COREDUMP)]))
+            .unwrap();
+        let from = unix_now() as i64 - days * 86400;
+        journal.seek(Seek::Realtime(from as u64 * 1_000_000)).unwrap();
+        let fields: Vec<&str> = journal::categories::INDEX_FIELDS
+            .iter()
+            .copied()
+            .chain(FIELDS)
+            .collect();
+        let crashes = Crashes::of_user(Sys::host());
+        let mut told = Told::default();
+        let (mut all, mut apps) = (0, 0);
+        while let Some(e) = journal.next(Fields::Only(&fields)).unwrap() {
+            all += 1;
+            let Some(app) = crashes.judge(&e) else { continue };
+            apps += 1;
+            let t = (e.t_us / 1_000_000) as i64;
+            let again = told.lately(&app.program, t, TimeZone::system());
+            if !again {
+                told.note(&app.program, t, TimeZone::system());
+            }
+            let at = jiff::Timestamp::from_second(t).unwrap().to_zoned(TimeZone::system());
+            println!(
+                "{} {} {app:?}",
+                at.strftime("%m-%d %H:%M"),
+                if again { "    " } else { "TOLD" }
+            );
+        }
+        println!("{all} crashes in {days} days, {apps} of apps");
     }
 }
