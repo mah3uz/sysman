@@ -54,7 +54,7 @@ const TIME_SERVICE_LISTS: [&str; 4] = [
     "/usr/lib/systemd/ntp-units.d",
 ];
 /// The kernel's bound on the error of a clock that nothing has set for a long time.
-const CLOCK_ADRIFT_US: i64 = 16_000_000;
+const CLOCK_ADRIFT_US: libc::c_long = 16_000_000;
 const TEXT_CHARS: usize = 200;
 const NAMES: usize = 3;
 pub const TIME_SERVICES: &str = "unit:systemd-timesyncd unit:chronyd unit:chrony unit:ntpd unit:ntpsec unit:openntpd";
@@ -921,7 +921,7 @@ fn load_clock(units: &Result<Vec<Listed>, String>) -> Result<Clock, String> {
     clock(error_us, units, &time_services(&TIME_SERVICE_LISTS.map(Path::new)))
 }
 
-fn clock(error_us: i64, units: &Result<Vec<Listed>, String>, services: &[String]) -> Result<Clock, String> {
+fn clock(error_us: libc::c_long, units: &Result<Vec<Listed>, String>, services: &[String]) -> Result<Clock, String> {
     let synced = error_us < CLOCK_ADRIFT_US;
     let on = |u: &Listed| services.contains(&u.name) && !["inactive", "failed"].contains(&u.active.as_str());
     let ntp = match units {
@@ -952,12 +952,12 @@ fn time_services(lists: &[&Path]) -> Vec<String> {
         .collect()
 }
 
-fn clock_error_us() -> Option<i64> {
+fn clock_error_us() -> Option<libc::c_long> {
     let mut t = std::mem::MaybeUninit::<libc::timex>::zeroed();
     // SAFETY: with `modes` zero nothing is set, and `t` is a valid place for the answer.
     let state = unsafe { libc::adjtimex(t.as_mut_ptr()) };
     // SAFETY: all of it is plain numbers, and it was zeroed.
-    (state >= 0).then(|| unsafe { t.assume_init() }.maxerror as i64)
+    (state >= 0).then(|| unsafe { t.assume_init() }.maxerror)
 }
 
 #[cfg(test)]
