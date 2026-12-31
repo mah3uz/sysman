@@ -5,7 +5,7 @@ use serde::Serialize;
 use sysman_data::format::bytes;
 use sysman_data::units::{self, Unit, log};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, rfc3339, short, unit_named, word};
 use crate::here::REFUSED;
 
 pub const HELP: &str = "sysmanctl services [WORDS] [--failed|--all] [--user] [--limit N] [--json]
@@ -135,13 +135,14 @@ fn row(unit: &Unit, tz: &TimeZone) -> Row {
 }
 
 fn detail(unit: &Unit, about: About, failed: &[&str], tz: &TimeZone, not_read: &mut Vec<NotRead>) -> Detail {
-    let name = outside(&unit.name);
     let needs = about.needs.unwrap_or_else(|why| {
-        not_read.push(NotRead::new(&format!("what {name} needs"), outside(&why)));
+        let mut missing = NotRead::of_name("what ", &unit.name, outside(&why), unit_named);
+        missing.follow(" needs");
+        not_read.push(missing);
         Vec::new()
     });
     let mut lines = about.log.unwrap_or_else(|why| {
-        not_read.push(NotRead::new(&format!("log of {name}"), outside(&why)));
+        not_read.push(NotRead::of_name("log of ", &unit.name, outside(&why), unit_named));
         Vec::new()
     });
     lines.drain(..lines.len().saturating_sub(LINES));
@@ -256,8 +257,7 @@ fn data(source: &dyn Source, options: &Options, tz: &TimeZone) -> (Data, bool) {
         .into_iter()
         .map(|listed| {
             let unit = source.read(listed).unwrap_or_else(|why| {
-                let what = format!("details of {}", outside(&listed.name));
-                not_read.push(NotRead::new(&what, outside(&why)));
+                not_read.push(NotRead::of_name("details of ", &listed.name, outside(&why), unit_named));
                 listed.clone()
             });
             let mut row = row(&unit, tz);
@@ -297,7 +297,7 @@ fn text(data: &Data) -> String {
     }
     let quoted = |text: &str| text.replace('"', "'");
     for s in &data.services {
-        let _ = write!(out, "{} ({}): {}", s.name, s.scope, s.state);
+        let _ = write!(out, "{} ({}): {}", unit_named(&s.name), s.scope, s.state);
         if !s.sub_state.is_empty() && s.sub_state != s.state {
             let _ = write!(out, " ({})", s.sub_state);
         }
@@ -328,13 +328,13 @@ fn text(data: &Data) -> String {
             let _ = writeln!(out, "  restarted by systemd: {n} times");
         }
         if let Some(file) = &d.unit_file {
-            let _ = writeln!(out, "  unit file: {file}");
+            let _ = writeln!(out, "  unit file: {}", named(file));
         }
         for file in &d.overrides {
-            let _ = writeln!(out, "  override: {file}");
+            let _ = writeln!(out, "  override: {}", named(file));
         }
         for need in &d.failed_needs {
-            let _ = writeln!(out, "  needs {need}, which failed");
+            let _ = writeln!(out, "  needs {}, which failed", unit_named(need));
         }
         for line in &d.log {
             let _ = writeln!(out, "  log {}: \"{}\"", short(&line.at), quoted(&line.quoted));
@@ -362,6 +362,7 @@ pub fn run(options: &Options) -> Report {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::units::Exit;
 
     use super::*;
@@ -470,7 +471,7 @@ mod tests {
         let text = shown(&some(), Format::Text, name);
         assert!(text.contains("last run: the program could not be run"), "{text}");
         assert!(
-            text.contains("override: /etc/systemd/system/web.service.d/a.conf"),
+            text.contains("override: \"/etc/systemd/system/web.service.d/a.conf\""),
             "{text}"
         );
         assert!(
@@ -549,5 +550,19 @@ mod tests {
             refused.contains("your own services: not allowed from here"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let mut bad = unit(HOSTILE, false, "failed", "failed");
+        bad.description = HOSTILE.into();
+        bad.fragment = Some(HOSTILE.into());
+        bad.drop_ins = vec![HOSTILE.into()];
+        let source = Fake {
+            system: Ok(vec![bad]),
+            user: Err("no bus".into()),
+        };
+        only_quoted(&shown(&source, Format::Text, |_| {}));
+        only_quoted(&shown(&source, Format::Text, |o| o.words = vec![HOSTILE.into()]));
     }
 }

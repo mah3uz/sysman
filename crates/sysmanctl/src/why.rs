@@ -14,7 +14,9 @@ use sysman_data::now::{self, Mounted};
 use sysman_data::units;
 use sysman_data::why::{self, Why};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{
+    self, More, NotRead, Options, Report, command_line, named, naming, outside, rfc3339, short, unit_named, word,
+};
 
 pub const HELP: &str = "sysmanctl why THING|WORDS [--limit N] [--json]
 A PID or the exact name of a running program: why it runs, what started it, what would start it
@@ -55,6 +57,9 @@ pub struct Running {
     pub facts: Vec<String>,
     pub evidence: Vec<(String, String)>,
     pub see: Vec<String>,
+    /// Names from outside that the sentences above may hold.
+    #[serde(skip)]
+    names: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,12 +86,16 @@ pub struct Likely {
     pub see: Vec<Command>,
     /// Never run by this program.
     pub a_person_can: Vec<String>,
+    #[serde(skip)]
+    shown: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Looked {
     pub name: String,
     pub state: String,
+    #[serde(skip)]
+    shown: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -104,6 +113,8 @@ pub struct Data {
     pub outside_the_computer: Vec<String>,
     pub more: Vec<More>,
     pub not_read: Vec<NotRead>,
+    #[serde(skip)]
+    names: Vec<String>,
 }
 
 trait Source {
@@ -112,6 +123,8 @@ trait Source {
     fn running(&self, pid: u32) -> Option<(String, Why)>;
     fn mounted(&self, path: &str) -> std::io::Result<Option<Mounted>>;
     fn is_own_unit(&self, name: &str) -> bool;
+    /// What the unit calls itself, which `why` puts into its sentence.
+    fn description(&self, unit: &str, user: bool) -> Option<String>;
     /// The answer, and whether it was read to the end.
     fn causes(&self, start: &Start) -> (Answer, bool);
 }
@@ -161,6 +174,15 @@ impl Source for Live {
         !has(false) && has(true)
     }
 
+    fn description(&self, unit: &str, user: bool) -> Option<String> {
+        let id = units::Id {
+            name: unit.to_owned(),
+            user,
+        };
+        let (read, _) = units::read(&*units::connect(user).ok()?, &id).ok()?;
+        Some(read.description)
+    }
+
     fn causes(&self, start: &Start) -> (Answer, bool) {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -173,7 +195,31 @@ impl Source for Live {
     }
 }
 
-fn running(pid: u32, name: &str, why: Why) -> Running {
+/// One step of the chain: a unit, or a program's name with its PID.
+fn link(text: &str) -> (&str, String) {
+    if let Some((unit, times)) = text.rsplit_once(" · restarted ")
+        && times
+            .trim_end_matches('s')
+            .strip_suffix(" time")
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+    {
+        return (unit, format!("{} · restarted {times}", unit_named(unit)));
+    }
+    if let Some((name, pid)) = text.rsplit_once(' ')
+        && pid.parse::<u32>().is_ok()
+    {
+        return (name, format!("{} {pid}", named(name)));
+    }
+    let unit = ENDINGS.iter().chain(&[".slice"]).any(|e| text.ends_with(e));
+    let shown = match text {
+        "…" => text.to_owned(),
+        _ if unit => unit_named(text),
+        _ => named(text),
+    };
+    (text, shown)
+}
+
+fn running(pid: u32, name: &str, why: Why, description: Option<String>) -> Running {
     let user = if why.actions.user { " --user" } else { "" };
     let unit = why.actions.unit.as_deref();
     let mut see = Vec::new();
@@ -185,7 +231,14 @@ fn running(pid: u32, name: &str, why: Why) -> Running {
     if let Some(command) = &why.actions.container_command {
         facts.push(format!("a person can run: {}", outside(command)));
     }
+    let names = why
+        .chain
+        .iter()
+        .map(|c| outside(link(c).0))
+        .chain(description.map(|d| outside(&d)))
+        .collect();
     Running {
+        names,
         pid,
         name: outside(name),
         why: outside(&why.sentence),
@@ -214,7 +267,12 @@ fn explain(source: &dyn Source, pids: &[u32], options: &Options, data: &mut Data
     ));
     data.processes = shown
         .into_iter()
-        .filter_map(|pid| source.running(pid).map(|(name, why)| running(pid, &name, why)))
+        .filter_map(|pid| {
+            let (name, why) = source.running(pid)?;
+            let unit = why.actions.unit.as_deref();
+            let description = unit.and_then(|u| source.description(u, why.actions.user));
+            Some(running(pid, &name, why, description))
+        })
         .collect();
     data.complete = true;
     let count = pids.len();
@@ -240,7 +298,7 @@ fn command_of(action: &Action) -> String {
 
 /// The command of this program that shows more of the thing.
 fn more_of(thing: &Thing) -> Option<String> {
-    let of = |command: &str, name: &str| format!("sysmanctl {command} {}", word(&outside(name)));
+    let of = |command: &str, name: &str| format!("sysmanctl {command} {}", word(name));
     match thing {
         Thing::Unit { name, user: false } => Some(of("services", name)),
         Thing::Unit { name, user: true } => Some(format!("{} --user", of("services", name))),
@@ -251,6 +309,14 @@ fn more_of(thing: &Thing) -> Option<String> {
     }
 }
 
+fn label(thing: &Thing, label: &str) -> String {
+    match thing {
+        Thing::Computer => outside(label),
+        Thing::Unit { .. } => unit_named(label),
+        _ => named(label),
+    }
+}
+
 fn likely(c: &Cause, tz: &TimeZone) -> Likely {
     let mut see: Vec<Command> = Vec::new();
     let mut a_person_can = Vec::new();
@@ -258,9 +324,11 @@ fn likely(c: &Cause, tz: &TimeZone) -> Likely {
         match t {
             Try::Look { command, says } => see.push(Command {
                 says: outside(says),
-                command: outside(command),
+                command: command_line(command),
             }),
-            Try::Copy { command, says } => a_person_can.push(format!("run: {} ({})", outside(command), outside(says))),
+            Try::Copy { command, says } => {
+                a_person_can.push(format!("run: {} ({})", command_line(command), outside(says)))
+            }
             Try::Act { action, says } => a_person_can.push(format!("run: {} ({})", command_of(action), outside(says))),
             Try::Say(says) => a_person_can.push(outside(says)),
         }
@@ -272,6 +340,7 @@ fn likely(c: &Cause, tz: &TimeZone) -> Likely {
         });
     }
     Likely {
+        shown: label(&c.thing, &c.label),
         about: outside(&c.label),
         cause: outside(&c.sentence),
         sure: c.sure.words(),
@@ -292,7 +361,7 @@ fn likely(c: &Cause, tz: &TimeZone) -> Likely {
 }
 
 fn no_unit(name: &str, answer: &Answer) -> String {
-    let name = outside(name);
+    let name = outside(name).replace('”', "'");
     if answer.unread.iter().any(|u| u.source == Read::UserServices) {
         format!("There is no unit of the system called “{name}”, and your own could not be read.")
     } else {
@@ -301,12 +370,13 @@ fn no_unit(name: &str, answer: &Answer) -> String {
 }
 
 fn mount(source: &dyn Source, path: &str, options: &Options, tz: &TimeZone, data: &mut Data) -> Result<bool, String> {
-    let shown = outside(path);
+    let shown = outside(path).replace('”', "'");
     let mounted = match source.mounted(path) {
         Ok(Some(mounted)) => mounted,
         Ok(None) => {
             return Err(format!(
-                "{path} is not a mount point. Who uses it, {}",
+                "{} is not a mount point. Who uses it, {}",
+                named(path),
                 common::see(&format!("sysmanctl files {}", word(path)))
             ));
         }
@@ -321,7 +391,7 @@ fn mount(source: &dyn Source, path: &str, options: &Options, tz: &TimeZone, data
         data.mode = "causes";
         data.summary = format!(
             "“{shown}” is mounted ({}). sysman does not watch this mount, so nothing is recorded of it.",
-            outside(&mounted.file_system)
+            unit_named(&mounted.file_system)
         );
         data.not_read.push(NotRead::new(
             "what may be wrong with it",
@@ -337,7 +407,7 @@ fn mount(source: &dyn Source, path: &str, options: &Options, tz: &TimeZone, data
     if watched != path {
         let same = format!(
             "“{shown}” is on the same disk as “{}”; this is about that disk.",
-            outside(&watched)
+            outside(&watched).replace('”', "'")
         );
         data.about.insert(0, same);
     }
@@ -359,8 +429,8 @@ fn causes(
         .any(|u| matches!(u.source, Read::SystemServices | Read::Programs));
     if matches!(answer.outcome, Outcome::NotKnown(_)) && ended && !blind {
         return Err(format!(
-            "Not understood: \"{}\". Understood are: {UNDERSTOOD}.",
-            outside(&data.asked)
+            "Not understood: {}. Understood are: {UNDERSTOOD}.",
+            named(&data.asked)
         ));
     }
     let unread: Vec<_> = answer.unread.iter().filter(|u| cause::matters(&answer, u)).collect();
@@ -398,6 +468,7 @@ fn causes(
         .iter()
         .filter(|l| l.thing != Thing::Computer && !answer.causes.iter().any(|c| c.thing == l.thing))
         .map(|l| Looked {
+            shown: label(&l.thing, &l.label),
             name: outside(&l.label),
             state: outside(&l.state),
         })
@@ -409,6 +480,11 @@ fn causes(
         &command,
     ));
     data.looked_at = looked;
+    let causes = answer.causes.iter().map(|c| &c.label);
+    data.names = causes
+        .chain(answer.looked_at.iter().map(|l| &l.label))
+        .map(|l| outside(l))
+        .collect();
     data.causes = found.into_iter().map(|c| likely(c, tz)).collect();
     data.about = answer.about.iter().map(|a| outside(a)).collect();
     data.read = answer.read.iter().map(|s| s.title()).collect();
@@ -422,43 +498,45 @@ fn text(data: &Data) -> String {
     let mut out = format!("{}\n", data.summary);
     let quoted = |text: &str| text.replace('"', "'");
     for p in &data.processes {
-        let _ = writeln!(out, "{} \"{}\": {}", p.pid, quoted(&p.name), p.why);
-        for link in &p.chain {
-            let _ = writeln!(out, "  from: {link}");
+        let said = |sentence: &str| naming(sentence, &p.names);
+        let _ = writeln!(out, "{} {}: {}", p.pid, named(&p.name), said(&p.why));
+        for step in &p.chain {
+            let _ = writeln!(out, "  from: {}", link(step).1);
         }
         for fact in &p.facts {
-            let _ = writeln!(out, "  {fact}");
+            let _ = writeln!(out, "  {}", said(fact));
         }
         for (key, value) in &p.evidence {
             let _ = writeln!(out, "  {key}: \"{}\"", quoted(value));
         }
         if let Some(ended) = &p.if_ended {
-            let _ = writeln!(out, "  if ended: {ended}");
+            let _ = writeln!(out, "  if ended: {}", said(ended));
         }
         for see in &p.see {
             let _ = writeln!(out, "  {}", common::see(see));
         }
     }
+    let said = |sentence: &str| naming(sentence, &data.names);
     for line in &data.about {
-        let _ = writeln!(out, "{line}");
+        let _ = writeln!(out, "{}", said(line));
     }
     for (i, c) in data.causes.iter().enumerate() {
-        let _ = writeln!(out, "{}. {} ({}): {}", i + 1, c.about, c.sure, c.cause);
+        let _ = writeln!(out, "{}. {} ({}): {}", i + 1, c.shown, c.sure, said(&c.cause));
         for why in &c.why {
-            let _ = writeln!(out, "   {why}");
+            let _ = writeln!(out, "   {}", said(why));
         }
         for e in &c.evidence {
             let at = e.at.as_ref().map(|t| format!(" {}", short(t))).unwrap_or_default();
             let _ = writeln!(out, "   {}{at}: \"{}\"", e.source, quoted(&e.text));
         }
         for result in &c.results {
-            let _ = writeln!(out, "   so: {result}");
+            let _ = writeln!(out, "   so: {}", said(result));
         }
         for see in &c.see {
             let _ = writeln!(out, "   {}", common::see(&see.command));
         }
         for can in &c.a_person_can {
-            let _ = writeln!(out, "   a person can {can}");
+            let _ = writeln!(out, "   a person can {}", said(can));
         }
     }
     if !data.looked_at.is_empty() {
@@ -467,9 +545,9 @@ fn text(data: &Data) -> String {
             .iter()
             .map(|l| {
                 if l.state.is_empty() {
-                    l.name.clone()
+                    l.shown.clone()
                 } else {
-                    format!("{} ({})", l.name, l.state)
+                    format!("{} ({})", l.shown, l.state)
                 }
             })
             .collect();
@@ -479,7 +557,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "Read: {}.", data.read.join(", "));
     }
     for line in &data.outside_the_computer {
-        let _ = writeln!(out, "Outside the computer: {line}");
+        let _ = writeln!(out, "Outside the computer: {}", said(line));
     }
     for more in &data.more {
         let _ = writeln!(out, "{}", more.line());
@@ -498,8 +576,11 @@ fn answer(source: &dyn Source, options: &Options, tz: &TimeZone, data: &mut Data
     let thing = |thing| Start::Thing { thing, at_us: None };
     if one && ENDINGS.iter().any(|e| asked.ends_with(e)) {
         let user = source.is_own_unit(&asked);
+        let description = source.description(&asked, user);
         let unit = thing(Thing::Unit { name: asked, user });
-        return causes(source, &unit, options, tz, data);
+        let answered = causes(source, &unit, options, tz, data);
+        data.names.extend(description.map(|d| outside(&d)));
+        return answered;
     }
     if one && asked.starts_with('/') {
         let path = match asked.trim_end_matches('/') {
@@ -538,6 +619,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::cause::made_up::ask_about;
     use sysman_data::why::{Actions, Cause as Origin};
 
@@ -598,6 +680,10 @@ mod tests {
 
         fn is_own_unit(&self, _: &str) -> bool {
             false
+        }
+
+        fn description(&self, _: &str, _: bool) -> Option<String> {
+            None
         }
 
         fn causes(&self, start: &Start) -> (Answer, bool) {
@@ -738,5 +824,90 @@ mod tests {
     fn a_folder_that_is_no_mount_is_refused_with_the_command_that_answers() {
         let why = asked(&ALL, Format::Text, "/srv/data", Here::default()).err().unwrap();
         assert!(why.contains("sysmanctl files /srv/data"), "{why}");
+    }
+
+    struct Hostile;
+
+    impl Source for Hostile {
+        fn named(&self, _: &str) -> Vec<u32> {
+            vec![1]
+        }
+
+        fn running(&self, _: u32) -> Option<(String, Why)> {
+            let why = Why {
+                cause: Origin::Orphan,
+                sentence: format!("System service {HOSTILE} (a.service)."),
+                chain: vec![
+                    HOSTILE.into(),
+                    format!("{HOSTILE} · restarted 2 times"),
+                    format!("{HOSTILE} 12"),
+                ],
+                if_you_end: Some(format!("It stays stopped until something asks for {HOSTILE}.")),
+                evidence: vec![("cgroup".into(), HOSTILE.into())],
+                notes: Vec::new(),
+                facts: vec![format!("Runs in the container {HOSTILE}.")],
+                actions: Actions {
+                    unit: Some(HOSTILE.into()),
+                    ..Actions::default()
+                },
+            };
+            Some((HOSTILE.into(), why))
+        }
+
+        fn mounted(&self, _: &str) -> std::io::Result<Option<Mounted>> {
+            Ok(Some(Mounted {
+                file_system: HOSTILE.into(),
+                watched: None,
+            }))
+        }
+
+        fn is_own_unit(&self, _: &str) -> bool {
+            false
+        }
+
+        fn description(&self, _: &str, _: bool) -> Option<String> {
+            Some(HOSTILE.into())
+        }
+
+        fn causes(&self, _: &Start) -> (Answer, bool) {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let ask = |words: &str| {
+            let options = Options {
+                words: vec![words.into()],
+                ..Options::default()
+            };
+            report(&Hostile, &options, 0, &TimeZone::UTC).unwrap().text
+        };
+        only_quoted(&ask("editor"));
+        only_quoted(&ask("/mnt"));
+        let thing = Thing::Program(HOSTILE.into());
+        let cause = Likely {
+            shown: label(&thing, HOSTILE),
+            about: HOSTILE.into(),
+            cause: format!("{HOSTILE} crashed."),
+            sure: "Very likely",
+            why: vec![format!("{HOSTILE} is using it.")],
+            evidence: Vec::new(),
+            results: vec![format!("{HOSTILE} stopped.")],
+            see: Vec::new(),
+            a_person_can: vec![format!("run: kill 5 (End {HOSTILE}.)")],
+        };
+        let data = Data {
+            names: vec![HOSTILE.into()],
+            about: vec![format!("You opened {HOSTILE} today.")],
+            causes: vec![cause],
+            looked_at: vec![Looked {
+                shown: label(&thing, HOSTILE),
+                name: HOSTILE.into(),
+                state: String::new(),
+            }],
+            ..Data::default()
+        };
+        only_quoted(&text(&data));
     }
 }

@@ -2,12 +2,13 @@ use std::fmt::Write;
 
 use jiff::tz::TimeZone;
 use serde::Serialize;
-use sysman_data::boot::compare::said::{alike, changed, failed, headline, small, unit};
+use sysman_data::boot::compare::said::{alike, failed, headline, small, unit};
 use sysman_data::boot::compare::{self, Comparison, Failed, How, Reading, Which, With};
 use sysman_data::boot::said;
 use sysman_data::boot::{self, Boot, PhaseKind, Recorded};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::changes::said as change_said;
+use crate::common::{self, More, NotRead, Options, Report, named, naming, outside, rfc3339, short, unit_named, word};
 use crate::here::REFUSED;
 
 pub const HELP: &str = "sysmanctl boot [--compare] [--limit N] [--json]
@@ -38,6 +39,8 @@ pub struct Broke {
     pub why: String,
     pub recovered: bool,
     pub said: String,
+    #[serde(skip)]
+    shown: String,
     /// "this" start or the "earlier" one.
     pub start: &'static str,
 }
@@ -55,6 +58,8 @@ pub struct Changed {
     pub at: String,
     /// It touches what differs, so it is the first to look at.
     pub near: bool,
+    #[serde(skip)]
+    shown: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +79,10 @@ pub struct Compared {
     pub alike: Option<String>,
     pub failed: Vec<Broke>,
     pub devices: Vec<String>,
+    #[serde(skip)]
+    shown_devices: Vec<String>,
+    #[serde(skip)]
+    shown_headline: String,
     pub messages: Vec<Message>,
     pub changes: Vec<Changed>,
     pub not_compared: Vec<String>,
@@ -158,11 +167,18 @@ fn seconds(us: u64) -> f64 {
 }
 
 fn broke(f: &Failed) -> Broke {
+    let whole = failed(f);
+    let name = said::display_name(&f.name);
+    let shown = match whole.strip_prefix(&name) {
+        Some(rest) => format!("{}{}", unit_named(&name), outside(rest)),
+        None => named(&whole),
+    };
     Broke {
+        shown,
         unit: outside(&f.name),
         why: outside(&f.why),
         recovered: f.recovered,
-        said: outside(&failed(f)),
+        said: outside(&whole),
         start: which_name(f.which),
     }
 }
@@ -247,7 +263,8 @@ fn compared(source: &dyn Source, boot: &Boot, options: &Options, tz: &TimeZone, 
         .iter()
         .enumerate()
         .map(|(i, c)| Changed {
-            what: outside(&changed(c)),
+            what: outside(&sysman_data::boot::compare::said::changed(c)),
+            shown: change_said(c),
             at: rfc3339(c.when.to_us, tz),
             near: i < found.near,
         })
@@ -261,8 +278,22 @@ fn compared(source: &dyn Source, boot: &Boot, options: &Options, tz: &TimeZone, 
     if let Some(why) = &found.changes_unread {
         data.not_read.push(NotRead::new("changes", outside(why)));
     }
+    let told = outside(&headline(&found));
+    let held: Vec<String> = found
+        .devices
+        .iter()
+        .map(|d| outside(&d.name))
+        .chain(found.failed.iter().map(|f| outside(&said::display_name(&f.name))))
+        .chain(found.units.iter().map(|u| outside(&said::display_name(&u.name))))
+        .collect();
     data.comparison = Some(Compared {
-        headline: outside(&headline(&found)),
+        shown_headline: naming(&told, &held),
+        shown_devices: found
+            .devices
+            .iter()
+            .map(|d| format!("{} {}", named(&d.name), outside(&d.what())))
+            .collect(),
+        headline: told,
         with: outside(&alike(&found)),
         usual: said::compared(&boots, boot),
         units,
@@ -301,9 +332,9 @@ fn text(data: &Data) -> String {
             let after = s
                 .waited_for
                 .as_ref()
-                .map(|w| format!(", after {w}"))
+                .map(|w| format!(", after {}", unit_named(w)))
                 .unwrap_or_default();
-            let _ = writeln!(out, "  {:.1} s  {}{after}", s.seconds, s.unit);
+            let _ = writeln!(out, "  {:.1} s  {}{after}", s.seconds, unit_named(&s.unit));
         }
     }
     match &data.failed_at_start {
@@ -311,28 +342,28 @@ fn text(data: &Data) -> String {
         Some(list) => {
             out.push_str("Failed at this start:\n");
             for f in list {
-                let _ = writeln!(out, "  {}", f.said);
+                let _ = writeln!(out, "  {}", f.shown);
             }
         }
         None => {}
     }
     if let Some(c) = &data.comparison {
-        let _ = writeln!(out, "Compared: {}", c.headline);
+        let _ = writeln!(out, "Compared: {}", c.shown_headline);
         let _ = writeln!(out, "{}", c.with);
         if let Some(usual) = &c.usual {
             let _ = writeln!(out, "{usual}");
         }
         for u in &c.units {
-            let _ = writeln!(out, "  {}: {}", u.unit, u.said);
+            let _ = writeln!(out, "  {}: {}", unit_named(&u.unit), u.said);
         }
         if let Some(alike) = &c.alike {
             let _ = writeln!(out, "  {alike}");
         }
         for f in &c.failed {
             let start = if f.start == "this" { "this" } else { "the earlier" };
-            let _ = writeln!(out, "  failed at {start} start only: {}", f.said);
+            let _ = writeln!(out, "  failed at {start} start only: {}", f.shown);
         }
-        for d in &c.devices {
+        for d in &c.shown_devices {
             let _ = writeln!(out, "  device: {d}");
         }
         for m in &c.messages {
@@ -341,7 +372,7 @@ fn text(data: &Data) -> String {
                 "  new at the {} start, {}x {}: \"{}\"",
                 m.start,
                 m.times,
-                m.source,
+                named(&m.source),
                 m.quoted.replace('"', "'")
             );
         }
@@ -350,7 +381,7 @@ fn text(data: &Data) -> String {
         }
         for change in &c.changes {
             let near = if change.near { "*" } else { " " };
-            let _ = writeln!(out, "  {near} {}  {}", short(&change.at), change.what);
+            let _ = writeln!(out, "  {near} {}  {}", short(&change.at), change.shown);
         }
         for n in &c.not_compared {
             let _ = writeln!(out, "{n}");
@@ -408,6 +439,7 @@ pub fn run(options: &Options) -> Report {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::boot::Link;
     use sysman_data::boot::compare::made_up;
 
@@ -548,5 +580,49 @@ mod tests {
             "{}",
             none.text
         );
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let failed = Failed {
+            name: HOSTILE.into(),
+            which: Which::This,
+            why: "exit".into(),
+            recovered: false,
+            at_us: 0,
+        };
+        let data = Data {
+            slowest_on_chain: vec![Slow {
+                unit: HOSTILE.into(),
+                seconds: 1.,
+                waited_for: Some(HOSTILE.into()),
+            }],
+            failed_at_start: Some(vec![broke(&failed)]),
+            comparison: Some(Compared {
+                headline: String::new(),
+                shown_headline: naming(&format!("{HOSTILE} failed."), &[HOSTILE.into()]),
+                with: String::new(),
+                usual: None,
+                units: vec![Apart {
+                    unit: HOSTILE.into(),
+                    how: "new",
+                    said: "only at this start".into(),
+                }],
+                alike: None,
+                failed: vec![broke(&failed)],
+                devices: Vec::new(),
+                shown_devices: vec![format!("{} was lost", named(HOSTILE))],
+                messages: vec![Message {
+                    source: HOSTILE.into(),
+                    quoted: HOSTILE.into(),
+                    times: 1,
+                    start: "this",
+                }],
+                changes: Vec::new(),
+                not_compared: Vec::new(),
+            }),
+            ..Data::default()
+        };
+        only_quoted(&text(&data));
     }
 }

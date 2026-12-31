@@ -13,7 +13,7 @@ use sysman_data::logs::time;
 use sysman_data::processes_at::{self, Gap, Grain};
 
 use crate::changes::{self, kind_name};
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, rfc3339, short, word};
 use crate::logs::{self, Group};
 
 pub const HELP: &str = "sysmanctl moment WHEN [--limit N] [--json]
@@ -212,7 +212,8 @@ fn data(ask: &Ask, log: impl FnOnce(&str, usize) -> Result<(logs::Data, bool), S
 
 fn process_line(p: &Process) -> String {
     let memory = bytes(p.memory_bytes as f64);
-    format!("  {} (pid {}): {:.1}% processor, {memory}", p.name, p.pid, p.cpu_pct)
+    let name = named(&p.name);
+    format!("  {name} (pid {}): {:.1}% processor, {memory}", p.pid, p.cpu_pct)
 }
 
 fn text(data: &Data) -> String {
@@ -254,7 +255,7 @@ fn text(data: &Data) -> String {
         Some(_) => "Within 10 minutes:\n",
     });
     for e in data.events.iter().flatten() {
-        let _ = writeln!(out, "  {}  {}", short(&e.time), e.text);
+        let _ = writeln!(out, "  {}  {}", short(&e.time), named(&e.text));
     }
     if let Some(more) = more("events") {
         let _ = writeln!(out, "  {}", more.line());
@@ -342,6 +343,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::logs::fake::entry;
     use sysman_data::processes_at::tests::{T, history, scans};
 
@@ -433,7 +435,7 @@ pub(crate) mod tests {
         let text = &report.text;
         assert!(report.answered, "{text}");
         assert!(
-            text.contains("Busiest by processor (read at 22:14:10):\n  backup (pid 40): 2.0% processor"),
+            text.contains("Busiest by processor (read at 22:14:10):\n  \"backup\" (pid 40): 2.0% processor"),
             "{text}"
         );
         assert!(
@@ -441,7 +443,7 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(
-            text.contains("1x err disk, 2023-11-14 22:14 to 2023-11-14 22:14: \"read error\""),
+            text.contains("1x err \"disk\", 2023-11-14 22:14 to 2023-11-14 22:14: \"read error\""),
             "{text}"
         );
         assert!(
@@ -565,5 +567,30 @@ pub(crate) mod tests {
         assert_eq!(at("yesterday 15:00"), ago(86_400));
         assert!(at("today 19:40").unwrap().unwrap_err().1.contains("still to come"));
         assert!(at("soon").is_err());
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let process = Process {
+            name: HOSTILE.into(),
+            pid: 2,
+            cpu_pct: 1.,
+            memory_bytes: 1,
+        };
+        let at = us(T);
+        let log = logs::of_entries("prio:warning", &[entry(at, 3, HOSTILE, "m", &[])], at, 5);
+        let data = Data {
+            time: "2023-11-14T22:14:10+00:00".into(),
+            processes_at: Some("2023-11-14T22:14:10+00:00".into()),
+            by_processor: vec![process],
+            events: Some(vec![Happening {
+                time: "2023-11-14T22:14:10+00:00".into(),
+                kind: "crash",
+                text: format!("{HOSTILE} crashed"),
+            }]),
+            log: log.groups,
+            ..Data::default()
+        };
+        only_quoted(&text(&data));
     }
 }

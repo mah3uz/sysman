@@ -6,6 +6,8 @@
   for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
   try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.
   It restarts only your own services, and asks first. What Insights showed is under **Findings**.
+- **`sysmanctl`:** names that programs and files chose are in quotation marks, so they can't pass for its own words; a log
+  source that is only the program's own word has `"program_checked": false` in JSON, and `logs` no longer gives `cursor`.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.

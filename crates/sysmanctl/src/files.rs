@@ -8,7 +8,7 @@ use serde::Serialize;
 use sysman_data::format::{bytes, plural};
 use sysman_data::open_files::{self, Cancel, Found, Grouped, Target, Users};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, shorten, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, shorten, unit_named, word};
 use crate::processes::{COMMAND_CHARS, command_line};
 
 pub const HELP: &str = "sysmanctl files PATH|PID [--limit N] [--json]
@@ -290,8 +290,8 @@ fn of_process(source: &dyn Source, pid: u32, limit: Option<usize>, data: &mut Da
             "at least "
         };
         data.summary = format!(
-            "Process {pid} \"{}\" has {at_least}{} open, {gone} of them deleted.",
-            shown.name,
+            "Process {pid} {} has {at_least}{} open, {gone} of them deleted.",
+            named(&shown.name),
             plural(count, "file", "files")
         );
         data.programs.push(shown);
@@ -366,8 +366,8 @@ fn deleted(source: &dyn Source, limit: usize, alone: bool, data: &mut Data) -> b
 }
 
 fn who(pid: u32, name: &str, user: Option<&str>) -> String {
-    let user = user.map(|u| format!(" user {u}")).unwrap_or_default();
-    format!("{pid} \"{}\"{user}", name.replace('"', "'"))
+    let user = user.map(|u| format!(" user {}", unit_named(u))).unwrap_or_default();
+    format!("{pid} {}{user}", named(name))
 }
 
 fn text(data: &Data) -> String {
@@ -393,7 +393,7 @@ fn text(data: &Data) -> String {
                 (true, None) => " (deleted)".into(),
                 _ => String::new(),
             };
-            let _ = writeln!(out, "  {}: {}{kind}{gone}", how.join(", "), f.path);
+            let _ = writeln!(out, "  {}: {}{kind}{gone}", how.join(", "), named(&f.path));
         }
         if p.more_files > 0 {
             let more = plural(p.more_files as usize, "more file", "more files");
@@ -408,7 +408,7 @@ fn text(data: &Data) -> String {
         }
     }
     for f in &data.deleted_files {
-        let _ = writeln!(out, "{}  {}", bytes(f.held_bytes as f64), f.path);
+        let _ = writeln!(out, "{}  {}", bytes(f.held_bytes as f64), named(&f.path));
         for h in &f.held_by {
             let _ = writeln!(out, "  held by {}", who(h.pid, &h.name, h.user.as_deref()));
         }
@@ -419,7 +419,7 @@ fn text(data: &Data) -> String {
     if !data.mounts_inside.is_empty() {
         let _ = writeln!(out, "Mounted inside it, and to be unmounted before it:");
         for m in &data.mounts_inside {
-            let _ = writeln!(out, "  {m}");
+            let _ = writeln!(out, "  {}", named(m));
         }
     }
     if let Some(more) = &data.more {
@@ -471,6 +471,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use schema::open_files::{Dev, Entry, Held, Holder as Held_, Missed};
 
     use super::*;
@@ -609,9 +610,9 @@ mod tests {
     fn a_busy_disk_names_who_holds_it_without_passwords_or_escapes_from_file_names() {
         let text = shown(&ALL, Format::Text, &["/mnt/my disk"], |_| {}).text;
         assert!(text.starts_with("2 programs use it.\n"), "{text}");
-        assert!(text.contains("working folder: /mnt/my disk/evil name"), "{text}");
+        assert!(text.contains("working folder: \"/mnt/my disk/evil name\""), "{text}");
         assert!(
-            text.contains("open for writing: /mnt/my disk/old.log (deleted, still takes 4.8 MB)"),
+            text.contains("open for writing: \"/mnt/my disk/old.log\" (deleted, still takes 4.8 MB)"),
             "{text}"
         );
         assert!(text.contains("Mounted inside it"), "{text}");
@@ -710,5 +711,80 @@ mod tests {
         assert!(matches!(asked(&options("123")), Ok(Asked::Pid(123))));
         assert!(matches!(asked(&options("./123")), Ok(Asked::Path("./123"))));
         assert!(asked(&Options::default()).is_err());
+    }
+
+    struct Hostile;
+
+    impl Source for Hostile {
+        fn users(&self, _: &Path) -> Result<Users, String> {
+            let mut one = process(7);
+            one.entries = vec![entry(Use::Write, HOSTILE, true, 5)];
+            Ok(Users {
+                found: Found {
+                    answer: Answer {
+                        processes: vec![one],
+                        ..Answer::default()
+                    },
+                    others: None,
+                },
+                mount: Some(1),
+                mounts_inside: vec![HOSTILE.into()],
+            })
+        }
+
+        fn open_of(&self, pid: u32) -> Result<Found<Answer>, String> {
+            Ok(Found {
+                answer: self
+                    .users(Path::new("/"))
+                    .map(|u| u.found.answer)
+                    .inspect(|_| assert!(pid > 0))?,
+                others: None,
+            })
+        }
+
+        fn deleted(&self) -> Result<Found<Deleted>, String> {
+            let file = Held {
+                path: HOSTILE.into(),
+                dev: Dev(8, 1),
+                ino: 1,
+                size: 1,
+                held: 1,
+                memory: false,
+                holders: vec![Held_ {
+                    pid: 7,
+                    start_ticks: 0,
+                    uid: Some(1000),
+                }],
+                more_holders: 0,
+            };
+            Ok(Found {
+                answer: Deleted {
+                    files: vec![file],
+                    ..Deleted::default()
+                },
+                others: None,
+            })
+        }
+
+        fn program(&self, _: u32, _: Option<u32>) -> Named {
+            Named {
+                name: HOSTILE.into(),
+                user: Some(HOSTILE.into()),
+                command: HOSTILE.into(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        for (path, deleted) in [(Some(HOSTILE), false), (Some("7"), false), (None, true)] {
+            let options = Options {
+                words: path.iter().map(|p| (*p).to_owned()).collect(),
+                deleted,
+                limit: Some(1),
+                ..Options::default()
+            };
+            only_quoted(&report(&Hostile, &options, 0, &TimeZone::UTC).unwrap().text);
+        }
     }
 }

@@ -9,7 +9,7 @@ use sysman_data::changes::{Change, Changes, Kind, LeftOut, PackageChange, Subjec
 use sysman_data::events;
 use sysman_data::logs::time;
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, rfc3339, short, unit_named, word};
 
 pub const HELP: &str = "sysmanctl changes [--since WHEN] [--limit N] [--json]
 What changed on this computer, newest first. WHEN: 2h, 3d, yesterday, tue, 2026-12-01,
@@ -29,6 +29,8 @@ pub struct Entry {
     pub by: bool,
     pub kind: String,
     pub text: String,
+    #[serde(skip)]
+    shown: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +138,24 @@ fn subject_name(subject: Subject) -> &'static str {
     }
 }
 
+/// What the change says, with the name in it quoted.
+pub fn said(change: &Change) -> String {
+    let name = match change.kind {
+        Kind::Event(events::Kind::UncleanEnd) => return change.says(),
+        Kind::Event(_) => return named(&change.name),
+        // "Linux" and "BIOS" are this program's words
+        Kind::Kernel | Kind::Firmware => outside(&change.name),
+        Kind::Package(_)
+        | Kind::UnitEnabled
+        | Kind::UnitMasked
+        | Kind::UnitLinkRemoved
+        | Kind::BeganFailing
+        | Kind::StoppedFailing => unit_named(&change.name),
+        _ => named(&change.name),
+    };
+    format!("{name} {}", outside(&change.what()))
+}
+
 fn entry(change: &Change, tz: &TimeZone) -> Entry {
     let others = match change.more {
         0 => String::new(),
@@ -146,6 +166,7 @@ fn entry(change: &Change, tz: &TimeZone) -> Entry {
         by: change.when.to_us - change.when.from_us > SAME_MOMENT_US,
         kind: kind_name(change.kind).into(),
         text: outside(&format!("{}{others}", change.says())),
+        shown: format!("{}{others}", said(change)),
     }
 }
 
@@ -153,7 +174,7 @@ fn entry(change: &Change, tz: &TimeZone) -> Entry {
 fn left_out(all: &[LeftOut], limit: usize) -> (Vec<NotRead>, Option<(usize, usize)>) {
     let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
     for l in all {
-        let path = outside(&l.path.to_string_lossy());
+        let path = l.path.to_string_lossy().into_owned();
         match groups.iter_mut().find(|g| g.0 == l.why) {
             Some(group) => group.1.push(path),
             None => groups.push((&l.why, vec![path])),
@@ -172,7 +193,11 @@ fn left_out(all: &[LeftOut], limit: usize) -> (Vec<NotRead>, Option<(usize, usiz
             } else {
                 String::new()
             };
-            NotRead::new(&format!("{}{more}", paths.join(", ")), outside(why))
+            let list = |quote: fn(&str) -> String| {
+                let paths: Vec<String> = paths.iter().map(|p| quote(p)).collect();
+                format!("{}{more}", paths.join(", "))
+            };
+            NotRead::listed(list(outside), list(named), outside(why))
         })
         .collect();
     (lines, (hidden > 0).then_some((hidden, longest)))
@@ -226,7 +251,7 @@ fn text(data: &Data) -> String {
     }
     for c in &data.changes {
         let by = if c.by { "by " } else { "" };
-        let _ = writeln!(out, "{by}{}  {}", short(&c.time), c.text);
+        let _ = writeln!(out, "{by}{}  {}", short(&c.time), c.shown);
     }
     for more in &data.more {
         let _ = writeln!(out, "{}", more.line());
@@ -269,6 +294,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::changes::{Check, Kind, PackageChange, Source, Subject, When};
 
     use super::*;
@@ -370,7 +396,7 @@ mod tests {
             .collect();
         let text = shown(&read, Format::Text, None).text;
         assert!(
-            text.contains("\n  /etc/0, /etc/1, /etc/2 and 2 more: Not allowed to look in it"),
+            text.contains("\n  \"/etc/0\", \"/etc/1\", \"/etc/2\" and 2 more: Not allowed to look in it"),
             "{text}"
         );
         assert!(
@@ -404,6 +430,33 @@ mod tests {
         assert_eq!(at("Yesterday"), Some(us("2026-12-30T00:00:00Z")));
         for bad in ["soon", "", "2027-01-01", "tue soon"] {
             assert_eq!(at(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let kinds = [
+            Kind::Package(PackageChange::Upgraded),
+            Kind::UnitMasked,
+            Kind::FileWritten,
+            Kind::DeviceAdded,
+            Kind::Event(events::Kind::Crash),
+        ];
+        for kind in kinds {
+            let change = Change {
+                kind,
+                ..package(HOSTILE, "2026-03-02T10:00:00Z")
+            };
+            let read = Changes {
+                changes: vec![change],
+                checked: Vec::new(),
+                left_out: vec![LeftOut {
+                    path: HOSTILE.into(),
+                    why: "Not allowed to look in it".into(),
+                }],
+                cut: false,
+            };
+            only_quoted(&shown(&read, Format::Text, None).text);
         }
     }
 }

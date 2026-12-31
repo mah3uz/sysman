@@ -6,7 +6,7 @@ use sysman_data::insights::Severity;
 use sysman_data::now::{Item, Kind, Now, Subject, Target, Verdict};
 use sysman_data::units::{Id, log};
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, named, naming, outside, rfc3339, short, unit_named, word};
 use crate::here::{Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl now [--limit N] [--json]
@@ -28,6 +28,8 @@ pub struct Entry {
     pub severity: String,
     pub kind: String,
     pub text: String,
+    #[serde(skip)]
+    shown: String,
     pub evidence: Vec<String>,
     pub quoted: Vec<Quoted>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +131,35 @@ fn verdict_name(verdict: Verdict) -> &'static str {
     }
 }
 
+/// The item's sentence with the names in it quoted.
+fn sentence(item: &Item) -> String {
+    let text = outside(&item.text);
+    match (&item.target, item.kind) {
+        (Target::Unit { name, .. }, _) => naming(&text, &[outside(name)]),
+        (Target::Alert(_), _) => named(&text),
+        (Target::Mount(mount), _) => match text.strip_prefix(&outside(mount)) {
+            Some(rest) => format!("{}{rest}", named(mount)),
+            None => named(&text),
+        },
+        // a list of names after the count
+        (Target::Times { .. }, Kind::Crashes | Kind::MemoryKills) => listed(&text, "24 hours: ", named),
+        (_, Kind::Restart) => listed(&text, "finish updating ", unit_named),
+        _ => text,
+    }
+}
+
+fn listed(text: &str, after: &str, quote: fn(&str) -> String) -> String {
+    let Some((start, list)) = text.split_once(after) else {
+        return text.to_owned();
+    };
+    let (list, others) = match list.strip_suffix(" and others") {
+        Some(list) => (list, " and others"),
+        None => (list, ""),
+    };
+    let names: Vec<String> = list.split(", ").map(quote).collect();
+    format!("{start}{after}{}{others}", names.join(", "))
+}
+
 fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
     let since = |us: u64| {
         let local = rfc3339(us, tz);
@@ -165,7 +196,7 @@ fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
                 _ => None,
             }
         }
-        Target::Mount(mount) => Some(format!("sysmanctl why {}", word(&outside(mount)))),
+        Target::Mount(mount) => Some(format!("sysmanctl why {}", word(mount))),
         Target::None => match item.kind {
             Kind::MemoryPressure => Some("cat /proc/pressure/memory".into()),
             Kind::Restart => Some("uname -r".into()),
@@ -177,6 +208,7 @@ fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
         severity: severity_name(item.severity).into(),
         kind: kind_name(item.kind).into(),
         text: outside(&item.text),
+        shown: sentence(item),
         evidence,
         quoted: failed
             .said
@@ -207,7 +239,7 @@ fn data(now: &Now, limit: usize, tz: &TimeZone, failed: impl Fn(&str, bool) -> F
                 _ => Failure::default(),
             };
             if let (Target::Unit { name, .. }, Some(why)) = (&item.target, &failure.unread) {
-                not_read.push(NotRead::new(&format!("log of {}", outside(name)), outside(why)));
+                not_read.push(NotRead::of_name("log of ", name, outside(why), unit_named));
             }
             entry(item, &failure, tz)
         })
@@ -238,7 +270,7 @@ fn text(data: &Data) -> String {
         }
     }
     for item in &data.items {
-        let _ = writeln!(out, "- {}: {}", item.severity, item.text);
+        let _ = writeln!(out, "- {}: {}", item.severity, item.shown);
         for fact in &item.evidence {
             let _ = writeln!(out, "  {fact}");
         }
@@ -288,6 +320,7 @@ pub fn run(options: &Options) -> Report {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use sysman_data::now::{Clock, Disks, Inputs, assess};
     use sysman_data::units::Listed;
 
@@ -414,5 +447,39 @@ mod tests {
             text.contains("2 more of the items. Show all: sysmanctl now --limit 3"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let failed = text(&data(&made_up(&[HOSTILE], false), LIMIT, &TimeZone::UTC, |_, _| {
+            Failure {
+                unread: Some("no journal".into()),
+                ..Failure::default()
+            }
+        }));
+        only_quoted(&failed);
+        let times = |kind| Item {
+            kind,
+            severity: Severity::Warning,
+            text: format!("2 crashes in the last 24 hours: {HOSTILE}, {HOSTILE} and others"),
+            target: Target::Times {
+                from_us: AT,
+                to_us: AT,
+                behind: None,
+            },
+        };
+        let full = Item {
+            text: format!("{HOSTILE}: full in 2 days at this rate"),
+            target: Target::Mount(HOSTILE.into()),
+            ..times(Kind::DiskFilling)
+        };
+        let restart = Item {
+            text: format!("A restart is needed to finish updating {HOSTILE}"),
+            target: Target::None,
+            ..times(Kind::Restart)
+        };
+        for item in [times(Kind::Crashes), full, restart] {
+            only_quoted(&format!("- {}", sentence(&item)));
+        }
     }
 }
