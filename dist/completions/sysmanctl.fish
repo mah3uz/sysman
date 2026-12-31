@@ -2,7 +2,7 @@ function __sysmanctl_option -a condition option
     switch $option
         case by
             complete -c sysmanctl -n $condition -l $option -xa 'cpu memory disk started'
-        case limit since
+        case limit since for
             complete -c sysmanctl -n $condition -l $option -x
         case '*'
             complete -c sysmanctl -n $condition -l $option
@@ -29,3 +29,4 @@ __sysmanctl_command connections 'who talks to whom, open ports' listening json l
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help
+__sysmanctl_command agent 'teach your AI agents this computer' yes for replace help

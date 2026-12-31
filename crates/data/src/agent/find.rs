@@ -215,6 +215,8 @@ const UNTRIED: &[(&str, &str)] = &[
     ("Amp", "amp"),
     ("Mistral Vibe", "vibe"),
     ("Cline", "cline"),
+    ("Antigravity", "agy"),
+    ("Grok", "grok"),
 ];
 
 /// Settings of the user can allow commands beforehand or run hooks; without them each change is asked for.

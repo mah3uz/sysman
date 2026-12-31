@@ -1,6 +1,6 @@
 .TH SYSMANCTL 1 "" "sysman" "User Commands"
 .SH NAME
-sysmanctl \- the state of this computer, read only
+sysmanctl \- the state of this computer
 .SH SYNOPSIS
 .B sysmanctl
 .I command
@@ -10,7 +10,9 @@ sysmanctl \- the state of this computer, read only
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
 Says in the terminal what this computer is, what needs attention, what changed
-and what the system log says. It changes nothing and needs no display.
+and what the system log says. It needs no display. It reads only, except
+.BR agent ,
+which writes its own skill files when you agree.
 .SH COMMANDS
 .TP
 \fBabout\fR
@@ -44,6 +46,12 @@ lists them all.
 .TP
 \fBmoment\fR \fIWHEN\fR
 What went on at one time: busy programs, load, memory, events and errors.
+.TP
+\fBagent\fR [\fIstatus\fR|\fIsetup\fR|\fIremove\fR] [\fB\-\-yes\fR] [\fB\-\-for\fR \fINAME\fR] [\fB\-\-replace\fR]
+Writes a skill about this computer for the AI agents you use, after showing the
+files and asking;
+.B remove
+takes it away again. Pages you changed are left alone.
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
@@ -85,6 +93,21 @@ For
 .BR logs :
 groups of alike messages, most frequent first.
 .TP
+\fB\-\-yes\fR
+For
+.BR agent :
+do not ask. Nothing is then added to an agent's own settings.
+.TP
+\fB\-\-for\fR \fINAME\fR
+For
+.BR agent :
+one agent only.
+.TP
+\fB\-\-replace\fR
+For
+.BR agent :
+write over pages you changed and keep yours as .bak.
+.TP
 \fB\-\-help\fR
 How to use sysmanctl or one command.
 .TP
@@ -110,6 +133,14 @@ Your own notes, added at the end of
 The history that
 .B sysmand
 records.
+.TP
+.I ~/.agents/skills/linux\-system\-state, ~/.claude/skills/linux\-system\-state
+The skill that
+.B agent setup
+writes.
+.TP
+.I ~/.local/state/sysman/agent\-skill.json
+What it wrote, so that it can be told from your changes and taken back.
 .PP
 .B XDG_CONFIG_HOME
 and

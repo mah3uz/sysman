@@ -30,6 +30,10 @@ pub struct Options {
     pub all: bool,
     pub user: bool,
     pub listening: bool,
+    pub yes: bool,
+    pub replace: bool,
+    /// The agent `agent setup` is to set up alone.
+    pub only: Option<String>,
     pub here: Here,
 }
 

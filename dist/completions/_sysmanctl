@@ -10,6 +10,7 @@ local -a table=(
     changes    'what changed, newest first'   '--since --json --limit --help'
     logs       'search the system log'        '--similar --json --limit --help'
     moment     'what went on at one time'     '--json --limit --help'
+    agent      'teach your AI agents this computer' '--yes --for --replace --help'
 )
 local -a global=(--json --limit --help --version)
 
@@ -23,7 +24,7 @@ done
 
 case ${words[CURRENT-1]} in
 --by) compadd cpu memory disk started && return ;;
---limit | --since) return 1 ;;
+--limit | --since | --for) return 1 ;;
 esac
 for word in "${(@)words[2,CURRENT-1]}"; do
     [[ -n $word && -n ${options[$word]-} ]] && command=$word && break

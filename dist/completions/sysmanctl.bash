@@ -8,13 +8,14 @@ _sysmanctl() {
         [changes]='--since --json --limit --help'
         [logs]='--similar --json --limit --help'
         [moment]='--json --limit --help'
+        [agent]='--yes --for --replace --help'
     )
     local global='--json --limit --help --version'
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} command='' word
     COMPREPLY=()
     case $prev in
     --by) mapfile -t COMPREPLY < <(compgen -W 'cpu memory disk started' -- "$cur") && return ;;
-    --limit | --since) return ;;
+    --limit | --since | --for) return ;;
     esac
     for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
         [[ -n $word && -n ${commands[$word]-} ]] && command=$word && break
