@@ -122,6 +122,7 @@ pub(super) fn world<'a>(here: &Here, help: &'a str, mcp: bool) -> World<'a> {
         date: Zoned::now().date().to_string(),
         mcp,
         sandbox: here.limited,
+        patience: super::PATIENCE,
         home,
     }
 }
