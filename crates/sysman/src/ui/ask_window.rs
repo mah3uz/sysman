@@ -67,7 +67,8 @@ impl AskWindow {
             _watching: [
                 cx.observe_window_bounds(window, |this, window, _| {
                     if !shell::laid_out(window) {
-                        this.size = Some(window.bounds().size);
+                        // without the shadow around it, or it would grow with every opening
+                        this.size = Some(window.inner_window_bounds().get_bounds().size);
                     }
                 }),
                 cx.observe_window_activation(window, |this, window, cx| {

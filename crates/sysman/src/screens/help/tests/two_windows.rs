@@ -151,6 +151,26 @@ fn only_the_window_that_showed_the_whole_card_can_allow_it(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_card_that_is_cut_off_by_a_smaller_window_is_read_again_before_a_yes(cx: &mut TestAppContext) {
+    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(8));
+    let mut scene = Scene::command(&long, cx);
+    let mut small = small(scene.cx);
+    small.simulate_resize(size(px(460.), px(900.)));
+    draw(&mut small);
+    scene.pass(REST * 2);
+    small.simulate_resize(LEAST);
+    draw(&mut small);
+    draw(&mut small);
+    scene.pass(REST * 2);
+    draw(&mut small);
+    press("card-allow", &mut small);
+    assert!(
+        scene.waits(),
+        "its last line was not on the screen when the user said yes"
+    );
+}
+
+#[gpui::test]
 fn a_card_that_was_answered_in_one_window_takes_no_answer_in_the_other(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
     let mut small = small(scene.cx);

@@ -16,6 +16,7 @@ pub struct Guard {
     still_since: Option<Instant>,
     /// Its end was on the screen, since it says what it says now.
     read: bool,
+    end_in_sight: bool,
     in_sight: bool,
 }
 
@@ -27,13 +28,18 @@ impl Guard {
         (self.at, self.in_sight) = (Some(at), in_sight);
         if moved {
             self.still_since = Some(now);
+            // it became smaller, and what is cut off now may never have been seen
+            self.read &= self.end_in_sight;
         }
         moved
     }
 
     /// With each drawing: whether the end of the card is on the screen. True when it is for the first time.
-    pub fn end(&mut self, mark: Mark, in_sight: bool) -> bool {
+    pub fn end(&mut self, mark: Mark, in_sight: bool, now: Instant) -> bool {
         self.turn_to(mark);
+        // it was there only until the card took the size that the window has room for
+        self.read &= in_sight || self.is_still(now);
+        self.end_in_sight = in_sight;
         in_sight && !std::mem::replace(&mut self.read, true)
     }
 
@@ -56,10 +62,12 @@ impl Guard {
     }
 
     pub fn allows(&self, mark: Mark, now: Instant) -> bool {
-        let still = self
-            .still_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= REST);
-        self.mark == Some(mark) && self.read && self.in_sight && still
+        self.mark == Some(mark) && self.read && self.in_sight && self.is_still(now)
+    }
+
+    fn is_still(&self, now: Instant) -> bool {
+        self.still_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= REST)
     }
 }
 
@@ -82,15 +90,25 @@ mod tests {
         assert!(!guard.allows(one, after(9999)), "nothing was drawn");
         guard.drawn(one, at(5.), true, start);
         assert!(!guard.allows(one, after(5000)), "its end was not seen");
-        guard.end(one, true);
+        guard.end(one, true, start);
         assert!(!guard.allows(one, after(999)) && guard.allows(one, after(1000)));
         guard.drawn(one, at(6.), true, after(2000));
         assert!(!guard.allows(one, after(2999)), "it moved under the pointer");
         assert!(guard.allows(one, after(3000)), "what was read stays read");
         assert!(!guard.allows(other, after(9000)), "it says something else now");
+        guard.end(one, false, after(3000));
+        assert!(guard.allows(one, after(3000)), "the user scrolled back");
+        guard.drawn(one, at(7.), true, after(3000));
+        assert!(
+            !guard.is_read(one),
+            "it became smaller, and what is cut off now may never have been seen"
+        );
+        guard.end(one, true, after(3000));
+        guard.end(one, false, after(3500));
+        assert!(!guard.is_read(one), "its end was there for a moment only");
         guard.drawn(other, at(6.), true, after(4000));
         assert!(!guard.is_read(other) && !guard.allows(other, after(9000)));
-        guard.end(other, true);
+        guard.end(other, true, after(4000));
         guard.drawn(other, at(6.), false, after(5000));
         assert!(!guard.allows(other, after(9000)), "nobody can see the button");
     }
