@@ -421,7 +421,7 @@ fn together(mut changes: Vec<Change>) -> Vec<Update> {
 }
 
 fn updates(from_us: u64, to_us: u64) -> Vec<Update> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(demo) = super::demo::get() {
         return demo_updates(&demo.dir, from_us, to_us);
     }
@@ -432,7 +432,7 @@ fn updates(from_us: u64, to_us: u64) -> Vec<Update> {
     together(changes::load_packages(from_us, to_us, &AtomicBool::new(false)).changes)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 fn demo_updates(dir: &std::path::Path, from_us: u64, to_us: u64) -> Vec<Update> {
     let all = journal::packages::read_history_in(dir, from_us, &jiff::tz::TimeZone::system());
     let update = |t: journal::packages::Transaction| {

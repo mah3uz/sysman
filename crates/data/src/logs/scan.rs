@@ -175,7 +175,7 @@ pub fn now_us() -> u64 {
 }
 
 pub fn current_boot_id() -> String {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(demo) = super::demo::get() {
         return demo.boot.clone();
     }
@@ -185,7 +185,7 @@ pub fn current_boot_id() -> String {
 }
 
 fn package_history(from_us: u64) -> Result<Vec<Transaction>> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(demo) = super::demo::get() {
         return Ok(packages::read_history_in(
             &demo.dir,

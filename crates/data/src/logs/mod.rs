@@ -86,7 +86,7 @@ pub fn open_journal() -> Result<Journal> {
     if let Some(paths) = walk::made_up::instead() {
         return Journal::open_files(&paths);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(demo) = demo::get() {
         return Journal::open_files(std::slice::from_ref(&demo.journal));
     }

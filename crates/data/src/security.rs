@@ -1,5 +1,5 @@
 pub mod blocked;
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 pub mod demo;
 mod digest;
 pub mod recorded;
@@ -164,7 +164,7 @@ fn sign_in_lines(scope: &Scope) -> Filter {
 }
 
 fn read(scope: &Scope, stop: &AtomicBool, lines: &AtomicU64) -> Result<Book> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(book) = demo::book(scope) {
         return Ok(book);
     }

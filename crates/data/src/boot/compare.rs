@@ -1,5 +1,5 @@
 mod kernel_log;
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 pub mod made_up;
 mod read;
 #[cfg(test)]
