@@ -18,6 +18,7 @@ use super::group::Group;
 use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
 use super::limit::{self, Held, Power};
 use super::message::{Message, Takes, last_words, plain};
+use super::setup;
 use super::step::{Fields, Given, Kind, Step, begins};
 use super::tree::{self, Use};
 use crate::router::{self, Way};
@@ -165,6 +166,8 @@ impl Talk {
     ) -> Result<(Self, Receiver<Event>), Trouble> {
         let failed = |e: io::Error| Trouble::NotStarted(e.to_string());
         let held = limit::held();
+        let in_use = launch.in_use.as_deref().map(setup::hold).transpose();
+        let in_use = in_use.map_err(Trouble::NotStarted)?;
         let place = Place::make(state, launch.settings.as_ref()).map_err(failed)?;
         let kept = keep::start(&job(launch, &place)).map_err(|e| {
             place.clear();
@@ -219,7 +222,10 @@ impl Talk {
             stored: 0,
             stray: 0,
         };
-        thread::spawn(move || session.run((child, control), &place, &inbox, &credits, &said));
+        thread::spawn(move || {
+            session.run((child, control), &place, &inbox, &credits, &said);
+            drop(in_use);
+        });
         let talk = Self {
             orders,
             keeper,
@@ -345,7 +351,11 @@ fn job(launch: &Launch, place: &Place) -> Job {
             .iter()
             .map(|(name, value)| (name.clone(), value.replace(TEMPORARY, &temporary))),
     );
-    let mut writable = limit::narrow(launch.own.iter().cloned(), &std::env::home_dir().unwrap_or_default());
+    let mut writable = limit::narrow(
+        launch.own.iter().cloned(),
+        &std::env::home_dir().unwrap_or_default(),
+        &setup::root(),
+    );
     writable.extend([place.work.clone(), place.temporary.clone()]);
     Job {
         program: launch.program.clone(),
@@ -358,6 +368,14 @@ fn job(launch: &Launch, place: &Place) -> Job {
             Hold::Nothing
         },
     }
+}
+
+pub(super) fn hello() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL,
+        "clientCapabilities": {},
+        "clientInfo": { "name": "sysman", "title": "sysman", "version": env!("CARGO_PKG_VERSION") },
+    })
 }
 
 fn read_lines(stdout: File, tx: &Sender<In>, credit: &SyncSender<()>) {
@@ -392,7 +410,7 @@ fn read_words(words: File, tx: &Sender<In>) {
     tx.send(In::Gone).ok();
 }
 
-fn read_errors(mut stderr: File) -> Vec<u8> {
+pub(super) fn read_errors(mut stderr: File) -> Vec<u8> {
     let mut last = VecDeque::new();
     let mut block = [0; 4096];
     while let Ok(n @ 1..) = stderr.read(&mut block) {
@@ -542,15 +560,7 @@ impl Session {
     }
 
     fn talk(&mut self, inbox: &Receiver<In>, credits: &Receiver<()>, told: &mut Told) -> Going {
-        self.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL,
-                "clientCapabilities": {},
-                "clientInfo": { "name": "sysman", "title": "sysman", "version": env!("CARGO_PKG_VERSION") },
-            }),
-            self.patience.start,
-        );
+        self.request("initialize", hello(), self.patience.start);
         loop {
             let message = match self.deadline {
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),

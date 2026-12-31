@@ -519,6 +519,7 @@ pub(crate) fn launch(manner: &str) -> Launch {
         settings: None,
         meta: None,
         own: vec![],
+        in_use: None,
     }
 }
 
