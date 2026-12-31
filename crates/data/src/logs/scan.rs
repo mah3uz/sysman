@@ -32,7 +32,7 @@ const FIELD_LIMIT: usize = 2048;
 const SEARCH_LIMIT: usize = 64 * 1024;
 const HASH_BYTES: usize = 1024;
 pub(super) const LOCATE_WINDOW: usize = 64;
-const UNIT_FIELDS: &[&str] = &[
+pub(super) const UNIT_FIELDS: &[&str] = &[
     "_SYSTEMD_UNIT",
     "_SYSTEMD_USER_UNIT",
     "UNIT",
@@ -381,7 +381,6 @@ impl Builder {
         self.published + self.out.rows.len()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn add_entry(&mut self, e: &Entry) {
         self.add_hashed(e, entry_hash(e));
     }

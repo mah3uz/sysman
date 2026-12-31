@@ -20,6 +20,9 @@ pub struct Options {
     pub format: Format,
     pub limit: Option<usize>,
     pub since: Option<String>,
+    /// The query of `logs`, or the time of `moment`.
+    pub words: Vec<String>,
+    pub similar: bool,
 }
 
 pub struct Report {

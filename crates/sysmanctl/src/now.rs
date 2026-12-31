@@ -325,6 +325,7 @@ mod tests {
             format,
             limit,
             since: None,
+            ..Options::default()
         };
         report(now, &options, AT, &TimeZone::UTC, said)
     }

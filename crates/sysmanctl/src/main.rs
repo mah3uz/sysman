@@ -1,6 +1,7 @@
 mod about;
 mod changes;
 mod common;
+mod logs;
 mod now;
 
 use std::io::Write;
@@ -13,6 +14,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   about     what this computer is            sysmanctl about
   now       what needs attention now         sysmanctl now
   changes   what changed, newest first       sysmanctl changes --since 2h
+  logs      search the system log            sysmanctl logs unit:sshd since:1h
 
 Options of every command:
   --json       one JSON object instead of text
@@ -24,6 +26,7 @@ enum Command {
     About,
     Now,
     Changes,
+    Logs,
 }
 
 impl Command {
@@ -32,6 +35,7 @@ impl Command {
             "about" => Some(Self::About),
             "now" => Some(Self::Now),
             "changes" => Some(Self::Changes),
+            "logs" => Some(Self::Logs),
             _ => None,
         }
     }
@@ -41,6 +45,7 @@ impl Command {
             Self::About => about::HELP,
             Self::Now => now::HELP,
             Self::Changes => changes::HELP,
+            Self::Logs => logs::HELP,
         }
     }
 }
@@ -71,6 +76,10 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                         .ok_or("--since needs a time, such as 2h or yesterday.")?
                         .clone(),
                 );
+            }
+            "--similar" if command == Some(Command::Logs) => options.similar = true,
+            word if command == Some(Command::Logs) && !word.starts_with("--") => {
+                options.words.push(word.to_owned());
             }
             word if command.is_none() && !word.starts_with('-') => {
                 command = Some(
@@ -111,6 +120,10 @@ fn main() -> ExitCode {
                 Ok(report) => report,
                 Err(why) => return bad(&why),
             },
+            Command::Logs => match logs::run(&options) {
+                Ok(report) => report,
+                Err(why) => return bad(&why),
+            },
         },
     };
     let mut out = std::io::stdout().lock();
@@ -143,6 +156,8 @@ mod tests {
             "now --since 2h",
             "changes --limit 0",
             "changes --since",
+            "logs --jsno",
+            "now --similar",
             "--json",
         ] {
             let why = parsed(bad).expect_err(bad);
@@ -152,7 +167,7 @@ mod tests {
 
     #[test]
     fn each_command_has_its_own_help_with_an_example() {
-        for name in ["about", "now", "changes"] {
+        for name in ["about", "now", "changes", "logs"] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
             };

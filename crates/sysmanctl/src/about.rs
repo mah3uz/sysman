@@ -502,6 +502,7 @@ mod tests {
             format,
             limit: Some(limit),
             since: None,
+            ..Options::default()
         };
         report(made_up(), &options, 0).text
     }
@@ -551,6 +552,7 @@ mod tests {
             format: Format::Text,
             limit: None,
             since: None,
+            ..Options::default()
         };
         let text = report(data, &options, 0).text;
         assert!(

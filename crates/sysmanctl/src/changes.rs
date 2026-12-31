@@ -313,6 +313,7 @@ mod tests {
             format,
             limit,
             since: None,
+            ..Options::default()
         };
         let now = us("2026-03-03T00:00:00Z");
         report(

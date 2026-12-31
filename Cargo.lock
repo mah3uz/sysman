@@ -7278,12 +7278,14 @@ dependencies = [
 name = "sysmanctl"
 version = "0.3.0"
 dependencies = [
+ "anyhow",
  "jiff",
  "rustix",
  "serde",
  "serde_json",
  "sysman-config",
  "sysman-data",
+ "sysman-journal",
  "sysman-redact",
  "tempfile",
 ]

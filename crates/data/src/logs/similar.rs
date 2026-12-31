@@ -247,6 +247,23 @@ impl Grouping {
     }
 }
 
+/// Groups entries as they come; given newest first, each example is the newest of its kind.
+pub struct Gather(Grouping);
+
+impl Gather {
+    pub fn new(across: (u64, u64)) -> Gather {
+        Gather(Grouping::new(across))
+    }
+
+    pub fn add(&mut self, e: &Entry) {
+        self.0.add(source(e), e.priority(), e);
+    }
+
+    pub fn groups(&self) -> Groups {
+        self.0.groups(None)
+    }
+}
+
 #[derive(Default)]
 pub struct Progress {
     pub stop: Stop,
