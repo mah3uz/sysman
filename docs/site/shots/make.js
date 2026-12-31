@@ -1,5 +1,4 @@
-// Makes every app picture of the site from a computer that does not exist, off-screen.
-// npm run shots [-- name ...]     SYSMAN_APP=<a debug build of sysman>, SHOTS_KEEP=<folder for the PNG files>
+// npm run shots [-- name ...]; SYSMAN_APP: a debug build of sysman; SHOTS_KEEP: a folder that keeps the PNG files
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
