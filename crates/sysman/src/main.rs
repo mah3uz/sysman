@@ -4,31 +4,72 @@ use gpui::{
 use gpui_component::Root;
 
 use sysman::data::agent::keep;
+use sysman::request::{self, About, Request, Screen, Text, Token, UnitName};
+use sysman::running::{self, Inbox, Message, Start};
 use sysman::ui;
-use sysman::ui::shell::{Shell, Tab};
+use sysman::ui::shell::Shell;
 
-const USAGE: &str = "usage: sysman [--open disk|processes|logs|explorer]";
+const USAGE: &str = "\
+usage: sysman                          open sysman, or bring its window to the front
+       sysman --open SCREEN            show disk, processes, logs or explorer
+       sysman ask                      ask what is wrong with this computer
+       sysman ask QUESTION             ask in your own words
+       sysman ask --unit NAME [--user] ask about a service, of the system or your own
+       sysman ask --pid NUMBER         ask about a process
+       COMMAND 2>&1 | sysman ask       ask about what a command says
+
+sysman runs once: a second start hands its request to the window that is open.
+A request only opens a screen and fills it in. It never changes anything.";
 
 #[derive(Debug, PartialEq)]
 enum Args {
-    Run(Option<Tab>),
+    Ask(Request),
+    AskInput,
+    AskProcess(u32),
     Help,
-    Bad,
+    Bad(String),
 }
 
 fn parse_args(args: &[&str]) -> Args {
+    let open = |screen| Args::Ask(Request::Open(screen));
     match args {
-        [] => Args::Run(None),
-        ["--help"] => Args::Help,
-        ["--open", screen] => match *screen {
-            "disk" => Args::Run(Some(Tab::Disk)),
-            "processes" => Args::Run(Some(Tab::Processes)),
-            "logs" => Args::Run(Some(Tab::Logs)),
-            "explorer" => Args::Run(Some(Tab::Explorer)),
-            _ => Args::Bad,
+        [] => Args::Ask(Request::Raise),
+        ["--help" | "-h"] | ["ask", "--help" | "-h"] => Args::Help,
+        ["--open", "disk"] => open(Screen::Disk),
+        ["--open", "processes"] => open(Screen::Processes),
+        ["--open", "logs"] => open(Screen::Logs),
+        ["--open", "explorer"] => open(Screen::Explorer),
+        ["ask"] => Args::AskInput,
+        ["ask", "--pid", pid] => match pid.parse() {
+            Ok(pid) => Args::AskProcess(pid),
+            Err(_) => Args::Bad(format!("{pid} is not the number of a process")),
         },
-        _ => Args::Bad,
+        ["ask", "--unit", name] => unit(name, false),
+        ["ask", "--unit", name, "--user"] | ["ask", "--user", "--unit", name] => unit(name, true),
+        ["ask", "--", words @ ..] => question(words),
+        ["ask", first, ..] if first.starts_with('-') => Args::Bad(String::new()),
+        ["ask", words @ ..] => question(words),
+        _ => Args::Bad(String::new()),
     }
+}
+
+fn unit(name: &str, user: bool) -> Args {
+    match UnitName::try_from(name.to_owned()) {
+        Ok(name) => Args::Ask(Request::Ask(About::Unit { name, user })),
+        Err(e) => Args::Bad(format!("{name}: {e}")),
+    }
+}
+
+fn question(words: &[&str]) -> Args {
+    match Text::of(&words.join(" ")) {
+        Some(text) => Args::Ask(Request::Ask(About::Question(text))),
+        None => Args::Bad("the question is empty".into()),
+    }
+}
+
+fn stop(why: &str) -> ! {
+    eprintln!("{why}");
+    std::process::exit(2)
 }
 
 fn main() {
@@ -39,14 +80,29 @@ fn main() {
     if args.first().is_some_and(|a| a == keep::ARGUMENT) {
         keep::run();
     }
-    let tab = match parse_args(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
-        Args::Run(tab) => tab,
+    let request = match parse_args(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Args::Ask(request) => request,
+        Args::AskInput => Request::Ask(request::from_standard_input().map_or(About::Nothing, About::Question)),
+        Args::AskProcess(pid) => match Request::process(pid) {
+            Some(request) => request,
+            None => stop(&format!("sysman: there is no process {pid}")),
+        },
         Args::Help => return println!("{USAGE}"),
-        Args::Bad => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
-        }
+        Args::Bad(why) if why.is_empty() => stop(USAGE),
+        Args::Bad(why) => stop(&format!("sysman: {why}\n\n{USAGE}")),
     };
+    let message = Message {
+        request,
+        token: Token::from_environment(),
+    };
+    let (inbox, notice) = match running::start(&message) {
+        Start::HandedOver => return,
+        Start::Open { inbox, notice } => (inbox, notice),
+    };
+    if let Some(notice) = &notice {
+        eprintln!("sysman: {notice}");
+    }
+    let place = message.request.destination();
     gpui_platform::application()
         .with_assets(ui::Assets)
         .run(move |cx: &mut App| {
@@ -54,13 +110,13 @@ fn main() {
             ui::theme::init(cx);
             ui::actions::install(cx);
 
-            let shell = cx.new(|cx| Shell::new(tab, cx));
+            let shell = cx.new(|cx| Shell::new(place, cx));
             #[cfg(debug_assertions)]
             if std::env::var_os("SYSMAN_DEV_OPEN_AFTER_DATA").is_some() {
-                open_when_ready(shell, cx);
+                open_when_ready(shell, inbox, notice, cx);
                 return;
             }
-            open(shell, cx);
+            open(shell, inbox, notice, cx);
             #[cfg(debug_assertions)]
             match std::env::var("SYSMAN_DEV_SETTINGS").as_deref() {
                 Ok("connections") => sysman::ui::settings::open_connections(cx),
@@ -72,7 +128,7 @@ fn main() {
 
 /// Development aid: a locked Hyprland session draws only a window's first frame, so open once that frame has data.
 #[cfg(debug_assertions)]
-fn open_when_ready(shell: Entity<Shell>, cx: &mut App) {
+fn open_when_ready(shell: Entity<Shell>, inbox: Inbox, notice: Option<String>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let started = std::time::Instant::now();
         while !cx.update(|cx| shell.read(cx).ready(cx)) {
@@ -84,12 +140,12 @@ fn open_when_ready(shell: Entity<Shell>, cx: &mut App) {
                 .timer(std::time::Duration::from_millis(100))
                 .await;
         }
-        cx.update(|cx| open(shell, cx));
+        cx.update(|cx| open(shell, inbox, notice, cx));
     })
     .detach();
 }
 
-fn open(shell: Entity<Shell>, cx: &mut App) {
+fn open(shell: Entity<Shell>, inbox: Inbox, notice: Option<String>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -106,11 +162,13 @@ fn open(shell: Entity<Shell>, cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
-        window.set_window_title("sysman");
-        cx.new(|cx| Root::new(shell, window, cx))
-    })
-    .expect("open window");
+    let window = cx
+        .open_window(options, |window, cx| {
+            window.set_window_title("sysman");
+            cx.new(|cx| Root::new(shell, window, cx))
+        })
+        .expect("open window");
+    ui::requests::listen(inbox, notice, window.into(), cx);
     cx.activate(true);
 }
 
@@ -129,15 +187,15 @@ mod tests {
 
     #[test]
     fn only_the_known_screens_open_and_anything_else_is_refused() {
-        assert_eq!(parse_args(&[]), Args::Run(None));
+        assert_eq!(parse_args(&[]), Args::Ask(Request::Raise));
         assert_eq!(parse_args(&["--help"]), Args::Help);
-        for (screen, tab) in [
-            ("disk", Tab::Disk),
-            ("processes", Tab::Processes),
-            ("logs", Tab::Logs),
-            ("explorer", Tab::Explorer),
+        for (screen, open) in [
+            ("disk", Screen::Disk),
+            ("processes", Screen::Processes),
+            ("logs", Screen::Logs),
+            ("explorer", Screen::Explorer),
         ] {
-            assert_eq!(parse_args(&["--open", screen]), Args::Run(Some(tab)));
+            assert_eq!(parse_args(&["--open", screen]), Args::Ask(Request::Open(open)));
         }
         for bad in [
             &["--open"][..],
@@ -145,8 +203,30 @@ mod tests {
             &["--open", "disk", "logs"],
             &["disk"],
             &["--verbose"],
+            &["ask", "--unti", "ssh"],
+            &["ask", "--unit"],
+            &["ask", "--unit", "../ssh"],
+            &["ask", "--pid", "ssh"],
+            &["ask", "--pid", "1", "2"],
+            &["ask", "--user"],
+            &["ask", ""],
         ] {
-            assert_eq!(parse_args(bad), Args::Bad, "{bad:?}");
+            assert!(matches!(parse_args(bad), Args::Bad(_)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_question_needs_no_quotes_and_a_service_no_ending() {
+        let words = |text| Args::Ask(Request::Ask(About::Question(Text::of(text).unwrap())));
+        assert_eq!(parse_args(&["ask", "why", "is", "it slow"]), words("why is it slow"));
+        assert_eq!(parse_args(&["ask", "--", "--open", "fails"]), words("--open fails"));
+        assert_eq!(parse_args(&["ask"]), Args::AskInput);
+        assert_eq!(parse_args(&["ask", "--pid", "7"]), Args::AskProcess(7));
+        let service = |user| {
+            let name = UnitName::try_from("ssh.service".to_owned()).unwrap();
+            Args::Ask(Request::Ask(About::Unit { name, user }))
+        };
+        assert_eq!(parse_args(&["ask", "--unit", "ssh"]), service(false));
+        assert_eq!(parse_args(&["ask", "--unit", "ssh", "--user"]), service(true));
     }
 }

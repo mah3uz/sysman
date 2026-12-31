@@ -119,6 +119,25 @@ journalctl --user -u sysmand -e      # startup and collector errors
 sysmand --once                       # print one meta and one sample, write nothing
 ```
 
+## Opening it from elsewhere
+
+`sysman` runs once per desktop session. Starting it again brings the open window
+to the front, and these commands reach it too:
+
+```bash
+sysman --open disk                   # or processes, logs, explorer
+sysman ask                           # the Help tab, ready to type
+sysman ask why is it slow            # a question in your own words
+sysman ask --unit bluetooth          # a service; add --user for one of your own
+sysman ask --pid 4242                # a process
+systemctl status cups 2>&1 | sysman ask   # what a command says, up to 64 KB
+```
+
+They only open and fill in a screen; sysman answers from this computer, and
+nothing is changed or sent anywhere. `sysman ask` can be put on a keyboard
+shortcut in the settings of your desktop. Whether the window may take the focus
+is up to the desktop; one that refuses marks it as asking for attention.
+
 ## Where things live
 
 | What | Path |
@@ -126,7 +145,7 @@ sysmand --once                       # print one meta and one sample, write noth
 | Config | `~/.config/sysman/config.toml` (optional; defaults apply without it) |
 | History | `~/.local/share/sysman/history.db` |
 | Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
-| Socket | `$XDG_RUNTIME_DIR/sysman.sock` |
+| Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honoured.

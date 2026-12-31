@@ -7121,6 +7121,7 @@ name = "sysman"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "flate2",
  "gpui-component",
  "gpui-kit-assets",

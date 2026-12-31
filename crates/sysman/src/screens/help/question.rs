@@ -7,6 +7,8 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::widgets::mark::Tone;
 
+const LONG: usize = 120;
+
 /// The question a link from another screen asks, and how the user would have put it.
 pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
     let thing = match &link.subject {
@@ -182,6 +184,8 @@ pub fn said(answer: &Answer) -> Said {
         Outcome::NotKnown(words) => {
             let title = if words.is_empty() {
                 "sysman did not understand the question".to_owned()
+            } else if words.len() > LONG {
+                "sysman knows none of the names in this text".to_owned()
             } else {
                 format!("Nothing on this computer is called “{words}”")
             };

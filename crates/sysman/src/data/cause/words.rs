@@ -367,8 +367,13 @@ pub fn understand(text: &str, world: &World, areas: &Areas) -> Asked {
     asked.kinds.dedup();
     asked.areas.sort();
     asked.areas.dedup();
-    for name in names {
-        let found = named(name, world);
+    let known = match names.is_empty() {
+        true => Vec::new(),
+        false => world.nodes.iter().map(Known::of).collect(),
+    };
+    let mut done = BTreeSet::new();
+    for name in names.into_iter().filter(|n| done.insert(*n)) {
+        let found = named(name, &known);
         if found.is_empty() {
             asked.unknown.push(name.clone());
         }
@@ -390,15 +395,35 @@ pub fn answers_to_a_name(node: &Node) -> bool {
     !matches!(&node.body, Body::Unit(u) if u.load == "not-found" || u.name.ends_with(".target") || u.name.ends_with(".slice"))
 }
 
-fn named(word: &str, world: &World) -> Vec<usize> {
+/// What a node is called, worked out once: the question may be a whole log.
+struct Known {
+    answers: bool,
+    stem: String,
+    words: Vec<String>,
+    idle: bool,
+}
+
+impl Known {
+    fn of(node: &Node) -> Self {
+        Self {
+            answers: answers_to_a_name(node),
+            stem: node.stem().to_lowercase(),
+            words: node.words(),
+            idle: matches!(&node.body, Body::Unit(u) if u.active != "active" && u.active != "failed"),
+        }
+    }
+}
+
+fn named(word: &str, known: &[Known]) -> Vec<usize> {
     const MOST: usize = 12;
-    let scored = world.nodes.iter().enumerate().filter_map(|(i, n)| {
-        if !answers_to_a_name(n) {
+    let long = word.chars().count() >= 4;
+    let scored = known.iter().enumerate().filter_map(|(i, n)| {
+        if !n.answers {
             return None;
         }
-        let whole = n.stem().to_lowercase() == word;
-        let exact = n.words().iter().any(|w| w == word);
-        let begins = word.chars().count() >= 4 && n.words().iter().any(|w| w.starts_with(word));
+        let whole = n.stem == word;
+        let exact = n.words.iter().any(|w| w == word);
+        let begins = long && n.words.iter().any(|w| w.starts_with(word));
         let rank = if whole {
             0
         } else if exact {
@@ -408,8 +433,7 @@ fn named(word: &str, world: &World) -> Vec<usize> {
         } else {
             return None;
         };
-        let idle = matches!(&n.body, Body::Unit(u) if u.active != "active" && u.active != "failed");
-        Some((rank, idle, i))
+        Some((rank, n.idle, i))
     });
     let mut found: Vec<_> = scored.collect();
     found.sort();

@@ -43,6 +43,8 @@ use crate::ui::widgets::toolbar::{field, toolbar};
 
 const COLUMN: f32 = 860.;
 const WHO: f32 = 64.;
+/// A question can be a whole log, and its answer has to be in sight.
+const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
 const KEPT_QUESTIONS: usize = 20;
 const CHANGES: &str = "What changed since yesterday?";
@@ -358,6 +360,13 @@ impl Help {
         cx.notify();
     }
 
+    /// Before the first drawing there is no field yet; it takes the keys when it is made.
+    pub fn focus_field(&self, window: &mut Window, cx: &mut App) {
+        if let Some(input) = &self.input {
+            input.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     fn ensure_widgets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = std::mem::take(&mut self.talk.typed);
         let input = self.input.get_or_insert_with(|| {
@@ -437,8 +446,11 @@ impl Help {
         };
         let you = who("You", true).child(
             body(asked.said.clone(), cx)
+                .id(("help-said", i))
                 .flex_1()
                 .min_w_0()
+                .max_h(rem_px(SAID))
+                .overflow_y_scroll()
                 .font_weight(theme(cx).weight_semibold),
         );
         let sysman = who("sysman", false).child(div().flex_1().min_w_0().child(self.reply(i, last, cx)));

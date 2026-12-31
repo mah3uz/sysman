@@ -24,15 +24,10 @@ const SETTLE: Duration = Duration::from_millis(400);
 
 /// Brings the window to the front if the desktop agrees, or else has it marked as asking for attention.
 pub fn raise(token: Option<&str>, window: &mut Window, cx: &mut App) {
-    if window.is_window_active() {
-        return;
-    }
     let asked = match (surface(window), token) {
         (Some(Surface::Wayland { .. }), None) => return ask_for_attention(window),
         // SAFETY: both belong to `window`, which is borrowed until this returns.
-        (Some(Surface::Wayland { display, surface }), Some(token)) => unsafe {
-            on_wayland(display, surface, Some(token))
-        },
+        (Some(Surface::Wayland { display, surface }), token) => unsafe { on_wayland(display, surface, token) },
         (Some(Surface::X11(id)), token) => on_x11(id, token.and_then(started_at)),
         (None, _) => return window.activate_window(),
     };
@@ -42,17 +37,15 @@ pub fn raise(token: Option<&str>, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(SETTLE).await;
-            cx.update(|window, _| {
-                if !window.is_window_active() {
-                    ask_for_attention(window);
-                }
-            })
-            .ok();
+            cx.update(|window, _| ask_for_attention(window)).ok();
         })
         .detach();
 }
 
 fn ask_for_attention(window: &Window) {
+    if window.is_window_active() {
+        return;
+    }
     match surface(window) {
         Some(Surface::Wayland { display, surface }) => {
             // SAFETY: both belong to `window`, which is borrowed until this returns.
@@ -118,11 +111,7 @@ impl Dispatch<XdgActivationTokenV1, ()> for Answers {
 
 delegate_noop!(Answers: ignore XdgActivationV1);
 
-/// Without a token one is asked for that names no key press or click: such a token gives no window the keys, and
-/// compositors mark the window instead. One that names an old press, as GPUI's own does, some of them ignore.
-///
-/// # Safety
-/// `display` and `surface` must be the live `wl_display` and `wl_surface` of one connection.
+/// # Safety: `display` and `surface` must be the live `wl_display` and `wl_surface` of one connection.
 unsafe fn on_wayland(
     display: NonNull<c_void>,
     surface: NonNull<c_void>,
@@ -140,6 +129,7 @@ unsafe fn on_wayland(
     let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ())?;
     let token = match token {
         Some(token) => Some(token.to_owned()),
+        // one that names no key press has the window marked; GPUI's names an old one, which some compositors ignore
         None => {
             let mut answers = Answers::default();
             let asked = activation.get_activation_token(&queue.handle(), ());
@@ -191,5 +181,17 @@ fn now(x: &RustConnection, root: u32) -> Result<u32, Box<dyn Error>> {
         if let x11rb::protocol::Event::PropertyNotify(e) = x.wait_for_event()? {
             return Ok(e.time);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_time_at_the_end_of_a_startup_id_counts() {
+        assert_eq!(started_at("gnome-shell-1_TIME7-host-app-0_TIME123456"), Some(123_456));
+        assert_eq!(started_at("app_TIMEsoon"), None);
+        assert_eq!(started_at("7833de7bad186242b0f4cddd949c0fe1"), None);
     }
 }
