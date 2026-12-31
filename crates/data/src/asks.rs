@@ -310,8 +310,7 @@ fn hidden(text: &str) -> String {
     if ends_a_key(&text) {
         text = format!("{KEY_BEGIN}PRIVATE KEY-----\n{text}");
     }
-    let lines: Vec<String> = masked(&text).split('\n').map(behind_marks).collect();
-    lines.join("\n").replace("\r\r", "\\\n").replace('\r', "\n")
+    masked(&text).replace("\r\r", "\\\n").replace('\r', "\n")
 }
 
 /// Whether this is the second half of a key.
@@ -322,19 +321,4 @@ fn ends_a_key(text: &str) -> bool {
         redact::begins_key(&format!("{KEY_BEGIN}{}", &title[..title.floor_char_boundary(60)]))
     });
     end.is_some_and(|at| !redact::begins_key(&text[..at]))
-}
-
-/// A program is only known where a command begins, which is also behind a prompt, a list mark or `Run:`.
-fn behind_marks(line: &str) -> String {
-    let mut line = line.to_owned();
-    for mark in ["", ":", "=", "$ ", "# "] {
-        let Some(at) = line.find(mark) else { continue };
-        let rest = &line[at + mark.len()..];
-        let command = rest.trim_start_matches(|c: char| !c.is_alphabetic() && !"/~\"'`".contains(c));
-        let start = line.len() - command.len();
-        let command = redact::line(command);
-        line.truncate(start);
-        line.push_str(&command);
-    }
-    line
 }
