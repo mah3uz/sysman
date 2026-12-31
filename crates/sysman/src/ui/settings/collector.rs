@@ -25,6 +25,7 @@ use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
 
 mod alerts;
+mod quiet;
 
 use alerts::{RuleEditor, Test};
 

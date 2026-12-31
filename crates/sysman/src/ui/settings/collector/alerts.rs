@@ -18,6 +18,7 @@ use sysman_config::edit::Draft;
 use toml_edit::{Item, TableLike, Value};
 
 use super::super::{footnote, group, group_title, note_row};
+use super::quiet::QuietList;
 use super::{Chips, CollectorForm, text_field, with_error};
 use crate::charts::format::bytes;
 use crate::data::hardware::module;
@@ -35,7 +36,8 @@ const CUSTOM: [&str; 2] = ["alerts", "custom"];
 const DRIVE_HEALTH: &str = "drive_health";
 /// Each built-in rule's key, what it says, and when.
 const NEW_PORT: &str = "new_port";
-const BUILT_IN: [(&str, &str, &str); 6] = [
+const APP_CRASH: &str = "app_crash";
+const BUILT_IN: [(&str, &str, &str); 8] = [
     (
         "disk_space",
         "A disk is almost full",
@@ -65,6 +67,16 @@ const BUILT_IN: [(&str, &str, &str); 6] = [
         NEW_PORT,
         "A program opens a port to the network",
         "Once for each program and port: others can then reach that program, unless a firewall stops them.",
+    ),
+    (
+        APP_CRASH,
+        "An app crashed",
+        "A program of yours stopped working and the system recorded it.",
+    ),
+    (
+        "power_loss",
+        "The computer went off without shutting down",
+        "Told after the next start, whether it was a power cut, a freeze or a held power button.",
     ),
 ];
 
@@ -183,7 +195,7 @@ impl RuleText {
     }
 }
 
-fn switched_on(draft: Option<&Draft>, key: &str) -> bool {
+pub(super) fn switched_on(draft: Option<&Draft>, key: &str) -> bool {
     let item = draft.and_then(|d| d.get(&["alerts", key]));
     // the one rule that is off until asked for
     item.and_then(Item::as_bool).unwrap_or(key != NEW_PORT)
@@ -255,8 +267,11 @@ impl CollectorForm {
         ];
         let sample = self.live.read(cx).latest.clone();
         let no_helper = sample.is_some() && !helper::running(sample.as_deref());
+        let live = self.live.clone();
+        let quiet = window.use_keyed_state("alerts-quiet", cx, |_, cx| QuietList::new(&live, cx));
         let built_in = BUILT_IN
             .map(|(key, title, when)| {
+                let state = (key == APP_CRASH).then(|| self.crash_state(&quiet, off, cx)).flatten();
                 let hint = (key == DRIVE_HEALTH && no_helper && !off).then(|| {
                     helper_hint(
                         "alerts-helper",
@@ -265,7 +280,7 @@ impl CollectorForm {
                     )
                     .into_any_element()
                 });
-                self.alert_row(key, title, when, off, hint, cx)
+                self.alert_row(key, title, when, off, hint.or(state), cx)
             })
             .into();
         let mute = self.chips(
@@ -276,6 +291,7 @@ impl CollectorForm {
             window,
             cx,
         );
+        let silenced = self.quiet_rows(&quiet, cx);
         let custom = self.rule_rows(off, cx);
         let dim = |d: gpui::Div| d.when(off, |d| d.opacity(0.5)).into_any_element();
         vec![
@@ -289,6 +305,8 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
+            group_title("What you don't want to be told of", cx).into_any_element(),
+            group(silenced, cx).into_any_element(),
             group_title("Custom rules", cx).into_any_element(),
             dim(group(custom, cx)),
             footnote(
