@@ -14,6 +14,7 @@ use super::label::{Label, Words, label};
 use super::{Bubble, Bubbles, Circle, Placed, REST, hit, place, settle};
 use crate::charts::trend::shape;
 use crate::ui::theme::theme;
+use crate::ui::widgets::folder;
 
 const ZOOM: Duration = Duration::from_millis(340);
 const SHIFT: Duration = Duration::from_millis(280);
@@ -531,17 +532,21 @@ impl Painter<'_> {
         if let Some(mark) = &label.icon {
             let side = px(mark.side);
             let at = Bounds::new(middle + point(-side / 2., px(mark.y)), size(side, side));
-            let colour = self.ink.mark(b);
-            self.window
-                .paint_svg(
-                    at,
-                    b.icon.clone(),
-                    None,
-                    TransformationMatrix::unit(),
-                    colour.opacity(alpha),
-                    self.cx,
-                )
-                .ok();
+            if b.icon == IconName::Folder.path() {
+                folder::paint(at, b.colour, alpha, self.window, self.cx);
+            } else {
+                let colour = self.ink.mark(b);
+                self.window
+                    .paint_svg(
+                        at,
+                        b.icon.clone(),
+                        None,
+                        TransformationMatrix::unit(),
+                        colour.opacity(alpha),
+                        self.cx,
+                    )
+                    .ok();
+            }
         }
         for line in &label.lines {
             let shaped = self.line(line.text.clone(), line.words, line.size, alpha);

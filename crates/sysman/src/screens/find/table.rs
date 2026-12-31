@@ -182,7 +182,7 @@ impl table::Rows for Files {
                     .items_center()
                     .gap(rem_px(8.))
                     .min_w_0()
-                    .child(mark(&name, folder, cx).size(rem_px(ICON)).flex_shrink_0())
+                    .child(mark(&name, folder, ICON, cx))
                     .child(div().min_w_0().truncate().child(name))
                     .into_any_element()
             }

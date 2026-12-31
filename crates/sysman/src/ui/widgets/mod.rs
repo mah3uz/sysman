@@ -9,6 +9,7 @@ pub mod chip;
 pub mod confirm;
 pub mod detail_sheet;
 pub mod fold;
+pub mod folder;
 pub mod hint;
 pub mod inspector;
 pub mod keys;
