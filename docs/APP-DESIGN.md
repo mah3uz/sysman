@@ -9,7 +9,7 @@ and what each screen contains.
 | --- | --- | --- |
 | UI framework | `gpui-pre` + `gpui-pre-platform` from crates.io, renamed to `gpui` / `gpui_platform` | A pinned snapshot of Zed's gpui (`gpui-pre 0.3.7` = zed@1a28cff), and the gpui `gpui-component` builds against |
 | Components | `gpui-component` (pinned with `=`) | Virtualised sortable table, segmented tab bar, resizable panes, sidebar, menus, tooltips, client-side title bar, themes |
-| Charts, treemap, energy flow, core bars | Custom elements on `canvas` + `PathBuilder` | `gpui-component` charts lack monotone cubic, min–max band, labelled dashed rules, gaps and a shared cursor |
+| Charts, treemap, bubbles, energy flow, core bars | Custom elements on `canvas` + `PathBuilder` | `gpui-component` charts lack monotone cubic, min–max band, labelled dashed rules, gaps and a shared cursor |
 | Fonts | The system sans-serif (UI, tabular digits) and monospace (paths, ids), as fontconfig resolves them | Matches the desktop; nothing bundled |
 | Data | `schema` crate types; socket client; read-only SQLite | Same types as the daemon, so a format change breaks the build, not the screen |
 
@@ -26,7 +26,7 @@ crates/sysman/src/
   ui/shell.rs        title bar, tab strip, refresh control; mounts only the active tab
   ui/theme.rs        tokens (§4)
   ui/widgets/        the pieces screens are built from (§4, Components)
-  charts/            trend chart, sparkline, core bars, stacked bar, treemap, energy flow
+  charts/            trend chart, sparkline, core bars, stacked bar, treemap, bubbles, energy flow
   screens/           one module per tab
 ```
 
@@ -235,7 +235,7 @@ place with a picker of its own; Processes and Services have two, one for their i
   - Escape does not end an exact time in Logs or Security.
 
 Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
-treemap and energy flow are separate small elements.
+treemap, bubbles and energy flow are separate small elements.
 
 Shared widgets (`ui/widgets/`): `panel` (titled, with an expand arrow) and
 `section` / `section_with` (no arrow, optional subtitle); `card`; `segmented`;
@@ -521,12 +521,34 @@ that is turned off, and a past range reads those records in the same list.
   running programs, which explain no full disk. It never offers to end a program.
 - **Who uses a file or folder**: a path that is typed or picked, and "Who uses
   this…" for the item selected in Disk Map.
-- Overview / Disk Map view switch in the header.
+- Overview / Disk Map view switch, first in the header of both.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
-  one filesystem, skips unreadable directories and counts them); squarified
-  treemap; modes Map / Largest / Oldest / Kinds; one colour per file kind;
-  detail rail with path, size, modified time; actions Open, Show in file
-  manager (`xdg-open`), Move to Trash (freedesktop trash spec).
+  one filesystem, skips unreadable directories and counts them). Views Map /
+  Blocks / Largest / Oldest / Kinds; the last one used is kept.
+- One bar under the header: in this scan, not in this scan, free. The reason for
+  the middle part names only what is known: other mounts of the same disk,
+  snapshots, folders that could not be read. "About this scan" has the rest.
+- **Map**: the open folder as a list and, right of it, as bubbles
+  (`charts/bubbles.rs`), area by size. A row and its bubble are pointed at and
+  selected together. A bubble or list icon has the colour of the kind that fills
+  more than half of the item, and none when no kind does. What is too small (under
+  0.2 %, or past the 24 largest) is one bubble and one row, "N smaller items",
+  which unfolds in the list. It opens at the first folder that has more than one
+  thing in it.
+- Opening a folder grows its bubble to the whole and going up shrinks it back,
+  from where it is when turned round midway; nothing moves when the desktop asks
+  for reduced motion. Bubbles are placed once per folder and size, and nothing
+  is drawn while nothing changes.
+- Keys: arrows move in the list, Enter or Right opens, Escape, Backspace or Left
+  goes up, Ctrl+C copies the path. Back and Forward stand before the path.
+- A strip below has the selected item, else the open folder: size, share, items,
+  kind, age, path, and Open, Show in file manager, Who uses this…, Move to Trash
+  (freedesktop trash spec). Below 960 px it has icons only, and the list and
+  the bubbles take turns.
+- While a scan runs the same page grows with it, in grey, as kinds are known at
+  its end.
+- **Blocks**: squarified treemap of all levels, one colour per file kind or age.
+  Blocks and the three lists have the detail rail.
 
 ### 6.7 Hardware
 Left outline: Overview, System (DMI, kernel, distro), Processor (topology, CCDs,

@@ -58,6 +58,8 @@
 - **Saved files** can be read only by you, in every screen that saves.
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
+- **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in, Escape to go back. The
+  earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
 - **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
