@@ -12,6 +12,7 @@ pub mod fold;
 pub mod hint;
 pub mod inspector;
 pub mod keys;
+pub mod layout;
 pub mod legend;
 pub mod link_line;
 pub mod listening;

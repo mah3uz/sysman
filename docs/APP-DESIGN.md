@@ -56,6 +56,16 @@ crates/sysman/src/
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.
+- When a window is too narrow for both panes, `layout::place` decides, the same
+  way on every screen: the main column keeps 420 px (more with larger text),
+  so the inspector shrinks to its smallest width, then the left pane folds to
+  its strip, then the inspector lies over the content. In Logs it lies under
+  the list below 1000 px. The strip or the toolbar's button brings a folded
+  pane out over the content. Remembered widths are not changed, and a pane
+  that folded by itself comes back when there is room; one the user folded
+  stays folded.
+- In a narrow window a page's side column goes below its main column, and its
+  cards stand in rows of three, then two.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
   Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
@@ -170,6 +180,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | --- | --- |
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
+| What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |

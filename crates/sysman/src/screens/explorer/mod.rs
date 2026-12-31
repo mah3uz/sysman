@@ -43,6 +43,7 @@ use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View as Screen;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::popover::popover;
@@ -587,7 +588,7 @@ impl Explorer {
     }
 
     fn refresh_top(&mut self, now: f64, cx: &mut Context<Self>) {
-        if self.inspector_tab != InspectorTab::Processes || self.right.read(cx).collapsed() || self.top_loading {
+        if self.inspector_tab != InspectorTab::Processes || !self.right.read(cx).open() || self.top_loading {
             return;
         }
         let t = self.pin.get().unwrap_or_else(|| self.view.range(now).1) as i64;
@@ -1000,8 +1001,8 @@ impl Explorer {
                     .map(|e| e.read(cx).goto_panel(me.clone(), cx))
                     .unwrap_or_else(|| div().into_any_element())
             });
-        let sources = !self.left.read(cx).collapsed();
-        let inspector = !self.right.read(cx).collapsed();
+        let sources = self.left.read(cx).open();
+        let inspector = self.right.read(cx).open();
         div()
             .flex()
             .flex_row()
@@ -1645,11 +1646,11 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn workspace(&mut self, centre: Pixels, now: f64, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace(&mut self, centre: Pixels, now: f64, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let columns = if self.focused.is_some() {
             1
         } else {
-            model::columns(f32::from(centre), self.grid)
+            model::columns(centre / window.rem_size() * 16., self.grid)
         };
         let tile_width = f32::from(centre) / columns as f32;
         let plot_width = tile_width - f32::from(TILE_PAD_X) * 2. - f32::from(GUTTER);
@@ -2227,7 +2228,7 @@ impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         let now = self.now(cx);
-        let centre = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let centre = layout::place(Some(&self.left), Some(&self.right), window, cx);
         let toolbar = self.toolbar(cx).into_any_element();
         let sidebar = sidebar::showing(&self.left, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.left, sidebar, window, cx);
@@ -2237,7 +2238,7 @@ impl Render for Explorer {
             let line = div().flex_shrink_0().px(rem_px(14.)).py(rem_px(4.));
             line.text_size(t.caption).text_color(t.ink(t.orange)).child(notice)
         });
-        let workspace = self.workspace(centre, now, cx).into_any_element();
+        let workspace = self.workspace(centre, now, window, cx).into_any_element();
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(now, cx).into_any_element());
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
         let status = self.status_bar(now, cx).into_any_element();

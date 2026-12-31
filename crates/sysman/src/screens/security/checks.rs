@@ -471,7 +471,7 @@ impl Security {
         }
         if let Some(state) = &self.checks.list.state {
             const ALL: [Col; 3] = [Col::Check, Col::State, Col::Found];
-            let cols = fitting(&ALL, &ALL, 2, room / window.rem_size() * 16.);
+            let cols = fitting(&ALL, &ALL, 2, room / window.rem_size() * 16. - grid::SCROLLBAR);
             grid::fit(state, cols, room, window, cx);
         }
     }

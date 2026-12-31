@@ -441,3 +441,18 @@ fn what_apparmor_and_selinux_stopped_is_said_in_words() {
         ]
     );
 }
+
+#[test]
+fn with_room_for_all_no_part_loses_a_column() {
+    let kept = |part| {
+        List {
+            part,
+            ..Default::default()
+        }
+        .cols(4000.)
+    };
+    assert_eq!(kept(Part::SignIns), signins::cols(4000.));
+    assert_eq!(kept(Part::Rights), privileges::rights_cols(4000.));
+    assert_eq!(kept(Part::Accounts), privileges::account_cols(4000.));
+    assert_eq!(kept(Part::Blocked), blocked::cols(4000.));
+}

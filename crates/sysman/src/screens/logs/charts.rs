@@ -25,6 +25,7 @@ use crate::data::logs::{Bucket, Field, Top};
 use crate::data::prefs::prefs;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
+pub(super) use crate::ui::widgets::layout::short;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
 use crate::ui::widgets::ring::ring;
@@ -50,7 +51,6 @@ const DAY_US: u64 = 86_400 * 1_000_000;
 const DAYS: u64 = 3;
 const DAYS_DRAWN: usize = 28;
 /// Under this height, in rems, a chart takes the strip's place.
-const SHORT: f32 = 40.;
 /// While entries keep arriving, a chart is counted again only this often.
 const AGAIN: Duration = Duration::from_secs(2);
 
@@ -521,10 +521,6 @@ impl Logs {
         let body = div().flex().flex_col().gap(rem_px(4.)).child(map).children(older);
         (note, body.into_any_element())
     }
-}
-
-pub(super) fn short(window: &Window) -> bool {
-    window.viewport_size().height < window.rem_size() * SHORT
 }
 
 fn with_article(field: Field) -> String {

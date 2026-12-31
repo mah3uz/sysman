@@ -44,6 +44,7 @@ use crate::ui::shell::{Tab, paused, refresh_interval};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{self, Ranges, Scope, picked};
 use crate::ui::widgets::rows::{ListKey, list_key};
@@ -986,7 +987,7 @@ impl Connections {
 impl Render for Connections {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
-        let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let room = layout::place(Some(&self.left), Some(&self.right), window, cx);
         for held in [&self.talking, &self.past] {
             if let Some(state) = &held.state {
                 let cols = held.read(cx).cols(room / window.rem_size() * 16.);
@@ -994,7 +995,13 @@ impl Render for Connections {
             }
         }
         if let Some(state) = &self.listening.state {
-            grid::fit(state, PortCol::ALL.to_vec(), room, window, cx);
+            grid::fit(
+                state,
+                PortCol::fitting(room / window.rem_size() * 16.),
+                room,
+                window,
+                cx,
+            );
         }
         let back = self.looking_back();
         let ready = back || self.page == Page::Ready;

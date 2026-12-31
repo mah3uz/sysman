@@ -41,6 +41,7 @@ use crate::ui::views;
 use crate::ui::widgets::chip::{chip, remove_button, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector as panel;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{self, Period, Range, Ranges, pick, pick_between, picked, range_picker, shortest};
 use crate::ui::widgets::rows::{ListKey, list_key};
@@ -1134,7 +1135,7 @@ fn bars(part: Part, groups: &[Group], from: u64, to: u64) -> (Vec<[u64; 4]>, &'s
 impl Render for Security {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
-        let room = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let room = layout::place(Some(&self.left), Some(&self.right), window, cx);
         if let Some(state) = &self.list.state {
             let cols = self.list.read(cx).cols(room / window.rem_size() * 16.);
             grid::fit(state, cols, room, window, cx);
