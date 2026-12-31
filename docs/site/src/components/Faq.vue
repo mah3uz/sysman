@@ -4,13 +4,22 @@ import CodeBlock from './CodeBlock.vue'
 const config = `[general]
 interval = 2            # base tick in whole seconds
 battery_interval = 5    # on battery, while sysman is closed and all is calm
-fsync = true            # force each crash-log line to disk
+fsync_every_sample = false  # true: force every reading to disk, to hunt a crash
 
 [retention]
-raw_hours = 48          # full-resolution history
+raw_hours = 48          # every reading
 rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
-events_days = 90        # recorded events
+events_days = 90        # crashes, failed services, updates and alerts
+# max_mb = 500          # all of the history; unset: 2% of the disk, 50 to 500 MB
+
+[connections]           # which program connected to which address, and when
+enabled = true
+days = 7
+
+[activity]              # every program that starts, also very short ones
+enabled = true
+days = 7
 
 [modules.processes]     # every module also accepts enabled and interval
 top_n = 20`
@@ -20,7 +29,8 @@ const socket = `echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/
 const paths = [
   ['Config', '~/.config/sysman/config.toml'],
   ['History', '~/.local/share/sysman/history.db'],
-  ['Crash log', '~/.local/share/sysman/log/YYYY-MM-DD.jsonl'],
+  ['Crash log', '~/.local/share/sysman/log/samples.ring'],
+  ['Cases', '~/.local/share/sysman/cases/'],
   ['Socket', '$XDG_RUNTIME_DIR/sysman.sock'],
 ]
 </script>
@@ -43,10 +53,13 @@ const paths = [
           <div class="answer">
             <p>
               No. The collector runs as a systemd user service and the app runs as you. A few readings are
-              root-only in Linux (SMART health, CPU package power on most systems, other users’ disk I/O and
-              open files, which of their processes holds a listening port, per-process network traffic); the
-              app shows them as “not permitted” until you turn on the optional helper. The Logs screen
-              reads the whole system journal if you are in the
+              root-only in Linux: SMART health, CPU package power on most systems, other users’ disk I/O and
+              open files, which of their programs holds a port or a connection, the network traffic of each
+              program, and what starts by itself for other users. The app shows them as “not permitted” until you
+              turn on the optional helper.
+            </p>
+            <p class="mt-3">
+              The Logs screen reads the whole system journal if you are in the
               <span class="inline-code">systemd-journal</span> group (or <span class="inline-code">adm</span>,
               or <span class="inline-code">wheel</span> on Arch); otherwise it shows only your own entries.
             </p>
@@ -57,11 +70,40 @@ const paths = [
           <summary>Does it send anything over the network?</summary>
           <div class="answer">
             <p>
-              No. There is no telemetry, no update check and no account. The app talks to the collector
-              over a Unix socket and reads history from a local SQLite file; the helper runs with no network
-              access at all. Logs are read where they are: only a short summary of each notable event, such
-              as a crash or a reboot, goes into history, never the message text. The history database and
-              the crash log are readable only by you.
+              Not by itself. There is no telemetry, no update check and no account, and Ask works out its own
+              answers on your computer. Something is sent only when you continue in Ask with an assistant that
+              you installed, after you have seen the message and pressed Send. From then on the assistant can read
+              what you can read, and sends that to its maker. While the Network page is open, sysman asks your own
+              router once a second how long it takes to answer.
+            </p>
+          </div>
+        </details>
+
+        <details name="faq" class="group py-1">
+          <summary>What does it record, and who can read it?</summary>
+          <div class="answer">
+            <p>
+              Readings of the hardware and of every process, short summaries of events such as a crash or an
+              update, which program connected to which address and how much went over, and every program that
+              starts (from Linux 6.6 on). Never the text of the logs, and never what was sent. Passwords and
+              access tokens in command lines are replaced before anything is stored, as far as they can be
+              recognised.
+            </p>
+            <p class="mt-3">
+              It stays in your home folder, readable only by you. Settings, Collector turns each part off, and
+              Settings, Storage deletes what is recorded, all of it or a time you choose.
+            </p>
+          </div>
+        </details>
+
+        <details name="faq" class="group py-1">
+          <summary>Which assistants work with Ask, and what can they do?</summary>
+          <div class="answer">
+            <p>
+              Claude, Codex, Gemini, OpenCode and goose, if one is installed. None is needed. By itself an
+              assistant can read what you can read and write only in its own folders. Each command and each change
+              to your files is shown to you in full and waits for your yes, and a change to a file can be taken
+              back while the talk is open, where the card said so.
             </p>
           </div>
         </details>
@@ -81,8 +123,12 @@ const paths = [
           <div class="answer">
             <p>
               About 2% of one core with the default settings. Some Super I/O sensor chips are expensive to
-              read, so they are polled every 10 seconds instead of every 2. The crash log grows by roughly
-              290 KB a minute and only today’s and yesterday’s files are kept.
+              read, so they are polled every 10 seconds instead of every 2. On battery it reads every 5 seconds
+              while sysman is closed and all is calm.
+            </p>
+            <p class="mt-3">
+              The history takes at most 2% of the disk, between 50 and 500 MB, and the oldest detail goes first. The
+              crash log has a fixed size of 64 MB, about a day or two of readings.
             </p>
           </div>
         </details>
@@ -98,8 +144,9 @@ const paths = [
               GPU errors first points at the GPU or its driver.
             </p>
             <p class="mt-3">
-              To read it by hand, open that day’s crash log and read the last lines before the gap. Every
-              start writes a record with the boot id, so a new id after a gap marks the reboot.
+              To read it by hand, <span class="inline-code">sysmand --log</span> prints the crash log as JSON
+              lines; read the last ones before the gap. Every start writes a record with the boot id, so a new id
+              after a gap marks the reboot. In calm times a power cut can take the last 30 seconds with it.
             </p>
           </div>
         </details>
@@ -114,8 +161,8 @@ const paths = [
             </p>
             <p class="mt-3">
               Crash reports come from systemd-coredump, which Debian and Ubuntu do not install by default;
-              without it, crashes still show up from the kernel’s segfault lines. Package history is read
-              from pacman and apt/dpkg; dnf and zypper are not read yet.
+              without it, crashes still show up from the kernel’s segfault lines. Package history in Logs is read
+              from pacman and apt/dpkg; dnf and zypper are not read there yet.
             </p>
           </div>
         </details>
@@ -125,7 +172,7 @@ const paths = [
           <div class="answer">
             <p>
               Yes, in an optional <span class="inline-code">config.toml</span>; every setting has a default.
-              Each module can be switched off or slowed down, and each history tier has its own retention.
+              Each module can be switched off or slowed down, and you choose how long each part of the history is kept. Most of it is in Settings too.
               A misspelt section or key stops the collector with a message naming it, so a typo cannot
               silently switch something off.
             </p>
@@ -137,11 +184,12 @@ const paths = [
           <summary>Can I use the data in my own scripts?</summary>
           <div class="answer">
             <p>
-              Yes. The socket speaks line-delimited JSON with five requests:
-              <span class="inline-code">meta</span>, <span class="inline-code">latest</span>,
-              <span class="inline-code">subscribe</span>, <span class="inline-code">processes</span> and
-              <span class="inline-code">listeners</span>.
-              History is plain SQLite in WAL mode; open it read-only.
+              Yes. <span class="inline-code">sysmanctl</span> gives any of its answers as JSON with
+              <span class="inline-code">--json</span>. The collector’s socket speaks line-delimited JSON:
+              <span class="inline-code">latest</span> gives the newest value of every module,
+              <span class="inline-code">subscribe</span> every reading as it is made, and
+              <span class="inline-code">processes</span> and <span class="inline-code">listeners</span> the programs
+              and open ports. The README lists all requests.
             </p>
             <CodeBlock class="mt-4" :code="socket" />
           </div>
@@ -157,6 +205,17 @@ const paths = [
               </template>
             </dl>
             <p class="mt-3">XDG_CONFIG_HOME and XDG_DATA_HOME are honoured.</p>
+          </div>
+        </details>
+
+        <details name="faq" class="group py-1">
+          <summary>I am updating from 0.3.0. What happens to my history?</summary>
+          <div class="answer">
+            <p>
+              It is kept, and converted in the background to the new form that takes less room. sysman 0.3.0 cannot
+              open a converted history, so copy <span class="inline-code">~/.local/share/sysman/history.db</span>
+              first if you may want to go back.
+            </p>
           </div>
         </details>
 

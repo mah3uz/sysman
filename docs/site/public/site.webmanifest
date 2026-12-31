@@ -1,7 +1,7 @@
 {
   "name": "sysman — a system monitor for Linux",
   "short_name": "sysman",
-  "description": "Live, recorded and crash-proof system monitoring for Linux.",
+  "description": "A system monitor for Linux that explains what it sees.",
   "start_url": "/",
   "display": "browser",
   "theme_color": "#14151b",

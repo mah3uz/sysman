@@ -1,4 +1,5 @@
 <script setup>
+import Admins from './components/Admins.vue'
 import Architecture from './components/Architecture.vue'
 import Faq from './components/Faq.vue'
 import Features from './components/Features.vue'
@@ -16,6 +17,7 @@ import Tour from './components/Tour.vue'
     <Hero />
     <Features />
     <Tour />
+    <Admins />
     <Architecture />
     <Hardware />
     <Install />

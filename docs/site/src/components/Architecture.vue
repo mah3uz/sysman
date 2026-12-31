@@ -2,16 +2,16 @@
 import Icon from './Icon.vue'
 
 const stores = [
-  { name: 'Crash log', path: '~/.local/share/sysman/log/', note: 'JSON Lines, synced every tick, today and yesterday', dot: 'bg-warn' },
-  { name: 'History', path: '~/.local/share/sysman/history.db', note: 'SQLite with rollups and recorded events, opened read-only by readers', dot: 'bg-accent' },
-  { name: 'Live socket', path: '$XDG_RUNTIME_DIR/sysman.sock', note: 'line-delimited JSON: meta, latest, subscribe, processes, listeners', dot: 'bg-ok' },
+  { name: 'Crash log', path: '~/.local/share/sysman/log/samples.ring', note: 'one file of fixed size, about a day or two; sysmand --log prints it as JSON', dot: 'bg-warn' },
+  { name: 'History', path: '~/.local/share/sysman/history.db', note: 'SQLite with packed readings, averages and events, opened read-only by readers', dot: 'bg-accent' },
+  { name: 'Live socket', path: '$XDG_RUNTIME_DIR/sysman.sock', note: 'line-delimited JSON: the latest readings, a subscription, programs, open ports', dot: 'bg-ok' },
 ]
 
 const facts = [
   {
     icon: 'home',
-    title: 'Nothing leaves the machine',
-    text: 'Live data travels over a Unix socket, history sits in a local file and logs are read where they are. No account, no telemetry, no network connections.',
+    title: 'Nothing leaves by itself',
+    text: 'Live data travels over a Unix socket, history is a local file and logs are read where they are. No account, no telemetry. Only an assistant you choose in Ask sends anything, once you press Send.',
   },
   {
     icon: 'lock',
@@ -20,8 +20,8 @@ const facts = [
   },
   {
     icon: 'terminal',
-    title: 'Your data, in open formats',
-    text: 'Query the socket with socat and jq, open the database with any SQLite tool, read the crash log with tail.',
+    title: 'Your data, for your scripts',
+    text: 'Ask the socket with socat and jq, print the crash log as JSON lines, or add --json to any answer of sysmanctl.',
   },
 ]
 </script>
@@ -33,10 +33,10 @@ const facts = [
         <p v-reveal class="eyebrow">How it works</p>
         <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Small programs, one job each.</h2>
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
-          A collector that records, an app that shows, and an optional helper for the few readings Linux
-          keeps behind root. In a terminal,
-          <span class="inline-code">sysmanctl</span> answers too. It reads only, except
-          <span class="inline-code">agent</span>, which writes its own skill files when you agree.
+          A collector that records, an app that shows, a program for the terminal, and an optional helper for the
+          few readings Linux keeps behind root. <span class="inline-code">sysmanctl</span> only reads, except that
+          <span class="inline-code">case</span> keeps your notes and <span class="inline-code">agent</span> writes
+          its own skill files when you agree.
         </p>
       </div>
 
@@ -52,8 +52,8 @@ const facts = [
           </div>
           <p class="mt-4 text-sm leading-relaxed text-muted">
             Reads only what needs root: SMART drive health, CPU package power, other users’ disk I/O and
-            open files, which of their processes holds a listening port, and per-process network traffic
-            through eBPF.
+            open files, which of their programs holds a port or a connection, network traffic of each program,
+            and what starts by itself for other users.
           </p>
           <p class="mt-auto pt-4 text-xs text-subtle">Confined by systemd, with no network of its own.</p>
         </div>
@@ -72,7 +72,7 @@ const facts = [
           </div>
           <p class="relative mt-4 text-sm leading-relaxed text-muted">
             Reads <span class="inline-code">/proc</span>, <span class="inline-code">/sys</span>, NVML and hwmon on a
-            fixed tick, each module on its own thread, and writes three things:
+            fixed tick, each module on its own thread, and gives three things:
           </p>
           <ul class="relative mt-4 space-y-2">
             <li v-for="s in stores" :key="s.name" class="rounded-lg border border-line bg-canvas-2/70 px-3.5 py-2.5">
@@ -96,7 +96,7 @@ const facts = [
           </div>
           <p class="mt-4 text-sm leading-relaxed text-muted">
             Subscribes to the socket for live values and reads history straight from the database. Close it
-            any time; recording does not depend on it.
+            any time; recording does not depend on it. <span class="inline-code">sysmanctl</span> reads the same.
           </p>
           <p class="mt-auto pt-4 text-xs text-subtle">Wayland or X11, with Vulkan.</p>
         </div>

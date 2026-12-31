@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import CodeBlock from './CodeBlock.vue'
 import Icon from './Icon.vue'
+import Shot from './Shot.vue'
 
 const RELEASES = 'https://github.com/mah3uz/sysman/releases/latest'
 
@@ -114,10 +115,12 @@ const helper = `sudo systemctl enable --now sysman-helper`
           <h3 v-reveal="60" class="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">Turn on the helper for the last few readings.</h3>
           <p v-reveal="120" class="mt-4 leading-relaxed text-muted">
             Without root, Linux hides SMART drive health, CPU package power on most systems, other users’
-            disk I/O and open files, per-process network traffic, and which of another user’s processes holds
-            a listening port. <span class="font-mono text-[0.92em] text-ink">sysman-helper</span>
-            reads exactly these and nothing else. It runs as a confined system service with no network,
-            answers only on a socket that administrators can open, and never runs anything a client sends.
+            disk I/O and open files, which of their programs holds a port or a connection, the network traffic
+            of each program, and what starts by itself for other users.
+            <span class="font-mono text-[0.92em] text-ink">sysman-helper</span> reads exactly these and nothing
+            else: never what was sent over a connection, and of keys only their fingerprints. It runs as a
+            confined system service with no network, answers only on a socket that administrators can open, and
+            never runs anything a client sends.
           </p>
           <p v-reveal="160" class="mt-4 leading-relaxed text-muted">
             Switch on <span class="font-medium text-ink">Read privileged data</span> in the app’s Settings, under
@@ -132,15 +135,13 @@ const helper = `sudo systemctl enable --now sysman-helper`
         </div>
         <figure v-reveal="120" class="relative">
           <div class="pointer-events-none absolute -inset-x-2 -inset-y-6 -z-10 sm:-inset-6 rounded-[2rem] bg-violet/10 blur-2xl" aria-hidden="true" />
-          <img
-            src="/shots/helper.webp"
-            width="560"
-            height="352"
+          <Shot
+            id="access"
             loading="lazy"
-            alt="The app’s Settings, Advanced tab: Read privileged data switched on, the helper running, and drive health, CPU package power, other users’ disk I/O and open files, and per-app network traffic all available."
+            alt="Settings, Access: “What sysman can see” lists the collector, the helper, the system log, crash reports, notifications, program and connection history and the graphics card, each with what it is for and that it is on."
             class="shot h-auto w-full"
           />
-          <figcaption class="mt-3 text-center text-xs text-subtle">Settings → Advanced, with each privileged source checked.</figcaption>
+          <figcaption class="mt-3 text-center text-xs text-subtle">Settings → Access says what sysman can read, and what is missing.</figcaption>
         </figure>
       </div>
     </div>

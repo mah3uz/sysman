@@ -29,7 +29,7 @@ const shots = {
   dashboard: { env: { SYSMAN_DEV_TAB: 'Dashboard' } },
   services: { env: { SYSMAN_DEV_TAB: 'Services', SYSMAN_DEV_SERVICE: 'backup.service' } },
   logs: { env: { SYSMAN_DEV_TAB: 'Logs', SYSMAN_DEV_LOGS_DEMO: '1' } },
-  security: { env: { SYSMAN_DEV_TAB: 'Security', SYSMAN_DEV_SECURITY: 'home', SYSMAN_DEV_CHECKS: 'home', SYSMAN_DEV_LOGS_DEMO: '1', SYSMAN_DEV_DRIVE: 'click,946,74' } },
+  security: { env: { SYSMAN_DEV_TAB: 'Security', SYSMAN_DEV_SECURITY: 'server', SYSMAN_DEV_CHECKS: 'server', SYSMAN_DEV_LOGS_DEMO: '1', SYSMAN_DEV_DRIVE: 'click,979,74' } },
   diskmap: { env: TREE },
   freespace: { env: { SYSMAN_DEV_TAB: 'Free Up Space', SYSMAN_DEV_FREE_SPACE: 'list' } },
   processes: { env: { SYSMAN_DEV_TAB: 'Processes', SYSMAN_DEV_SELECT: 'cupsd' } },
