@@ -2,6 +2,7 @@ use gpui::{AnyWindowHandle, App, Window};
 use gpui_component::WindowExt;
 use gpui_component::notification::Notification;
 
+use crate::data::history::db_path;
 use crate::request::{About, Request};
 use crate::running::{Inbox, Message};
 use crate::ui::raise::raise;
@@ -32,9 +33,14 @@ pub fn listen(inbox: Inbox, notice: Option<String>, window: AnyWindowHandle, cx:
 }
 
 pub(crate) fn carry_out(message: Message, window: &mut Window, cx: &mut App) {
-    let to_type = message.request == Request::Ask(About::Nothing);
-    if let Some((tab, link)) = message.request.destination() {
+    let nothing = message.request == Request::Ask(About::Nothing);
+    let (place, missing) = message.request.arrive(&db_path());
+    let to_type = nothing || missing.is_some();
+    if let Some((tab, link)) = place {
         navigate(tab, View::Main, link, cx);
+    }
+    if let Some(missing) = missing {
+        window.push_notification(Notification::warning(missing).autohide(false), cx);
     }
     if to_type {
         window.defer(cx, type_a_question);

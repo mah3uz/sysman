@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use schema::db::ASKED_KEY_MAX;
+use schema::quiet::Span;
 use serde_json::{Map, Value, json};
 use zbus::blocking::{Connection, MessageIterator, connection};
 use zbus::{MatchRule, Message, message, zvariant};
@@ -277,6 +279,20 @@ impl About {
             severity: Severity::Normal,
         })
     }
+
+    /// Without a program's name, silencing it would silence every program.
+    fn can_be_quiet(&self) -> bool {
+        !(self.rule == "oom" && self.entity.is_empty())
+    }
+}
+
+/// The kind and key the app finds the row by, when it would take them.
+fn asked(row: &Event) -> Option<(&'static str, String)> {
+    let kind = ["alert", "oom", "port", "crash", "boot_end"]
+        .into_iter()
+        .find(|k| *k == row.kind)?;
+    let fits = !row.key.is_empty() && row.key.len() <= ASKED_KEY_MAX && !row.key.chars().any(char::is_control);
+    fits.then(|| (kind, row.key.clone()))
 }
 
 /// What is told only once, noted when it has been.
@@ -302,6 +318,9 @@ struct Notification {
     urgency: u8,
     /// What Show opens; without one there is no button.
     screen: Option<Cow<'static, str>>,
+    ask: Option<(&'static str, String)>,
+    /// The quiet entry that Undo removes.
+    undo: Option<u64>,
     until: Option<Instant>,
     once: Option<Once>,
 }
@@ -313,7 +332,11 @@ struct Sent {
     id: u32,
     /// The unique bus name of the server that gave the id; another server's ids mean other notifications.
     server: String,
+    /// Each of the following is taken by its button, which so acts once.
     screen: Option<Cow<'static, str>>,
+    ask: Option<(&'static str, String)>,
+    mute: bool,
+    undo: Option<u64>,
     token: Option<String>,
 }
 
@@ -509,6 +532,8 @@ impl Worker {
                     body: "sysman can send you notifications.".into(),
                     urgency: 1,
                     screen: None,
+                    ask: None,
+                    undo: None,
                     until: None,
                     once: None,
                 });
@@ -548,6 +573,8 @@ impl Worker {
                                 Severity::Critical => 2,
                             },
                             screen: Some(screen(&n.alert.rule).into()),
+                            ask: asked(&row),
+                            undo: None,
                             until: over.then(|| Instant::now() + self.options.one_shot),
                             once: None,
                         });
@@ -577,6 +604,8 @@ impl Worker {
         if self.kills.insert(kill.key.clone(), kill.t).is_none() && kill.data["quiet"] != true {
             self.queue(Notification {
                 about: About::event(&kill),
+                ask: asked(&kill),
+                undo: None,
                 key: format!("oom:{}", kill.key),
                 title: kill.summary,
                 body: "There was not enough memory for it to keep running.".into(),
@@ -596,6 +625,8 @@ impl Worker {
         }
         self.queue(Notification {
             about: About::event(&opened),
+            ask: asked(&opened),
+            undo: None,
             key: format!("port:{}", opened.key),
             body: format!(
                 "{} over {}, run by {}. It can be reached from the network unless a firewall stops it.",
@@ -672,7 +703,9 @@ impl Worker {
             title: format!("{} crashed", text("app")),
             body,
             urgency: 1,
-            screen: Some("logs".into()),
+            screen: Some(format!("logs:{t}").into()),
+            ask: asked(&crash.event),
+            undo: None,
             until: Some(Instant::now() + self.options.one_shot),
             once: Some(Once::Crash(program)),
         });
@@ -689,7 +722,9 @@ impl Worker {
             title: WENT_OFF.into(),
             body: format!("It was last on at about {time}."),
             urgency: 1,
-            screen: Some("logs".into()),
+            screen: Some(format!("logs:{last}").into()),
+            ask: asked(&ended),
+            undo: None,
             until: None,
             once: Some(Once::PowerLoss),
         });
@@ -888,10 +923,23 @@ impl Worker {
             true => escape(&n.body),
             false => n.body.clone(),
         };
-        let actions: &[&str] = match &n.screen {
-            Some(_) if can("actions") => &["default", "Show", "show", "Show"],
-            _ => &[],
-        };
+        let acts = can("actions");
+        let screen = n.screen.clone().filter(|_| acts);
+        let ask = n.ask.clone().filter(|_| acts);
+        let mute = acts && n.about.as_ref().is_some_and(About::can_be_quiet);
+        let undo = n.undo.filter(|_| acts);
+        // some desktops show only the first buttons, so the order is by use
+        let actions: Vec<&str> = [
+            screen.as_ref().map(|_| ["default", "Show"]),
+            ask.as_ref().map(|_| ["ask", "Ask"]),
+            screen.as_ref().map(|_| ["show", "Show"]),
+            mute.then_some(["mute", "Don't tell me again"]),
+            undo.map(|_| ["undo", "Undo"]),
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
         let hints = HashMap::from([
             ("desktop-entry", zvariant::Value::from("sysman")),
             ("urgency", zvariant::Value::from(n.urgency)),
@@ -928,7 +976,10 @@ impl Worker {
             at: unix_now(),
             id,
             server: server.to_string(),
-            screen: n.screen.clone(),
+            screen,
+            ask,
+            mute,
+            undo,
             token: None,
         });
         if self.sent.len() > SENT_KEPT {
@@ -937,7 +988,7 @@ impl Worker {
         Ok(())
     }
 
-    /// Opens the app for a click on a notification this daemon sent. Anyone on the bus can address such a signal to
+    /// Acts on a click on a notification this daemon sent. Anyone on the bus can address such a signal to
     /// this connection, whatever its match rule says, so the sender has to be the server that gave the id.
     fn signal(&mut self, signal: &Message) -> Option<()> {
         let header = signal.header();
@@ -949,11 +1000,6 @@ impl Worker {
             sent.token = Some(text);
             return None;
         }
-        let screen = sent
-            .screen
-            .clone()
-            .filter(|_| matches!(text.as_str(), "default" | "show"))?;
-        let token = sent.token.take();
         let owner = self.bus.as_ref()?.call_method(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
@@ -964,11 +1010,71 @@ impl Worker {
         if owner.ok()?.body().deserialize::<String>().ok()? != sender {
             return None;
         }
-        match find_sysman(self.options.exe_dir.as_deref(), std::env::var_os("PATH").as_deref()) {
-            Some(sysman) => (self.options.launch)(show(&sysman, &screen, token.as_deref())),
-            None => eprintln!("alerts: cannot open the app: no sysman beside sysmand or in PATH"),
+        match text.as_str() {
+            "default" | "show" => {
+                let screen = sent.screen.take()?;
+                let token = sent.token.take();
+                self.open(&["--open", &screen], token.as_deref());
+            }
+            "ask" => {
+                let (kind, key) = sent.ask.take()?;
+                let token = sent.token.take();
+                // systemd-run would read a `$` as the start of a variable
+                self.open(&["ask", "--event", kind, &key.replace('$', "$$")], token.as_deref());
+            }
+            "mute" if std::mem::take(&mut sent.mute) => {
+                let (key, about) = (sent.key.clone(), sent.about.clone()?);
+                self.mute(&key, about);
+            }
+            "undo" => {
+                let (key, id) = (sent.key.clone(), sent.undo.take()?);
+                if let Err(e) = self.quiet.remove(id, unix_now()) {
+                    self.answer(key, "This could not be undone".into(), format!("{e:#}"), None);
+                }
+            }
+            _ => {}
         }
         Some(())
+    }
+
+    fn open(&self, args: &[&str], token: Option<&str>) {
+        match find_sysman(self.options.exe_dir.as_deref(), std::env::var_os("PATH").as_deref()) {
+            Some(sysman) => (self.options.launch)(run(&sysman, args, token)),
+            None => eprintln!("alerts: cannot open the app: no sysman beside sysmand or in PATH"),
+        }
+    }
+
+    fn mute(&mut self, key: &str, about: About) {
+        let ask = schema::quiet::Quiet {
+            rule: about.rule,
+            entity: Some(about.entity).filter(|e| !e.is_empty()),
+            // a click is easily made by mistake
+            span: Span::Today,
+        };
+        let key = format!("quieted:{key}");
+        match self.quiet.add(ask, unix_now()) {
+            Ok(entry) => {
+                let body = "You won't be told of this again today. Settings, Alerts has more.";
+                self.answer(key, entry.title, body.into(), entry.id);
+            }
+            Err(e) => self.answer(key, "This could not be silenced".into(), format!("{e:#}"), None),
+        }
+    }
+
+    /// Tells what became of a click.
+    fn answer(&mut self, key: String, title: String, body: String, undo: Option<u64>) {
+        self.queue(Notification {
+            key,
+            about: None,
+            title,
+            body,
+            urgency: 0,
+            screen: None,
+            ask: None,
+            undo,
+            until: Some(Instant::now() + self.options.one_shot),
+            once: None,
+        });
     }
 }
 
@@ -986,11 +1092,11 @@ fn find_sysman(beside: Option<&Path>, path: Option<&OsStr>) -> Option<PathBuf> {
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
-fn show(sysman: &Path, screen: &str, token: Option<&str>) -> Command {
+fn run(sysman: &Path, args: &[&str], token: Option<&str>) -> Command {
     let mut command = Command::new("systemd-run");
     command.args(["--user", "--collect", "--quiet"]);
     command.args(token.map(|t| format!("--setenv=XDG_ACTIVATION_TOKEN={t}")));
-    command.arg("--").arg(sysman).args(["--open", screen]);
+    command.arg("--").arg(sysman).args(args);
     command.stdin(Stdio::null());
     command
 }
