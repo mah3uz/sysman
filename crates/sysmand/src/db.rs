@@ -3151,7 +3151,11 @@ mod tests {
     fn recorded(db: &mut Db, hours: i64) {
         let mut dice = Dice(7);
         for t in (NOON - hours * HOUR..=NOON).step_by(60) {
-            db.write(&busy(t, &mut dice)).unwrap();
+            let mut sample = busy(t, &mut dice);
+            // one that runs for this hour only
+            let short = proc_row(100 + (t / HOUR % 1000) as u32, 60, dice.roll());
+            sample["processes"]["table"].as_array_mut().unwrap().push(short);
+            db.write(&sample).unwrap();
             if t % HOUR == 0 {
                 db.write(&conns(t, (0..20).map(|n| conn(n, 1)).collect())).unwrap();
                 for (kind, data) in [
@@ -3239,6 +3243,15 @@ mod tests {
                 "always from the oldest end, and each reading once"
             );
             assert!(minutes.ends_with(&rollup(&db, Kind::Minute)));
+            for kind in [Kind::ProcPoints, Kind::ProcMinute] {
+                let ids: HashSet<i64> = readings(&db.conn, kind).keys().iter().map(|k| k.0).collect();
+                let named = |id: &i64| {
+                    (db.conn.prepare("SELECT 1 FROM procs WHERE id = ?1").unwrap())
+                        .exists([id])
+                        .unwrap()
+                };
+                assert!(ids.iter().all(named), "a reading without its process");
+            }
             before = now;
             steps += 1;
             assert!(steps < 500, "it never ends");
@@ -3261,7 +3274,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(orphans, 0);
-        assert_eq!(count(&db, "procs"), 20, "those still running keep their names");
+        let procs = count(&db, "procs");
+        assert!(
+            (20..28).contains(&procs),
+            "{procs}: those still running, and those of the last hours"
+        );
     }
 
     #[test]
@@ -3395,6 +3412,13 @@ mod tests {
         db.write(&sample(now, 1.0)).unwrap();
         raw.push(now);
         while store::converting(&db.conn).unwrap() {
+            if count(&db, "packed_points") > 0 && db.upkeep.convert.said.is_none() {
+                on_disk(&mut db, 1000 << 30, 0);
+                work(&mut db);
+                assert!(db.upkeep.convert.said.is_some(), "it waits for space");
+                on_disk(&mut db, 1000 << 30, ROOMY);
+                db.upkeep.convert.retry = None;
+            }
             assert_eq!(
                 times_of(&dir, Kind::Points),
                 raw,
