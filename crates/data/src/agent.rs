@@ -3,6 +3,7 @@ mod group;
 pub mod keep;
 pub(super) mod limit;
 pub(super) mod message;
+pub mod setup;
 pub(super) mod step;
 pub(super) mod talk;
 #[cfg(any(test, feature = "test-support"))]
