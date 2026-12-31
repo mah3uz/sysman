@@ -16,7 +16,7 @@ use crate::data::about::units_line;
 use crate::data::activity::Subject as Whose;
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
-use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
+use crate::data::units::{self, ActError, Details, Unit, Verb, offered};
 use crate::data::why::unescape;
 use crate::screens::processes::{Icons, cpu_time, unit_logs_query, wall_clock};
 use crate::ui::ask;
