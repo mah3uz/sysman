@@ -619,12 +619,15 @@ that is turned off, and a past range reads those records in the same list.
   the system has no box; what sysman can't judge has one, with its warning in the
   row, and counts as "Your decision", never as something that comes back.
 - Its review lists the steps in their order, then asks one question for "your
-  decision" and one for "deleted for good". A yes needs its own button, which
-  works only once the whole list was on the screen. Enter is never a yes, and no
-  button has the focus by itself.
+  decision" and one for "deleted for good", which is also asked before the Trash is
+  emptied and then names all that is in it. A yes needs its own button, which
+  works only a second after the whole list was on the screen and never stands
+  where the last one did. Enter is never a yes, and no button has the focus by
+  itself.
 - A clearing goes on when the page is left; every list with boxes shows it in the
   line at its foot. Closing the window asks first. The result is what was
-  measured. What the Trash refused is offered again as a new review.
+  measured. What the Trash refused is told with the reason, to be tried again or
+  deleted for good, each in a new review.
 - Disk Map marks what comes back and has boxes too, once Free Up Space has looked;
   it never starts a look. A folder with a warning gets its box when it is
   selected, because its warning stands in the line below.
