@@ -1,7 +1,6 @@
 //! Model servers that already run on this computer, asked only what changes and loads nothing.
 
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +9,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::Agent;
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 use crate::text::invisible;
 
@@ -147,7 +145,10 @@ fn find(places: Places, budget: Duration) -> Vec<Server> {
     // Requests stop a little early, so what did answer is still handed over in time.
     let until = start + budget * 9 / 10;
     let (ollama, here) = ollama_address(&places.ollama_host);
-    let mut asked = vec![(Kind::Ollama, ollama, here), (Kind::LmStudio, places.lm_studio, true)];
+    let mut asked = vec![(Kind::LmStudio, places.lm_studio, true)];
+    if ollama.starts_with("http:") {
+        asked.insert(0, (Kind::Ollama, ollama, here));
+    }
     asked.extend(places.llama_cpp.into_iter().map(|a| (Kind::LlamaCpp, a, true)));
 
     let (tx, rx) = mpsc::channel();
@@ -224,17 +225,7 @@ struct Asker {
 
 impl Asker {
     fn new(address: &str, here: bool, until: Instant) -> Self {
-        let certificates = if address.starts_with("https:") {
-            rustls_native_certs::load_native_certs().certs
-        } else {
-            Vec::new()
-        };
-        let certificates = certificates.iter().map(|c| Certificate::from_der(c).to_owned());
-        let tls = TlsConfig::builder()
-            .root_certs(RootCerts::Specific(Arc::new(certificates.collect())))
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .build();
-        let mut config = Agent::config_builder().tls_config(tls).max_redirects(0);
+        let mut config = Agent::config_builder().max_redirects(0);
         if here {
             config = config.proxy(None);
         }
