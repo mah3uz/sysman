@@ -1,0 +1,171 @@
+mod about;
+mod changes;
+mod common;
+mod now;
+
+use std::io::Write;
+use std::process::ExitCode;
+
+use common::{Format, Options, Report};
+
+const HELP: &str = "sysmanctl - the state of this computer, read only.
+
+  about     what this computer is            sysmanctl about
+  now       what needs attention now         sysmanctl now
+  changes   what changed, newest first       sysmanctl changes --since 2h
+
+Options of every command:
+  --json       one JSON object instead of text
+  --limit N    lines of each list
+sysmanctl <command> --help tells more. sysmanctl --version";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    About,
+    Now,
+    Changes,
+}
+
+impl Command {
+    fn named(word: &str) -> Option<Self> {
+        match word {
+            "about" => Some(Self::About),
+            "now" => Some(Self::Now),
+            "changes" => Some(Self::Changes),
+            _ => None,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::About => about::HELP,
+            Self::Now => now::HELP,
+            Self::Changes => changes::HELP,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Run(Command, Options),
+    Print(String),
+}
+
+fn parse(args: &[String]) -> Result<Asked, String> {
+    let mut command = None;
+    let mut options = Options::default();
+    let mut help = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => help = true,
+            "--version" => return Ok(Asked::Print(format!("sysmanctl {}", env!("CARGO_PKG_VERSION")))),
+            "--json" => options.format = Format::Json,
+            "--limit" => {
+                let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+                options.limit = Some(n.ok_or("--limit needs a number above 0.")?);
+            }
+            "--since" if command == Some(Command::Changes) => {
+                options.since = Some(
+                    args.next()
+                        .ok_or("--since needs a time, such as 2h or yesterday.")?
+                        .clone(),
+                );
+            }
+            word if command.is_none() && !word.starts_with('-') => {
+                command = Some(
+                    Command::named(word)
+                        .ok_or_else(|| format!("Unknown command {word:?}; sysmanctl --help lists them."))?,
+                );
+            }
+            other => {
+                return Err(format!(
+                    "Unknown option {other:?}; sysmanctl --help lists what there is."
+                ));
+            }
+        }
+    }
+    Ok(match command {
+        Some(command) if help => Asked::Print(command.help().into()),
+        Some(command) => Asked::Run(command, options),
+        None if help || options == Options::default() => Asked::Print(HELP.into()),
+        None => return Err("Name a command; sysmanctl --help lists them.".into()),
+    })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let asked = match parse(&args) {
+        Ok(asked) => asked,
+        Err(why) => return bad(&why),
+    };
+    let report = match asked {
+        Asked::Print(text) => Report { text, answered: true },
+        Asked::Run(command, options) => match command {
+            Command::About => about::run(&options),
+            Command::Now => now::run(&options),
+            Command::Changes => match changes::run(&options) {
+                Ok(report) => report,
+                Err(why) => return bad(&why),
+            },
+        },
+    };
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{}", report.text).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => ExitCode::FAILURE,
+        _ if report.answered => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn bad(why: &str) -> ExitCode {
+    let _closed = writeln!(std::io::stderr(), "{why}");
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(line: &str) -> Result<Asked, String> {
+        parse(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn what_it_does_not_know_is_refused_in_one_sentence_and_not_guessed() {
+        for bad in [
+            "nwo",
+            "now --jsno",
+            "now extra",
+            "now --since 2h",
+            "changes --limit 0",
+            "changes --since",
+            "--json",
+        ] {
+            let why = parsed(bad).expect_err(bad);
+            assert!(!why.contains('\n') && why.ends_with('.'), "{why}");
+        }
+    }
+
+    #[test]
+    fn each_command_has_its_own_help_with_an_example() {
+        for name in ["about", "now", "changes"] {
+            let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
+                panic!("{name}");
+            };
+            assert!(help.contains(&format!("Example: sysmanctl {name}")), "{help}");
+        }
+    }
+
+    #[test]
+    fn options_are_taken_wherever_they_stand() {
+        let Ok(Asked::Run(Command::Changes, options)) = parsed("--json changes --since 3d --limit 4") else {
+            panic!();
+        };
+        assert_eq!((options.format, options.limit), (Format::Json, Some(4)));
+        assert_eq!(options.since.as_deref(), Some("3d"));
+    }
+}
