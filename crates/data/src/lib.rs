@@ -51,6 +51,8 @@ pub mod source;
 pub mod startup;
 pub mod systemd;
 pub mod test_alert;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub mod text;
 pub mod timers;
 pub mod units;

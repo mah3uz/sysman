@@ -1,9 +1,9 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::Instant;
 
 use super::*;
+use crate::testing::write_program;
 
 mod earlier;
 mod real;
@@ -62,9 +62,7 @@ exec "$@"
     }
 
     fn program(&self, name: &str, script: &str) {
-        let path = self.dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&self.dir.path().join(name), script);
     }
 
     fn tools(&self) -> Tools {

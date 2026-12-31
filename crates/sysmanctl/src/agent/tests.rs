@@ -4,6 +4,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use sysman_data::agent::{Agent, Missing};
+use sysman_data::testing::write_program;
 
 use super::programs::{Machine, Process};
 use super::skill::Facts;
@@ -28,8 +29,7 @@ impl Made {
     fn agent(&self, name: &'static str, program: &str) -> Agent {
         let path = self.dir.path().join("bin").join(program);
         let script = format!("#!/bin/sh\necho \"$*\" >> {}.ran\n", path.display());
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, &script);
         Agent {
             name,
             program: path,

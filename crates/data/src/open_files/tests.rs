@@ -304,12 +304,10 @@ fn a_short_list_says_so_and_offers_the_helper_only_where_it_would_help() {
 
 #[test]
 fn a_running_program_whose_name_is_no_text_is_not_said_to_have_ended() {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join(OsStr::from_bytes(b"\xff\xfehidden"));
-    std::fs::write(&program, "#!/bin/sh\necho up\nread end\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testing::write_program(&program, "#!/bin/sh\necho up\nread end\n");
     let mut child = Command::new(&program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

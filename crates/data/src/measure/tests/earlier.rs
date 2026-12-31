@@ -1,5 +1,6 @@
 use super::super::history::*;
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 fn measured(at_us: u64, millis: u64) -> Measured {
     let number = |n| Ok(n);

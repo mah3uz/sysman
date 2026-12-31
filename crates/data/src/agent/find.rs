@@ -524,11 +524,11 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::testing::write_program;
 
     fn program(folder: &Path, name: &str, script: &str) {
         fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&folder.join(name), &format!("#!/bin/sh\n{script}\n"));
     }
 
     #[test]
