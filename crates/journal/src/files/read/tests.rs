@@ -1,10 +1,12 @@
 use std::fs::{File, OpenOptions, rename};
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
+use super::super::Guard;
 use super::*;
 
 const XZ: &[u8] = &[
@@ -53,6 +55,7 @@ fn part(path: &Path, packing: Packing) -> Part {
         size: 0,
         modified_us: 0,
         packing,
+        guard: Guard::None,
     }
 }
 
@@ -318,4 +321,33 @@ fn reading_leaves_the_access_time_alone() {
         .unwrap();
     Reader::open(&log.part(), true).unwrap().back(5).unwrap();
     assert_eq!(fs::metadata(log.path()).unwrap().accessed().unwrap(), old);
+}
+
+#[test]
+fn a_guarded_part_is_read_only_if_the_open_file_is_the_one_it_names() {
+    // between a look at a path and its opening, a link can take its place
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("secret"), "a\n").unwrap();
+    fs::write(root.join("app.log"), "b\n").unwrap();
+    fs::write(root.join("two.log"), "b\n").unwrap();
+    fs::hard_link(root.join("two.log"), root.join("other")).unwrap();
+    let mut gz = GzEncoder::new(File::create(root.join("secret.gz")).unwrap(), Compression::fast());
+    gz.write_all(b"a\n").unwrap();
+    gz.finish().unwrap();
+    std::os::unix::fs::symlink(root.join("secret"), root.join("link.log")).unwrap();
+    std::os::unix::fs::symlink(root.join("secret.gz"), root.join("link.gz")).unwrap();
+    let open = |name: &str, packing, guard| {
+        let part = Part {
+            guard,
+            ..part(&root.join(name), packing)
+        };
+        Reader::open(&part, true).is_ok()
+    };
+    use Guard::{Closed, Itself, ItselfAlone};
+    assert!(open("app.log", Packing::None, Itself) && open("app.log", Packing::None, ItselfAlone));
+    assert!(open("two.log", Packing::None, Itself) && !open("two.log", Packing::None, ItselfAlone));
+    assert!(!open("app.log", Packing::None, Closed));
+    assert!(open("link.log", Packing::None, Guard::None) && !open("link.log", Packing::None, Itself));
+    assert!(open("link.gz", Packing::Gzip, Guard::None) && !open("link.gz", Packing::Gzip, Itself));
 }

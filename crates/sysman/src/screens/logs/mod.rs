@@ -46,6 +46,7 @@ use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
 use self::menu::Verb;
+use crate::data::logs::files::LogFilesPref;
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
     self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Chosen, Fetcher, Field, Lane, People, Problem, Query,
@@ -71,8 +72,8 @@ use facets::Facets;
 use gaps::Text;
 use kept::{Back, Kept};
 use model::{
-    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LOG_FILES_KEY,
-    LanesPref, LogFilesPref, SAVED_KEY, Saved, SavedFilter, Span,
+    Controls, FACETS_KEY, FINDINGS_KEY, FacetsPref, FindingsPref, GAPS_KEY, GapsPref, Item, LANES_KEY, LanesPref,
+    SAVED_KEY, Saved, SavedFilter, Span,
 };
 use recorded::{Ask, Recorded};
 use selection::Several;
@@ -340,7 +341,7 @@ impl Logs {
                 p.get::<LanesPref>(LANES_KEY).unwrap_or_default(),
                 p.get::<FacetsPref>(FACETS_KEY).unwrap_or_default(),
                 p.get::<GapsPref>(GAPS_KEY).unwrap_or_default(),
-                p.get::<LogFilesPref>(LOG_FILES_KEY).unwrap_or_default(),
+                p.get::<LogFilesPref>(LogFilesPref::KEY).unwrap_or_default(),
             )
         };
         let status = cx.background_executor().spawn(async { data::status() });

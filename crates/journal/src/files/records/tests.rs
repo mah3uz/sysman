@@ -292,3 +292,56 @@ fn following_an_uptime_log_goes_on_from_the_times_already_given() {
     out.extend(r.forward(vec![], at(END) + 9_000_000));
     assert_eq!(out[0].t_us, at(END) + 5_000_000);
 }
+
+const KEY: &str = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIEmadeup1\nMIIEmadeup2+/=\n\
+                   -----END RSA PRIVATE KEY-----\n";
+
+#[test]
+fn no_line_of_a_private_key_is_shown_however_few_lines_are_read_at_once() {
+    // each line is an entry of its own, and only the first tells that the others are secret
+    let r = read(&format!("listening\n{KEY}ready\n"), None, END);
+    let texts: Vec<&str> = r.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!((texts[0], texts[6]), ("listening", "ready"));
+    assert_eq!(texts[2..5], ["***"; 3]);
+
+    let stamped: String = (0..)
+        .zip(KEY.lines().filter(|l| !l.is_empty()))
+        .map(|(s, l)| format!("2026-12-30 10:00:0{s} INFO out: {l}\n"))
+        .collect();
+    for text in [
+        stamped,
+        KEY.replace("RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"),
+        KEY.split_once("-----END").unwrap().0.to_owned(),
+        KEY.split_once("4,ENCRYPTED\n").unwrap().1.to_owned(),
+    ] {
+        let r = read(&text, None, END);
+        assert!(r.iter().all(|r| !r.message.contains("madeup")), "{:?}", shown(&r));
+    }
+}
+
+#[test]
+fn a_message_about_a_key_does_not_hide_the_lines_around_it() {
+    // else whoever can write one line could hide what comes after it
+    let text = "one line\nno start line, expected -----BEGIN PRIVATE KEY-----\ntwo lines\nshort\n\
+                missing -----END PRIVATE KEY-----\nthree lines\n";
+    let around = text.replace("two lines\nshort\n", &"many lines\n".repeat(KEY_LINES));
+    let r = read(&around, None, END);
+    assert_eq!(r.iter().filter(|r| r.message == HIDDEN).count(), 0);
+    assert_eq!(r.len(), KEY_LINES + 4);
+    let certificate = KEY.replace("RSA PRIVATE KEY", "CERTIFICATE");
+    let r = read(&certificate, None, END);
+    assert!(r.iter().any(|r| r.message == "MIIEmadeup1"), "a certificate is public");
+}
+
+#[test]
+fn a_key_written_while_the_file_is_followed_is_hidden_too() {
+    let mut r = Records::new(None, at(END), tz());
+    r.learn(&lines("listening\n"));
+    let mut out = Vec::new();
+    for line in lines(&format!("{KEY}ready\n")) {
+        out.extend(r.forward(vec![line], at(END)));
+    }
+    out.extend(r.forward(Vec::new(), at(END)));
+    assert!(out.iter().all(|r| !r.message.contains("madeup")), "{:?}", shown(&out));
+    assert_eq!(out.last().unwrap().message, "ready");
+}

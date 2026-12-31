@@ -81,7 +81,7 @@ impl Prefs {
     }
 }
 
-fn default_path() -> PathBuf {
+pub fn default_path() -> PathBuf {
     if cfg!(any(test, feature = "test-support")) {
         // mounted screens save as they go, which must not reach the user's own file
         return PathBuf::from("/dev/null/ui.toml");

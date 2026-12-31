@@ -188,6 +188,7 @@ fn a_path_that_means_another_file_inside_a_container_is_not_shown() {
         places: &places,
         logs: vec![],
         by_key: HashMap::new(),
+        own: HashSet::new(),
     };
     let flags = libc::O_APPEND | libc::O_WRONLY;
     assert!(s.is_written_log(&log, &fd, flags, false));

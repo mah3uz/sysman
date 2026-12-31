@@ -19,6 +19,13 @@ pub struct Facts {
     pub private: Vec<String>,
 }
 
+impl Facts {
+    /// What this computer says, for a page. The words of the page itself may be the name of someone.
+    fn shown(&self, text: &str) -> String {
+        without_names(text, &self.private)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub path: String,
@@ -76,7 +83,7 @@ fn skill(facts: &Facts, help: &str, date: &str) -> String {
         ("Packages", &managers),
     ] {
         if let Some(value) = value {
-            let _ = writeln!(out, "- {label}: {value}");
+            let _ = writeln!(out, "- {label}: {}", facts.shown(value));
         }
     }
     out.push_str(
@@ -134,7 +141,7 @@ fn page(facts: &Facts, part: Part, date: &str) -> String {
             let driver = driver
                 .as_ref()
                 .map_or_else(String::new, |d| format!(", kernel driver {d}"));
-            let _ = writeln!(out, "- {name}{driver}");
+            let _ = writeln!(out, "- {}", facts.shown(&format!("{name}{driver}")));
         }
         if facts
             .graphics
@@ -148,17 +155,19 @@ fn page(facts: &Facts, part: Part, date: &str) -> String {
     for program in facts.programs.iter().filter(|p| p.part == part) {
         let _ = writeln!(out, "\n## {}\n", program.name);
         if let Some(package) = &program.package {
-            let _ = writeln!(out, "- Package: {package}");
+            let _ = writeln!(out, "- Package: {}", facts.shown(package));
         }
         for file in &program.files {
             let _ = write!(out, "- Settings: `{}`", file.path);
             if let Some(real) = &file.real {
                 let own = file.generated.is_none() && real.starts_with("~/");
                 let advice = if own { ": edit that one" } else { "" };
-                let _ = write!(out, ", a link to `{real}`{advice}");
+                let _ = write!(out, ", a link to `{}`{advice}", facts.shown(real));
             }
             if let Some(by) = &file.generated {
-                let by = by.as_ref().map_or_else(String::new, |by| format!(" by {by}"));
+                let by = by
+                    .as_ref()
+                    .map_or_else(String::new, |by| format!(" by {}", facts.shown(by)));
                 let _ = write!(out, ". Don't edit: its first lines say it is generated{by}");
             }
             out.push('\n');
@@ -172,27 +181,35 @@ fn page(facts: &Facts, part: Part, date: &str) -> String {
                 let _ = writeln!(out, "- {label}: `{command}`");
             }
         }
-        if let Some(log) = &program.log {
+        let is_private = |unit: &String| facts.shown(unit) != *unit;
+        if let Some(log) = program
+            .log
+            .as_ref()
+            .filter(|_| !program.unit.as_ref().is_some_and(is_private))
+        {
             let _ = writeln!(out, "- Log: `{log}`");
         }
     }
     out
 }
 
-fn without_names(text: String, names: &[String]) -> String {
+fn without_names(text: &str, names: &[String]) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    names.iter().filter(|n| n.len() > 2).fold(text, |text, name| {
-        let mut out = String::new();
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find(name.as_str()) {
-            let end = at + name.len();
-            let alone = !rest[..at].ends_with(word) && !rest[end..].starts_with(word);
-            out.push_str(&rest[..at]);
-            out.push_str(if alone { "(name left out)" } else { name });
-            rest = &rest[end..];
-        }
-        out + rest
-    })
+    names
+        .iter()
+        .filter(|n| n.len() > 2)
+        .fold(text.to_owned(), |text, name| {
+            let mut out = String::new();
+            let mut rest = text.as_str();
+            while let Some(at) = rest.find(name.as_str()) {
+                let end = at + name.len();
+                let alone = !rest[..at].ends_with(word) && !rest[end..].starts_with(word);
+                out.push_str(&rest[..at]);
+                out.push_str(if alone { "(name left out)" } else { name });
+                rest = &rest[end..];
+            }
+            out + rest
+        })
 }
 
 /// `help` is the program's own list of commands, `date` the day it is.
@@ -205,8 +222,5 @@ pub fn pages(facts: &Facts, help: &str, date: &str) -> Vec<Page> {
         path: format!("references/{}", part.file()),
         text: page(facts, part, date),
     }));
-    for page in &mut out {
-        page.text = without_names(std::mem::take(&mut page.text), &facts.private);
-    }
     out
 }

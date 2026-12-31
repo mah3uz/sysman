@@ -17,11 +17,11 @@ use journal::Entry;
 use journal::files::log::{CLOCK, CUT, FILE};
 use journal::files::{Found, Listing, Source, Why};
 
-use super::model::{self, LOG_FILES_KEY, LogFilesPref, thousands};
+use super::model::{self, thousands};
 use super::{Logs, chips};
 use crate::charts::format::bytes;
 use crate::data::diskmap::show_in_file_manager;
-use crate::data::logs::files::{self as data, FileRead, Files, REACH_MAX};
+use crate::data::logs::files::{self as data, FileRead, Files, LogFilesPref, REACH_MAX};
 use crate::data::logs::{JOURNAL, Moment, Part, Query, time, tokens};
 use crate::data::prefs::prefs;
 use crate::ui::theme::rem_px;
@@ -270,7 +270,9 @@ impl Logs {
             added: self.files.added.clone(),
         };
         let prefs = prefs().lock();
-        prefs.unwrap_or_else(PoisonError::into_inner).set(LOG_FILES_KEY, &pref);
+        prefs
+            .unwrap_or_else(PoisonError::into_inner)
+            .set(LogFilesPref::KEY, &pref);
     }
 
     fn ask_for_files(&mut self, folders: bool, window: &mut Window, cx: &mut Context<Self>) {

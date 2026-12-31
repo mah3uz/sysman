@@ -67,10 +67,8 @@ pub fn fields(query: &Query) -> Vec<&str> {
     out
 }
 
-/// The lines of the files the query names with `file:`.
-pub fn file_lines(query: &Query, from_us: u64, to_us: u64) -> (Vec<Entry>, Vec<FileRead>) {
-    let asked = Files::asked(&query.only.files, 1);
-    let (held, _, reads) = files::read(&asked, (from_us, to_us), || false);
+pub fn file_lines(asked: &Files, from_us: u64, to_us: u64) -> (Vec<Entry>, Vec<FileRead>) {
+    let (held, _, reads) = files::read(asked, (from_us, to_us), || false);
     (held.iter().map(|h| h.entry()).collect(), reads)
 }
 

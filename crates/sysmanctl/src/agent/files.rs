@@ -153,6 +153,19 @@ pub fn keep(path: &Path) -> io::Result<PathBuf> {
     Ok(kept)
 }
 
+/// What `keep` put beside the pages of a skill.
+pub fn kept(skill: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = [skill.to_owned(), skill.join("references")]
+        .iter()
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().to_string_lossy().contains(".md.bak"))
+        .map(|e| e.path())
+        .collect();
+    all.sort();
+    all
+}
+
 pub fn delete(path: &Path, written: &mut Written) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),

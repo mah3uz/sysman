@@ -299,6 +299,7 @@ fn without_a_journal_two_starts_in_the_kernels_log_file_are_compared() {
             size: log.len() as u64,
             modified_us: NOW,
             packing: Packing::None,
+            guard: Default::default(),
         }],
     };
     let mut file = FileLog::open(&source).unwrap();

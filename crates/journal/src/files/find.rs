@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -60,6 +61,38 @@ pub struct Part {
     pub size: u64,
     pub modified_us: u64,
     pub packing: Packing,
+    pub guard: Guard,
+}
+
+/// What has to be true of a file once it is open, as its path can lead elsewhere a moment after it was looked at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Guard {
+    #[default]
+    None,
+    /// It is the one its path names, not one that a link leads to.
+    Itself,
+    /// And it goes by no other name.
+    ItselfAlone,
+    Closed,
+}
+
+impl Part {
+    pub(super) fn open(&self) -> io::Result<File> {
+        let refused = || io::Error::other("not a log that sysman knows");
+        if self.guard == Guard::Closed {
+            return Err(refused());
+        }
+        let file = open_to_read(&self.path)?;
+        if self.guard == Guard::None {
+            return Ok(file);
+        }
+        let real = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let links = file.metadata()?.nlink();
+        if real != self.path || self.guard == Guard::ItselfAlone && links > 1 {
+            return Err(refused());
+        }
+        Ok(file)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +189,75 @@ pub fn one(path: &Path, options: &Options) -> Option<Source> {
     found.into_iter().find(|s| s.found.contains(&Found::Added))
 }
 
+/// Why a file is not given to who may read logs only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    NoLog,
+    /// It was not found among the logs before the time ran out.
+    NotAllSeen,
+    /// It goes by a second name, which could be that of a file that is no log.
+    TwoNames,
+}
+
+/// Each of `paths` as `one` gives it, if it is itself a log: below `/var/log`, in the listing, or added by the user.
+pub fn only_logs(paths: &[PathBuf], options: &Options) -> Result<Vec<Source>, (PathBuf, Refused)> {
+    let var_log = options.places.root.join("var/log");
+    let mut walk = Walk::new(options);
+    let real_var_log = walk.resolve(&var_log, LINKS).unwrap_or_else(|_| var_log.clone());
+    let mut listed: Option<(HashSet<PathBuf>, bool)> = None;
+    let mut out = Vec::new();
+    for path in paths {
+        let no_log = || (path.clone(), Refused::NoLog);
+        let real = match walk.resolve(path, LINKS) {
+            Ok(real) => real,
+            Err(_) => {
+                let is_below = path.starts_with(&var_log) && path.components().all(|c| c != Component::ParentDir);
+                if !is_below && !options.added.contains(path) {
+                    return Err(no_log());
+                }
+                let gone = one(path, options).filter(|s| s.closed.is_some());
+                out.push(gone.ok_or_else(no_log)?);
+                continue;
+            }
+        };
+        if !real.starts_with(&real_var_log) {
+            let (logs, cut) = listed.get_or_insert_with(|| {
+                let mut s = everywhere(options);
+                s.siblings();
+                (std::mem::take(&mut s.own), s.walk.cut)
+            });
+            if !logs.contains(&real) {
+                let why = if *cut { Refused::NotAllSeen } else { Refused::NoLog };
+                return Err((path.clone(), why));
+            }
+        }
+        let meta = fs::symlink_metadata(&real).map_err(|_| no_log())?;
+        if !meta.is_file() {
+            return Err(no_log());
+        }
+        if meta.nlink() > 1 && !real.starts_with(&real_var_log) {
+            return Err((path.clone(), Refused::TwoNames));
+        }
+        let mut source = one(&real, options).ok_or_else(no_log)?;
+        for part in &mut source.parts {
+            part.guard = if part.path.starts_with(&real_var_log) {
+                Guard::Itself
+            } else if listed.as_ref().is_some_and(|(logs, _)| logs.contains(&part.path)) {
+                Guard::ItselfAlone
+            } else {
+                Guard::Closed
+            };
+        }
+        out.push(source);
+    }
+    Ok(out)
+}
+
 pub fn sources(options: &Options) -> Listing {
+    everywhere(options).finish()
+}
+
+fn everywhere(options: &Options) -> Search<'_> {
     let mut s = Search::new(options);
     for path in &options.added {
         s.added(path);
@@ -166,7 +267,7 @@ pub fn sources(options: &Options) -> Listing {
     s.rotation();
     s.units();
     s.known(PROJECTS);
-    s.finish()
+    s
 }
 
 struct Folder {
@@ -392,6 +493,7 @@ struct Order {
 }
 
 struct Hit<'a> {
+    own: bool,
     path: &'a Path,
     found: Found,
     program: Option<String>,
@@ -404,6 +506,8 @@ struct Search<'a> {
     places: &'a Places,
     logs: Vec<Log>,
     by_key: HashMap<String, usize>,
+    /// The files that are logs by their own path or name, not only by that of a link to them.
+    own: HashSet<PathBuf>,
 }
 
 impl<'a> Search<'a> {
@@ -413,6 +517,7 @@ impl<'a> Search<'a> {
             places: &options.places,
             logs: Vec::new(),
             by_key: HashMap::new(),
+            own: HashSet::new(),
         }
     }
 
@@ -425,7 +530,10 @@ impl<'a> Search<'a> {
         let is_folder = real.as_ref().is_ok_and(|p| p.is_dir());
         if !is_folder {
             let closed = match self.real(&path) {
-                Ok(real) => return self.hit(&real, Found::Added),
+                Ok(real) => {
+                    let own = is_log_name(&real) || self.is_direct(&path, &real);
+                    return self.hit(&real, Found::Added, own);
+                }
                 Err(why) => why,
             };
             self.logs.push(Log {
@@ -443,11 +551,13 @@ impl<'a> Search<'a> {
                         path,
                         size: 0,
                         modified_us: 0,
+                        guard: Guard::None,
                     },
                 )],
             });
             return;
         }
+        let top = real.unwrap_or_default();
         let mut folders = vec![(path, 0)];
         while let Some((folder, deep)) = folders.pop() {
             if self.walk.over() {
@@ -462,10 +572,9 @@ impl<'a> Search<'a> {
                     if deep < ADDED_DEEP && !name.starts_with('.') && !is_build_cache(&at) {
                         folders.push((at, deep + 1));
                     }
-                } else if (is_log_name(&at) || name.ends_with(".txt") || name.ends_with(".json"))
-                    && self.fit(&real).is_ok()
-                {
-                    self.hit(&real, Found::Added);
+                } else if is_added_log(&at) && self.fit(&real).is_ok() {
+                    let own = is_added_log(&real) && real.starts_with(&top);
+                    self.hit(&real, Found::Added, own);
                 }
             }
         }
@@ -477,7 +586,9 @@ impl<'a> Search<'a> {
                 let Ok(real) = self.real(&path) else {
                     continue;
                 };
+                let own = is_log_name(&real) || self.is_direct(&path, &real);
                 self.insert(Hit {
+                    own,
                     path: &real,
                     found: Found::Known,
                     program: Some(if k.program.is_empty() {
@@ -495,14 +606,27 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn hit(&mut self, path: &Path, found: Found) {
+    fn hit(&mut self, path: &Path, found: Found, own: bool) {
         self.insert(Hit {
+            own,
             path,
             found,
             program: None,
             format: None,
             one: None,
         });
+    }
+
+    /// Whether no link leads from `path` to `real`, but for one that moves a whole home folder or the like.
+    fn is_direct(&mut self, path: &Path, real: &Path) -> bool {
+        let p = self.places;
+        [&p.root, &p.home, &p.config, &p.cache, &p.data, &p.state, &p.runtime]
+            .into_iter()
+            .any(|place| {
+                let rest = path.strip_prefix(place).ok();
+                let place = self.walk.resolve(place, LINKS).ok();
+                rest.zip(place).is_some_and(|(rest, place)| place.join(rest) == real)
+            })
     }
 
     fn real(&mut self, path: &Path) -> Result<PathBuf, Why> {
@@ -535,6 +659,9 @@ impl<'a> Search<'a> {
         let Some((folder, name)) = h.path.parent().zip(h.path.file_name()) else {
             return;
         };
+        if h.own {
+            self.own.insert(h.path.to_path_buf());
+        }
         let name = name.to_string_lossy();
         let s = split(&name);
         let beside = s.beside.filter(|(b, _)| self.walk.list(folder).names.contains(b));
@@ -586,6 +713,7 @@ impl<'a> Search<'a> {
                 size: meta.len(),
                 modified_us,
                 packing: s.packing,
+                guard: Guard::None,
             };
             log.parts.push((order, part));
         }
@@ -625,6 +753,7 @@ impl<'a> Search<'a> {
                 {
                     let name = process_name(&folder);
                     self.insert(Hit {
+                        own: is_log_name(&real),
                         path: &real,
                         found: Found::Open(pid),
                         program: name,
@@ -697,7 +826,9 @@ impl<'a> Search<'a> {
                     let Ok(real) = self.real(&path) else {
                         continue;
                     };
+                    let own = is_log_name(&real) || self.is_direct(&path, &real);
                     self.insert(Hit {
+                        own,
                         path: &real,
                         found: Found::Rotation,
                         program: program.clone(),
@@ -792,6 +923,7 @@ impl<'a> Search<'a> {
                 };
                 if whole || is_log_name(&path) {
                     self.insert(Hit {
+                        own: is_log_name(&real),
                         path: &real,
                         found: Found::Unit(unit.to_string()),
                         program: Some(program.clone()),
@@ -838,12 +970,16 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn finish(mut self) -> Listing {
+    fn siblings(&mut self) {
         let mut at = 0;
         while at < self.logs.len() {
             self.add_siblings(at);
             at += 1;
         }
+    }
+
+    fn finish(mut self) -> Listing {
+        self.siblings();
         let mut sources = Vec::new();
         for mut log in std::mem::take(&mut self.logs) {
             log.parts.sort_by(|a, b| a.0.cmp(&b.0));
@@ -908,7 +1044,9 @@ impl<'a> Search<'a> {
                     continue;
                 };
                 let found = self.logs[at].found[0].clone();
+                let own = real == path && self.logs[at].parts.iter().any(|(_, p)| self.own.contains(&p.path));
                 self.insert(Hit {
+                    own,
                     path: &real,
                     found,
                     program: None,
@@ -1019,6 +1157,11 @@ fn is_log_name(path: &Path) -> bool {
         || base == "catalina.out"
         || (in_logs && [".txt", ".out"].iter().any(|e| base.ends_with(e)))
         || path.starts_with("/var/log")
+}
+
+/// In a folder the user added.
+fn is_added_log(path: &Path) -> bool {
+    is_log_name(path) || path.extension().is_some_and(|e| e == "txt" || e == "json")
 }
 
 fn is_build_cache(path: &Path) -> bool {

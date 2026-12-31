@@ -6,10 +6,13 @@ mod skill;
 #[cfg(test)]
 mod tests;
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::fs::File;
+use std::io::{BufRead, IsTerminal, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
+use rustix::process::Signal;
 use sysman_data::agent::Agent;
 
 use self::clients::{Client, Folder};
@@ -22,9 +25,13 @@ Teaches the AI agents you use about this computer: writes a skill, linux-system-
 ~/.agents/skills and, for Claude Code, ~/.claude/skills.
 status (the usual): what was found and written. setup: shows the files, asks, writes them.
 remove: takes away what sysman wrote, after the same question.
-It always asks on a terminal, so that no agent does this by itself. --for: one agent only.
+It asks on a terminal, so that it does not happen by accident. --for: one agent only.
 --replace: also write over pages you changed; yours are kept as .bak.
 Example: sysmanctl agent setup";
+
+const PATIENCE: Duration = Duration::from_secs(30);
+const TIME_TO_END: Duration = Duration::from_secs(2);
+const ERROR_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Verb {
@@ -71,6 +78,8 @@ struct World<'a> {
     date: String,
     mcp: bool,
     sandbox: bool,
+    /// How long an agent's own program may take.
+    patience: Duration,
 }
 
 struct Terminal<'a> {
@@ -218,6 +227,30 @@ enum Step {
     Delete(PathBuf),
 }
 
+impl Step {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Write(path, _) | Self::Replace(path, _) | Self::Delete(path) => path,
+        }
+    }
+
+    /// Whether the file is still as it was when this was planned, which can be long ago after a question.
+    fn still_fits(&self, world: &World, written: &Written) -> bool {
+        let path = self.path();
+        let roots = [Folder::Shared, Folder::Claude].map(|f| world.skill_folder(f));
+        let linked = roots
+            .iter()
+            .find(|root| path.starts_with(root))
+            .is_none_or(|root| files::linked(root, path).is_some());
+        let now = files::state(path, None, written);
+        !linked
+            && match self {
+                Self::Write(..) | Self::Delete(_) => matches!(now, State::Absent | State::Older),
+                Self::Replace(..) => now == State::Changed,
+            }
+    }
+}
+
 fn plan(
     world: &World,
     pages: &[Page],
@@ -301,18 +334,49 @@ fn command_line(world: &World, agent: &Agent, words: &str) -> String {
     format!("{} {words}", world.short(&agent.program))
 }
 
-fn run_agent(agent: &Agent, words: &str) -> Result<(), String> {
-    let out = Command::new(&agent.program)
+fn run_agent(world: &World, agent: &Agent, words: &str) -> Result<(), String> {
+    let told = |e: std::io::Error| e.to_string();
+    // a pipe would stay open as long as anything the agent started
+    let errors = rustix::fs::memfd_create("errors", rustix::fs::MemfdFlags::CLOEXEC).map_err(|e| told(e.into()))?;
+    let mut errors = File::from(errors);
+    let mut child = Command::new(&agent.program)
         .args(words.split_whitespace())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(errors.try_clone().map_err(told)?)
+        .spawn()
+        .map_err(told)?;
+    let Some(status) = ended(&mut child, world.patience).map_err(told)? else {
+        // asked first, as it may be writing its settings
+        let _gone = rustix::process::kill_process(rustix::process::Pid::from_child(&child), Signal::TERM);
+        if ended(&mut child, TIME_TO_END).map_err(told)?.is_none() {
+            child.kill().and_then(|()| child.wait()).map_err(told)?;
+        }
+        return Err(format!(
+            "it did not end within {} seconds and was stopped",
+            world.patience.as_secs()
+        ));
+    };
+    if status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr);
+    let mut said = Vec::new();
+    errors.rewind().map_err(told)?;
+    errors.take(ERROR_BYTES).read_to_end(&mut said).map_err(told)?;
+    let said = String::from_utf8_lossy(&said);
     let line = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    Err(format!("{} {}", out.status, crate::common::outside(line)))
+    Err(format!("{status} {}", crate::common::outside(line)))
+}
+
+fn ended(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let started = Instant::now();
+    loop {
+        let status = child.try_wait()?;
+        if status.is_some() || started.elapsed() >= limit {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Only an agent whose own program was found can be asked to add something: an adapter is another program.
@@ -347,10 +411,15 @@ fn offer_mcp(world: &World, only: Option<&Agent>, written: &mut Written, termina
     }
     let mut all = true;
     for (agent, client, words) in adds {
-        match run_agent(agent, words) {
+        match run_agent(world, agent, words) {
             Ok(()) => {
                 written.mcp.insert(client.name.to_owned());
                 terminal.say(format!("Added to {}.", client.name));
+                // this may be stopped during the next one, and `remove` has to know of this one
+                if let Err(e) = written.save(&world.record) {
+                    all = false;
+                    terminal.say(format!("{}: {e}", world.short(&world.record)));
+                }
             }
             Err(why) => {
                 all = false;
@@ -461,11 +530,20 @@ fn say_step(world: &World, step: &Step, terminal: &mut Terminal) {
     terminal.say(line);
 }
 
+fn say_changed(world: &World, path: &Path, terminal: &mut Terminal) {
+    terminal.say(format!(
+        "{}: changed since the question was asked, left as it is.",
+        world.short(path)
+    ));
+}
+
 fn apply(world: &World, steps: Vec<Step>, written: &mut Written, terminal: &mut Terminal) -> Result<(), String> {
     for step in steps {
-        let path = match &step {
-            Step::Write(path, _) | Step::Replace(path, _) | Step::Delete(path) => path.clone(),
-        };
+        let path = step.path().to_owned();
+        if !step.still_fits(world, written) {
+            say_changed(world, &path, terminal);
+            continue;
+        }
         let failed = |e: std::io::Error| format!("{}: {e}", world.short(&path));
         match step {
             Step::Write(path, text) => files::write(&path, &text, written),
@@ -495,17 +573,14 @@ fn remove(world: &World, terminal: &mut Terminal) -> u8 {
     }
     let mut delete = Vec::new();
     for path in written.files.keys() {
-        let root = [Folder::Shared, Folder::Claude]
-            .map(|f| world.skill_folder(f))
-            .into_iter()
-            .find(|root| path.starts_with(root));
-        let through = root.and_then(|root| files::linked(&root, path));
-        match files::state(path, None, &written) {
-            State::Older | State::Current | State::Absent if through.is_none() => delete.push(path.clone()),
-            _ => terminal.say(format!("{}: changed by you, left where it is.", world.short(path))),
+        if Step::Delete(path.clone()).still_fits(world, &written) {
+            delete.push(path.clone());
+        } else {
+            terminal.say(format!("{}: changed by you, left where it is.", world.short(path)));
         }
     }
     let mut commands = Vec::new();
+    let mut by_hand = Vec::new();
     for name in &written.mcp {
         let Some(client) = clients::CLIENTS.iter().find(|c| c.name == name) else {
             continue;
@@ -520,7 +595,7 @@ fn remove(world: &World, terminal: &mut Terminal) -> u8 {
                 "{name} was not found. To take the MCP server out: {} {words}",
                 client.program
             )),
-            (Err(by_hand), _) => terminal.say(format!("{name} has no command for it: {by_hand}.")),
+            (Err(how), _) => by_hand.push(format!("{name} has no command to take the MCP server out: {how}.")),
         }
     }
     for path in &delete {
@@ -539,15 +614,23 @@ fn remove(world: &World, terminal: &mut Terminal) -> u8 {
     }
     let mut failed = false;
     for path in delete {
+        if !Step::Delete(path.clone()).still_fits(world, &written) {
+            say_changed(world, &path, terminal);
+            continue;
+        }
         if let Err(e) = files::delete(&path, &mut written) {
             failed = true;
             terminal.say(format!("{}: {e}", world.short(&path)));
         }
     }
     for (name, agent, words) in commands {
-        match run_agent(agent, words) {
+        match run_agent(world, agent, words) {
             Ok(()) => {
                 written.mcp.remove(name);
+                if let Err(e) = written.save(&world.record) {
+                    failed = true;
+                    terminal.say(format!("{}: {e}", world.short(&world.record)));
+                }
             }
             Err(why) => {
                 failed = true;
@@ -565,6 +648,17 @@ fn remove(world: &World, terminal: &mut Terminal) -> u8 {
         return 1;
     }
     terminal.say("Done.");
+    for root in [Folder::Shared, Folder::Claude].map(|f| world.skill_folder(f)) {
+        for path in files::kept(&root) {
+            terminal.say(format!(
+                "{}: your own page from before, left where it is.",
+                world.short(&path)
+            ));
+        }
+    }
+    for line in by_hand {
+        terminal.say(line);
+    }
     u8::from(failed)
 }
 

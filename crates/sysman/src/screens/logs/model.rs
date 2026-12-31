@@ -1,6 +1,5 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -21,7 +20,6 @@ pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
 pub const FACETS_KEY: &str = "logs.facets";
 pub const GAPS_KEY: &str = "logs.gaps";
-pub const LOG_FILES_KEY: &str = "logs.files";
 
 /// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -578,12 +576,6 @@ pub struct Saved {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingsPref {
     pub collapsed: bool,
-}
-
-/// Files and folders the user put in the list of log files.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogFilesPref {
-    pub added: Vec<PathBuf>,
 }
 
 /// The groups of values left open in the sidebar, by their filter key.

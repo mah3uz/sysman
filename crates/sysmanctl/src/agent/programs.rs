@@ -261,6 +261,7 @@ pub struct Program {
     pub check: Option<&'static str>,
     pub reload: Option<&'static str>,
     pub restart: Option<&'static str>,
+    pub unit: Option<String>,
     pub log: Option<String>,
 }
 
@@ -320,6 +321,7 @@ fn one(known: &Known, machine: &Machine) -> Option<Program> {
         check: known.check,
         reload: known.reload,
         restart: known.restart.filter(by_unit),
+        unit,
         log,
     })
 }
@@ -343,7 +345,7 @@ fn settings(file: &str, machine: &Machine) -> Option<Settings> {
     };
     Some(Settings {
         path: file.to_owned(),
-        real: (real != unlinked).then(|| outside(&shown(&real))),
+        real: (real != unlinked).then(|| outside(&shown(&real)).replace('`', "'")),
         generated: generated(&real),
     })
 }
