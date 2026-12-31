@@ -154,7 +154,10 @@ impl Fake {
         loop {
             let request = self.read();
             let id = request["id"].clone();
-            let result = match request["method"].as_str().unwrap() {
+            let Some(method) = request["method"].as_str() else {
+                continue;
+            };
+            let result = match method {
                 "initialize" => {
                     let version = if manner == "other version" { 2 } else { 1 };
                     json!({ "protocolVersion": version, "agentCapabilities": {} })
@@ -714,6 +717,7 @@ fn a_yes_is_only_for_what_was_shown() {
         let allowed = |e: &Event| matches!(e, Event::Text(_, text) if text.contains("once"));
         assert!(!seen.iter().any(allowed), "{manner}: {seen:?}");
         assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "{manner}: {seen:?}");
+        scene.end();
     }
 }
 
