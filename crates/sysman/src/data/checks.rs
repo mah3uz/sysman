@@ -205,7 +205,7 @@ impl Check {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Family {
+pub(super) enum Family {
     Arch,
     Debian,
     Fedora,
@@ -214,14 +214,14 @@ enum Family {
 }
 
 #[derive(Debug, Clone)]
-struct Os {
-    family: Family,
+pub(super) struct Os {
+    pub(super) family: Family,
     id: String,
     name: String,
 }
 
 impl Os {
-    fn read(root: &Path) -> Self {
+    pub(super) fn read(root: &Path) -> Self {
         let text = ["etc/os-release", "usr/lib/os-release"]
             .iter()
             .find_map(|p| fs::read_to_string(root.join(p)).ok())
