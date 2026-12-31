@@ -20,7 +20,7 @@ use super::diskmap;
 mod tests;
 
 pub const LIMIT: usize = 10_000;
-pub(super) const EXAMPLES: usize = 5;
+pub(super) const EXAMPLES: usize = 100;
 pub(super) const UPDATE: Duration = Duration::from_millis(300);
 pub(super) const POLL: Duration = Duration::from_millis(20);
 const SYSTEM: [&str; 18] = [
@@ -78,6 +78,8 @@ pub struct Query {
     pub changed_before: Option<SystemTime>,
     pub owner: Option<u32>,
     pub kind: Option<EntryKind>,
+    /// Names that start with a dot, and all that is below such a folder.
+    pub hidden: bool,
     pub cross: Cross,
     pub order: Order,
     pub limit: usize,
@@ -100,10 +102,16 @@ impl Hit {
     }
 }
 
-/// A path or name as safe text: no control characters, bytes that are not UTF-8 replaced.
+/// A path or name as safe text: no control characters, what turns the text round or is not UTF-8 replaced.
 pub fn shown(text: impl AsRef<OsStr>) -> String {
     let text = text.as_ref().to_string_lossy();
-    text.chars().filter(|c| !c.is_control()).collect()
+    let kept = text.chars().filter(|c| !c.is_control());
+    kept.map(|c| if turns(c) { '\u{fffd}' } else { c }).collect()
+}
+
+/// A mark that would reorder the text around it.
+pub(super) fn turns(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +190,7 @@ impl Query {
             changed_before: None,
             owner: None,
             kind: None,
+            hidden: true,
             cross: Cross::None,
             order: Order::Newest,
             limit: LIMIT,
@@ -197,12 +206,15 @@ impl Query {
         let start = resolved(&self.start);
         let mut words = vec!["find".into(), quoted(start.as_os_str()), "-mindepth 1".into()];
         let skipped = skipped(&start, self.cross, table);
-        if !skipped.is_empty() {
-            let paths: Vec<_> = skipped
-                .iter()
-                .map(|s| format!("-path {}", quoted(&literal(s.path.as_os_str()))))
-                .collect();
-            words.push(format!(r"\( {} \) -prune -o", paths.join(" -o ")));
+        let mut closed: Vec<_> = skipped
+            .iter()
+            .map(|s| format!("-path {}", quoted(&literal(s.path.as_os_str()))))
+            .collect();
+        if !self.hidden {
+            closed.push("-name '.*'".into());
+        }
+        if !closed.is_empty() {
+            words.push(format!(r"\( {} \) -prune -o", closed.join(" -o ")));
         }
         if let Some(pattern) = pattern(&self.name) {
             words.push(format!("-iname {}", quoted(&pattern)));
@@ -554,6 +566,10 @@ fn start_with(query: Query, setup: Setup) -> Search {
 
 /// Every entry below `start`, hidden and ignored ones too, without the mounts left out.
 pub(super) fn walker(start: &Path, skipped: &[Skipped], cancel: &Arc<AtomicBool>) -> WalkParallel {
+    walker_of(start, true, skipped, cancel)
+}
+
+pub(super) fn walker_of(start: &Path, hidden: bool, skipped: &[Skipped], cancel: &Arc<AtomicBool>) -> WalkParallel {
     let closed: HashSet<PathBuf> = skipped.iter().map(|s| s.path.clone()).collect();
     let stop = cancel.clone();
     WalkBuilder::new(start)
@@ -561,7 +577,10 @@ pub(super) fn walker(start: &Path, skipped: &[Skipped], cancel: &Arc<AtomicBool>
         .follow_links(false)
         .threads(diskmap::Options::default().threads)
         // refused here, a mount point is never opened or asked about, so a dead server cannot stall the walk
-        .filter_entry(move |e| !stop.load(Ordering::Relaxed) && !closed.contains(e.path()))
+        .filter_entry(move |e| {
+            let left_out = !hidden && e.depth() > 0 && e.file_name().as_bytes().starts_with(b".");
+            !stop.load(Ordering::Relaxed) && !left_out && !closed.contains(e.path())
+        })
         .build_parallel()
 }
 
@@ -606,7 +625,7 @@ fn walk(
     tx: &SyncSender<Event>,
 ) {
     let pattern = pattern(&query.name).map(|p| CString::new(p.into_vec()).unwrap_or_default());
-    let walker = walker(&query.start, skipped, cancel);
+    let walker = walker_of(&query.start, query.hidden, skipped, cancel);
     let visit = |entry: Result<DirEntry, ignore::Error>| {
         if cancel.load(Ordering::Relaxed) {
             return WalkState::Quit;

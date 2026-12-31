@@ -13,6 +13,8 @@ use super::kinds::kind_colour;
 use super::{DiskMap, Mode, compact, modified_text, now_s, share};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{self, DIR, FOLD, HARD_LINK, Kind, OTHER_FS, ROOT, SYMLINK, Tree, UNREADABLE};
+use crate::ui::context::find_in;
+use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
 
 fn chip(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
@@ -94,6 +96,7 @@ impl DiskMap {
         let open_path = path.clone();
         let show_path = path.clone();
         let who_path = path.clone();
+        let find_path = path.clone();
         let copy_text = path_text.clone();
         let refusal = self.refusal;
         let top: Vec<u32> = if dir && !fold {
@@ -255,6 +258,19 @@ impl DiskMap {
                                         .icon(Icon::new(IconName::Map))
                                         .label("Open in Blocks")
                                         .on_click(cx.listener(move |this, _, _, cx| this.zoom_to(id, cx))),
+                                )
+                            })
+                            .when(dir, |d| {
+                                d.child(
+                                    Button::new("disk-map-find")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::Search))
+                                        .label("Find in this folder")
+                                        .on_click(move |_, _, cx| {
+                                            let (tab, view, link) = find_in(find_path.clone());
+                                            navigate(tab, view, link, cx);
+                                        }),
                                 )
                             })
                             .when(self.mode != Mode::Blocks, |d| {

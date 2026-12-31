@@ -9,12 +9,13 @@ use gpui::{App, Context, Div, IntoElement, ParentElement, Styled, Window, div, p
 
 use super::kinds::{file_icon, tint};
 use super::level::rest;
-use super::page::{Row, bar as path_line, bubbles_side, list_side, row, strip, told};
+use super::page::{Row, bar as path_line, bubbles_side, list_side, row};
 use super::space::{Part, bar, filesystem_of};
 use super::{DiskMap, compact};
 use crate::charts::bubbles::{Bubble, Bubbles, Show, bubbles, own};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{Scan, Top};
+use crate::screens::disk::item;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows;
 use crate::ui::widgets::state;
@@ -124,7 +125,7 @@ impl DiskMap {
             .child(bar(parts, whole, div(), cx))
             .child(head);
         let reading = progress.current().display().to_string();
-        let foot = strip(cx).child(state::spinner(cx)).child(told(
+        let foot = item::strip(cx).child(state::spinner(cx)).child(item::told(
             "Reading".into(),
             format!(
                 "{} folders · {} items",

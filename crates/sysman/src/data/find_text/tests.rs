@@ -405,6 +405,15 @@ fn the_rg_line_returns_the_same_matches() {
             cross: Cross::All,
             ..all.clone()
         },
+        Query {
+            hidden: false,
+            ..all.clone()
+        },
+        Query {
+            hidden: false,
+            name: ".log".into(),
+            ..all.clone()
+        },
     ];
     for query in queries {
         let (files, _) = search_with(

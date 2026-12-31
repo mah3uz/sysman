@@ -62,7 +62,7 @@ crates/sysman/src/
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map in Disk, Ask · Findings in Help. The switch stands first in the header, in place
+  Overview · Disk Map · Find in Disk, Ask · Findings in Help. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -175,6 +175,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
+| A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
@@ -504,7 +505,7 @@ that is turned off, and a past range reads those records in the same list.
   country column. Without a file there is no such column, and the inspector
   offers to choose one.
 
-### 6.6 Disk and Disk Map
+### 6.6 Disk, Disk Map and Find
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,
   Operations and latency (await, busy % with 60/90 tint, queue depth); Devices
   list (model, serial, firmware, state). Rail: Health (NVMe temperature from
@@ -520,8 +521,8 @@ that is turned off, and a past range reads those records in the same list.
   that, one line. An update leaves up to a few hundred MB of old libraries in
   running programs, which explain no full disk. It never offers to end a program.
 - **Who uses a file or folder**: a path that is typed or picked, and "Who uses
-  this…" for the item selected in Disk Map.
-- Overview / Disk Map view switch, first in the header of both.
+  this…" for the item selected in Disk Map or Find.
+- Overview / Disk Map / Find view switch, first in the header of each.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
   one filesystem, skips unreadable directories and counts them). Views Map /
   Blocks / Largest / Oldest / Kinds; the last one used is kept.
@@ -542,13 +543,28 @@ that is turned off, and a past range reads those records in the same list.
 - Keys: arrows move in the list, Enter or Right opens, Escape, Backspace or Left
   goes up, Ctrl+C copies the path. Back and Forward stand before the path.
 - A strip below has the selected item, else the open folder: size, share, items,
-  kind, age, path, and Open, Show in file manager, Who uses this…, Move to Trash
-  (freedesktop trash spec). Below 960 px it has icons only, and the list and
+  kind, age, path, and Open, Show in file manager, Find in this folder, Who uses
+  this…, Move to Trash (freedesktop trash spec). Below 960 px it has icons only, and the list and
   the bubbles take turns.
 - While a scan runs the same page grows with it, in grey, as kinds are known at
   its end.
 - **Blocks**: squarified treemap of all levels, one colour per file kind or age.
   Blocks and the three lists have the detail rail.
+
+- **Find**: Files, or Text in files, in one folder; the home folder at first,
+  another by typing, with the desktop's chooser, or from Disk Map. While nothing
+  is asked it offers three searches to begin with. A name is looked for a moment
+  after typing stops, text only on Enter or Find. Filters are menus that read as
+  words and are tinted when on; the rare ones are under More.
+- A new search empties the list before it starts, and leaving the view stops it:
+  coming back shows what there was, with its time. The list does not change
+  under the pointer or, while the search runs, under a selected row; "Show N
+  more" brings what waits.
+- Only the first 10,000 files by the sorted column are kept, and sorting by
+  another then searches again. The line at the foot has the count of all that
+  matched, says when a limit was reached, and opens what was not looked at.
+- A line that holds a password is kept only with the password hidden, so neither
+  the list nor Copy can give it.
 
 ### 6.7 Hardware
 Left outline: Overview, System (DMI, kernel, distro), Processor (topology, CCDs,

@@ -9,8 +9,7 @@ use gpui::{
     px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::notification::Notification;
-use gpui_component::{Disableable, Icon, Sizable, WindowExt};
+use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::details::BADGES;
@@ -19,20 +18,21 @@ use super::level::{Item, Level};
 use super::{DiskMap, Learned, Over, counted, modified_text, now_s, root_name, share};
 use crate::charts::bubbles::{Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
-use crate::data::diskmap::{self, DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
+use crate::data::diskmap::{DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
+use crate::screens::disk::item;
+use crate::ui::context::find_in;
+use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
-use crate::ui::widgets::inspector::action;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows::{self, ListKey};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{self, State};
-use crate::ui::widgets::text::{caption, footnote, mono};
-use crate::ui::widgets::{hairline_bottom, hairline_right, hairline_top};
+use crate::ui::widgets::text::{caption, footnote};
+use crate::ui::widgets::{hairline_bottom, hairline_right};
 
 const ROW: f32 = 30.;
 const CRUMBS: usize = 5;
-const WHO_MAX: f32 = 220.;
 
 pub(super) struct Row {
     pub icon: IconName,
@@ -45,7 +45,7 @@ pub(super) struct Row {
     pub counting: bool,
 }
 
-fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
+pub(super) fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
     match colour {
         Some(c) if t.mode.is_dark() => c,
         Some(c) => Hsla { l: c.l * 0.85, ..c },
@@ -169,20 +169,6 @@ pub(super) fn bubbles_side(chart: impl IntoElement, kinds: Vec<Option<Kind>>, cx
                 .text_color(t.text_secondary)
                 .children(names),
         )
-}
-
-pub(super) fn strip(cx: &App) -> Div {
-    hairline_top(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_shrink_0()
-            .gap(rem_px(12.))
-            .h(rem_px(54.))
-            .px(rem_px(14.)),
-        theme(cx),
-    )
 }
 
 fn crumbs(line: &[u32]) -> Vec<Option<u32>> {
@@ -485,30 +471,11 @@ impl DiskMap {
 
     fn who_uses(&self, cx: &Context<Self>) -> Option<Div> {
         let who = self.who.clone()?;
-        let close = Button::new("disk-map-who-close")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::X))
-            .tooltip("Close")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.who = None;
-                cx.notify();
-            }));
-        let panel = div().flex_shrink_0().flex().flex_row().items_start().gap(rem_px(12.));
-        Some(
-            hairline_top(panel, theme(cx))
-                .p(rem_px(14.))
-                .child(
-                    div()
-                        .id("disk-map-who-answer")
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(rem_px(WHO_MAX))
-                        .overflow_y_scroll()
-                        .child(who),
-                )
-                .child(close),
-        )
+        let close = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.who = None;
+            cx.notify();
+        });
+        Some(item::who_panel(who, close, cx))
     }
 
     fn strip(&self, tree: &Tree, level: &Level, narrow: bool, cx: &Context<Self>) -> Div {
@@ -524,13 +491,13 @@ impl DiskMap {
             } else {
                 "Each is too small for a bubble. Enter lists them."
             };
-            return strip(cx)
+            return item::strip(cx)
                 .child(
                     Icon::new(IconName::Ellipsis)
                         .size(rem_px(20.))
                         .text_color(t.text_secondary),
                 )
-                .child(told(level.rest_name(), facts.join(" · "), caption(how, cx), cx));
+                .child(item::told(level.rest_name(), facts.join(" · "), caption(how, cx), cx));
         }
         let id = self.selected.unwrap_or(self.zoom);
         let n = tree.node(id);
@@ -568,32 +535,17 @@ impl DiskMap {
             Some(why) => Some(why.trim_end_matches('.').to_string()),
             None => (!badges.is_empty()).then(|| badges.join(", ")),
         };
-        let copied = shown.clone();
-        let place = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(4.))
-            .text_color(t.text_secondary)
-            .child(mono(shown, cx).min_w_0().truncate())
-            .child(
-                Button::new("disk-map-copy")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Copy))
-                    .tooltip("Copy path")
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
-            )
+        let place = item::place(shown, cx)
             .children(note.map(|note| caption(note, cx).flex_shrink_0().text_color(t.text_tertiary)));
         let tint = tint(if dir { fills } else { Some(n.kind) });
-        strip(cx)
+        item::strip(cx)
             .child(
                 Icon::new(icon(tree, id))
                     .size(rem_px(20.))
                     .flex_shrink_0()
                     .text_color(marked(tint, t)),
             )
-            .child(told(self.name_of(tree, id).into(), facts.join(" · "), place, cx))
+            .child(item::told(self.name_of(tree, id).into(), facts.join(" · "), place, cx))
             .child(self.actions(id, path, fold, narrow, cx))
     }
 
@@ -606,107 +558,43 @@ impl DiskMap {
     }
 
     fn actions(&self, id: u32, path: PathBuf, fold: bool, narrow: bool, cx: &Context<Self>) -> Div {
-        let button = |key: &'static str, icon: IconName, label: &'static str, tooltip: &'static str| {
-            if narrow {
-                Button::new(key).ghost().small().icon(Icon::new(icon)).tooltip(label)
-            } else {
-                action(key, icon, label).tooltip(tooltip)
-            }
-        };
-        let (opened, revealed, asked) = (path.clone(), path.clone(), path);
-        let refused = self.selected.is_none() || self.refusal.is_some();
+        let asked = path.clone();
+        let find = self.tree.as_ref().is_some_and(|tree| tree.node(id).is(DIR)).then(|| {
+            let folder = path.clone();
+            item::button(
+                narrow,
+                "item-find",
+                IconName::Search,
+                "Find in this folder",
+                "Find files by name, size or age, or text in them",
+            )
+            .on_click(move |_, _, cx| {
+                let (tab, view, link) = find_in(folder.clone());
+                navigate(tab, view, link, cx);
+            })
+        });
         let trash = match (self.selected, self.refusal) {
-            (None, _) => "Select something in the list first",
-            (_, Some(why)) => why,
-            _ => "Move it to the Trash in your home folder",
+            (None, _) => Err("Select something in the list first"),
+            (_, Some(why)) => Err(why),
+            _ => Ok("Move it to the Trash in your home folder"),
         };
-        div()
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap(rem_px(4.))
-            .when(!fold, |d| {
-                d.child(
-                    button(
-                        "disk-map-open",
-                        IconName::ExternalLink,
-                        "Open",
-                        "Open with the default application",
-                    )
-                    .on_click(move |_, window, cx| {
-                        if let Err(e) = diskmap::open(&opened) {
-                            let failed = format!("Could not run xdg-open: {e}");
-                            window.push_notification(Notification::error(failed), cx);
-                        }
-                    }),
-                )
-            })
-            .child(
-                button(
-                    "disk-map-show",
-                    IconName::FolderOpen,
-                    "Show in file manager",
-                    "Show where it is",
-                )
-                .on_click(move |_, _, _| diskmap::show_in_file_manager(&revealed)),
-            )
-            .when(!fold, |d| {
-                d.child(
-                    button(
-                        "disk-map-who",
-                        IconName::AppWindow,
-                        "Who uses this…",
-                        "Find the programs that have it open",
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.ask_who(asked.clone(), cx))),
-                )
-            })
-            .child(
-                button("disk-map-trash", IconName::Trash, "Move to Trash", trash)
-                    .disabled(refused)
-                    .tab_stop(!refused)
-                    .on_click(cx.listener(move |this, _, window, cx| this.ask_trash(id, window, cx))),
-            )
+        item::Actions {
+            path,
+            fold,
+            narrow,
+            trash,
+            further: find.into_iter().collect(),
+        }
+        .draw(
+            cx.listener(move |this, _, _, cx| this.ask_who(asked.clone(), cx)),
+            cx.listener(move |this, _, window, cx| this.ask_trash(id, window, cx)),
+        )
     }
 }
 
 fn path_of(tree: &Tree, id: u32) -> PathBuf {
     let n = tree.node(id);
     tree.path(if n.is(FOLD) { n.parent } else { id })
-}
-
-pub(super) fn told(name: SharedString, facts: String, below: impl IntoElement, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(rem_px(1.))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_baseline()
-                .gap(rem_px(10.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w(relative(0.5))
-                        .truncate()
-                        .text_size(t.panel_title)
-                        .font_weight(t.weight_semibold)
-                        .child(name),
-                )
-                .child(
-                    footnote(facts, cx)
-                        .min_w_0()
-                        .truncate()
-                        .font_features(t.numbers.clone()),
-                ),
-        )
-        .child(below)
 }
 
 pub(super) fn bar(cx: &App) -> Div {
