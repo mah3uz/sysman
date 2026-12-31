@@ -524,8 +524,7 @@ A thread of its own (`conns`) records who connected where. With
   more than 0.3 % of a core at the current pace, up to 10 minutes; from 5,000
   sockets on it reads once a minute at most. It follows 10,000 open connections
   and counts the rest when they close. Each of these is printed once.
-- `Db::delete_connections(from, to)` removes a range, with the addresses, from
-  the file and its write-ahead log. An hour that is cut in two is rebuilt from
+- An hour that a [delete](#deleting-what-was-recorded) cuts in two is rebuilt from
   its remaining minutes, or removed whole once those have expired.
 
 Measured 2026-12-30 on the 32-thread desktop above, in % of one core: 0.05 with
@@ -534,6 +533,79 @@ connections are open, and up to 5 MB of memory at that number. A day of
 one-minute records, each with 12 repeated addresses and 2 new ones, writes
 29 MB and stores 1 MB; with 20 and 8, 49 MB and 2.3 MB; with 100 and 100,
 270 MB and 19 MB.
+
+### Deleting what was recorded
+
+`{"cmd":"delete","kinds":[…],"from":…,"to":…}` on the socket, from the user the
+collector runs as. `kinds` are those of `schema::history::KINDS` and
+`crash_log`; none given is all. `from` is included, `to` is not; one left out is
+open, and an open or future `to` is fixed at the moment of the request, so what
+is recorded afterwards stays. An unknown kind or field, a `from` that is not
+before `to`, a second delete while one runs, and a history still being converted
+from an older version are refused, and nothing is changed.
+
+The answer is the delete as it stands: `id`, `state`, `kinds`, `from`, `to`,
+`applied`, `asked`, `rows`, `log_lines`, `freed_bytes`, `pause_ms`, `error`.
+`delete_status` gives the same for the last delete at any time, also after a
+restart. `state` goes `deleting`, `rewriting` (or `waiting_for_room`), `done`;
+only `done` says that nothing of it is left in the files. An `error` before that
+is why it waits: it is tried again by itself.
+
+- **Edges.** Points outside the range stay bit for bit; blocks at the edges are
+  written anew and read back before the old ones go. An average is deleted when
+  any part of what it covers is in the range, so `applied` has each kind's real
+  `from` and `to`: whole minutes, quarters, and hours of connections. An event
+  that lasts goes when any of it is in the range.
+- **What goes with a kind.** `points`: `snapshots` and `errors`, `processes`:
+  short-lived programs, `connections`: addresses and owners no row names any more.
+  Names of series, processes and cgroups go once no reading of any age has them.
+  `meta` rows go when every kind of the database is chosen.
+- **Order.** The request is on the disk (`history/deletion` in `events_state`)
+  before the answer. A thread of its own waits for the first sample from after
+  the range, then takes the crash log, then the database in small transactions
+  with rests between them. Doing it twice changes nothing more, so after a kill
+  or a power cut it starts over.
+- **Nothing left in the file.** SQLite leaves copies of rows where pages were
+  split, whatever `secure_delete` says, so the file is rewritten (`VACUUM`) with
+  `secure_delete` on and the write-ahead log cut to nothing. This needs twice the
+  size of what stays plus 64 MB free. Without it the rows are gone and free pages
+  given back, the state is `waiting_for_room`, and it goes on once there is room.
+  Samples wait in memory during the rewrite; `pause_ms` is how long. Measured on
+  a history of 67 MB on an NVMe disk: one hour of it gone after 2.5 s with a pause
+  of 0.6 s, everything after 7 s with a pause below 0.1 s.
+- **Nothing comes back.** `history/counted_to` keeps the crash log from refilling
+  the range, and `history/events_deleted` keeps events out that the journal, read
+  again after a restart, still has. With `events`, the ports remembered as once
+  open (`ports` in `events_state`) lose those last seen in the range, except the
+  ones open now, so nothing open is reported as new. The file is rewritten only
+  after the events thread has written that it forgot.
+- **The crash log.** Records in the range are zeroed, those at its edges packed
+  again in their place, and so is every block left over from a record half written
+  over. A new edge record is in `samples.ring.cut` first, from which a start
+  finishes a write that was cut off. In an older version's daily files the lines
+  are blanked, and a file with none left goes.
+
+What stays:
+
+- the newest value of each module, in memory, and what is recorded from then on;
+- the row of a process that runs now, first seen moved to the end of the range;
+- an open alert, until it closes; error counters by drive, and how far the
+  journal was read;
+- the last delete and the times whose events were deleted;
+- what the user silenced (`quiet` in `events_state`), with the title of the alert
+  it was made from, so that a deleted event brings no silenced alert back; an
+  undo removes it;
+- the accounts, administrator groups and key fingerprints this machine has now,
+  and its open ports, which the next change is compared with;
+- readings in the crash log unless `crash_log` is chosen: it holds the last day
+  or more of nearly all of them, and is not cut by the other kinds;
+- the system's own journal and package log, and whatever a program saved after
+  reading the history.
+
+What no program can promise: an SSD, a copy-on-write file system (btrfs, ZFS), a
+snapshot or a backup may keep the old blocks, and blocks that a shorter file gave
+back hold their bytes until something is written over them. Only disk encryption
+covers those.
 
 ### Socket
 
@@ -551,6 +623,11 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
 | `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
+| `{"cmd":"quiet","rule":…,"entity":…,"for":"today"}` | `{"type":"quiet","id":1,…}`, the entry as `quiet_list` gives it, once it is saved; `for` is `today` or `good`, and no `entity` means the whole rule; see [What is quiet](#what-is-quiet) |
+| `{"cmd":"quiet_list"}` | `{"type":"quiet_list","quiet":[…]}`, what sends no notification now |
+| `{"cmd":"unquiet","id":1}` | `{"type":"unquiet","id":1}` once the undo is saved |
+| `{"cmd":"delete","kinds":[…],"from":…,"to":…}` | `{"type":"delete","id":1,"state":"deleting",…}` at once, else an error saying why not; see [Deleting what was recorded](#deleting-what-was-recorded) |
+| `{"cmd":"delete_status","id":1}` | `{"type":"delete_status",…}` with the same fields, for the last delete when `id` is left out |
 
 `listeners` is answered on request only, never per tick. Sockets come from
 `/proc/net/{tcp,tcp6,udp,udp6}` (any user may read them): TCP in LISTEN, UDP
@@ -1143,7 +1220,9 @@ Each alert is an `events` row of kind `alert`: `t` is when it fired, `key` is
 `rule:entity:t`, `summary` is the title, `boot_id` is null, and `data` holds
 `rule`, `entity`, `severity` (`normal` or `critical`), `value`, `threshold`,
 `ended` (null while active; equal to `t` for a risen counter) and `body`. An
-escalation or an end updates the row. What one sample record changes, counters
+escalation or an end updates the row. `quiet` is true when its last change was
+held back because the user silenced it ([What is quiet](#what-is-quiet)); an
+`oom` or `port` row has it as well. What one sample record changes, counters
 included, is one transaction, so a counter is never saved without its alert.
 Chart markers and Recent events take it as they take other kinds. An OOM kill
 already has its own row, so it is notified without a second one.
@@ -1151,8 +1230,63 @@ already has its own row, so it is notified without a second one.
 Alerts still open are loaded at start, so a disk that is already full is not
 announced again on every boot. There are no reminders. An alert that clears and
 fires again within an hour is recorded but not notified, unless it is now
-critical. A risen counter is notified at most once an hour per drive, critical
+critical or the one before was quiet, so nobody was told of it. A risen counter is notified at most once an hour per drive, critical
 or not, since a failing drive can add errors at every reading.
+
+### What is quiet
+
+The user can say of an alert that it sends no notification, for today or for
+good. It is evaluated, recorded and shown in the app all the same. The list is the
+collector's own (`quiet` in `events_state`), since `sysmand` never writes the
+config; `[alerts] mute` stays beside it, is in the list with `source` `config`,
+and can only be undone in the file.
+
+An entry has `id`, `source` (`user` or `config`), `rule`, `entity` (null: all of
+the rule), `title` (of the last such alert, else plain words), `since`, `until`
+(null: for good), `until_restart` and `critical` (it holds back critical alerts
+too). The types are in `schema::quiet`. At most 200; asking again for the same
+rule and entity changes the entry and keeps its `id`.
+
+What `entity` is, which must match exactly:
+
+| Rule | `entity` |
+| --- | --- |
+| `disk_space` | the mount point, as `fs` names it |
+| `memory` | none: it is about the whole computer |
+| `oom` | the program's name as the kernel gives it (at most 15 characters), or the unit's when only that is known |
+| `drive_health` | the drive's serial number for its verdict, `<serial>/media_errors` for its error counter; `btrfs/<uuid>/<device>` for a missing device, with `/errors` after it for its counters |
+| `drive_temp` | `<serial>/<sensor>`; `drivetemp/<address>/<sensor>` for a SATA drive, whose sensor does not say which drive it is in |
+| `new_port` | the event's `key`: `tcp:8080:/usr/bin/web`, with the program as in [Opened ports](#opened-ports), empty when unknown |
+| `custom.<name>` | the rule's series |
+
+- **Today** ends at the next local midnight, but at least six hours on. When the
+  clock is set back to before the entry was made, today ends as if said then.
+- **What breaks through today:** a critical alert about an entity that was not
+  critical at the click. So a full disk speaks again when it gets critical, and
+  with all of `drive_health` quiet for today another drive that starts to fail is
+  told. An entry for an error counter always holds, since a rise is never less
+  than critical. **For good** holds back everything, and `critical` says so.
+- **The end and the undo** send nothing for an alert that is still active, only
+  for a new one or an escalation.
+- **A drive with no known serial number** (`dev:…`, `drivetemp/…`) can only be
+  quiet for today, and only until the daemon stops or the drive is unplugged:
+  another drive can have its name after that. "For good" is refused.
+- **A custom rule** that is renamed, deleted or given another series takes its
+  entries with it at the next start.
+- **On the screen.** What is shown already is closed with `CloseNotification`,
+  sent to the unique bus name of the server that gave the id. What waits for the
+  server is dropped; the row of an active alert then says `quiet`, that of a kill,
+  a port or a risen counter doesn't. The test is never quiet.
+- **Saved first.** The answer comes once the list is on the disk (`synchronous`
+  `FULL` for that write), so neither a kill nor a power cut takes it back. When it
+  cannot be saved the request is refused and nothing changes.
+- **Two locks.** `changing` is held over a whole change, the write included;
+  `now`, which the scheduler asks when an alert fires, never over any I/O. Whether
+  something is critical is noted under the same lock as the decision, so a click
+  and an escalation at the same moment have an order.
+- A button on a notification has what it needs in `Sent.about`; `Worker::signal`
+  has already checked the sender, and after a `Quiet::add` the thread's loop
+  closes the notification.
 
 ### Delivery
 

@@ -8,12 +8,17 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use rustix::net::sockopt::socket_peercred;
+use rustix::process::geteuid;
+use schema::quiet::Unquiet;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
 use crate::connections::Connections;
 use crate::daemon::unix_now;
-use crate::db::Shared;
+use crate::db::{Eraser, Shared};
 use crate::notify::Handle;
 use crate::sys::Sys;
 
@@ -33,6 +38,7 @@ struct State {
 pub struct Hub {
     state: Mutex<State>,
     pub history: OnceLock<Shared>,
+    pub eraser: OnceLock<Arc<Eraser>>,
 }
 
 impl Hub {
@@ -92,14 +98,13 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()>
 
 fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
     let mut out = stream.try_clone()?;
+    let peer = socket_peercred(&stream).ok().map(|peer| peer.uid);
     let mut scanner: Option<ProcessScanner> = None;
     let mut table = Connections::default();
     for line in BufReader::new(stream).lines() {
         let line = line?;
-        let cmd = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| v["cmd"].as_str().map(str::to_owned));
-        let reply = match cmd.as_deref() {
+        let request = serde_json::from_str::<Value>(&line).unwrap_or_default();
+        let reply = match request["cmd"].as_str() {
             Some("meta") => hub
                 .state
                 .lock()
@@ -129,9 +134,34 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
                 Some(Err(e)) => error(&format!("{e:#}")),
                 None => error("no history yet"),
             },
+            Some("delete") if peer != Some(geteuid()) => error("only the user whose history it is can delete from it"),
+            Some("delete") => match hub.eraser.get().map(|eraser| eraser.ask(request.clone())) {
+                Some(Ok(job)) => answer("delete", &job),
+                Some(Err(e)) => error(&format!("{e:#}")),
+                None => error("no history yet"),
+            },
+            Some("delete_status") => match hub.eraser.get().and_then(|e| e.status(request["id"].as_u64())) {
+                Some(job) => answer("delete_status", &job),
+                None => error("no such delete"),
+            },
+            Some("quiet" | "unquiet") if peer != Some(geteuid()) => {
+                error("only the user who gets the notifications can change which are quiet")
+            }
+            Some("quiet") => match fields(&request).and_then(|ask| alerts.quiet(ask)) {
+                Ok(entry) => answer("quiet", &entry),
+                Err(e) => error(&format!("{e:#}")),
+            },
+            Some("unquiet") => {
+                let undone = fields(&request).and_then(|u: Unquiet| alerts.unquiet(u.id).map(|()| u));
+                match undone {
+                    Ok(undone) => answer("unquiet", &undone),
+                    Err(e) => error(&format!("{e:#}")),
+                }
+            }
+            Some("quiet_list") => json!({"type": "quiet_list", "quiet": alerts.quiet_list()}).to_string(),
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, flush"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, quiet, unquiet, quiet_list, flush, delete, delete_status"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -190,6 +220,22 @@ fn connections(table: &mut Connections, sys: &Sys) -> Result<String> {
     Ok(reply.to_string())
 }
 
+fn fields<T: DeserializeOwned>(request: &Value) -> Result<T> {
+    let mut fields = request.clone();
+    if let Some(fields) = fields.as_object_mut() {
+        fields.remove("cmd");
+    }
+    Ok(serde_json::from_value(fields)?)
+}
+
+fn answer(kind: &str, what: &impl Serialize) -> String {
+    let mut reply = json!({ "type": kind });
+    if let (Some(reply), Value::Object(what)) = (reply.as_object_mut(), json!(what)) {
+        reply.extend(what);
+    }
+    reply.to_string()
+}
+
 fn error(msg: &str) -> String {
     json!({ "error": msg }).to_string()
 }
@@ -203,7 +249,13 @@ mod tests {
     use crate::testutil::Fixture;
 
     fn no_alerts() -> Handle {
-        notify::spawn(mpsc::sync_channel(1).0, Vec::new(), Vec::new(), Options::no_bus())
+        notify::spawn(
+            mpsc::sync_channel(1).0,
+            Vec::new(),
+            Vec::new(),
+            Arc::default(),
+            Options::no_bus(),
+        )
     }
 
     fn start(hub: &Arc<Hub>) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -482,5 +534,52 @@ mod tests {
         let stale = dir.path().join("s.sock");
         drop(UnixListener::bind(&stale).unwrap());
         assert!(serve(&stale, hub, Sys::host(), no_alerts()).is_ok());
+    }
+
+    #[test]
+    fn a_change_of_what_is_quiet_is_answered_with_the_entry_or_the_reason() {
+        let hub = Arc::new(Hub::default());
+        let (_dir, path) = start(&hub);
+        let ask = |request: Value| {
+            let mut s = UnixStream::connect(&path).unwrap();
+            writeln!(s, "{request}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let made = ask(json!({"cmd": "quiet", "rule": "drive_health", "entity": "WD-A", "for": "good"}));
+        let since = made["since"].as_i64().unwrap();
+        let entry = json!({"id": 1, "source": "user", "rule": "drive_health", "entity": "WD-A",
+            "title": "Drive WD-A is failing", "since": since, "until": null, "until_restart": false, "critical": true});
+        let mut want = entry.clone();
+        want["type"] = "quiet".into();
+        assert_eq!(made, want);
+        assert_eq!(
+            ask(json!({"cmd": "quiet_list"})),
+            json!({"type": "quiet_list", "quiet": [entry]})
+        );
+        for (request, says) in [
+            (json!({"cmd": "quiet", "rule": "disk", "for": "good"}), "unknown rule"),
+            // a misspelt entity must not silence the whole rule
+            (
+                json!({"cmd": "quiet", "rule": "disk_space", "entty": "/", "for": "good"}),
+                "unknown field `entty`",
+            ),
+            (
+                json!({"cmd": "quiet", "rule": "disk_space", "for": "ever"}),
+                "expected `today` or `good`",
+            ),
+            (json!({"cmd": "quiet", "rule": "disk_space"}), "missing field `for`"),
+            (json!({"cmd": "unquiet"}), "missing field `id`"),
+            (json!({"cmd": "unquiet", "id": 7}), "nothing with the id 7 is quiet"),
+        ] {
+            let e = ask(request.clone());
+            assert!(e["error"].as_str().is_some_and(|e| e.contains(says)), "{request}: {e}");
+        }
+        assert_eq!(
+            ask(json!({"cmd": "unquiet", "id": 1})),
+            json!({"type": "unquiet", "id": 1})
+        );
+        assert_eq!(ask(json!({"cmd": "quiet_list"}))["quiet"], json!([]));
     }
 }

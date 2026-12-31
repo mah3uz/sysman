@@ -16,7 +16,7 @@ jiff.workspace = true
 libc.workspace = true
 nvml-wrapper.workspace = true
 rusqlite.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["net", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

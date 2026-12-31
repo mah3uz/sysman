@@ -15,7 +15,7 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::format::TempUnit;
 use crate::data::helper::{self, State};
-use crate::data::live::{Conn, Live};
+use crate::data::live::{self, Conn, Live};
 use crate::data::prefs::prefs;
 use crate::data::systemd::{self, COLLECTOR, HELPER, Runner, Service, Unit};
 use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
@@ -27,9 +27,11 @@ use crate::ui::widgets::sheet::sheet;
 
 mod collector;
 mod owners;
+mod storage;
 
 use collector::CollectorForm;
 pub use owners::NetworkOwners;
+use storage::{Eraser, Storage};
 
 const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 640.;
@@ -49,15 +51,17 @@ const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU packag
 enum Tab {
     General,
     Collector,
+    Storage,
     Modules,
     Alerts,
     Advanced,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Self::General,
         Self::Collector,
+        Self::Storage,
         Self::Modules,
         Self::Alerts,
         Self::Advanced,
@@ -67,6 +71,7 @@ impl Tab {
         match self {
             Self::General => "General",
             Self::Collector => "Collector",
+            Self::Storage => "Storage",
             Self::Modules => "Modules",
             Self::Alerts => "Alerts",
             Self::Advanced => "Advanced",
@@ -77,6 +82,7 @@ impl Tab {
         match self {
             Self::General => IconName::Settings,
             Self::Collector => IconName::Database,
+            Self::Storage => IconName::HardDrive,
             Self::Modules => IconName::Blocks,
             Self::Alerts => IconName::Bell,
             Self::Advanced => IconName::SlidersHorizontal,
@@ -85,7 +91,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 15] = [
+const PLACES: [(&str, &str, Tab); 17] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -95,8 +101,18 @@ const PLACES: [(&str, &str, Tab); 15] = [
     ("Reset layout", "sidebar widths columns defaults", Tab::General),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
     ("Sampling", "collector interval seconds", Tab::Collector),
-    ("History", "collector keep days storage retention", Tab::Collector),
-    ("Connection history", "collector network keep days", Tab::Collector),
+    (
+        "History",
+        "storage size limit keep days retention disk space",
+        Tab::Storage,
+    ),
+    (
+        "Delete recorded history",
+        "storage clear erase remove privacy",
+        Tab::Storage,
+    ),
+    ("System log size", "storage journal journalctl vacuum", Tab::Storage),
+    ("Connection history", "collector network record", Tab::Collector),
     (
         "Network owners",
         "connections company asn provider file",
@@ -121,16 +137,19 @@ struct Host {
     live: Entity<Live>,
     shell: WeakEntity<Shell>,
     runner: Arc<dyn Runner>,
+    eraser: Entity<Eraser>,
     open: Option<WeakEntity<Settings>>,
 }
 
 impl Global for Host {}
 
 pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Runner>, cx: &mut App) {
+    let eraser = cx.new(|cx| Eraser::new(live::socket_path(), live.clone(), shell.clone(), cx));
     cx.set_global(Host {
         live,
         shell,
         runner,
+        eraser,
         open: None,
     });
 }
@@ -156,6 +175,13 @@ pub fn open_helper(cx: &mut App) {
 /// Opens Settings at what is recorded of connections and the names of their networks.
 pub fn open_connections(cx: &mut App) {
     open_at(Some(Target::Connections), cx);
+}
+
+/// Asks what to delete of the recorded history, beginning with the time `from` until before `to`.
+pub fn ask_delete(from: i64, to: i64, window: &mut Window, cx: &mut App) {
+    if let Some(eraser) = cx.try_global::<Host>().map(|host| host.eraser.clone()) {
+        storage::ask(eraser, Some((from, to)), window, cx);
+    }
 }
 
 /// Opens Settings on a new alert rule for `series`, a path such as `/cpu/temp_c`.
@@ -251,6 +277,7 @@ pub struct Settings {
     helper: Toggle,
     collector: Toggle,
     form: Entity<CollectorForm>,
+    storage: Entity<Storage>,
     owners: owners::OwnerTable,
     /// Of the Collector page, whose last groups are about connections.
     scroll: ScrollHandle,
@@ -288,6 +315,17 @@ impl Settings {
         .detach();
         let form = cx.new(|cx| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone(), cx));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
+        let eraser = cx.global::<Host>().eraser.clone();
+        let mut done = eraser.read(cx).done();
+        cx.observe(&eraser, move |this: &mut Self, eraser, cx| {
+            let now = eraser.read(cx).done();
+            if std::mem::replace(&mut done, now) != now {
+                this.form.update(cx, |form, cx| form.read_stored(cx));
+            }
+        })
+        .detach();
+        let storage = cx.new(|cx| Storage::new(eraser, cx));
+        cx.observe(&storage, |_, _, cx| cx.notify()).detach();
         #[cfg(debug_assertions)]
         let tab = std::env::var("SYSMAN_DEV_SETTINGS")
             .ok()
@@ -303,6 +341,7 @@ impl Settings {
             helper: Toggle::new(HELPER),
             collector: Toggle::new(COLLECTOR),
             form,
+            storage,
             owners: Default::default(),
             scroll: ScrollHandle::new(),
             confirm_reset: false,
@@ -830,11 +869,15 @@ impl Render for Settings {
         let body = match self.tab {
             Tab::General => self.general(cx),
             Tab::Collector => self.collector(window, cx),
+            Tab::Storage => {
+                let keeping = self.form.update(cx, |form, cx| form.keeping(window, cx));
+                self.storage.update(cx, |storage, cx| storage.page(keeping, cx))
+            }
             Tab::Modules => self.form.update(cx, |form, cx| form.modules_tab(window, cx)),
             Tab::Alerts => self.form.update(cx, |form, cx| form.alerts_tab(window, cx)),
             Tab::Advanced => self.advanced(cx),
         };
-        let footer = matches!(self.tab, Tab::Collector | Tab::Modules | Tab::Alerts)
+        let footer = matches!(self.tab, Tab::Collector | Tab::Storage | Tab::Modules | Tab::Alerts)
             .then(|| self.form.update(cx, |form, cx| form.footer(cx)));
         let toolbar = self.toolbar(cx).into_any_element();
         let scroll = match self.tab {

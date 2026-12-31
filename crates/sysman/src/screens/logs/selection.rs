@@ -371,12 +371,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn x_marks_rows_that_are_apart(cx: &mut TestAppContext) {
+    fn m_marks_rows_that_are_apart(cx: &mut TestAppContext) {
         let (logs, cx) = open(entries(), cx);
         focus(&logs, cx);
-        cx.simulate_keystrokes("home x down down x");
+        cx.simulate_keystrokes("home m down down m");
         assert_eq!(picked(&logs, cx), (vec![0, 2], 2), "moving on keeps what is marked");
-        cx.simulate_keystrokes("x");
+        cx.simulate_keystrokes("m");
         assert_eq!(picked(&logs, cx).0, [0]);
         cx.simulate_keystrokes("escape");
         assert_eq!(picked(&logs, cx).0, [0; 0]);

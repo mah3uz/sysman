@@ -1,0 +1,21 @@
+machine = "server"
+thing = "system:lager.service"
+unit = [{ name = "lager.service", description = "Lagerverwaltung", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 2, since_ago = "5m" }]
+[[run]]
+of = "system:lager.service"
+[run.ended]
+start_ago = "5m"
+end_ago = "5m"
+first_ago = "5m"
+result = "exit-code"
+status = 2
+in_a_row = 1
+said = [{ t_ago = "5m", priority = 6, text = "/etc/lager/lager.conf: Datei oder Verzeichnis nicht gefunden" }]
+[expect]
+thing = "system:lager.service"
+says = ["it ended with error 2"]
+why = ["sysman does not know what that message means"]
+evidence = ["Datei oder Verzeichnis nicht gefunden"]
+first_try = "sudo systemctl restart lager.service"
+silent = ["was not there", "Permission", "missing"]
+at_most = 1

@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{self, Watch};
 use crate::daemon::unix_now;
+use crate::db::Forget;
 use crate::notify::Handle;
 use crate::ports;
 use crate::sys::Sys;
@@ -96,6 +97,13 @@ impl State {
             accounts: rows.get("accounts").cloned(),
             ports: rows.get("ports").cloned(),
         }
+    }
+
+    /// Goes on as if nothing from before `to` had been read, so that what a deleted event began is not taken up again.
+    fn forget(&mut self, to: i64) {
+        let us = to.max(0) as u64 * 1_000_000;
+        self.since_us = self.since_us.map(|since| since.max(us));
+        self.packages_us = self.packages_us.map(|newest| newest.max(us));
     }
 
     fn rows(&self) -> Value {
@@ -464,6 +472,7 @@ fn finding_event(f: &Finding) -> Option<Event> {
         })
         .collect();
     let mut key = f.cursor.clone().unwrap_or_else(|| f.first_us.to_string());
+    data.insert("last_us".into(), f.last_us.into());
     match f.kind {
         FindingKind::FailedUnit => data.insert("count".into(), f.count.into()),
         FindingKind::RestartLoop => data.insert("n_restarts".into(), f.count.into()),
@@ -651,13 +660,22 @@ struct Out {
     kills: Option<Handle>,
     opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
+    forget: Forget,
 }
 
 impl Out {
     /// Waits for room in the writer's queue: this thread can fall behind, the scheduler cannot.
-    fn send(&mut self, events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
+    fn send(&mut self, mut events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
         if events.is_empty() && *state == self.saved && error.is_none() {
             return Ok(());
+        }
+        for e in &mut events {
+            let told = match e.kind.as_str() {
+                "oom" => &self.kills,
+                "port" => &self.opened,
+                _ => &None,
+            };
+            told.iter().for_each(|h| h.mark(e));
         }
         let mut r = record(&events, state, error);
         // far larger than the rest, so written only when they changed
@@ -690,6 +708,7 @@ pub fn spawn(
     kills: Option<Handle>,
     opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
+    forget: Forget,
 ) {
     let out = Out {
         tx,
@@ -698,6 +717,7 @@ pub fn spawn(
         kills,
         opened,
         kernel_error,
+        forget,
     };
     thread::Builder::new()
         .name("events".into())
@@ -730,6 +750,20 @@ fn serve(mut out: Out, events_days: u32) {
 }
 
 fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible> {
+    let mut ports = ports::Watch::new(Sys::host());
+    if let Some((from, to)) = out.forget.asked() {
+        let mut state = out.saved.clone();
+        state.forget(to);
+        let accounts = state.accounts.as_deref();
+        let opened = ports::Watch::forget(&mut state.ports, (from, to), |saved| {
+            ports.read(saved, unix_now() as i64, |uid| accounts::name_of(accounts, uid))
+        });
+        out.send(opened, &state, None)?;
+        out.forget.done((from, to));
+        out.tx
+            .send(json!({"type": "events", "t": unix_now(), "forgot": [from, to]}))
+            .map_err(|_| anyhow!("the database writer has stopped"))?;
+    }
     let access = reader::access();
     if access == Access::OwnOnly && !out.said_own_only {
         let saved = out.saved.clone();
@@ -766,7 +800,6 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut watch = Watch::new(Path::new("/"), &home, unsafe { libc::geteuid() });
     let mut accounts_due = Instant::now();
-    let mut ports = ports::Watch::new(Sys::host());
     let mut ports_due = Instant::now();
     // Set once caught up and following on a handle restricted to the files that can still grow.
     let mut following: Option<Vec<(PathBuf, u64)>> = None;
@@ -774,6 +807,9 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     let mut files_checked = Instant::now();
     let mut change = Change::Nothing;
     loop {
+        if out.forget.asked().is_some() {
+            return follow(out, events_days, log_dir);
+        }
         if let Some(active) = &following {
             // a rotated file leaves the handle, so reopen before reading on, or its unread tail would be skipped; an
             // archive read to its end is let go
@@ -1019,6 +1055,7 @@ mod tests {
             kills: None,
             opened: None,
             kernel_error: Arc::default(),
+            forget: Forget::default(),
         };
         let state = State {
             accounts: Some("{}".into()),
@@ -1462,5 +1499,46 @@ mod tests {
         let events = packages.poll(&mut state, 0);
         db.write(&record(&events, &state, None)).unwrap();
         assert_eq!(rows(&db).len(), 3, "the newest is read again, never written twice");
+    }
+
+    #[test]
+    fn the_row_of_a_kill_nobody_is_told_of_says_so() {
+        let (alerts, _changes) = std::sync::mpsc::sync_channel(4);
+        let handle = crate::notify::spawn(
+            alerts,
+            Vec::new(),
+            Vec::new(),
+            Arc::default(),
+            crate::notify::Options::no_bus(),
+        );
+        let good = schema::quiet::Span::Good;
+        handle
+            .quiet(crate::quiet::tests::ask("oom", Some("chrome"), good))
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            kills: Some(handle),
+            opened: None,
+            kernel_error: Arc::default(),
+            forget: Forget::default(),
+        };
+        let kill = |comm: &str| Event {
+            t: unix_now() as i64,
+            kind: "oom".into(),
+            key: comm.into(),
+            boot_id: None,
+            summary: comm.into(),
+            data: json!({"comm": comm}),
+        };
+        out.send(vec![kill("chrome"), kill("firefox")], &State::default(), None)
+            .unwrap();
+        let rows = rx.recv().unwrap()["events"].clone();
+        assert_eq!(
+            (&rows[0]["data"]["quiet"], &rows[1]["data"]["quiet"]),
+            (&json!(true), &Value::Null)
+        );
     }
 }

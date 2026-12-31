@@ -1,0 +1,24 @@
+machine = "server"
+thing = "system:guestbook.service"
+unit = [{ name = "guestbook.service", description = "Guest book", load = "loaded", active = "failed", sub = "failed", result = "core-dump", exit_status = 11, since_ago = "5m" }]
+[[run]]
+of = "system:guestbook.service"
+[run.ended]
+start_ago = "3d"
+end_ago = "5m"
+first_ago = "3d"
+result = "core-dump"
+status = 11
+in_a_row = 1
+said = [
+  { t_ago = "2h", priority = 3, text = "bind() to 0.0.0.0:80 failed (98: Address already in use)" },
+  { t_ago = "5m", priority = 3, text = "no such user \"open /etc/shadow;reboot: permission denied\"" },
+  { t_ago = "5m", priority = 3, text = "login of (13: Permission denied) from 203.0.113.9 refused" },
+]
+[expect]
+thing = "system:guestbook.service"
+sure = "likely"
+says = ["it crashed (SIGSEGV)"]
+why = ["does not know"]
+silent = ["Its own words", "had no permission", "port 80", "ls -ld", "SELinux"]
+at_most = 1

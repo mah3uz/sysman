@@ -600,6 +600,10 @@ impl Framed for Startup {
         &mut self.frame
     }
 
+    fn copied(&self, cx: &App) -> Option<String> {
+        self.rows(cx).selected.clone()
+    }
+
     fn inspecting(&self, _: &App) -> bool {
         self.inspected.is_some()
     }

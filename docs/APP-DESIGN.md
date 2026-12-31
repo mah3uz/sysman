@@ -53,6 +53,16 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
+- Settings, Storage shows what the history takes and how far back it goes (one
+  bar, one row for each kind), how long each kind is kept, and the size of the
+  system's own log, which sysman only reads. Sizes come from the collector,
+  which counts them every few hours, so an old count is never given as a limit.
+- Deleting history is asked in `settings/storage/question.rs`, also from "Delete
+  this range…" in Explorer when its window is not live. It shows the times each
+  kind really loses, sends exactly what the last frame showed, and Enter never
+  sends it. `Eraser` lives as long as the app: it finds a delete that is still
+  running, and once the readings are gone it empties the live rings of them and
+  has the open screen read again.
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.
@@ -100,8 +110,12 @@ crates/sysman/src/
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
   Settings, Ctrl+K the palette, `/` or Ctrl+F go to the search field (the
-  palette where a screen has none), `t` goes to a time in Explorer, and `?`
-  lists them all, drawn from the same table. A key that types text does
+  palette where a screen has none), `t` goes to a time in Explorer and Logs,
+  and `?` lists those that work on the open screen, drawn from the same table.
+  In Logs `f` follows, `n` and `N` go to the next and previous error, `]` and
+  `[` to the next and previous finding, `x` hides the selected line's app and
+  `o` shows only it, `m` marks a line, `b` bookmarks. Tab never rests on a
+  table: its rows are moved from the list with the arrows. A key that types text does
   nothing while a field has the focus, and none acts behind an open dialog.
 - The palette (`ui/palette.rs`) finds screens and their views, actions,
   settings, services and other units, processes, users, disks, adapters,
@@ -673,14 +687,18 @@ it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
   "All is well" in green only when everything could be read; questions often
   asked; "It just happened" and "What changed since yesterday?".
 - *An answer* reads from plain to exact: what is wrong in one sentence with how
-  sure that is in words, why, what to try, then a fold with how the things are
-  connected, the log lines, what was read and commands that only look. Each of
-  them opens its screen. The first cause is open, a second and third are one
+  sure that is in words, why, the few lines of the log that say most, what to
+  try, then a fold with how the things are connected, what was read and commands
+  that only look. Each of them opens its screen. The first cause is open, a second and third are one
   sentence until asked for. An earlier answer shrinks to one line.
 - *While reading*: the answer so far, marked "so far", with what is still read.
 - *Nothing found* is an answer too: what was looked at, what could not be read,
   and what to try outside the computer. It is green only when all that matters
   was read. A name nothing has is said to be unknown, with questions to pick.
+- *A line of the log* is somebody else's text: it is never read as the user's
+  words and never becomes part of a command. When sysman does not know what it
+  means it says so, with who wrote it, how often, since when and what the log
+  held around that moment.
 - *What to try*: a click does only what needs no administrator and harms
   nothing, starting or restarting a service of the user's own, after the usual
   question. All else is a command to copy, or words.
@@ -750,7 +768,7 @@ what sysman recorded at the same moment. Reading and the index live in
      the boot's own clock, so setting the clock does not change them; across
      boots, and for packages, they come from the computer's clock and say
      "clock".
-     Shift+click and Shift+arrows select a range, Ctrl+click and `x` one row
+     Shift+click and Shift+arrows select a range, Ctrl+click and `m` one row
      more, Ctrl+A all the filter shows; a plain click is one row again. A
      folded row counts as all its lines. The selection is ranges of rows, not
      a list of them, so selecting two million costs nothing; new lines do not

@@ -776,6 +776,14 @@ impl Framed for Scheduled {
         &mut self.frame
     }
 
+    fn copied(&self, cx: &App) -> Option<String> {
+        self.rows(cx).selected.as_ref().map(|key| match key {
+            list::Key::Timer(id) => id.name.clone(),
+            list::Key::Line(file, 0) => file.display().to_string(),
+            list::Key::Line(file, line) => format!("{}:{line}", file.display()),
+        })
+    }
+
     fn inspecting(&self, _: &App) -> bool {
         self.inspected.is_some()
     }

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Background, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use gpui_component::tooltip::Tooltip;
@@ -14,6 +14,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
+use crate::ui::widgets::ring::ring;
 
 const BARS_HEIGHT: f32 = 40.;
 const COLUMNS_HEIGHT: f32 = 76.;
@@ -277,8 +278,10 @@ pub fn columns<const N: usize>(
         let Column { parts, marked, tip } = column;
         let cut = parts.iter().sum::<u64>() > top;
         let (on_click, menu) = (Rc::clone(&on_click), Rc::clone(&menu));
-        div()
+        let column = div()
             .id((id, i))
+            .role(Role::Button)
+            .aria_label(tip.first().cloned().unwrap_or_default())
             .relative()
             .flex_1()
             .h_full()
@@ -311,8 +314,8 @@ pub fn columns<const N: usize>(
                 let tip = tip.clone();
                 Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
             })
-            .on_click(move |_, window, cx| on_click(i, window, cx))
-            .context_menu(move |shown, _, _| menu(i, shown))
+            .on_click(move |_, window, cx| on_click(i, window, cx));
+        ring(column, t.blue).context_menu(move |shown, _, _| menu(i, shown))
     });
     div()
         .relative()
@@ -647,5 +650,54 @@ mod tests {
         assert_eq!(cut_above(Some(40), 300), 80, "the usual one still has half the height");
         assert_eq!(cut_above(Some(40), 50), 50, "nothing is cut where all fit");
         assert_eq!(cut_above(None, 300), 300);
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use std::cell::Cell;
+
+    use gpui::{AppContext, Context, Render, TestAppContext};
+
+    use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
+
+    struct Starts(Rc<Cell<Option<usize>>>);
+
+    impl Render for Starts {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let opened = self.0.clone();
+            let each = || Column {
+                parts: [1],
+                marked: false,
+                tip: vec!["A start".into()],
+            };
+            let open = move |i, _: &mut Window, _: &mut App| opened.set(Some(i));
+            let colour = [theme(cx).blue];
+            columns("starts", vec![each(), each()], colour, None, open, |_, menu| menu, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_column_opens_without_a_mouse(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let opened = Rc::new(Cell::new(None));
+        let seen = opened.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| Starts(seen));
+            gpui_component::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab enter");
+        // a button is pressed when the key comes up
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(opened.get(), Some(1));
     }
 }

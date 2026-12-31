@@ -76,19 +76,7 @@ pub struct CollectorForm {
 
 impl CollectorForm {
     pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>, cx: &mut Context<Self>) -> Self {
-        let stored = cx
-            .background_executor()
-            .spawn(async { History::open(&db_path())?.connections_stored() });
-        cx.spawn(async move |this, cx| {
-            let stored = stored.await;
-            this.update(cx, |this, cx| {
-                this.connections_stored = stored.map_or(Stored::Unknown, Stored::Bytes);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        Self {
+        let mut this = Self {
             file: Watched::open(path),
             live,
             runner,
@@ -102,7 +90,24 @@ impl CollectorForm {
             rule: None,
             test: Test::Idle,
             scroll: ScrollHandle::new(),
-        }
+        };
+        this.read_stored(cx);
+        this
+    }
+
+    pub fn read_stored(&mut self, cx: &mut Context<Self>) {
+        let stored = cx
+            .background_executor()
+            .spawn(async { History::open(&db_path())?.connections_stored() });
+        cx.spawn(async move |this, cx| {
+            let stored = stored.await;
+            this.update(cx, |this, cx| {
+                this.connections_stored = stored.map_or(Stored::Unknown, Stored::Bytes);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn poll(&mut self, cx: &mut Context<Self>) {
@@ -220,7 +225,7 @@ impl CollectorForm {
         &mut self,
         label: &'static str,
         path: Vec<String>,
-        default: u64,
+        default: impl ToString,
         min: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -426,12 +431,83 @@ impl CollectorForm {
         with_error(body, self.invalid.get(&key).cloned(), cx)
     }
 
-    /// The Collector tab's editable part: sampling and retention.
+    /// The Storage tab's editable part: how long each kind is kept, and the limit of them all.
+    pub fn keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if let Some(broken) = self.broken(cx) {
+            return broken;
+        }
+        let (r, c) = (Retention::default(), Connections::default());
+        let rows = [
+            (
+                "Size limit (MB)",
+                "retention",
+                "max_mb",
+                "Automatic".into(),
+                Retention::LEAST_MB,
+            ),
+            (
+                "Details of the last days (hours)",
+                "retention",
+                "raw_hours",
+                r.raw_hours.to_string(),
+                1,
+            ),
+            (
+                "Minutes (days)",
+                "retention",
+                "rollup_1m_days",
+                r.rollup_1m_days.to_string(),
+                1,
+            ),
+            (
+                "Quarter hours (days)",
+                "retention",
+                "rollup_15m_days",
+                r.rollup_15m_days.to_string(),
+                1,
+            ),
+            (
+                "Processes (days)",
+                "retention",
+                "proc_rollup_days",
+                r.proc_rollup_days.to_string(),
+                1,
+            ),
+            ("Connections (days)", "connections", "days", c.days.to_string(), 1),
+            (
+                "Events (days)",
+                "retention",
+                "events_days",
+                r.events_days.to_string(),
+                1,
+            ),
+            ("Crash log (days)", "retention", "log_days", r.log_days.to_string(), 1),
+        ];
+        let rows = rows
+            .into_iter()
+            .map(|(label, table, key, default, min)| {
+                self.number(label, vec![table.into(), key.into()], default, min.into(), window, cx)
+            })
+            .collect();
+        vec![
+            group_title("How long it is kept", cx).into_any_element(),
+            group(rows, cx).into_any_element(),
+            footnote(
+                "An empty field uses the value shown. An automatic limit is a fiftieth of the disk, and at most 500 MB. \
+                 At the limit the oldest details go first, so a kind can reach less far back than set here. A crash \
+                 log of another size keeps the newest readings that fit.",
+                cx,
+            )
+            .into_any_element(),
+        ]
+    }
+
+    /// The Collector tab's editable part: sampling, and whether connections are recorded.
     pub fn collector_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Some(broken) = self.broken(cx) {
             return broken;
         }
-        let (g, r, c) = (General::default(), Retention::default(), Connections::default());
+        let (g, c) = (General::default(), Connections::default());
         let p = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
         let sampling = vec![
             self.number(
@@ -450,56 +526,6 @@ impl CollectorForm {
                 cx,
             ),
         ];
-        let retention = vec![
-            self.number(
-                "Crash log (days)",
-                p("retention", "log_days"),
-                r.log_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Samples (hours)",
-                p("retention", "raw_hours"),
-                r.raw_hours.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "1-minute averages (days)",
-                p("retention", "rollup_1m_days"),
-                r.rollup_1m_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "15-minute averages (days)",
-                p("retention", "rollup_15m_days"),
-                r.rollup_15m_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Process averages (days)",
-                p("retention", "proc_rollup_days"),
-                r.proc_rollup_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Events (days)",
-                p("retention", "events_days"),
-                r.events_days.into(),
-                1,
-                window,
-                cx,
-            ),
-        ];
         let limit = self
             .explicit(&p("connections", "max_mb"))
             .and_then(Item::as_integer)
@@ -510,14 +536,6 @@ impl CollectorForm {
             .child(stored_label(self.connections_stored, limit));
         let connections = vec![
             self.toggle("Record connections", p("connections", "enabled"), c.enabled, cx),
-            self.number(
-                "Keep for (days)",
-                p("connections", "days"),
-                c.days.into(),
-                1,
-                window,
-                cx,
-            ),
             row("Stored", stored, cx),
         ];
         vec![
@@ -527,14 +545,6 @@ impl CollectorForm {
                 "Every module samples on a multiple of this interval. The crash log is forced to disk \
              every 30 seconds, and at every reading while something looks risky, so a power cut loses \
              little. An empty field uses the default shown.",
-                cx,
-            )
-            .into_any_element(),
-            group_title("History", cx).into_any_element(),
-            group(retention, cx).into_any_element(),
-            footnote(
-                "How long each resolution, and the events (crashes, OOM kills, failed units, boots), is kept before it is \
-                 pruned. Longer keeps more history on disk.",
                 cx,
             )
             .into_any_element(),
@@ -617,7 +627,7 @@ impl CollectorForm {
         ])
     }
 
-    /// Pinned under the Collector, Modules and Alerts tabs: the outside-change notice, the save bar and the restart offer.
+    /// Pinned under the Collector, Storage, Modules and Alerts tabs: the outside-change notice, the save bar and the restart offer.
     pub fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let dirty = self.file.dirty() || self.rule.is_some();

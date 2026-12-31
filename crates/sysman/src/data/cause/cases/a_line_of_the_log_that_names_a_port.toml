@@ -1,0 +1,20 @@
+machine = "server"
+port = [{ port = 5432, open = false, usual = "postgresql" }]
+[line]
+text = "dial tcp 127.0.0.1:5432: connect: connection refused"
+source = "webshop"
+unit = "webshop.service"
+at_ago = "30m"
+[common]
+count = 214
+first_ago = "12d"
+read_from_ago = "30d"
+[expect]
+thing = "system:webshop.service"
+sure = "likely"
+says = ["webshop says that nothing answered on port 5432"]
+why = ["Nothing listens on port 5432", "postgresql"]
+about = ["214 times in the last 30 days", "12 days ago"]
+not_about = ["does not know"]
+first_try = "Start the service that should answer"
+at_most = 1

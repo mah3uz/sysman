@@ -1,0 +1,28 @@
+machine = "server"
+thing = "system:nginx.service"
+unit = [{ name = "nginx.service", description = "A high performance web server and a reverse proxy server", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "6m", files = ["/usr/lib/systemd/system/nginx.service"] }]
+port = [{ port = 80, open = true, by = [{ pid = 911, name = "apache2" }] }]
+[[run]]
+of = "system:nginx.service"
+[run.ended]
+start_ago = "6m"
+end_ago = "6m"
+first_ago = "6m"
+result = "exit-code"
+status = 1
+step = "ExecStartPre"
+in_a_row = 1
+said = [
+  { t_ago = "6m", priority = 6, text = "nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)" },
+  { t_ago = "6m", priority = 6, text = "nginx: [emerg] still could not bind()" },
+]
+[expect]
+thing = "system:nginx.service"
+sure = "likely"
+says = ["nginx.service", "port 80 was already in use"]
+why = ["apache2", "911"]
+evidence = ["bind() to 0.0.0.0:80"]
+first_try = "Decide which of the two"
+tries = ["Then restart the service"]
+silent = ["does not know"]
+at_most = 1

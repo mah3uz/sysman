@@ -39,7 +39,7 @@ pub(crate) struct Typed {
     pub(crate) notes: Vec<String>,
 }
 
-fn typed(from: &str, to: &str, least_s: i64, now_us: u64, tz: &TimeZone) -> Result<Typed, String> {
+pub(crate) fn typed(from: &str, to: &str, least_s: i64, now_us: u64, tz: &TimeZone) -> Result<Typed, String> {
     let not_a_time = |field: &str, value: &str| match value.trim() {
         "" => format!("{field} needs a time"),
         v => format!("{field}: “{v}” is not a time"),
@@ -58,7 +58,7 @@ fn typed(from: &str, to: &str, least_s: i64, now_us: u64, tz: &TimeZone) -> Resu
     let (from, to) = passed(asked.0, asked.1, now, least_s).ok_or("That time is still to come")?;
     let mut notes: Vec<String> = start.note.into_iter().chain(end.note).collect();
     if asked.1 > now {
-        notes.push("It is not over yet: shown until now".into());
+        notes.push("It is not over yet, so it is taken until now".into());
     }
     if asked.1.min(now) - asked.0 < least_s {
         notes.push("A minute is the least that can be shown".into());

@@ -221,6 +221,14 @@ impl Live {
         (self.latest.as_ref()?.t - t <= 3. * interval.max(t - before)).then_some(v)
     }
 
+    /// Drops the readings from `from` until before `to`, which are deleted from the history as well.
+    pub fn forget(&mut self, from: Option<i64>, to: i64) {
+        // the collector stores a reading under its nearest second
+        let keep = |t: f64| t.round() as i64 >= to || from.is_some_and(|from| (t.round() as i64) < from);
+        self.series.values_mut().for_each(|ring| ring.retain(|p| keep(p.0)));
+        self.times.retain(|t| keep(*t));
+    }
+
     fn merge(&mut self, sample: Sample) {
         let Some(latest) = &mut self.latest else {
             self.latest = Some(Rc::new(sample));
@@ -404,6 +412,22 @@ mod tests {
         live.apply(parse(&other(42.)));
         assert_eq!(live.current(tctl), None);
         assert_eq!(live.value(tctl), Some(50.));
+    }
+
+    #[test]
+    fn deleted_readings_leave_the_rings_too_and_the_rest_stays() {
+        // a chart continued from the rings would go on showing what was just deleted
+        let tctl = "/hwmon/k10temp~10000:00:18.3/temp/Tctl";
+        let mut live = Live::default();
+        for t in [2., 4., 5.6, 8., 10.] {
+            live.apply(parse(&sample_line(t, t)));
+        }
+        let left = |live: &Live| live.series(tctl).unwrap().iter().map(|p| p.0).collect::<Vec<_>>();
+        live.forget(Some(4), 6);
+        assert_eq!(left(&live), [2., 5.6, 8., 10.]);
+        live.forget(None, 10);
+        assert_eq!(left(&live), [10.]);
+        assert_eq!(live.latest.as_ref().unwrap().t, 10., "what is true now is no history");
     }
 
     #[test]

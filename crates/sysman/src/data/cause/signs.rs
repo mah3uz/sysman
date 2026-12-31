@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::areas::Areas;
 use super::facts::*;
+use super::failed::{ended, looping};
 use super::words::{Symptom, tokens};
 use super::world::{Body, Facts, News, Node, Program, Seen, World, kind, mentions};
 use super::{Action, Evidence, Source, Thing, Try, YESTERDAY_US};
@@ -15,8 +16,6 @@ use crate::data::units::{Id, Verb, offered};
 const MINUTE_US: u64 = 60_000_000;
 const HOUR_US: u64 = 60 * MINUTE_US;
 const DAY_US: u64 = 24 * HOUR_US;
-const RESTARTS_LOOP: u32 = 3;
-const RESTART_RECENT_US: u64 = 10 * MINUTE_US;
 const CRASH_RECENT_US: u64 = 2 * HOUR_US;
 const NEWS_MIN_DAYS: f64 = 1.;
 const CHANGE_BEFORE_US: u64 = 2 * DAY_US;
@@ -41,6 +40,10 @@ pub struct Sign {
     pub tries: Vec<Try>,
     pub outside: bool,
     pub said: Vec<String>,
+    /// When it last went well, if that is known, and when it first failed after that.
+    pub began: Option<(Option<u64>, u64)>,
+    /// What the line says that was asked about.
+    pub of_line: bool,
 }
 
 pub struct Scope<'a> {
@@ -52,9 +55,10 @@ pub struct Scope<'a> {
     pub asked: &'a [usize],
     pub broad: bool,
     pub absent: bool,
+    pub line: Option<&'a AskedLine>,
 }
 
-fn say(text: &str) -> Try {
+pub fn say(text: &str) -> Try {
     Try::Say(text.to_owned())
 }
 
@@ -75,14 +79,14 @@ fn lasting(us: u64, now: u64) -> Option<String> {
 }
 
 // A command is only offered for a name that no shell can read as anything but a name.
-fn plain(name: &str) -> bool {
+pub fn plain(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"@._:-".contains(&b))
 }
 
 impl Scope<'_> {
-    fn sign(&self, node: usize, weight: Weight, at_us: Option<u64>, says: String) -> Sign {
+    pub fn sign(&self, node: usize, weight: Weight, at_us: Option<u64>, says: String) -> Sign {
         Sign {
             node,
             weight,
@@ -93,6 +97,8 @@ impl Scope<'_> {
             tries: Vec::new(),
             outside: false,
             said: Vec::new(),
+            began: None,
+            of_line: false,
         }
     }
 
@@ -117,11 +123,19 @@ impl Scope<'_> {
                 Body::Volume(v) => out.extend(self.volume(i, v)),
             }
         }
-        if self.asked.contains(&0) {
+        if self.asked.contains(&0) && self.line.is_none_or(|l| l.at_us.is_some()) {
             self.computer(&mut out);
         }
         self.around(&mut out);
         self.news(reached, &mut out);
+        if let Some(sign) = self.line.and_then(|l| self.line_sign(l)) {
+            // where it is the reason of a failure that is told, it was said already
+            let told = |s: &Sign| s.node == sign.node && s.evidence.iter().any(|e| e.text == sign.evidence[0].text);
+            if !out.iter().any(|s| s.began.is_some() && told(s)) {
+                out.retain(|s| !told(s));
+                out.insert(0, Sign { of_line: true, ..sign });
+            }
+        }
         for sign in &mut out {
             self.changed_before(sign);
         }
@@ -135,6 +149,9 @@ impl Scope<'_> {
             let (node, says) = match c.kind {
                 ChangeKind::BeganFailing => {
                     let unit = self.world.nodes.iter().position(|n| Self::touches(c, n));
+                    if unit.is_some_and(|i| out.iter().any(|s| s.node == i && s.began.is_some())) {
+                        continue;
+                    }
                     (unit.unwrap_or(0), format!("{} failed.", clean(&c.name)))
                 }
                 ChangeKind::LinkLost => (0, format!("{} lost its connection.", clean(&c.name))),
@@ -192,7 +209,7 @@ impl Scope<'_> {
         own.take(EVIDENCE_LINES).map(log_line).collect()
     }
 
-    fn unit_tries(&self, u: &UnitFact, start: bool) -> Vec<Try> {
+    pub fn unit_tries(&self, u: &UnitFact, start: bool) -> Vec<Try> {
         let mut tries = Vec::new();
         let (verb, word) = if start {
             (Verb::Start, "start")
@@ -266,34 +283,30 @@ impl Scope<'_> {
         };
         let result = u.result.as_deref().unwrap_or("");
         let direct = self.asked.contains(&i);
-        let looping = u.sub == "auto-restart"
-            || (u.restarts >= RESTARTS_LOOP
-                && u.since_us
-                    .is_some_and(|t| self.facts.now_us.saturating_sub(t) < RESTART_RECENT_US));
+        let looping = looping(u, self.facts.now_us);
+        let run = self.run(u);
+        let failed = run.filter(|f| !f.dependency);
+        let failed = failed.filter(|_| u.active == "failed" || looping || self.moment.is_some());
+        let held = run.is_some_and(|f| f.dependency);
+        let (how, is_told) = failed.map_or_else(
+            || (ended(result, u.exit_status, ""), false),
+            |f| self.how_it_ended(u, f),
+        );
         let mut start = false;
-        let (mut weight, says) = if u.active == "failed" {
-            let how = match result {
-                "oom-kill" => "failed because memory ran out".into(),
-                "timeout" => "failed because it took too long".into(),
-                "watchdog" => "failed because it stopped answering".into(),
-                "signal" | "core-dump" => "failed because it crashed".into(),
-                "start-limit-hit" => "failed too often in a short time, so it is no longer tried".into(),
-                _ => match u.exit_status.filter(|s| *s != 0) {
-                    Some(s) => format!("failed: it ended with error {s}"),
-                    None => "has failed".to_owned(),
-                },
-            };
-            (Weight::Strong, format!("{what} {how}."))
-        } else if looping {
+        let (mut weight, says) = if looping && self.moment.is_none() {
+            let why = how.strip_prefix("failed: ").filter(|_| is_told);
+            let why = why.map_or_else(String::new, |why| format!(": {why}"));
             (
                 Weight::Strong,
-                format!("{what} keeps ending and starting again ({} times).", u.restarts),
+                format!("{what} keeps ending and starting again ({} times){why}.", u.restarts),
             )
+        } else if u.active == "failed" && !held || failed.is_some() {
+            (Weight::Strong, format!("{what} {how}."))
         } else if direct && u.load == "not-found" {
             (Weight::Strong, format!("{} is not installed.", u.name))
         } else if direct && u.load == "masked" {
             (Weight::Strong, format!("{what} is forbidden to start."))
-        } else if direct && result == "dependency" {
+        } else if direct && (result == "dependency" || held) {
             (
                 Weight::Middle,
                 format!("{what} was not started because something it needs did not start."),
@@ -326,24 +339,39 @@ impl Scope<'_> {
         if self.broad && self.moment.is_none() && !began.is_some_and(|t| self.is_since_yesterday(t)) {
             weight = Weight::Middle;
         }
-        let mut sign = self.sign(i, weight, u.since_us, says);
+        let at_us = failed
+            .filter(|_| self.moment.is_some())
+            .map(|f| f.end_us)
+            .or(u.since_us);
+        let mut sign = self.sign(i, weight, at_us, says);
         sign.evidence.push(Evidence {
             source,
             at_us: u.since_us,
             text: state,
         });
+        if let Some(f) = failed {
+            self.tell_run(&mut sign, u, f, is_told);
+            if u.active != "active" {
+                sign.why.extend(u.since_us.map(|t| self.lasted(t)));
+            }
+            return Some(sign);
+        }
         sign.evidence.extend(self.unit_lines(u));
         let own = self.seen().into_iter().flat_map(|s| &s.recent);
         let own = own.filter(|l| l.unit.as_deref() == Some(&u.name) && l.user == u.user && l.program != "systemd");
         sign.said = own.take(EVIDENCE_LINES).map(|l| l.text.clone()).collect();
-        sign.why.extend(u.since_us.map(|t| match lasting(t, self.facts.now_us) {
-            Some(time) => format!("It has been so for {time}."),
-            None => "It has been so for a moment.".into(),
-        }));
+        sign.why.extend(u.since_us.map(|t| self.lasted(t)));
         if u.load != "not-found" {
             sign.tries = self.unit_tries(u, start);
         }
         Some(sign)
+    }
+
+    fn lasted(&self, since_us: u64) -> String {
+        match lasting(since_us, self.facts.now_us) {
+            Some(time) => format!("It has been so for {time}."),
+            None => "It has been so for a moment.".into(),
+        }
     }
 
     // A service that starts when asked for, runs once, or was never switched on by anyone is idle, not broken.
@@ -1149,31 +1177,68 @@ impl Scope<'_> {
         let touched = Self::touches(c, node);
         let package = tokens(&c.name);
         let stem = tokens(node.stem());
-        role || touched || (matches!(c.kind, ChangeKind::Package(_)) && !stem.is_empty() && package.starts_with(&stem))
+        role || touched
+            || self.is_own(c, node)
+            || (matches!(c.kind, ChangeKind::Package(_)) && !stem.is_empty() && package.starts_with(&stem))
+    }
+
+    // its package, its unit file, and the settings under its name or named in its command
+    fn is_own(&self, c: &Change, node: &Node) -> bool {
+        let Body::Unit(u) = &node.body else { return false };
+        let id = Id {
+            name: u.name.clone(),
+            user: u.user,
+        };
+        let stem = node.stem().split('@').next().unwrap_or_default();
+        let folder = std::path::Path::new("/etc").join(stem);
+        c.touches.iter().any(|t| match t {
+            changes::Thing::Path(path) => {
+                u.files.iter().any(|f| path.as_path() == std::path::Path::new(f))
+                    || (!stem.is_empty()
+                        && (path.starts_with(&folder) || path.as_os_str() == format!("/etc/{stem}.conf").as_str()))
+            }
+            changes::Thing::Package(name) => {
+                let bare = name.split(':').next().unwrap_or(name);
+                self.facts.packages.get(&id).is_some_and(|p| p == bare)
+            }
+            _ => false,
+        })
     }
 
     fn changed_before(&self, sign: &mut Sign) {
         let Some(at) = sign.at_us.filter(|_| sign.node != 0) else {
             return;
         };
-        let near = self.changes().filter(|c| {
-            Self::is_edit(c)
-                && c.when.to_us <= at
-                && at - c.when.to_us <= CHANGE_BEFORE_US
-                && self.concerns(c, sign.node)
+        let (worked, at) = sign.began.unwrap_or((None, at));
+        let from = worked.unwrap_or(at.saturating_sub(CHANGE_BEFORE_US));
+        let near = self
+            .changes()
+            .filter(|c| Self::is_edit(c) && (from..=at).contains(&c.when.to_us) && self.concerns(c, sign.node));
+        let change = near.max_by_key(|c| c.when.to_us);
+        let now = self.facts.now_us;
+        let worked = worked.map(|t| format!("It last started well {}.", ago(t, now)));
+        let Some(c) = change else {
+            sign.why.extend(worked);
+            return;
+        };
+        let what = self.change_text(c);
+        sign.evidence.push(Evidence {
+            source: Source::Changes,
+            at_us: Some(c.when.to_us),
+            text: what.clone(),
         });
-        if let Some(c) = near.max_by_key(|c| c.when.to_us) {
-            sign.why
-                .push(format!("Not long before it began, {}.", self.change_text(c)));
-            sign.evidence.push(Evidence {
-                source: Source::Changes,
-                at_us: Some(c.when.to_us),
-                text: self.change_text(c),
-            });
-            sign.tries.push(say(
-                "If it began with that change, look for a newer update, or go back to the version before.",
-            ));
+        match worked {
+            Some(worked) => (sign.why).insert(
+                0,
+                format!("{worked} Then {what}, and from its next start on it failed."),
+            ),
+            None => sign.why.push(format!("Not long before it began, {what}.")),
         }
+        let looks = sign.tries.iter().position(|t| matches!(t, Try::Look { .. }));
+        sign.tries.insert(
+            looks.unwrap_or(sign.tries.len()),
+            say("If it began with that change, look for a newer update, or go back to the version before."),
+        );
     }
 
     // A change without a fault is only shown for the thing itself, and as a weak sign.
@@ -1217,7 +1282,7 @@ fn compared(days: f64) -> String {
     format!("Compared with the {} before.", compared_words(days))
 }
 
-fn times(n: u64) -> String {
+pub fn times(n: u64) -> String {
     match n {
         1 => "once".into(),
         n => format!("{n} times"),

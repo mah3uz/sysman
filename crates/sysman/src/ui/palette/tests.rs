@@ -298,3 +298,104 @@ fn nothing_of_it_runs_once_it_is_closed(cx: &mut TestAppContext) {
     cx.update(|_, _| {});
     assert!(palette.upgrade().is_none());
 }
+
+fn take(typed: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-k");
+    settle(cx);
+    cx.simulate_input(typed);
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_units_verb_is_taken_from_the_palette_and_still_asks(cx: &mut TestAppContext) {
+    use crate::data::units::{Id, Verb, fake as systemd};
+
+    let (_shell, cx) = test_window(cx);
+    cx.update(|_, cx| navigate(Tab::Services, View::Main, Default::default(), cx));
+    settle(cx);
+    systemd::send(systemd::listed(vec![unit("z.service", "active", "running")]));
+    settle(cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    take("stop the selected", cx);
+    assert!(systemd::asked().is_empty(), "the question comes first");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let id = Id {
+        name: "z.service".into(),
+        user: false,
+    };
+    assert_eq!(systemd::asked(), [(Verb::Stop, id)]);
+}
+
+#[gpui::test]
+fn a_process_is_paused_or_given_less_from_the_palette(cx: &mut TestAppContext) {
+    use crate::data::calm::tests as desk;
+
+    desk::on_screen();
+    let (shell, cx) = test_window(cx);
+    let me = crate::screens::processes::current_user().unwrap();
+    let mut firefox = process(10, "firefox", &me);
+    firefox.start_time = 10;
+    shell.update(cx, |shell, cx| shell.feed_table(vec![firefox], cx));
+    settle(cx);
+    cx.update(|_, cx| navigate(Tab::Processes, View::Main, Default::default(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+
+    take("pause the selected", cx);
+    assert!(desk::done().is_empty(), "nothing is done before the yes");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(desk::done().is_empty(), "and nothing after a no");
+    take("pause the selected", cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let done = desk::done();
+    assert!(done.len() == 1 && done[0].starts_with("freeze "), "{done:?}");
+
+    // as its button does, with no question
+    take("less of the processor", cx);
+    let done = desk::done();
+    assert!(done.len() == 2 && done[1].starts_with("weigh "), "{done:?}");
+}
+
+#[gpui::test]
+fn a_search_is_run_and_copied_from_the_palette(cx: &mut TestAppContext) {
+    use crate::ui::actions::{ChooseFindFolder, OpenFound, StopFind};
+    use crate::ui::context::Subject;
+
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("apple.txt"), "").unwrap();
+    let (_shell, cx) = test_window(cx);
+    let link = Subject::Folder(folder.path().into()).into();
+    cx.update(|_, cx| navigate(Tab::Disk, View::Find, link, cx));
+    settle(cx);
+    cx.simulate_input("apple");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    take("copy the search", cx);
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(copied.contains("apple"), "{copied}");
+    take("find files now", cx);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    // Home selects the first hit once there is one
+    loop {
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        if cx.update(|window, cx| window.is_action_available(&OpenFound, cx)) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "the search found nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // these two would start a program or a file chooser, and a finished search cannot be stopped
+    cx.update(|window, cx| {
+        assert!(window.is_action_available(&ChooseFindFolder, cx));
+        assert!(!window.is_action_available(&StopFind, cx));
+    });
+}

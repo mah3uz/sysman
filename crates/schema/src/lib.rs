@@ -22,6 +22,7 @@ pub mod open_files;
 pub mod power;
 pub mod pressure;
 pub mod processes;
+pub mod quiet;
 pub mod series;
 pub mod startup;
 pub mod storage;

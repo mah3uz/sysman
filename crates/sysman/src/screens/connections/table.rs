@@ -258,6 +258,16 @@ impl Talking {
         )
     }
 
+    pub fn details(&self, row: usize) -> Option<String> {
+        let (line, _) = self.line(row)?;
+        let rows: Vec<&Row> = line.rows.iter().map(|&i| &self.model.rows[i]).collect();
+        Some(if self.past {
+            tabbed(&PAST, &rows.iter().map(|r| past_fields(r)).collect::<Vec<_>>())
+        } else {
+            tabbed(&TALKING, &rows.iter().map(|r| talking_fields(r)).collect::<Vec<_>>())
+        })
+    }
+
     fn line(&self, row: usize) -> Option<(&Line, &Row)> {
         let line = self.model.lines.get(row)?;
         Some((line, &self.model.rows[line.rows[0]]))
@@ -479,12 +489,7 @@ impl table::Rows for Talking {
         let Some((line, r)) = self.line(row) else {
             return menu;
         };
-        let rows: Vec<&Row> = line.rows.iter().map(|&i| &self.model.rows[i]).collect();
-        let copied = if self.past {
-            tabbed(&PAST, &rows.iter().map(|r| past_fields(r)).collect::<Vec<_>>())
-        } else {
-            tabbed(&TALKING, &rows.iter().map(|r| talking_fields(r)).collect::<Vec<_>>())
-        };
+        let copied = self.details(row).unwrap_or_default();
         let known = line.sum.remotes == 1 && !r.past.as_ref().is_some_and(|p| p.folded);
         let stuck = (r.phase == Phase::Connecting && !self.past).then(|| asked_of(r));
         menu.when_some(stuck, |menu, subject| {
@@ -671,7 +676,7 @@ impl table::Rows for Listening {
         };
         menu.item(copy("Copy port", p.port.to_string()))
             .item(copy("Copy name", p.name.to_string()))
-            .item(copy("Copy all details", tabbed(&LISTENING, &[listening_fields(p)])))
+            .item(copy("Copy all details", self.details(row).unwrap_or_default()))
     }
 
     fn empty(&self) -> &'static str {
@@ -691,6 +696,10 @@ impl super::model::Client {
 impl Listening {
     fn port(&self, row: usize) -> Option<&Port> {
         self.ports.lines.get(row).map(|&i| &self.ports.all[i])
+    }
+
+    pub fn details(&self, row: usize) -> Option<String> {
+        Some(tabbed(&LISTENING, &[listening_fields(self.port(row)?)]))
     }
 
     pub fn export(&self) -> Export {

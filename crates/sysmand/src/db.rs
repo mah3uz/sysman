@@ -1,8 +1,10 @@
+mod erase;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,8 @@ use store::{Ids, KINDS, Kind, Reader, Readings};
 use crate::config::{Connections, Retention};
 use crate::conn_history::Row;
 use crate::events::{Event, crash_summary};
+
+pub use erase::{Eraser, Forget};
 
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
 
@@ -174,6 +178,7 @@ pub struct Db {
     room: Disk,
     sizes: Sizes,
     status: Arc<Status>,
+    erasure: erase::Erasure,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -285,6 +290,7 @@ const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
 const READ_FOR: Duration = Duration::from_millis(100);
+const SOON: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
 const FREE_PAGES: u64 = 2048;
@@ -295,6 +301,7 @@ const DETAIL_KEPT_S: i64 = 6 * HOUR;
 // counting bytes reads the whole database, which a hard disk takes seconds for
 const COUNT_EVERY_S: i64 = 6 * HOUR;
 const REDUCED: &str = "history/reduced";
+pub const QUIET: &str = "quiet";
 const COUNTED_TO: &str = "history/counted_to";
 const SIZES: &str = "history/sizes";
 
@@ -337,6 +344,7 @@ impl Db {
         let counted_to: i64 = saved(&conn, COUNTED_TO)?.unwrap_or(i64::MIN);
         let reduced = saved::<bool>(&conn, REDUCED)?.unwrap_or_default();
         let sizes = saved(&conn, SIZES)?.unwrap_or_default();
+        let erasure = erase::Erasure::saved(&conn)?;
         let (minute, proc_minute) = reopen_minutes(&conn, counted_to)?;
         let tx = conn.transaction()?;
         let last = Reader::default().last(&tx, Kind::Points)?;
@@ -372,6 +380,7 @@ impl Db {
             disk,
             sizes,
             status: Arc::default(),
+            erasure,
         };
         db.report()?;
         Ok(db)
@@ -393,6 +402,14 @@ impl Db {
             .prepare("SELECT name, value FROM events_state")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Not only against a kill: the answer to the user promises it, so a power cut must not take it back.
+    pub fn keep_quiet(&self, list: &impl Serialize) -> Result<()> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        let kept = save(&self.conn, QUIET, list);
+        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        kept
     }
 
     /// The recorded events of one kind from `from` on, oldest first.
@@ -447,8 +464,13 @@ impl Db {
                     params![t, record.to_string()],
                 )?;
             }
-            Some("events") => write_events(&tx, t, record)?,
-            Some("connections") if self.reduced => {}
+            Some("events") if record.get("forgot").is_some() => {
+                tx.commit()?;
+                self.erasure.forgot(&record["forgot"]);
+                return Ok(());
+            }
+            Some("events") => write_events(&tx, t, record, |e| self.erasure.took(e))?,
+            Some("connections") if self.reduced || self.erasure.took_minute(t) => {}
             Some("connections") => {
                 let rows = Vec::<Row>::deserialize(&record["rows"])?;
                 write_connections(&tx, t, &rows)?;
@@ -655,6 +677,7 @@ impl Db {
             added.push((path.clone(), (intern(&tx, find, insert, [path])?, t)));
         }
         tx.commit()?;
+        self.erasure.uses_series(added.iter().map(|(_, (id, _))| *id));
         self.series.extend(added);
         Ok(())
     }
@@ -673,6 +696,7 @@ impl Db {
                 .query_row([key.0, key.1], |row| row.get(0))
                 .optional()?;
             let id = known.unwrap_or(self.next_proc);
+            self.erasure.uses_proc(id);
             if known.is_some() {
                 self.without_origin.insert(id);
             } else {
@@ -882,6 +906,17 @@ impl Db {
         let used = (self.pages("page_count")? - self.pages("freelist_count")?) * self.pages("page_size")?;
         // once in a temporary file and once in the write-ahead log
         self.room_for(LOW_DISK + used * 2)?;
+        if !self.rewrite(read_ahead)? {
+            return Ok(false);
+        }
+        // an app reading at this moment puts this off until the log is next reused, which is no failure
+        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        eprintln!("db: history is packed; it takes {} MB", used / 1_000_000);
+        Ok(true)
+    }
+
+    /// Reads ahead a little, or once all is read copies the database without its free pages; true once that is done.
+    fn rewrite(&mut self, read_ahead: &mut ReadAhead) -> Result<bool> {
         // no sample is written during the VACUUM, so it must not wait for a disk; what fails to read fails it too, or slows it
         if let Ok(true) = self.read_some(read_ahead) {
             return Ok(false);
@@ -889,9 +924,6 @@ impl Db {
         *read_ahead = ReadAhead::default();
         self.conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         self.conn.execute_batch("VACUUM")?;
-        // an app reading at this moment puts this off until the log is next reused, which is no failure
-        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        eprintln!("db: history is packed; it takes {} MB", used / 1_000_000);
         Ok(true)
     }
 
@@ -1096,47 +1128,6 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
-
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the storage page"))]
-    pub fn delete_connections(&mut self, from: Option<i64>, to: Option<i64>) -> Result<()> {
-        // otherwise the addresses stay readable in the file's free pages
-        self.conn.pragma_update(None, "secure_delete", true)?;
-        let result = self.delete_connections_in_steps(from.unwrap_or(i64::MIN), to.unwrap_or(i64::MAX));
-        self.conn.pragma_update(None, "secure_delete", "fast")?;
-        result
-    }
-
-    // small transactions, as each overwritten page goes through the write-ahead log, on a disk that may be full
-    fn delete_connections_in_steps(&mut self, from: i64, to: i64) -> Result<()> {
-        let hours: Vec<i64> = self
-            .conn
-            .prepare("SELECT DISTINCT t FROM conn_hourly WHERE t > ?1 AND t < ?2")?
-            .query_map([from.saturating_sub(3600), to], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for hour in hours {
-            let tx = self.conn.transaction()?;
-            let end = hour + 3600;
-            tx.execute(
-                "DELETE FROM conn_1m WHERE t >= ?1 AND t < ?2",
-                [hour.max(from), end.min(to)],
-            )?;
-            tx.execute("DELETE FROM conn_hourly WHERE t = ?1", [hour])?;
-            tx.execute(
-                "INSERT INTO conn_hourly
-                 SELECT ?1, owner_id, dir, proto, remote, port, sum(count), sum(failed), sum(rx), sum(tx),
-                   sum(retransmits), min(rtt_min_us)
-                 FROM conn_1m WHERE t >= ?1 AND t < ?2 GROUP BY owner_id, dir, proto, remote, port",
-                [hour, end],
-            )?;
-            tx.commit()?;
-        }
-        let tx = self.conn.transaction()?;
-        forget_unused(&tx)?;
-        tx.commit()?;
-        // an app reading at this moment puts this off until the log is next reused, which is no failure
-        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        Ok(())
-    }
 }
 
 const CONN_MINUTES_S: i64 = 86400;
@@ -1308,7 +1299,7 @@ fn write_error(tx: &Transaction, t: i64, module: &str, message: &str) -> Result<
 }
 
 /// Events and the resume point they were read up to commit together, so a crash between them cannot skip events.
-fn write_events(tx: &Transaction, t: i64, record: &Value) -> Result<()> {
+fn write_events(tx: &Transaction, t: i64, record: &Value, deleted: impl Fn(&Event) -> bool) -> Result<()> {
     // A fold read again as it grows (a unit failing again, a loop's next restart, a transaction still running)
     // refines its row; a plain re-read writes the same values.
     let mut insert = tx.prepare_cached(
@@ -1317,6 +1308,9 @@ fn write_events(tx: &Transaction, t: i64, record: &Value) -> Result<()> {
            boot_id = excluded.boot_id, summary = excluded.summary, data = excluded.data",
     )?;
     for e in Vec::<Event>::deserialize(&record["events"])? {
+        if deleted(&e) {
+            continue;
+        }
         if e.kind == "crash" {
             fold_crash(tx, &e)?;
         } else {
@@ -1710,6 +1704,24 @@ impl Shared {
     pub fn flush(&self) -> Result<()> {
         self.with(Db::flush)
     }
+
+    /// For one that waits for an answer; a long step can hold the database.
+    pub fn soon(&self) -> Option<MutexGuard<'_, Db>> {
+        let started = Instant::now();
+        loop {
+            match self.0.try_lock() {
+                Ok(db) => return Some(db),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if started.elapsed() >= SOON => return None,
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Where a delete asks the events thread to forget.
+    pub fn forget_events(&self) -> Forget {
+        self.with(|db| db.erasure.forget.clone())
+    }
 }
 
 impl Drop for Writer {
@@ -1809,14 +1821,14 @@ mod tests {
 
     use super::*;
 
-    fn open(dir: &tempfile::TempDir) -> Db {
+    pub(super) fn open(dir: &tempfile::TempDir) -> Db {
         let snapshots = HashSet::from(["processes".to_string()]);
         let mut db = Db::open(&dir.path().join("h.db"), Retention::default(), snapshots).unwrap();
         on_disk(&mut db, 1000 << 30, 500 << 30);
         db
     }
 
-    fn on_disk(db: &mut Db, total: u64, free: u64) {
+    pub(super) fn on_disk(db: &mut Db, total: u64, free: u64) {
         db.room = Disk { total, free };
         db.disk = Box::new(move || Ok(Disk { total, free }));
     }
@@ -1866,12 +1878,12 @@ mod tests {
         assert!(wal() <= WAL_LIMIT, "{} bytes", wal());
     }
 
-    fn sample(t: i64, temp: f64) -> Value {
+    pub(super) fn sample(t: i64, temp: f64) -> Value {
         json!({"type": "sample", "schema": 3, "t": t as f64, "time": "x",
                "hwmon": {"k10temp/0000:00:18.3": {"temp": {"Tctl": temp}}}})
     }
 
-    fn readings(conn: &Connection, kind: Kind) -> Readings {
+    pub(super) fn readings(conn: &Connection, kind: Kind) -> Readings {
         let tx = conn.unchecked_transaction().unwrap();
         Reader::default().read(&tx, kind, Ids::All, 0, i64::MAX).unwrap()
     }
@@ -2179,7 +2191,7 @@ mod tests {
         );
     }
 
-    fn work(db: &mut Db) {
+    pub(super) fn work(db: &mut Db) {
         while db.step().is_some() {}
     }
 
@@ -2190,7 +2202,7 @@ mod tests {
     }
 
     /// Two hours of readings as a sysmand from before blocks left them, ending at `end`.
-    fn single_rows(dir: &tempfile::TempDir, end: i64) -> (Vec<i64>, Vec<i64>) {
+    pub(super) fn single_rows(dir: &tempfile::TempDir, end: i64) -> (Vec<i64>, Vec<i64>) {
         let conn = Connection::open(dir.path().join("h.db")).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         conn.execute_batch(schema::db::PLAIN).unwrap();
@@ -2324,20 +2336,30 @@ mod tests {
 
     #[test]
     fn the_vacuum_finds_every_page_it_needs_already_read() {
+        // all connections of a process share one page cache, so the other tests would push pages out of it
+        if std::env::var_os("ONE_TEST").is_none() {
+            let name = "db::tests::the_vacuum_finds_every_page_it_needs_already_read";
+            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+            let alone = alone.args(["--exact", name]).env("ONE_TEST", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&alone.stdout);
+            assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = packed_with_gaps(&dir);
         // room for all of it, so that each page counts once
         db.conn.pragma_update(None, "cache_size", -200_000).unwrap();
-        db.conn.execute_batch("PRAGMA shrink_memory").unwrap();
         let (all, free) = (db.pages("page_count").unwrap(), db.pages("freelist_count").unwrap());
         assert!(free > 100, "{free} free pages");
+        // after the counts, which read the first page
+        db.conn.execute_batch("PRAGMA shrink_memory").unwrap();
         pages_read(&db);
         let mut at = ReadAhead::default();
         while db.read_some(&mut at).unwrap() {}
         let (read, used) = (pages_read(&db), all - free);
-        assert!(
-            (used..used + 10).contains(&read),
-            "{read} of {used}: a hard disk takes 10 ms for each page left out, while no sample is written"
+        assert_eq!(
+            read, used,
+            "a hard disk takes 10 ms for each page left out, while no sample is written"
         );
     }
 
@@ -2524,17 +2546,17 @@ mod tests {
         assert_eq!(rollup(&db, Kind::Minute).len(), 2);
     }
 
-    fn proc_row(pid: u32, start: u64, cpu: f64) -> Value {
+    pub(super) fn proc_row(pid: u32, start: u64, cpu: f64) -> Value {
         json!({"pid": pid, "ppid": 1, "comm": "p", "state": "S", "threads": 2, "rss_bytes": 1000, "cpu_pct": cpu,
                "read_bps": 10, "fds": 3, "cmdline": "p --x", "user": "me", "start_time": start})
     }
 
-    fn proc_sample(t: i64, rows: Vec<Value>) -> Value {
+    pub(super) fn proc_sample(t: i64, rows: Vec<Value>) -> Value {
         json!({"type": "sample", "schema": 3, "t": t as f64, "time": "x",
                "processes": {"count": rows.len(), "top_cpu": [], "table": rows}})
     }
 
-    fn count(db: &Db, table: &str) -> i64 {
+    pub(super) fn count(db: &Db, table: &str) -> i64 {
         db.conn
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
@@ -2926,7 +2948,7 @@ mod tests {
         assert_eq!(count(&db, "procs"), 1, "the table still reached the history");
     }
 
-    fn conn(remote: u32, rx: u64) -> Row {
+    pub(super) fn conn(remote: u32, rx: u64) -> Row {
         Row {
             owner: crate::conn_history::Owner {
                 uid: Some(1000),
@@ -2949,11 +2971,11 @@ mod tests {
         }
     }
 
-    fn conns(t: i64, rows: Vec<Row>) -> Value {
+    pub(super) fn conns(t: i64, rows: Vec<Row>) -> Value {
         json!({"type": "connections", "t": t, "rows": rows})
     }
 
-    fn stored(db: &Db, table: &str) -> Vec<(i64, i64, i64, Option<i64>)> {
+    pub(super) fn stored(db: &Db, table: &str) -> Vec<(i64, i64, i64, Option<i64>)> {
         db.conn
             .prepare(&format!("SELECT t, count, rx, rtt_min_us FROM {table} ORDER BY t"))
             .unwrap()
@@ -2963,7 +2985,7 @@ mod tests {
             .collect()
     }
 
-    fn addresses(db: &Db) -> Vec<Vec<u8>> {
+    pub(super) fn addresses(db: &Db) -> Vec<Vec<u8>> {
         db.conn
             .prepare("SELECT DISTINCT remote FROM conn_hourly ORDER BY remote")
             .unwrap()
@@ -3102,8 +3124,7 @@ mod tests {
             })
         };
         assert!(on_disk(3));
-        db.delete_connections(Some(day * 2 + 1800), Some(day * 2 + 3600))
-            .unwrap();
+        erase::tests::erase(&mut db, &["connections"], Some(day * 2 + 1800), Some(day * 2 + 3600));
         assert_eq!(addresses(&db), [1, 2, 4, 200].map(addr));
         assert!(!on_disk(3), "nor in free pages or the log");
         let half: Vec<_> = stored(&db, "conn_hourly")
@@ -3112,14 +3133,14 @@ mod tests {
             .collect();
         assert_eq!(half.iter().map(|r| r.2).sum::<i64>(), 10, "the half hour that stays");
 
-        db.delete_connections(None, Some(1)).unwrap();
+        erase::tests::erase(&mut db, &["connections"], None, Some(1));
         assert_eq!(addresses(&db).len(), 3, "an hour whose minutes are gone goes whole");
-        db.delete_connections(None, None).unwrap();
+        erase::tests::erase(&mut db, &["connections"], None, None);
         for table in ["conn_1m", "conn_hourly", "conn_owners", "units", "programs"] {
             assert_eq!(count(&db, table), 0, "{table}");
         }
     }
-    const NOON: i64 = 1_760_011_200;
+    pub(super) const NOON: i64 = 1_760_011_200;
 
     struct Dice(u64);
 
@@ -3141,13 +3162,13 @@ mod tests {
         s
     }
 
-    fn event(t: i64, kind: &str, data: Value) -> Value {
+    pub(super) fn event(t: i64, kind: &str, data: Value) -> Value {
         json!({"type": "events", "t": t, "events": [
             {"t": t, "kind": kind, "key": kind, "boot_id": null, "summary": kind, "data": data}]})
     }
 
     /// Hours of everything that is recorded, ending at `NOON`, packed as it goes.
-    fn recorded(db: &mut Db, hours: i64) {
+    pub(super) fn recorded(db: &mut Db, hours: i64) {
         let mut dice = Dice(7);
         for t in (NOON - hours * HOUR..=NOON).step_by(60) {
             let mut sample = busy(t, &mut dice);

@@ -778,6 +778,19 @@ impl Shell {
         cx.notify();
     }
 
+    /// Has the screen read the history anew, after a part of it was deleted.
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        if let Some(disk) = self.screen::<Disk>() {
+            disk.update(cx, |disk, cx| disk.reread(cx));
+            return;
+        }
+        let here = self.place(cx);
+        // an answer already given is no chart, and would be lost
+        if (here.tab, here.view) != (Tab::Help, View::Main) {
+            self.open(here, &Link::default(), cx);
+        }
+    }
+
     fn focus_screen(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.active.keys.as_ref().unwrap_or(&self.body).focus(window, cx);
     }
@@ -1063,7 +1076,7 @@ fn mount(
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),
         Tab::Processes => keeping(kept, cx, |kept, cx| Processes::new(live, feed, kept, link, cx)),
         Tab::Gpu => Mounted::plain(cx.new(|cx| Gpu::new(live, cx))),
-        Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, cx))),
+        Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, link, cx))),
         Tab::Disk => keeping(kept, cx, |kept, cx| Disk::new(live, feed, kept, link, cx)),
         Tab::Energy => Mounted::plain(cx.new(|cx| Energy::new(live, cx))),
         Tab::Services => keeping(kept, cx, |kept, cx| Services::new(kept, link, cx)),

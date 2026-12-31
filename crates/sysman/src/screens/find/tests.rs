@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::model::Changed;
 use super::*;
@@ -411,6 +411,8 @@ fn turning_to_the_map_stops_the_search_and_a_link_starts_afresh(cx: &mut TestApp
 fn tab_goes_past_the_table_to_the_actions_and_back(cx: &mut TestAppContext) {
     let folder = folder_with(&[("apple.txt", "")]);
     let (shell, cx) = test_window(cx);
+    // a window that is not the active one hears nothing about the focus
+    cx.update(|window, _| window.activate_window());
     go(link_to(folder.path().into()), cx);
     let find = open(&shell, cx).unwrap();
     find.update(cx, |find, cx| {
@@ -449,4 +451,37 @@ fn tab_goes_past_the_table_to_the_actions_and_back(cx: &mut TestAppContext) {
         "all of the screen is reached, not only what comes before the table: {there}"
     );
     assert_eq!(around(true), there);
+
+    cx.simulate_modifiers_change(Modifiers::default());
+    cx.simulate_click(gpui::point(gpui::px(3.), gpui::px(400.)), Modifiers::default());
+    cx.update(|window, cx| table.focus(window, cx));
+    settle(cx);
+    let stayed = cx.update(|window, _| table.is_focused(window));
+    assert!(stayed, "only a move by Tab is passed on");
+}
+
+#[gpui::test]
+fn a_row_taken_by_mouse_is_walked_on_by_keys(cx: &mut TestAppContext) {
+    let folder = folder_with(&[("apple.txt", ""), ("apricot.txt", ""), ("grape.txt", "")]);
+    let (shell, cx) = test_window(cx);
+    let find = found(&shell, &folder, cx);
+    let keys = find.read_with(cx, |find, _| find.keys.clone());
+    let selected = |cx: &mut VisualTestContext| find.read_with(cx, |find, cx| find.files.read(cx).selected.clone());
+    crate::ui::widgets::table::worked_by_mouse(keys, false, selected, cx);
+}
+
+fn found(shell: &Entity<Shell>, folder: &tempfile::TempDir, cx: &mut VisualTestContext) -> Entity<Find> {
+    go(link_to(folder.path().into()), cx);
+    let find = open(shell, cx).unwrap();
+    find.update(cx, |find, cx| {
+        find.form.name = "p".into();
+        find.start(cx);
+    });
+    let end = Instant::now() + Duration::from_secs(20);
+    while find.read_with(cx, |find, _| find.run.is_some()) {
+        assert!(Instant::now() < end);
+        sleep(Duration::from_millis(5));
+        settle(cx);
+    }
+    find
 }

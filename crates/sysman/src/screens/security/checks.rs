@@ -181,6 +181,10 @@ impl List {
         self.lines.iter().map(|&i| &self.all[i]).find(|c| c.kind == kind)
     }
 
+    pub fn copied(&self) -> Option<String> {
+        self.chosen().map(|check| details(check, self.shown(check)))
+    }
+
     pub fn export(&self) -> Export {
         let row = |&i: &usize| {
             let c = &self.all[i];

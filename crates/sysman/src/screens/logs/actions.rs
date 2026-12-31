@@ -479,6 +479,10 @@ pub(super) fn open_backtrace(e: &Entry, window: &mut Window, cx: &mut gpui::App)
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::super::testing::{crashing, entries, focus, open, shown};
+    use crate::ui::shell::settle;
     use std::collections::BTreeMap;
 
     use super::*;
@@ -689,5 +693,89 @@ mod tests {
         let theirs = [("_UID", "1001"), ("_SYSTEMD_USER_UNIT", "pipewire.service")];
         assert_eq!(of(&theirs), None);
         assert_eq!(of(&[("_SYSTEMD_UNIT", "session-1.scope")]), None);
+    }
+
+    #[gpui::test]
+    fn the_letter_keys_work_the_log_and_stay_letters_in_a_field(cx: &mut TestAppContext) {
+        let (logs, cx) = open(entries(), cx);
+        focus(&logs, cx);
+        let at = |cx: &mut VisualTestContext| logs.read_with(cx, |l, _| l.selected);
+
+        cx.simulate_keystrokes("n");
+        assert_eq!(at(cx), Some(0), "with nothing chosen it starts at the first error");
+        cx.simulate_keystrokes("n");
+        assert_eq!(at(cx), Some(4), "ordinary lines are stepped over");
+        cx.simulate_keystrokes("shift-n");
+        assert_eq!(at(cx), Some(0));
+
+        let follows = logs.read_with(cx, |l, _| l.follow);
+        cx.simulate_keystrokes("ctrl-f alt-f super-f");
+        focus(&logs, cx);
+        assert_eq!(
+            logs.read_with(cx, |l, _| l.follow),
+            follows,
+            "a chord is not the letter"
+        );
+        cx.simulate_keystrokes("f");
+        assert_eq!(logs.read_with(cx, |l, _| l.follow), !follows);
+
+        cx.simulate_keystrokes("o");
+        assert_eq!(shown(&logs, cx), 7, "only the app of the chosen line");
+        logs.update(cx, |l, cx| l.edit(String::new(), cx));
+        shown(&logs, cx);
+        focus(&logs, cx);
+        cx.simulate_keystrokes("home x");
+        assert_eq!(shown(&logs, cx), 5, "all but that app");
+
+        focus(&logs, cx);
+        cx.simulate_keystrokes("t");
+        settle(cx);
+        assert!(logs.read_with(cx, |l, _| l.picker_open));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+
+        let before = logs.read_with(cx, |l, _| (l.follow, l.selected));
+        cx.update(|window, cx| {
+            let input = logs.read(cx).input.clone().unwrap();
+            gpui::Focusable::focus_handle(input.read(cx), cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("fnNxomt[]b");
+        logs.read_with(cx, |l, cx| {
+            assert!(l.input.as_ref().unwrap().read(cx).value().ends_with("fnNxomt[]b"));
+            assert_eq!((l.follow, l.selected, l.picker_open), (before.0, before.1, false));
+        });
+    }
+
+    #[gpui::test]
+    fn the_brackets_walk_the_findings_and_stop_at_the_ends(cx: &mut TestAppContext) {
+        let (logs, cx) = open(crashing(), cx);
+        shown(&logs, cx);
+        focus(&logs, cx);
+        let cards: Vec<_> = logs.read_with(cx, |l, _| l.view.cards.iter().map(|c| c.members.clone()).collect());
+        assert!(cards.len() >= 2, "{cards:?}");
+        let last = cards.len() - 1;
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            shown(&logs, cx);
+            logs.read_with(cx, |l, _| l.controls.finding.clone())
+        };
+        assert_eq!(press("["), Some(cards[last].clone()), "from none, back is the last");
+        assert_eq!(press("]"), Some(cards[last].clone()), "it stops at the end");
+        for _ in 0..last {
+            press("[");
+        }
+        assert_eq!(press("["), Some(cards[0].clone()), "and at the start");
+        logs.update(cx, |l, cx| l.set_finding(None, cx));
+        shown(&logs, cx);
+        focus(&logs, cx);
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            shown(&logs, cx);
+            logs.read_with(cx, |l, _| l.controls.finding.clone())
+        };
+        assert_eq!(press("]"), Some(cards[0].clone()));
+        assert_eq!(press("]"), Some(cards[1].clone()));
+        assert_eq!(press("["), Some(cards[0].clone()));
     }
 }
