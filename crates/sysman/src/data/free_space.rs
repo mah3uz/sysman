@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs;
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -525,6 +525,28 @@ impl Env {
     fn plain_folder(&self, path: &Path) -> bool {
         fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) && !self.is_mount(path)
     }
+}
+
+const SMALL: u64 = 1 << 20;
+
+/// Never waits: `None` for a pipe, a device or anything else that is no plain file.
+fn plain_file(path: &Path) -> io::Result<Option<File>> {
+    // looked at first, as only opening a device can already act on it
+    if !fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
+/// A settings file of a sensible size; `None` for anything else.
+fn small_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(file) = plain_file(path)? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    file.take(SMALL + 1).read_to_end(&mut out)?;
+    Ok((out.len() as u64 <= SMALL).then_some(out))
 }
 
 fn bytes_path(bytes: &[u8]) -> &Path {

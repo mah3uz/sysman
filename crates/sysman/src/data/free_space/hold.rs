@@ -102,7 +102,7 @@ impl Stop<'_> {
         self.cancel.load(Ordering::Relaxed)
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         if self.cancelled() {
             Err(STOPPED.into())
         } else if Instant::now() >= self.until {

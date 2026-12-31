@@ -8,16 +8,18 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Resource, Signal, getrlimit, kill_process_group, setrlimit};
 use serde_json::Value;
 
 use super::hold::{STOPPED, Stop};
-use super::{Env, find_files::shown};
+use super::{Env, find_files::shown, plain_file, small_file};
 
 const ANSWER: u64 = 16 << 20;
 const SAID: u64 = 16 << 10;
 const POLL: Duration = Duration::from_millis(10);
 const GRACE: Duration = Duration::from_secs(5);
+/// A project can name a file without an end as its own, which cargo reads whole.
+const MEMORY: u64 = 2 << 30;
 /// Written by cargo into every build folder it makes.
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const ELSEWHERE: [&str; 3] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
@@ -44,7 +46,7 @@ pub(super) fn check(env: &Env, folder: &Path, stop: &Stop) -> Result<(), String>
     let mut start = Vec::new();
     let tag = folder.join("CACHEDIR.TAG");
     if fs::symlink_metadata(&tag).is_ok_and(|m| m.is_file())
-        && let Ok(file) = fs::File::open(tag)
+        && let Ok(Some(file)) = plain_file(&tag)
     {
         let _ = file.take(TAG.len() as u64).read_to_end(&mut start);
     }
@@ -71,8 +73,8 @@ pub(super) fn check(env: &Env, folder: &Path, stop: &Stop) -> Result<(), String>
 
 fn settings(file: &Path, folder: &Path) -> Result<(), String> {
     let unclear = || format!("The cargo settings in {} can't be understood.", shown(file));
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
+    let text = match small_file(file) {
+        Ok(text) => text.and_then(|t| String::from_utf8(t).ok()).ok_or_else(unclear)?,
         Err(e) if [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&e.kind()) => return Ok(()),
         Err(_) => return Err(unclear()),
     };
@@ -132,6 +134,7 @@ pub(super) struct Ended {
 }
 
 pub(super) fn run(env: &Env, project: &Path, args: &[OsString], stop: &Stop) -> Result<Ended, String> {
+    stop.check()?;
     let program = env.program("cargo").ok_or("cargo, which cleans it, was not found.")?;
     if fs::canonicalize(&program).is_ok_and(|p| p.starts_with(project)) {
         return Err("The cargo that would run is a file of the project itself.".into());
@@ -146,12 +149,21 @@ pub(super) fn run(env: &Env, project: &Path, args: &[OsString], stop: &Stop) -> 
                 .filter(|(k, _)| !k.starts_with("CARGO_") || *k == "CARGO_HOME"),
         )
         .env("LC_ALL", "C")
+        .env("RUSTUP_AUTO_INSTALL", "0")
         // from inside the project, its settings could name programs of its own to run
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = getrlimit(Resource::As);
+            let most = limit.maximum.map_or(MEMORY, |max| max.min(MEMORY));
+            (limit.current, limit.maximum) = (Some(most), Some(most));
+            Ok(setrlimit(Resource::As, limit)?)
+        });
+    }
     let mut child = command.spawn().map_err(|_| "cargo could not be run.")?;
     let stdout = drain(child.stdout.take(), ANSWER);
     let stderr = drain(child.stderr.take(), SAID);

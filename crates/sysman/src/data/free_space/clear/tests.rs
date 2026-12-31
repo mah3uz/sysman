@@ -11,6 +11,7 @@ use super::super::{Part, Rule, Way, disks, item_at, nothing_worth, projects};
 use super::*;
 
 mod emptying;
+mod looking;
 
 const RULES: &[Rule] = &[
     trash::look,

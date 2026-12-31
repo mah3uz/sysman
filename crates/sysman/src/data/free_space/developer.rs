@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::find_files::shown;
 use super::hold::Stop;
@@ -203,7 +203,10 @@ pub(super) fn build_folders(env: &Env, out: &Out) {
     };
     let mut closed = claimed(env);
     closed.extend(env.cache().ok().flatten());
-    search(env, &home, DEPTH, &closed, &mut |found| measured(env, out, found));
+    let mut left = env.limit;
+    search(env, &home, DEPTH, &closed, &mut |found| {
+        measured(env, out, found, &mut left)
+    });
 }
 
 /// Hidden folders are programs' own, and nothing below one is a project of the user's.
@@ -240,7 +243,8 @@ fn search(env: &Env, dir: &Path, depth: usize, closed: &[PathBuf], found: &mut d
     }
 }
 
-fn measured(env: &Env, out: &Out, Project { folder, node }: Project) {
+/// `left` is the time cargo may still take, for all projects together.
+fn measured(env: &Env, out: &Out, Project { folder, node }: Project, left: &mut Duration) {
     if !fs::symlink_metadata(&folder).is_ok_and(|m| m.uid() == env.uid) {
         return;
     }
@@ -275,11 +279,13 @@ fn measured(env: &Env, out: &Out, Project { folder, node }: Project) {
     item.project = Some(project.to_path_buf());
     item.place = Some(if node { Place::Libraries } else { Place::Build });
     if !node {
+        let began = Instant::now();
         let stop = Stop {
             cancel: &env.cancel,
-            until: Instant::now() + env.limit,
+            until: began + *left,
         };
         item.refused = cargo::check(env, &folder, &stop).err();
+        *left = left.saturating_sub(began.elapsed());
     }
     item.paths = vec![folder];
     out.send(item);
