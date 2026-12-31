@@ -98,7 +98,6 @@ pub(super) fn run(
     let (tx, said) = mpsc::channel();
     thread::spawn(move || tx.send(talk::read_errors(stderr)));
     if let Some(say) = say {
-        // one that has ended already is heard of below
         writeln!(stdin, "{say}").ok();
     }
     let mut told = Told::default();

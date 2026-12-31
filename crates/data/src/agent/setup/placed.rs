@@ -23,7 +23,6 @@ const GONE: &str = ".gone";
 /// What is being replaced, until the new one is in its place.
 const OLD: &str = ".old";
 
-/// How to start what lies in one folder, kept there. Paths in it are below that folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Note {
     Program(String),
@@ -37,9 +36,7 @@ pub(super) enum Note {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Node {
-    /// Its version, in sysman's folder.
     Own(String),
-    /// The folder of the computer's own.
     Computer(PathBuf),
 }
 
@@ -51,7 +48,6 @@ pub(super) struct Placed {
     pub note: Note,
 }
 
-/// What to start, whoever put it there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::agent) struct Runs {
     pub program: PathBuf,
@@ -145,7 +141,6 @@ pub(super) fn numbers(version: &str) -> Vec<u32> {
     version.split('.').map(|n| n.parse().unwrap_or(0)).collect()
 }
 
-/// The newest first.
 pub(super) fn all(root: &Path, id: &str) -> Vec<Placed> {
     let entries = fs::read_dir(root.join(id)).into_iter().flatten().flatten();
     let mut all: Vec<_> = entries.filter_map(|e| Placed::read(e.path())).collect();
@@ -202,7 +197,6 @@ fn names(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether it is locked, without changing anything.
 pub(super) fn is_locked(root: &Path) -> bool {
     folder::open(&root.join(LOCK), OpenOptions::new().read(true))
         .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))

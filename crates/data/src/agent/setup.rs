@@ -24,7 +24,6 @@ use catalogue::{Archive, CATALOGUE, Catalogue, HERE, NODE, OLDEST_NODE, Offered,
 use fetch::Client;
 use placed::{Node, Note, Placed, Store};
 
-/// Left free for everything else on the disk.
 const RESERVE: u64 = 500 << 20;
 const ASK: Duration = Duration::from_secs(15);
 
@@ -34,11 +33,9 @@ pub struct Offer {
     pub name: &'static str,
     pub maker: &'static str,
     pub step: Step,
-    /// The user's own program, wherever it came from.
     pub program: Option<PathBuf>,
     /// What [`start`] would fetch. `None` where there is nothing to fetch.
     pub download: Option<Download>,
-    /// What sysman put there and [`remove`] takes away again.
     pub installed: Option<Installed>,
 }
 
@@ -88,7 +85,6 @@ pub enum Problem {
     Blocked(String),
     /// Somebody else answered for the maker, or a certificate is not trusted here.
     NotSafe(String),
-    /// The maker's server failed, with its number.
     Server(String, u16),
     Broken(String),
     WrongContent,
@@ -97,31 +93,26 @@ pub enum Problem {
         free: u64,
     },
     DiskFull,
-    /// A folder or file could not be used.
     Disk(String),
     NotForThisProcessor,
     /// Only the distribution has Node for this system.
     NoNode,
-    /// The user's own program is older than sysman can work with.
     TooOld {
         name: &'static str,
         oldest: u32,
     },
-    /// This kernel can't hold it back.
     Hold(&'static str),
     NotTried(&'static str),
     DoesNotStart(String),
     /// Another install or removal is running, in this window or elsewhere.
     Busy,
     InUse(&'static str),
-    /// sysman does not install this one.
     NotOffered,
     NotInstalled(&'static str),
     Unexpected(String),
 }
 
 impl Problem {
-    /// Why, and what to do about it.
     pub fn text(&self) -> String {
         match self {
             Self::NoNetwork => "The internet could not be reached. Check the connection, then try again.".into(),
@@ -162,7 +153,7 @@ impl Problem {
             ),
             Self::NotTried(name) => format!("{name} does not work inside sysman yet."),
             Self::DoesNotStart(why) => {
-                format!("It was fetched but does not start here, so it was not installed: {why}")
+                format!("It does not start on this computer. {why}")
             }
             Self::Busy => {
                 "Another assistant is being installed or removed right now. Try again when that is done.".into()
@@ -206,8 +197,8 @@ impl Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub phase: Phase,
-    /// Bytes of this phase. `of` is 0 where the size is not known.
     pub done: u64,
+    /// 0 where it is not known.
     pub of: u64,
 }
 
@@ -267,7 +258,6 @@ impl Work {
         }))
     }
 
-    /// One that stands still, to be shown.
     #[cfg(any(test, debug_assertions, feature = "test-support"))]
     pub fn made_up(name: &'static str, progress: Progress, outcome: Option<Outcome>) -> Self {
         let work = Self::new(name);
@@ -293,12 +283,10 @@ impl Work {
         self.0.changed.notify_all();
     }
 
-    /// `None` while it runs.
     pub fn outcome(&self) -> Option<Outcome> {
         self.0.going.lock().unwrap().outcome.clone()
     }
 
-    /// Blocks until it is over.
     pub fn wait(&self) -> Outcome {
         let going = self.0.going.lock().unwrap();
         let going = self.0.changed.wait_while(going, |g| g.outcome.is_none()).unwrap();
@@ -339,7 +327,6 @@ pub fn running() -> Option<Work> {
     NOW.lock().unwrap().clone().filter(|work| work.outcome().is_none())
 }
 
-/// Whether one runs anywhere, also in another program of this user.
 pub fn is_running() -> bool {
     placed::is_locked(&root())
 }
@@ -366,7 +353,6 @@ pub(crate) fn root() -> PathBuf {
     sysman_config::data_dir().join("assistants")
 }
 
-/// What sysman installed for it.
 pub(super) fn made(root: &Path, name: &str) -> Option<Runs> {
     let id = CATALOGUE.offered.iter().find(|offered| offered.name == name)?.id;
     Some(placed::all(root, id).first()?.runs(root))
@@ -374,12 +360,10 @@ pub(super) fn made(root: &Path, name: &str) -> Option<Runs> {
 
 static NOW: Mutex<Option<Work>> = Mutex::new(None);
 
-/// Where it all happens, so that a test has its own.
 struct Ground {
     root: PathBuf,
     catalogue: Catalogue,
     here: Option<usize>,
-    /// Where the user's own programs are.
     folders: Vec<PathBuf>,
     held: Held,
     client: fn() -> Client,
@@ -429,7 +413,6 @@ fn free(path: &Path) -> Option<u64> {
     Some(s.f_bavail * s.f_frsize)
 }
 
-/// Of those that sysman does not install.
 fn maker(name: &str) -> &'static str {
     match name {
         "Gemini" | "Antigravity" => "Google",

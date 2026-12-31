@@ -13,7 +13,6 @@ use tar::{EntryType, Header};
 use super::catalogue::Packed;
 use super::*;
 
-/// On this computer only. It ends with the test program.
 struct Server {
     url: &'static str,
     asked: Arc<AtomicUsize>,
@@ -134,7 +133,6 @@ fn archive(url: &'static str, content: &[u8]) -> Archive {
     }
 }
 
-/// Fast to give up, and allowed to speak to the server of the test.
 fn client() -> Client {
     Client::with(false, Duration::from_millis(600), Duration::from_millis(5))
 }

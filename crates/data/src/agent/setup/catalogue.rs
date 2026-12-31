@@ -6,7 +6,6 @@ pub(super) struct Archive {
     pub bytes: u64,
     pub sha256: &'static str,
     pub packed: Packed,
-    /// Folders at the front of each name that are left out.
     pub strip: usize,
     pub installed: u64,
 }
@@ -33,7 +32,6 @@ pub(super) const HERE: Option<usize> = match (
     _ => None,
 };
 
-/// What npm fetches, by a list that holds a hash for each package.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Packages {
     pub list: &'static str,
@@ -55,7 +53,6 @@ impl Packages {
 pub(super) struct Offered {
     pub name: &'static str,
     pub maker: &'static str,
-    /// The name of its folder.
     pub id: &'static str,
     pub version: &'static str,
     pub program: Option<(&'static str, Archives)>,

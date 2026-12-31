@@ -15,7 +15,6 @@ const NOTHING: [&str; 0] = [];
 const OPENCODE: &str = "#!/bin/sh\necho 2.7.0\n";
 const CLAUDE: &str = "#!/bin/sh\necho '2.1.400 (Claude Code)'\n";
 const GREETS: &str = "read -r line\necho '{\"id\":0,\"result\":{}}'\nwhile read -r line; do :; done\n";
-/// A shell in place of a runtime: it runs the script it is given.
 const NODE: &str = "#!/bin/sh\n[ \"$1\" = --version ] && echo v24.1.0 && exit\nexec /bin/sh \"$@\"\n";
 /// Makes a connector that only answers when it is told of the right program, and writes down what npm was given.
 const NPM: &str = r#"#!/bin/sh
@@ -60,7 +59,6 @@ impl Home {
         self.dir.path().join("assistants")
     }
 
-    /// One of the user's own programs.
     fn own(&self, name: &str, text: &str) -> PathBuf {
         let file = self.dir.path().join("bin").join(name);
         write_program(&file, text);
@@ -91,7 +89,6 @@ impl Home {
         ground.start(name, &self.now).unwrap().wait()
     }
 
-    /// Each version there is, and whatever else is beside them.
     fn left(&self) -> Vec<String> {
         let entries = |folder: &Path| -> Vec<PathBuf> {
             let entries = fs::read_dir(folder).into_iter().flatten().flatten();
@@ -111,7 +108,6 @@ impl Home {
         all
     }
 
-    /// An earlier version, as sysman put it there.
     fn earlier(&self) -> PathBuf {
         let folder = self.root().join("opencode/2.6.0");
         fs::create_dir_all(&folder).unwrap();
@@ -269,6 +265,8 @@ fn an_update_takes_the_place_of_the_earlier_one() {
     assert_eq!(offer(&home.ground(offered)).step, Step::Ready);
 }
 
+type Reached = fn(Phase) -> bool;
+
 #[test]
 fn a_stop_at_any_moment_leaves_the_earlier_one_and_nothing_else() {
     let hangs = "#!/bin/sh\n/bin/sleep 100\n";
@@ -289,7 +287,7 @@ fn a_stop_at_any_moment_leaves_the_earlier_one_and_nothing_else() {
         installed: 200 << 20,
         ..archive(server.url, &large)
     });
-    let phases: [(Offered, fn(Phase) -> bool); 3] = [
+    let phases: [(Offered, Reached); 3] = [
         (slow, |phase| matches!(phase, Phase::Fetching(_))),
         (large, |phase| matches!(phase, Phase::Unpacking(_))),
         (hanging, |phase| phase == Phase::Checking),

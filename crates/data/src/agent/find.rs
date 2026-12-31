@@ -283,7 +283,6 @@ pub struct Launch {
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
     pub(crate) own: Vec<PathBuf>,
-    /// Of what sysman installed: to be held for as long as it runs.
     pub(super) in_use: Option<PathBuf>,
 }
 
@@ -423,7 +422,6 @@ fn can_run(file: &Path) -> bool {
         && trusted(file, false)
 }
 
-/// What speaks to other programs, and the user's own program where it is told to use that.
 type Speaks = (Runs, Option<PathBuf>);
 
 /// Without `ask` no program is run.
@@ -541,7 +539,6 @@ pub(super) fn can_be_held(name: &str, held: &Held) -> bool {
     known(name).is_none_or(|known| !known.needs_hold || held.stops(Power::WriteFiles))
 }
 
-/// `None` for one that is not known.
 pub(super) fn launch_of(name: &str, runs: Runs, own: Option<&Path>, folders: &[PathBuf]) -> Option<Launch> {
     Some(launch(known(name)?, runs, own, folders))
 }
