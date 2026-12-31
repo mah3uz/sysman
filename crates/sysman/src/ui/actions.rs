@@ -213,9 +213,13 @@ fn unless_dialog(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static
 mod tests {
     use std::collections::HashSet;
 
-    use gpui::Keystroke;
+    use gpui::{Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::data::logs::fake;
+    use crate::screens::logs::testing::entries;
+    use crate::ui::shell::{Tab, navigate, settle, test_window};
+    use crate::ui::views::View;
 
     #[test]
     fn a_key_does_one_thing_in_its_context() {
@@ -251,5 +255,38 @@ mod tests {
             assert_eq!(b.label, Tab::ALL[i].label());
             assert!(b.action.partial_eq(&OpenTab(Tab::ALL[i])));
         }
+    }
+
+    #[gpui::test]
+    fn no_letter_is_taken_with_ctrl_alt_or_super(cx: &mut TestAppContext) {
+        fake::install(entries());
+        let (_shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Logs, View::Main, Default::default(), cx));
+        settle(cx);
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        let mut letters = 0;
+        for b in bindings() {
+            let plain = Keystroke::parse(&b.keys).unwrap();
+            let m = plain.modifiers;
+            if plain.key.chars().count() != 1 || m.control || m.alt || m.platform {
+                continue;
+            }
+            letters += 1;
+            let fires = |keys: &str, cx: &mut VisualTestContext| {
+                let pressed = [Keystroke::parse(keys).unwrap()];
+                cx.update(|window, cx| {
+                    let keymap = cx.key_bindings();
+                    let (found, _) = keymap.borrow().bindings_for_input(&pressed, &window.context_stack());
+                    found.iter().any(|f| f.action().partial_eq(b.action.as_ref()))
+                })
+            };
+            assert!(fires(&b.keys, cx), "{} is bound", b.keys);
+            for held in ["ctrl", "alt", "super"] {
+                let keys = format!("{held}-{}", b.keys);
+                assert!(!fires(&keys, cx), "{keys} does what {} does", b.keys);
+            }
+        }
+        assert!(letters > 8);
     }
 }

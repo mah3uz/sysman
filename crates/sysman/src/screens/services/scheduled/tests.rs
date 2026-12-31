@@ -435,3 +435,16 @@ fn the_keys_reach_the_list_when_the_view_opens(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert_eq!(selected(cx), None);
 }
+
+#[gpui::test]
+fn a_job_is_opened_and_copied_from_the_list(cx: &mut TestAppContext) {
+    let f = found(vec![failed("backup")], cron::Table::default(), Vec::new());
+    let (view, cx) = open(f, Link::default(), cx);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    view.update(cx, |v, cx| v.fold(true, cx));
+    cx.simulate_keystrokes("enter ctrl-c");
+    view.read_with(cx, |v, cx| assert!(v.inspector_open(cx), "Enter opens the details"));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("backup.timer"));
+}

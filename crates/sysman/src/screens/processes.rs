@@ -910,7 +910,7 @@ fn send(p: &Process, signal: Signal) -> Result<(), String> {
     }
 }
 
-fn current_user() -> Option<String> {
+pub(crate) fn current_user() -> Option<String> {
     user_name(unsafe { libc::getuid() })
 }
 
@@ -3788,5 +3788,16 @@ mod tests {
         go(Tab::Processes, link((7, 1007)).into(), cx);
         let wanted = on_screen(&shell, cx).0.wanted.unwrap();
         assert_eq!(wanted.instance, Some(key(&reused)));
+    }
+
+    #[gpui::test]
+    fn a_row_taken_by_mouse_is_walked_on_by_keys(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, (1..=6).map(|pid| proc(pid, 0, "fire", 1)).collect(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        let screen = shell.read_with(cx, |s, _| s.screen::<Processes>().unwrap());
+        let keys = screen.read_with(cx, |this, _| this.keys.clone());
+        let selected = |cx: &mut VisualTestContext| screen.read_with(cx, |this, cx| this.rows(cx).model.selected);
+        table::worked_by_mouse(keys, true, selected, cx);
     }
 }

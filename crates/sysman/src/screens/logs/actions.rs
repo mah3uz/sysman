@@ -481,7 +481,7 @@ pub(super) fn open_backtrace(e: &Entry, window: &mut Window, cx: &mut gpui::App)
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
-    use super::super::testing::{entries, focus, open, shown};
+    use super::super::testing::{crashing, entries, focus, open, shown};
     use crate::ui::shell::settle;
     use std::collections::BTreeMap;
 
@@ -727,12 +727,6 @@ mod tests {
         cx.simulate_keystrokes("home x");
         assert_eq!(shown(&logs, cx), 5, "all but that app");
 
-        cx.simulate_keystrokes("]");
-        shown(&logs, cx);
-        let finding = |cx: &mut VisualTestContext| logs.read_with(cx, |l, _| l.controls.finding.clone());
-        let cards = logs.read_with(cx, |l, _| l.view.cards.len());
-        assert_eq!(finding(cx).is_some(), cards > 0);
-
         focus(&logs, cx);
         cx.simulate_keystrokes("t");
         settle(cx);
@@ -751,5 +745,37 @@ mod tests {
             assert!(l.input.as_ref().unwrap().read(cx).value().ends_with("fnNxomt[]b"));
             assert_eq!((l.follow, l.selected, l.picker_open), (before.0, before.1, false));
         });
+    }
+
+    #[gpui::test]
+    fn the_brackets_walk_the_findings_and_stop_at_the_ends(cx: &mut TestAppContext) {
+        let (logs, cx) = open(crashing(), cx);
+        shown(&logs, cx);
+        focus(&logs, cx);
+        let cards: Vec<_> = logs.read_with(cx, |l, _| l.view.cards.iter().map(|c| c.members.clone()).collect());
+        assert!(cards.len() >= 2, "{cards:?}");
+        let last = cards.len() - 1;
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            shown(&logs, cx);
+            logs.read_with(cx, |l, _| l.controls.finding.clone())
+        };
+        assert_eq!(press("["), Some(cards[last].clone()), "from none, back is the last");
+        assert_eq!(press("]"), Some(cards[last].clone()), "it stops at the end");
+        for _ in 0..last {
+            press("[");
+        }
+        assert_eq!(press("["), Some(cards[0].clone()), "and at the start");
+        logs.update(cx, |l, cx| l.set_finding(None, cx));
+        shown(&logs, cx);
+        focus(&logs, cx);
+        let mut press = |key: &str| {
+            cx.simulate_keystrokes(key);
+            shown(&logs, cx);
+            logs.read_with(cx, |l, _| l.controls.finding.clone())
+        };
+        assert_eq!(press("]"), Some(cards[0].clone()));
+        assert_eq!(press("]"), Some(cards[1].clone()));
+        assert_eq!(press("["), Some(cards[0].clone()));
     }
 }

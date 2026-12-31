@@ -1,6 +1,6 @@
 mod live;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::Path;
 

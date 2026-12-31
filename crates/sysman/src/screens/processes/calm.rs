@@ -132,7 +132,7 @@ impl Calm {
         let Some((pid, start)) = self.selected else { return };
         let task = cx
             .background_executor()
-            .spawn(async move { calm::look(&Live::default(), pid, start) });
+            .spawn(async move { with_desk(|desk| calm::look(desk, pid, start)) });
         cx.spawn(async move |this, cx| {
             let group = task.await;
             this.update(cx, |this, cx| {
@@ -151,7 +151,7 @@ impl Calm {
             return;
         }
         self.reading = true;
-        let task = cx.background_executor().spawn(async { calm::marks(&Live::default()) });
+        let task = cx.background_executor().spawn(async { with_desk(calm::marks) });
         cx.spawn(async move |this, cx| {
             let marks = task.await;
             this.update(cx, |this, cx| {
@@ -176,7 +176,7 @@ impl Calm {
     pub fn ask_to_pause(&mut self, (pid, start): Key, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx
             .background_executor()
-            .spawn(async move { calm::look(&Live::default(), pid, start) });
+            .spawn(async move { with_desk(|desk| calm::look(desk, pid, start)) });
         cx.spawn_in(window, async move |this, cx| {
             let looked = task.await;
             this.update_in(cx, |_, window, cx| {
@@ -197,7 +197,7 @@ impl Calm {
                         let (name, unit) = (group.name.clone(), group.unit.clone());
                         this.update(cx, |this, cx| {
                             let failed = format!("Could not pause {name}");
-                            let work = move || calm::pause(&Live::default(), (pid, start), &unit);
+                            let work = move || with_desk(|desk| calm::pause(desk, (pid, start), &unit));
                             this.run(work, Kind::Paused.says(&name), failed, window, cx);
                         })
                         .ok();
@@ -214,7 +214,7 @@ impl Calm {
     pub fn slow(&mut self, (pid, start): Key, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx
             .background_executor()
-            .spawn(async move { calm::look(&Live::default(), pid, start) });
+            .spawn(async move { with_desk(|desk| calm::look(desk, pid, start)) });
         cx.spawn_in(window, async move |this, cx| {
             let looked = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -224,7 +224,7 @@ impl Calm {
                 };
                 let failed = format!("Could not slow {}", group.name);
                 let done = format!("Less of the processor for {}", group.reach());
-                let work = move || calm::slow(&Live::default(), (pid, start), &group.unit);
+                let work = move || with_desk(|desk| calm::slow(desk, (pid, start), &group.unit));
                 this.run(work, done, failed, window, cx);
             })
             .ok();
@@ -241,7 +241,7 @@ impl Calm {
                 format!("Could not give {name} its usual share"),
             ),
         };
-        let work = move || calm::undo(&Live::default(), kind, &unit);
+        let work = move || with_desk(|desk| calm::undo(desk, kind, &unit));
         self.run(work, done, failed, window, cx);
     }
 
@@ -257,7 +257,7 @@ impl Calm {
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = work();
-            (result, calm::marks(&Live::default()))
+            (result, with_desk(calm::marks))
         });
         cx.spawn_in(window, async move |this, cx| {
             let (result, marks) = task.await;
@@ -282,6 +282,14 @@ impl Calm {
             .disabled(self.busy)
             .on_click(move |_, window, cx| this.update(cx, |c, cx| c.undo(&mark, window, cx)))
     }
+}
+
+fn with_desk<T>(f: impl FnOnce(&dyn calm::Desk) -> T) -> T {
+    #[cfg(test)]
+    if let Some(desk) = calm::tests::installed() {
+        return f(&*desk);
+    }
+    f(&Live::default())
 }
 
 fn refused(what: &str, why: String, window: &mut Window, cx: &mut App) {

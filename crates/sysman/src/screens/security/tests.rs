@@ -456,3 +456,48 @@ fn with_room_for_all_no_part_loses_a_column() {
     assert_eq!(kept(Part::Accounts), privileges::account_cols(4000.));
     assert_eq!(kept(Part::Blocked), blocked::cols(4000.));
 }
+
+#[gpui::test]
+fn a_line_and_a_check_are_opened_and_copied_from_the_list(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    cx.run_until_parked();
+    let s = screen(&shell, cx);
+    let folded = |cx: &mut VisualTestContext| {
+        s.update(cx, |this, cx| {
+            if this.inspector_open() {
+                this.toggle_inspector(cx);
+            }
+        });
+    };
+    let copied = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        cx.simulate_keystrokes("ctrl-c");
+        cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()
+    };
+
+    s.update(cx, |this, cx| {
+        let ran = "    alex : TTY=pts/1 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql";
+        this.apply(Ok(logged::read(vec![logged::line(9, logged::SUDO, ran)])), cx);
+        this.set_part(Part::Rights, cx);
+    });
+    settle(cx);
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    folded(cx);
+    cx.simulate_keystrokes("enter");
+    s.read_with(cx, |this, _| assert!(this.inspector_open(), "Enter opens the details"));
+    let line = copied(cx);
+    assert!(line.contains("mysql"), "{line}");
+
+    s.update(cx, |this, cx| this.show_checks(cx));
+    settle(cx);
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    folded(cx);
+    cx.simulate_keystrokes("enter");
+    s.read_with(cx, |this, _| assert!(this.inspector_open()));
+    let check = copied(cx);
+    let chosen = s.read_with(cx, |this, cx| this.checks.list.read(cx).copied());
+    assert_eq!(Some(check), chosen);
+}

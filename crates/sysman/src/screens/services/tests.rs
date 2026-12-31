@@ -337,3 +337,12 @@ fn what_a_units_buttons_do_is_offered_by_name_and_still_asks(cx: &mut TestAppCon
     assert_eq!(fake::asked(), [(Verb::Stop, id("z.service"))]);
     drop(services);
 }
+
+#[gpui::test]
+fn a_row_taken_by_mouse_is_walked_on_by_keys(cx: &mut TestAppContext) {
+    let units = ["a", "b", "c", "d"].map(|n| fake::unit(&format!("{n}.service"), "active", "running"));
+    let (services, cx) = open(units.to_vec(), Link::default(), cx);
+    let keys = services.read_with(cx, |s, _| s.frame.keys.clone());
+    let selected = |cx: &mut VisualTestContext| services.read_with(cx, |s, cx| s.rows(cx).selected.clone());
+    crate::ui::widgets::table::worked_by_mouse(keys, true, selected, cx);
+}

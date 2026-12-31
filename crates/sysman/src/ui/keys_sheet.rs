@@ -135,7 +135,7 @@ mod tests {
 
     use super::*;
     use crate::data::logs::fake;
-    use crate::screens::logs::testing::entries;
+    use crate::screens::logs::testing::{crashing, entries};
     use crate::ui::shell::{Tab, navigate, settle, test_window};
     use crate::ui::views::View;
 
@@ -175,7 +175,7 @@ mod tests {
                 }
                 all
             });
-        fake::install(entries());
+        fake::install(crashing());
         let (_shell, cx) = test_window(cx);
         cx.update(|_, cx| navigate(Tab::Gpu, View::Main, Default::default(), cx));
         settle(cx);
@@ -191,10 +191,9 @@ mod tests {
             "Follow new entries, or stop",
             "Next error",
             "Previous error",
+            "Next finding",
+            "Previous finding",
         ]);
-        if listed(cx).contains(&"Next finding") {
-            logs.extend(["Next finding", "Previous finding"]);
-        }
         logs.extend([
             "Hide this app",
             "Show only this app",
@@ -206,5 +205,18 @@ mod tests {
         ]);
         logs.extend(LIST_KEYS.iter().map(|(.., label)| *label));
         assert_eq!(listed(cx), logs);
+    }
+
+    #[gpui::test]
+    fn a_log_without_findings_is_not_told_their_keys(cx: &mut TestAppContext) {
+        fake::install(entries());
+        let (_shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Logs, View::Main, Default::default(), cx));
+        settle(cx);
+        let keys = listed(cx);
+        assert!(
+            keys.contains(&"Next error") && !keys.contains(&"Next finding"),
+            "{keys:?}"
+        );
     }
 }

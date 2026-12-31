@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::menu::PopupMenu;
@@ -150,9 +150,13 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
         }
         let handle = state.focus_handle(cx);
         // the component would keep Tab for its columns, and what comes after it would be out of reach
-        cx.on_focus(&handle, window, |_, window, cx| match window.modifiers().shift {
-            true => window.focus_prev(cx),
-            false => window.focus_next(cx),
+        // only for Tab: a click gives the table the focus too
+        cx.on_focus(&handle, window, |_, window, cx| {
+            match (window.last_input_was_keyboard(), window.modifiers().shift) {
+                (true, true) => window.focus_prev(cx),
+                (true, false) => window.focus_next(cx),
+                (false, _) => {}
+            }
         })
         .detach();
         state
@@ -199,7 +203,7 @@ pub fn table<R: Rows>(state: &Entity<State<R>>, keys: &FocusHandle, cx: &App) ->
         .text_size(rem_px(TEXT))
         .font_features(theme(cx).numbers.clone())
         // so the list's keys reach the screen after a row is clicked
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
+        .on_any_mouse_down(move |_, window, cx| keys.focus(window, cx))
         .child(
             DataTable::new(state)
                 .stripe(true)
@@ -458,6 +462,71 @@ impl<R: Rows> TableDelegate for Table<R> {
             .text_color(t.text_secondary)
             .child(self.rows.empty())
     }
+}
+
+/// Takes a list by mouse and then by keys, after every way the mouse or a dialog hands the focus about.
+#[cfg(test)]
+pub(crate) fn worked_by_mouse<K: PartialEq + std::fmt::Debug>(
+    keys: FocusHandle,
+    has_menu: bool,
+    selected: impl Fn(&mut gpui::VisualTestContext) -> Option<K>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point};
+
+    use crate::ui::shell::settle;
+
+    let press = |at, button, modifiers, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(at, button, modifiers);
+        cx.simulate_mouse_up(at, button, modifiers);
+        settle(cx);
+    };
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
+    let first = (0..80)
+        .map(|i| point(px(420.), px(140. + 7. * i as f32)))
+        .find(|&at| {
+            press(at, MouseButton::Left, Modifiers::default(), cx);
+            selected(cx).is_some()
+        })
+        .expect("a row was clicked");
+    let walks = |after: &str, cx: &mut VisualTestContext| {
+        let focused = cx.update(|window, cx| window.focused(cx));
+        assert!(focused.as_ref() == Some(&keys), "after {after} the list has the keys");
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        let top = selected(cx);
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        assert!(selected(cx) != top, "after {after} Down moves the selection");
+    };
+    walks("a click", cx);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    cx.simulate_modifiers_change(shift);
+    press(first, MouseButton::Left, shift, cx);
+    cx.simulate_modifiers_change(Modifiers::default());
+    walks("a click with Shift held", cx);
+    press(first, MouseButton::Right, Modifiers::default(), cx);
+    if has_menu {
+        let focused = cx.update(|window, cx| window.focused(cx));
+        assert!(
+            focused.is_some() && focused.as_ref() != Some(&keys),
+            "the menu has the keys"
+        );
+    }
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    walks("a menu", cx);
+    press(first, MouseButton::Middle, Modifiers::default(), cx);
+    walks("a middle click", cx);
+    cx.simulate_keystrokes("?");
+    settle(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    walks("a dialog", cx);
 }
 
 #[cfg(test)]
