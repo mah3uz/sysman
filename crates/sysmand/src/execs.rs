@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -95,7 +95,8 @@ pub struct Batch {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Counts {
     pub events_lost: u64,
-    pub batches_refused: u64,
+    /// In batches nobody had room for.
+    pub records_refused: u64,
     /// Starts of programs that had gone before they could be read.
     pub nameless: u64,
     /// Starts of other users' programs where `/proc` is mounted with `hidepid`.
@@ -151,22 +152,11 @@ pub enum How {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status(pub u32);
 
-impl Status {
-    pub fn exit_code(self) -> Option<i32> {
-        (self.0 & 0x7f == 0).then_some((self.0 >> 8 & 0xff) as i32)
-    }
-
-    pub fn signal(self) -> Option<i32> {
-        Some((self.0 & 0x7f) as i32).filter(|&s| s != 0)
-    }
-}
-
 /// Dropping it stops the capture; if its thread fails, the channel closes.
 #[derive(Debug)]
 pub struct Capture {
-    pub rcvbuf_bytes: usize,
     stop: Option<UnixStream>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Option<Batch>>>,
 }
 
 impl Capture {
@@ -181,25 +171,30 @@ impl Capture {
         tracker: Tracker<P>,
         batches: SyncSender<Batch>,
     ) -> io::Result<Self> {
-        let rcvbuf_bytes = listener.rcvbuf();
         let (stop, stopped) = UnixStream::pair()?;
         let thread = thread::Builder::new()
             .name("execs".into())
             .spawn(move || serve(listener, stopped, tracker, batches))?;
         Ok(Self {
-            rcvbuf_bytes,
             stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    /// The last batch, if the queue had no room for it.
+    pub fn stop(mut self) -> Option<Batch> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Option<Batch> {
+        self.stop = None;
+        self.thread.take()?.join().ok()?
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        self.stop = None;
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.join();
     }
 }
 
@@ -207,7 +202,12 @@ fn failed(e: io::Error) -> Unsupported {
     Unsupported::Failed(e.to_string())
 }
 
-fn serve<P: Procs>(listener: Listener, stopped: UnixStream, mut tracker: Tracker<P>, batches: SyncSender<Batch>) {
+fn serve<P: Procs>(
+    listener: Listener,
+    stopped: UnixStream,
+    mut tracker: Tracker<P>,
+    batches: SyncSender<Batch>,
+) -> Option<Batch> {
     short_slice();
     let mut due = Instant::now() + BATCH_EVERY;
     loop {
@@ -236,7 +236,7 @@ fn serve<P: Procs>(listener: Listener, stopped: UnixStream, mut tracker: Tracker
         }
     }
     tracker.close(listener.dropped());
-    tracker.give(&batches);
+    tracker.give(&batches)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -421,10 +421,6 @@ impl Listener {
             )
         };
         value
-    }
-
-    fn rcvbuf(&self) -> usize {
-        self.get::<1>(libc::SO_RCVBUF)[0] as usize
     }
 
     fn dropped(&self) -> u32 {
@@ -868,10 +864,10 @@ impl<P: Procs> Tracker<P> {
         self.records.len() >= BATCH_MAX || self.lighter != self.pace.lighter()
     }
 
-    fn give(&mut self, batches: &SyncSender<Batch>) {
+    fn give(&mut self, batches: &SyncSender<Batch>) -> Option<Batch> {
         let lighter = std::mem::replace(&mut self.lighter, self.pace.lighter());
         if self.records.is_empty() && self.counts == self.counts_given {
-            return;
+            return None;
         }
         let batch = Batch {
             records: std::mem::take(&mut self.records),
@@ -879,8 +875,14 @@ impl<P: Procs> Tracker<P> {
             counts: self.counts,
         };
         match batches.try_send(batch) {
-            Ok(()) => self.counts_given = self.counts,
-            Err(_) => self.counts.batches_refused += 1,
+            Ok(()) => {
+                self.counts_given = self.counts;
+                None
+            }
+            Err(TrySendError::Full(batch) | TrySendError::Disconnected(batch)) => {
+                self.counts.records_refused += batch.records.len() as u64;
+                Some(batch)
+            }
         }
     }
 }
@@ -1373,11 +1375,6 @@ mod tests {
                 stage: Stage::Finished(exited(T0 + 3 * MS, 512)),
             }]
         );
-        let decoded = |raw| (Status(raw).exit_code(), Status(raw).signal());
-        assert_eq!(decoded(0), (Some(0), None));
-        assert_eq!(decoded(512), (Some(2), None));
-        assert_eq!(decoded(9), (None, Some(9)));
-        assert_eq!(decoded(0x8b), (None, Some(11)), "with a core dump");
     }
 
     #[test]
@@ -1704,10 +1701,14 @@ mod tests {
             t.give(&tx);
             assert!(t.records.is_empty());
         }
-        assert_eq!(rx.try_recv().unwrap().counts.batches_refused, 0);
+        assert_eq!(rx.try_recv().unwrap().counts.records_refused, 0);
         t.give(&tx);
         let late = rx.try_recv().unwrap();
-        assert_eq!((late.records.len(), late.counts.batches_refused), (0, 2));
+        assert_eq!(
+            (late.records.len(), late.counts.records_refused),
+            (0, 2),
+            "each held one"
+        );
         t.give(&tx);
         assert!(rx.try_recv().is_err(), "a count is told once");
 
@@ -1715,8 +1716,33 @@ mod tests {
         t.starts(T0 + 4 * SEC, 70, "x");
         t.ends(T0 + 5 * SEC, 70, 0);
         t.give(&tx);
-        assert_eq!(t.counts.batches_refused, 3);
+        assert_eq!(t.counts.records_refused, 3);
         assert!(t.records.is_empty());
+    }
+
+    #[test]
+    fn what_a_stop_finds_no_room_for_is_handed_back_and_not_lost() {
+        let (l, kernel) = pair();
+        let (tx, rx) = sync_channel(0);
+        let capture = Capture::run(l, tracker(), tx).unwrap();
+        kernel.send(&exec(T0, 70)).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(capture.stop().unwrap().records.len(), 1);
+        assert_eq!(rx.recv(), Err(RecvError), "the thread is gone");
+    }
+
+    #[test]
+    fn what_waits_in_memory_holds_no_secret() {
+        let f = Fixture::new().file("proc/70/cmdline", "mysql\0--password=hunter2\0-u\0me\0");
+        let now = clock(libc::CLOCK_MONOTONIC);
+        let mut t = Tracker::new(host(&f, Some(journal::redact::args)), BUDGET);
+        t.handle(parse(&exec(now, 70)).unwrap());
+        let (tx, rx) = sync_channel(1);
+        t.close(0);
+        t.give(&tx);
+        let queued = format!("{:?}", rx.try_recv().unwrap());
+        assert!(queued.contains("--password=***"), "{queued}");
+        assert!(!queued.contains("hunter2"), "{queued}");
     }
 
     #[test]
@@ -2150,7 +2176,7 @@ mod tests {
                 return;
             }
         };
-        assert!(capture.rcvbuf_bytes > 0 && !connector_sockets().is_empty());
+        assert!(!connector_sockets().is_empty());
         let mut pids = HashSet::new();
         for _ in 0..300 {
             let mut child = Command::new("true").spawn().unwrap();

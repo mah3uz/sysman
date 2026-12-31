@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::collectors::processes::ProcessScanner;
 use crate::connections::Connections;
 use crate::daemon::unix_now;
-use crate::db::{Eraser, Shared};
+use crate::db::{Eraser, ProgramStatus, Shared};
 use crate::notify::Handle;
 use crate::sys::Sys;
 
@@ -39,6 +39,7 @@ pub struct Hub {
     state: Mutex<State>,
     pub history: OnceLock<Shared>,
     pub eraser: OnceLock<Arc<Eraser>>,
+    pub programs: OnceLock<Arc<ProgramStatus>>,
 }
 
 impl Hub {
@@ -124,7 +125,10 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
             Some("processes") => processes(&mut scanner, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("listeners") => listeners(&sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("connections") => connections(&mut table, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
-            Some("activity") => error("not collected yet"),
+            Some("activity") => match hub.programs.get() {
+                Some(status) => answer("activity", &status.get()),
+                None => error("no history yet"),
+            },
             Some("test_alert") => match alerts.test() {
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
@@ -520,7 +524,7 @@ mod tests {
             unknown.contains("connections") && unknown.contains("activity"),
             "{unknown}"
         );
-        assert_eq!(ask(&path, "activity")["error"], "not collected yet");
+        assert_eq!(ask(&path, "activity")["error"], "no history yet");
         assert!(ask(&path, "meta")["error"].is_string());
     }
 

@@ -13,10 +13,16 @@ impl Drop for Collector {
     }
 }
 
+/// Without the programs that start on this machine, which are the user's.
 pub fn sysmand(home: &Path) -> Command {
+    with_activity(home, "enabled = false")
+}
+
+pub fn with_activity(home: &Path, activity: &str) -> Command {
     let dir = home.join("sysman");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("config.toml"), "[modules.gpu]\nenabled = false\n").unwrap();
+    let config = format!("[modules.gpu]\nenabled = false\n[activity]\n{activity}\n");
+    std::fs::write(dir.join("config.toml"), config).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_sysmand"));
     for name in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
         command.env(name, home);
