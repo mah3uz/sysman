@@ -2,9 +2,12 @@ use gpui::{
     App, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
     Styled, div,
 };
+use gpui_base::TestSupportExt as _;
+use gpui_base::test_support::Observed;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::charts::format::Unit;
 use crate::charts::sparkline::Sparkline;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
@@ -16,13 +19,19 @@ pub fn metric_card(
     color: Hsla,
     value: impl Into<SharedString>,
     spark: Sparkline,
+    unit: Unit,
     cx: &App,
-) -> Stateful<Div> {
+) -> Observed<Stateful<Div>> {
     let t = theme(cx);
     let value = value.into();
+    let range = spark.range().map(|(low, high)| (unit.format(low), unit.format(high)));
+    let name = match range {
+        Some((low, high)) => format!("{label}: {value}, lowest {low}, highest {high}"),
+        None => format!("{label}: {value}"),
+    };
     card(id, label, color, cx)
         .role(Role::Button)
-        .aria_label(format!("{label}: {value}"))
+        .aria_label(name)
         .child(
             div()
                 .text_size(t.card_value)
@@ -34,7 +43,7 @@ pub fn metric_card(
 }
 
 /// The card frame and its dotted caption row; callers add the body.
-pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Stateful<Div> {
+pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Observed<Stateful<Div>> {
     let t = theme(cx);
     let hover = (t.card_hover, color.opacity(0.45));
     let focus = t.blue;
@@ -68,4 +77,67 @@ pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Stateful<Di
             .child(div().flex_1())
             .child(Icon::new(IconName::Info).xsmall().text_color(t.text_tertiary)),
     )
+    .test_support()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, px};
+
+    use super::*;
+    use crate::data::history::Bucket;
+    use crate::ui::theme::{Appearance, TextSize, install};
+    use crate::ui::widgets::panel::expand;
+    use crate::ui::widgets::{met, nameless, press};
+
+    struct Pressed(Rc<Cell<(u32, u32)>>);
+
+    impl Render for Pressed {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let data = Rc::from([Bucket {
+                t: 10,
+                min: 3.,
+                avg: 4.,
+                max: 9.,
+            }]);
+            let spark = Sparkline::new("spark", data, gpui::red(), (0., 20.), 1., 3.);
+            let (card, arrow) = (self.0.clone(), self.0.clone());
+            div()
+                .w(px(400.))
+                .child(
+                    metric_card("card", "Swap", gpui::red(), "4%", spark, Unit::Percent, cx)
+                        .on_click(move |_, _, _| card.set((card.get().0 + 1, card.get().1))),
+                )
+                .child(expand(
+                    "arrow",
+                    move |_, _, _| arrow.set((arrow.get().0, arrow.get().1 + 1)),
+                    cx,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_card_and_a_panel_arrow_are_named_and_worked_without_a_mouse(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let pressed = Rc::new(Cell::new((0, 0)));
+        let (_, cx) = cx.add_window_view(|_, _| Pressed(pressed.clone()));
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        assert!(
+            all.iter()
+                .any(|e| e.label() == Some("Swap: 4%, lowest 3%, highest 9%"))
+        );
+        for (key, then) in [("enter", (1, 0)), ("space", (1, 1))] {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            press(key, cx);
+            assert_eq!(pressed.get(), then, "{key}");
+        }
+    }
 }

@@ -1,7 +1,8 @@
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
+    App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement,
     Styled, div, relative,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::tooltip::Tooltip;
 
 use crate::ui::theme::{rem_px, theme};
@@ -15,7 +16,15 @@ pub struct CoreBar {
 /// One bar per logical CPU, filled from the bottom.
 pub fn core_bars(bars: Vec<CoreBar>, height: Pixels, cx: &App) -> impl IntoElement {
     let track = theme(cx).card_hover;
+    let pct = bars.iter().map(|b| b.pct);
+    let busiest = pct.clone().fold(0., f64::max);
+    let mean = pct.sum::<f64>() / bars.len().max(1) as f64;
+    let count = bars.len();
+    let said = format!("{count} processor threads now: average {mean:.0}%, busiest {busiest:.0}%");
     div()
+        .id("cores")
+        .role(Role::Image)
+        .aria_label(said)
         .flex()
         .flex_row()
         .gap(rem_px(2.))
@@ -41,4 +50,5 @@ pub fn core_bars(bars: Vec<CoreBar>, height: Pixels, cx: &App) -> impl IntoEleme
                 )
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         }))
+        .test_support()
 }

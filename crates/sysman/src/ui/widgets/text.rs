@@ -1,6 +1,9 @@
 use std::panic::Location;
 
-use gpui::{App, Div, ElementId, Hsla, ParentElement, SharedString, Styled, Text, div};
+use gpui::{
+    App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Text, div,
+};
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -68,15 +71,30 @@ pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// A label and its value as one thing to a screen reader.
+#[track_caller]
+pub fn pair(label: &str, value: &str) -> Stateful<Div> {
+    let name = format!("{}: {value}", label.trim_end_matches(':'));
+    let id = ElementId::Name(format!("{}/{name}", Location::caller()).into());
+    div().id(id).role(Role::Label).aria_label(name)
+}
+
 /// Label at the left, value at the right.
-pub fn key_value(label: impl Into<SharedString>, value: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+#[track_caller]
+pub fn key_value(
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    color: Hsla,
+    cx: &App,
+) -> Div {
     let t = theme(cx);
-    div()
+    let (label, value): (SharedString, SharedString) = (label.into(), value.into());
+    let row = pair(&label, &value)
         .flex()
         .flex_row()
         .gap(rem_px(12.))
         .text_size(t.caption)
-        .child(div().flex_shrink_0().text_color(t.text_secondary).child(label.into()))
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(label))
         .child(div().flex_1())
         .child(
             div()
@@ -84,8 +102,9 @@ pub fn key_value(label: impl Into<SharedString>, value: impl Into<SharedString>,
                 .truncate()
                 .text_color(t.ink(color))
                 .font_features(t.numbers.clone())
-                .child(value.into()),
-        )
+                .child(value),
+        );
+    div().child(row)
 }
 
 /// Label/value rows; a row with no value is left out.

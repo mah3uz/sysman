@@ -3,12 +3,15 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::tooltip::Tooltip;
+use gpui_base::TestSupportExt as _;
+use gpui_base::test_support::Observed;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::text::said;
 
 /// A titled panel whose expand arrow opens a larger view of its chart; callers add the body as children.
 pub fn panel(
@@ -32,7 +35,7 @@ pub fn expand(
     id: impl Into<ElementId>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> Stateful<Div> {
+) -> Observed<Stateful<Div>> {
     let t = theme(cx);
     let hover = (t.card_hover, t.text);
     const OPENS: &str = "Opens a larger view with statistics and explanations";
@@ -47,6 +50,7 @@ pub fn expand(
         .child(Icon::new(IconName::Maximize2).xsmall())
         .tooltip(|window, cx| Tooltip::new(OPENS).build(window, cx))
         .on_click(on_click)
+        .test_support()
 }
 
 /// A titled panel with nothing to expand.
@@ -104,7 +108,7 @@ pub fn heading(icon: IconName, title: impl Into<SharedString>, cx: &App) -> Div 
             div()
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
-                .child(title.into()),
+                .child(said(title)),
         )
 }
 

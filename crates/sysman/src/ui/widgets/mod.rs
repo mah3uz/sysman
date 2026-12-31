@@ -89,3 +89,12 @@ pub(crate) fn nameless(all: &[gpui_base::test_support::ElementSnapshot]) -> Vec<
         .map(|e| format!("{:?}", e.path()))
         .collect()
 }
+
+/// Enter and Space act when the key comes up, which a test keystroke alone never does.
+#[cfg(test)]
+pub(crate) fn press(key: &str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    let keystroke = gpui::Keystroke::parse(key).expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}

@@ -65,6 +65,14 @@ impl Sparkline {
         }
     }
 
+    /// The lowest and highest reading of the time shown.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        let (from, to) = self.span;
+        let seen = self.data.iter().filter(|b| b.t as f64 + self.width_s >= from && b.t as f64 <= to);
+        seen.map(|b| (b.min, b.max))
+            .reduce(|(low, high), (min, max)| (low.min(min), high.max(max)))
+    }
+
     /// A strip `height` tall with no caption room, for a table row.
     pub fn compact(mut self, height: Pixels) -> Self {
         self.size = (height, px(0.));
