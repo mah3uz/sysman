@@ -16,6 +16,11 @@ enum Form {
     Cookie,
     Skip(u8),
     Header,
+    Entry(u8),
+    NotPath,
+    Said,
+    Owner,
+    Code,
 }
 
 struct Program {
@@ -218,6 +223,9 @@ static PROGRAMS: &[Program] = &[
     ),
     program(&["iwconfig"], b"", &[("key", Form::Optional), ("enc", Form::Optional)]),
     program(&["wpa_passphrase"], b"", &[("", Form::Skip(1))]),
+    program(&["htpasswd"], b"", &[("", Form::Entry(2))]),
+    program(&["etcdctl"], b"", &[("--user", Form::After(b':'))]),
+    program(&["ttyd"], b"WaOBS6", &[("-c", Form::After(b':'))]),
     program(
         &["steam", "steamcmd"],
         b"",
@@ -251,6 +259,13 @@ static PROGRAMS: &[Program] = &[
     ),
 ];
 static LOGIN: Program = program(&[], b"", &[("-p", Form::Next)]);
+const ANY_PROGRAM: &[(&str, Form)] = &[
+    ("--auth", Form::After(b':')),
+    ("--cookie", Form::Cookie),
+    ("--from-literal", Form::After(b'=')),
+    ("--jwt", Form::Optional),
+    ("--pwd", Form::NotPath),
+];
 
 const WRAPPERS: &[&str] = &[
     "sudo",
@@ -316,6 +331,7 @@ const HOSTS: &[&str] = &[
     "find",
     "script",
 ];
+const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "fish"];
 const LOGIN_TOOLS: &[&str] = &[
     "docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "oras", "crane", "oc", "az", "cf", "ibmcloud",
     "faas-cli",
@@ -347,6 +363,45 @@ const SECRET_WORDS: &[&str] = &[
     "credentials",
     "creds",
     "masterauth",
+    "passwort",
+    "kennwort",
+    "motdepasse",
+    "contrasena",
+    "senha",
+];
+const SECRET_PHRASES: &[&str] = &[
+    "mot de passe",
+    "contraseña",
+    "palavra-passe",
+    "palavra passe",
+    "parola d'ordine",
+    "parola d’ordine",
+];
+const CODE_WORDS: &[&str] = &[
+    "verification",
+    "one-time",
+    "security",
+    "authentication",
+    "confirmation",
+    "2fa",
+    "mfa",
+];
+const METHODS: &[&str] = &[
+    "md5",
+    "cram-md5",
+    "digest-md5",
+    "scram-sha-1",
+    "scram-sha-256",
+    "oauth2",
+    "xoauth2",
+    "base64",
+    "sha256",
+    "sha512",
+    "sha-256",
+    "sha-512",
+    "argon2",
+    "argon2id",
+    "pbkdf2",
 ];
 const SECRET_ENDS: &[&str] = &[
     "pass",
@@ -445,6 +500,12 @@ const TOKENS: &[(&str, usize)] = &[
     ("sk-svcacct-", 20),
     ("sk-admin-", 20),
     ("GOCSPX-", 20),
+    ("sk-or-v1-", 32),
+    ("hvs.", 24),
+    ("dckr_pat_", 20),
+    ("figd_", 30),
+    ("PMAK-", 50),
+    ("1//0", 40),
 ];
 /// Names of settings and packages begin with these too, so only letters and digits count.
 const PLAIN_TOKENS: &[(&str, usize)] = &[
@@ -459,7 +520,15 @@ const PLAIN_TOKENS: &[(&str, usize)] = &[
     ("doo_v1_", 64),
     ("dor_v1_", 64),
     ("AGE-SECRET-KEY-1", 50),
+    ("shpat_", 32),
+    ("gsk_", 40),
+    ("lin_api_", 32),
+    ("xai-", 40),
+    ("pplx-", 40),
+    ("ntn_", 40),
+    ("NRAK-", 27),
 ];
+const WIDE_TOKENS: &[(&str, usize)] = &[("ya29.", 20), ("whsec_", 24), ("ATATT3x", 40)];
 /// Whoever knows such an address can write there.
 const HOOKS: &[(&str, &[&str])] = &[
     ("hooks.slack.com", &["services"]),
@@ -567,6 +636,7 @@ enum Place {
     Start,
     Wrapper,
     Host,
+    Shell,
     Known,
 }
 
@@ -581,12 +651,22 @@ struct Command {
 impl Command {
     fn see(&mut self, w: &str, raw: bool) -> bool {
         let tail = if raw {
-            w.rsplit([';', '|', '&', '(', '`']).next().unwrap_or(w)
+            after_last(w, |b| matches!(b, b';' | b'|' | b'&' | b'(' | b'`'))
         } else {
             w
         };
+        let logged = w.strip_prefix('[').unwrap_or(w).strip_prefix("COMMAND=/");
+        if let Some(path) = logged.filter(|_| raw) {
+            return self.start(base(path));
+        }
+        if tail.len() == w.len() && matches!(self.place, Place::Known) {
+            return false;
+        }
         let name = base(tail);
-        let known = || find(name).is_some() || [WRAPPERS, HOSTS, LOGIN_TOOLS].iter().any(|l| l.contains(&name));
+        let known = || {
+            let lists = [WRAPPERS, HOSTS, SHELLS, LOGIN_TOOLS];
+            may_be_listed(name) && (find(name).is_some() || lists.iter().any(|l| l.contains(&name)))
+        };
         let option = w.starts_with('-');
         if tail.len() < w.len() && known() {
             return self.start(name);
@@ -599,6 +679,11 @@ impl Command {
             // a priority or a duration, as `nice` and `timeout` take
             Place::Wrapper if w.starts_with(|c: char| c.is_ascii_digit()) => {}
             Place::Wrapper if !std::mem::take(&mut self.after_option) => self.place = Place::Known,
+            Place::Shell if option => self.after_option = is_script_option(w),
+            Place::Shell if self.after_option => {
+                *self = Self::default();
+                return self.see(w, raw);
+            }
             Place::Host if self.logs_in && w == "login" => self.program = Some(&LOGIN),
             Place::Host if !option && w != "exec" && known() => return self.start(name),
             _ => {}
@@ -607,12 +692,21 @@ impl Command {
     }
 
     fn start(&mut self, name: &str) -> bool {
+        if !may_be_listed(name) {
+            *self = Self {
+                place: Place::Known,
+                ..Self::default()
+            };
+            return true;
+        }
         let logs_in = LOGIN_TOOLS.contains(&name);
         *self = Self {
             place: if WRAPPERS.contains(&name) {
                 Place::Wrapper
             } else if logs_in || HOSTS.contains(&name) {
                 Place::Host
+            } else if SHELLS.contains(&name) {
+                Place::Shell
             } else {
                 Place::Known
             },
@@ -657,8 +751,16 @@ impl<'a> Found<'a> {
             };
             let w = &text[range.clone()];
             let last = std::mem::replace(&mut before, w);
-            if raw && pending.is_none() && (last.ends_with([';', '|', '&', '(']) || SHELL_WORDS.contains(&last)) {
+            if raw
+                && pending.is_none()
+                && (last.ends_with([';', '|', '&', '('])
+                    || matches!(last, "Executing:" | "command")
+                    || SHELL_WORDS.contains(&last))
+            {
                 command = Command::default();
+            }
+            if raw && reads_input(w) {
+                self.piped(w, range.end);
             }
             let open = raw && !quoted;
             let limit = if open { end } else { range.end };
@@ -672,6 +774,10 @@ impl<'a> Found<'a> {
                     continue;
                 }
             }
+            if raw && let Some(form) = sentence(last, w) {
+                pending = Some(form);
+                continue;
+            }
             if !(is_script_option(last) && spaced) {
                 if raw
                     && text[word.clone()].starts_with('\'')
@@ -682,7 +788,10 @@ impl<'a> Found<'a> {
                 }
                 if command.see(w, raw) {
                     let flags = command.program.map_or(&[][..], |p| p.flags);
-                    pending = flags.iter().find(|f| matches!(f, ("", Form::Skip(_)))).map(|f| f.1);
+                    pending = flags
+                        .iter()
+                        .find(|f| matches!(f, ("", Form::Skip(_) | Form::Entry(_))))
+                        .map(|f| f.1);
                 } else if let Some(next) = self.flag(&command, range.clone(), limit) {
                     pending = next;
                     continue;
@@ -726,16 +835,21 @@ impl<'a> Found<'a> {
                 (true, None)
             }
             Form::After(mark) => {
-                if let Some(i) = w.bytes().position(|b| b == mark) {
-                    self.hide(word.start + i + 1..value_end(self.text, &word, limit));
-                }
+                let i = w.bytes().position(|b| b == mark);
+                let address =
+                    |i: &usize| w[*i..].starts_with("://") && one_of(&["http", "https", "ldap", "ldaps"], &w[..*i]);
+                let Some(i) = i.filter(|i| i + 1 < w.len() && !address(i)) else {
+                    return (false, None);
+                };
+                self.hide(word.start + i + 1..value_end(self.text, &word, limit));
                 (true, None)
             }
             Form::Cookie => {
-                if w.contains('=') {
+                let found = w.contains('=');
+                if found {
                     self.hide(word.start..value_end(self.text, &word, limit));
                 }
-                (true, None)
+                (found, None)
             }
             Form::Skip(_) if w.starts_with(['-', '+']) => (false, None),
             Form::Skip(0) => self.take(Form::Next, word, limit, separate),
@@ -745,13 +859,39 @@ impl<'a> Found<'a> {
                 let more = w.ends_with([',', ';']) || SCHEMES.iter().any(|s| w.eq_ignore_ascii_case(s));
                 (true, more.then_some(Form::Header))
             }
+            Form::Entry(_) if w.bytes().all(|b| b"|&;<>".contains(&b)) => (false, None),
+            // `-n` leaves out the file, `-C` and `-r` take a number
+            Form::Entry(left @ 1..) if w.starts_with('-') => {
+                let left = left.saturating_add(w.ends_with(['C', 'r']).into());
+                (false, Some(Form::Entry(left - u8::from(w.contains('n')))))
+            }
+            Form::Entry(0) => self.take(Form::Next, word, limit, separate),
+            Form::Entry(left) => (false, (!w.ends_with(';')).then_some(Form::Entry(left - 1))),
+            // a key in base64 can begin with a slash too
+            Form::NotPath if w.starts_with(['/', '.', '~', '$', '(']) && !w.ends_with('=') => (true, None),
+            Form::NotPath => self.take(Form::Optional, word, limit, separate),
+            Form::Said if w == "generated" => (true, Some(Form::Said)),
+            Form::Said if w == "for" => (true, Some(Form::Owner)),
+            Form::Said if like_a_password(w) => self.take(Form::Next, word, limit, separate),
+            Form::Owner if w == "user" => (true, Some(Form::Owner)),
+            Form::Owner if w.len() > 1 && w.ends_with(':') => (false, Some(Form::Said)),
+            Form::Code if matches!(w, "is" | "is:" | "code" | "code:" | ":" | "=") => (true, Some(Form::Code)),
+            Form::Code if is_code(w) => self.take(Form::Next, word, limit, separate),
+            Form::Said | Form::Owner | Form::Code => (false, None),
         }
     }
 
     fn flag(&mut self, command: &Command, word: Range<usize>, limit: usize) -> Option<Option<Form>> {
-        let program = command.program?;
         let w = &self.text[word.clone()];
-        for &(flag, form) in program.flags {
+        let (flags, switches) = command.program.map_or((&[][..], &[][..]), |p| (p.flags, p.switches));
+        let general = match w.as_bytes() {
+            [b'-', b'-', b'a' | b'c' | b'f' | b'j' | b'p', ..] => ANY_PROGRAM,
+            _ => &[],
+        };
+        for &(flag, form) in flags.iter().chain(general) {
+            if flag == "--from-literal" && w.starts_with(flag) && !self.makes_secret(word.start) {
+                continue;
+            }
             let value = if flag.is_empty() {
                 let Form::After(mark) = form else { continue };
                 if w.starts_with(['-', '@', '/']) || w.contains('=') {
@@ -777,7 +917,7 @@ impl<'a> Found<'a> {
                 let letters = &w.as_bytes()[1..];
                 letters
                     .iter()
-                    .position(|b| !program.switches.contains(b))
+                    .position(|b| !switches.contains(b))
                     .filter(|&i| letters[i] == flag.as_bytes()[1])
                     .map(|i| i + 2)
             } else {
@@ -790,7 +930,9 @@ impl<'a> Found<'a> {
             if is_port_mapping(&w[value..]) {
                 return Some(None);
             }
-            return Some(self.take(form, word.start + value..word.end, limit, false).1);
+            if let (true, next) = self.take(form, word.start + value..word.end, limit, false) {
+                return Some(next);
+            }
         }
         None
     }
@@ -838,7 +980,7 @@ impl<'a> Found<'a> {
                 }
                 return Some(self.take(Form::Header, value, limit, false).1);
             }
-            if !assignable_name(name) {
+            if !assignable_name(name) && !self.assigns_secret(&word, name, prior, i) {
                 continue;
             }
             let rest = &bytes[i..word.end];
@@ -868,42 +1010,150 @@ impl<'a> Found<'a> {
         while i < bytes.len() {
             let value = match bytes[i] {
                 b':' if bytes[i..].starts_with(b"://") => self.address(i + 3),
-                b':' => self.json(i),
+                b':' => self
+                    .json(i, i + 1)
+                    .or_else(|| chat_token(bytes, i))
+                    .or_else(|| self.phrase(i)),
+                b'=' if bytes.get(i + 1) == Some(&b'>') => self.json(i, i + 2),
+                b'=' => self.phrase(i),
                 b'-' => self.private_key(i),
-                b'g' | b'A' | b'x' | b's' | b'S' | b'G' | b'n' | b'r' if i == 0 || !is_token(bytes[i - 1]) => {
+                _ if (i == 0 || !is_token(bytes[i - 1])) && begins_token(&bytes[i..]) => {
                     token(&bytes[i..]).map(|n| i..i + n)
                 }
-                b'h' | b'H' | b'd' | b'D' if i == 0 || !is_token(bytes[i - 1]) => token(&bytes[i..])
-                    .map(|n| i..i + n)
-                    .or_else(|| hook(&bytes[i..]).map(|value| i + value.start..i + value.end)),
+                b'h' | b'H' | b'd' | b'D' if i == 0 || !is_token(bytes[i - 1]) => {
+                    hook(&bytes[i..]).map(|value| i + value.start..i + value.end)
+                }
                 b'L' => encoded_key(&bytes[i..]).map(|n| i..i + n),
                 b'e' if i == 0 || !is_dashed(bytes[i - 1]) => signed_token(&bytes[i..]).map(|n| i..i + n),
                 _ => None,
             };
             i = value.as_ref().map_or(i + 1, |v| v.end.max(i + 1));
+            // inside a word only a key in base64 can begin
+            if is_token(bytes[i - 1]) {
+                i += run(&bytes[i..], |b| is_token(b) && b != b'L');
+            }
             if let Some(value) = value {
                 self.hide(value);
             }
         }
     }
 
-    fn address(&self, start: usize) -> Option<Range<usize>> {
-        let rest = &self.text.as_bytes()[start..];
+    fn address(&mut self, start: usize) -> Option<Range<usize>> {
+        let bytes = self.text.as_bytes();
+        let rest = &bytes[start..];
         let end = rest
             .iter()
             .position(|b| {
                 matches!(b, b'/' | b'?' | b'#' | b'<' | b'>') || QUOTES.contains(b) || b.is_ascii_whitespace()
             })
             .unwrap_or(rest.len());
+        let scheme = bytes[..start - 3].rsplit(|b| !b.is_ascii_alphanumeric()).next()?;
+        let is = |name: &[u8]| scheme.eq_ignore_ascii_case(name);
+        if is(b"rtmp") || is(b"rtmps") {
+            self.hide(stream_key(rest, end).map_or(0..0, |key| start + key.start..start + key.end));
+        }
         let at = rest[..end].iter().rposition(|b| *b == b'@')?;
-        let colon = rest[..at].iter().position(|b| *b == b':')?;
-        Some(start + colon + 1..start + at)
+        let colon = rest[..at].iter().position(|b| *b == b':');
+        let user = &rest[..colon.unwrap_or(at)];
+        if (is(b"http") || is(b"https")) && looks_random(user) && run(user, is_dashed) == user.len() {
+            return Some(start..start + at);
+        }
+        Some(start + colon? + 1..start + at)
     }
 
-    fn json(&self, colon: usize) -> Option<Range<usize>> {
+    /// The words of a label in another language, with a sign and a value after them.
+    fn phrase(&self, sign: usize) -> Option<Range<usize>> {
+        let label = self.text[..sign].trim_end().as_bytes();
+        if !matches!(label.last(), Some(b'a' | b'e' | b'A' | b'E')) {
+            return None;
+        }
+        let ends = |phrase: &&str| {
+            label
+                .len()
+                .checked_sub(phrase.len())
+                .is_some_and(|at| label[at..].eq_ignore_ascii_case(phrase.as_bytes()))
+        };
+        if !SECRET_PHRASES.iter().any(ends) {
+            return None;
+        }
+        let value = value_at(self.text, sign + 1, false);
+        if value.start > 0 && QUOTES.contains(&self.text.as_bytes()[value.start - 1]) {
+            return Some(value);
+        }
+        let rest = &self.text[value.start..];
+        Some(value.start..value.start + rest.find(char::is_whitespace).unwrap_or(rest.len()))
+    }
+
+    /// `echo password | sudo -S`, where the words before the program are what it reads.
+    fn piped(&mut self, reader: &str, end: usize) {
+        let text = self.text;
+        let from = floor(text, end.saturating_sub(NEAR));
+        let Some(pipe) = text[from..end].rfind('|').map(|i| from + i) else {
+            return;
+        };
+        let program = text[pipe + 1..end].split_ascii_whitespace().next().map(base);
+        if !reader.starts_with("--") && reader.starts_with('-') && program != Some("sudo") {
+            return;
+        }
+        let before = &text[from..pipe];
+        let said = ["echo ", "printf "]
+            .iter()
+            .filter_map(|p| Some(before.rfind(p)? + p.len()));
+        let Some(said) = said.max().map(|at| before[at..].trim_ascii()) else {
+            return;
+        };
+        if ["; ", "&& ", "| ", "\n"].iter().any(|end| said.contains(end)) {
+            return;
+        }
+        let mut said = said;
+        while let Some((_, rest)) = said
+            .split_once(' ')
+            .filter(|(o, _)| matches!(*o, "-n" | "-e" | "-ne" | "-en"))
+        {
+            said = rest.trim_ascii_start();
+        }
+        if base(reader).ends_with("chpasswd") {
+            let Some((_, password)) = said.split_once(':') else {
+                return;
+            };
+            said = password.trim_end_matches(['"', '\'']);
+        }
+        let at = said.as_ptr() as usize - text.as_ptr() as usize;
+        self.hide(at..at + said.len());
+    }
+
+    fn makes_secret(&self, at: usize) -> bool {
+        self.text[floor(self.text, at.saturating_sub(4 * NEAR))..at].contains("secret")
+    }
+
+    fn assigns_secret(&self, word: &Range<usize>, name: &str, prior: Option<u8>, at: usize) -> bool {
+        let value = || {
+            let near = &self.text[at..floor(self.text, word.end.min(at + NEAR))];
+            let near = near.strip_prefix(['"', '\'']).unwrap_or(near);
+            &near[..near
+                .find(|c: char| c.is_whitespace() || "\"'&".contains(c))
+                .unwrap_or(near.len())]
+        };
+        let ends = |end: &str| {
+            name.strip_suffix(end)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with(['_', '-', '.']))
+        };
+        if ends("AUTH") || ends("PAT") {
+            is_login(value()) || (!value().contains(':') && like_a_password(value()))
+        } else if ends("OTP") || ends("otp") {
+            is_code(value())
+        } else if ends("code") {
+            matches!(prior, Some(b'?' | b'&')) && looks_random(value().as_bytes())
+        } else {
+            name == "data" && prior == Some(b',') && self.text[word.clone()].starts_with("secret,")
+        }
+    }
+
+    fn json(&self, sign: usize, after: usize) -> Option<Range<usize>> {
         let bytes = self.text.as_bytes();
-        let quote = *bytes[..colon].last().filter(|b| matches!(b, b'"' | b'\''))?;
-        let mut name_end = colon - 1;
+        let named = bytes[..sign].trim_ascii_end();
+        let quote = *named.last().filter(|b| matches!(b, b'"' | b'\''))?;
+        let mut name_end = named.len() - 1;
         let escaped = name_end > 0 && bytes[name_end - 1] == b'\\';
         name_end -= usize::from(escaped);
         let start = name_start(self.text, 0, name_end);
@@ -911,9 +1161,9 @@ impl<'a> Found<'a> {
         if start == 0 || bytes[start - 1] != quote || !(option_name(name) || one_of(HEADERS, name)) {
             return None;
         }
-        let rest = &self.text[colon + 1..];
+        let rest = &self.text[after..];
         let value = rest.trim_ascii_start();
-        let at = colon + 1 + rest.len() - value.len();
+        let at = after + rest.len() - value.len();
         let opening = 1 + usize::from(escaped);
         let v = value.as_bytes();
         if v.len() < opening || v[opening - 1] != quote {
@@ -1406,13 +1656,43 @@ fn harmless(text: &str, value: &Range<usize>) -> bool {
         })
 }
 
+fn after_last(w: &str, is_ascii_mark: fn(u8) -> bool) -> &str {
+    &w[w.bytes().rposition(is_ascii_mark).map_or(0, |i| i + 1)..]
+}
+
 fn base(w: &str) -> &str {
-    let name = w.rsplit(['/', '\\']).next().unwrap_or(w);
+    let name = after_last(w, |b| matches!(b, b'/' | b'\\'));
     let stem = name.len().saturating_sub(4);
     match name.get(stem..) {
         Some(end) if end.eq_ignore_ascii_case(".exe") => &name[..stem],
         _ => name,
     }
+}
+
+/// The lengths of the listed names by their first letter, so that most words need no look at the lists.
+static LENGTHS: [u32; 128] = {
+    let mut lengths = [0; 128];
+    let mut i = 0;
+    while i < PROGRAMS.len() {
+        lengths = with_lengths(lengths, PROGRAMS[i].names);
+        i += 1;
+    }
+    lengths = with_lengths(with_lengths(lengths, WRAPPERS), HOSTS);
+    with_lengths(with_lengths(lengths, SHELLS), LOGIN_TOOLS)
+};
+
+const fn with_lengths(mut lengths: [u32; 128], names: &[&str]) -> [u32; 128] {
+    let mut i = 0;
+    while i < names.len() {
+        lengths[names[i].as_bytes()[0] as usize] |= 1 << names[i].len();
+        i += 1;
+    }
+    lengths
+}
+
+fn may_be_listed(name: &str) -> bool {
+    let lengths = name.bytes().next().and_then(|first| LENGTHS.get(usize::from(first)));
+    lengths.is_some_and(|lengths| name.len() < 32 && lengths >> name.len() & 1 == 1)
 }
 
 fn find(name: &str) -> Option<&'static Program> {
@@ -1428,6 +1708,60 @@ fn is_script_option(w: &str) -> bool {
         && w.strip_prefix('-')
             .and_then(|w| w.strip_suffix('c'))
             .is_some_and(|w| w.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+/// What a word of a log line or a script says about the one after it.
+fn sentence(last: &str, w: &str) -> Option<Form> {
+    match w {
+        "is" | "is:" => option_name(last).then_some(Form::Said),
+        "for" => option_name(last).then_some(Form::Owner),
+        "=>" => option_name(last.trim_matches(['[', ']'])).then_some(Form::Optional),
+        "=" => one_of(&["PrivateKey", "PresharedKey"], last).then_some(Form::NotPath),
+        "code" | "code:" => one_of(CODE_WORDS, last).then_some(Form::Code),
+        _ if w.starts_with(['o', 'O']) && one_of(&["otp", "otp:"], w) => Some(Form::Code),
+        _ if last == "with" && !w.starts_with('-') && whole_name(w) && option_name(w) => Some(Form::Said),
+        _ => None,
+    }
+}
+
+fn reads_input(w: &str) -> bool {
+    match w.strip_prefix('-') {
+        None => w.ends_with("chpasswd"),
+        Some(letters) => {
+            matches!(w, "--stdin" | "--password-stdin")
+                || (letters.len() <= 3 && letters.contains('S') && !letters.starts_with('-'))
+        }
+    }
+}
+
+/// Letters and digits in one word, which the ordinary words that can stand there do not have.
+fn like_a_password(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| "\"'`.,;:()".contains(c));
+    w.len() >= 6
+        && w.contains(|c: char| c.is_ascii_digit())
+        && w.contains(char::is_alphabetic)
+        && !w.starts_with('/')
+        && !w.contains("://")
+        && !one_of(METHODS, w)
+}
+
+fn is_login(w: &str) -> bool {
+    w.split_once(':').is_some_and(|(user, password)| {
+        !user.is_empty()
+            && !user.starts_with('/')
+            && !password.starts_with("//")
+            && !password.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn is_code(w: &str) -> bool {
+    let w = w.trim_matches(|c: char| "\"'`.,;".contains(c));
+    (6..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn looks_random(value: &[u8]) -> bool {
+    let near = &value[..value.len().min(NEAR)];
+    near.len() >= 20 && near.iter().any(u8::is_ascii_digit) && near.iter().any(u8::is_ascii_alphabetic)
 }
 
 fn is_port_mapping(w: &str) -> bool {
@@ -1512,7 +1846,7 @@ fn assigned_name(name: &str) -> bool {
     }
     let capitals = !name.bytes().any(|b| b.is_ascii_lowercase());
     is_key(last)
-        || one_of(&["sig", "signature"], last)
+        || one_of(&["sig", "signature", "jwt"], last)
         || (last.eq_ignore_ascii_case("pwd") && parts(name).nth(1).is_some())
         || parts(name).any(|p| secret_part(p) || (capitals && is_key(p)))
 }
@@ -1601,10 +1935,74 @@ fn hook(bytes: &[u8]) -> Option<Range<usize>> {
     None
 }
 
+/// The last part of an address that a video is sent to, behind the host and the name of the application.
+fn stream_key(address: &[u8], host: usize) -> Option<Range<usize>> {
+    let in_address = |b: u8| !b.is_ascii_whitespace() && !QUOTES.contains(&b);
+    let path = &address[host..address.len().min(host + 2 * NEAR)];
+    let at = host + 1 + path.get(1..)?.iter().position(|b| *b == b'/')? + 1;
+    let near = &address[at..address.len().min(at + NEAR)];
+    let near = &near[..near.iter().position(|b| !in_address(*b)).unwrap_or(near.len())];
+    looks_random(near).then(|| {
+        let rest = &address[at..];
+        at..at + rest.iter().position(|b| !in_address(*b)).unwrap_or(rest.len())
+    })
+}
+
+/// The token of a Telegram bot, `<id>:<token>`.
+fn chat_token(bytes: &[u8], colon: usize) -> Option<Range<usize>> {
+    let digits = bytes[..colon]
+        .iter()
+        .rev()
+        .take(13)
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    if !(6..=12).contains(&digits) {
+        return None;
+    }
+    let before = &bytes[..colon - digits];
+    let after = &bytes[colon + 1..];
+    let len = if before.ends_with(b"/bot") {
+        run(after, is_dashed)
+    } else {
+        let len = run(&after[..after.len().min(36)], is_dashed);
+        (len == 35 && !before.last().is_some_and(|b| is_token(*b))).then_some(len)?
+    };
+    Some(colon + 1..colon + 1 + len)
+}
+
+/// Two letters, so that most words of a line are passed over without a look at the lists.
+fn begins_token(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        [b'g', b'h' | b'i' | b'l' | b's', ..]
+            | [b'x', b'o' | b'a', ..]
+            | [b's', b'k' | b'h', ..]
+            | [b'd', b'o' | b'c' | b'a', ..]
+            | [b'h', b'f' | b'v', ..]
+            | [b'n', b'p' | b't', ..]
+            | [b'r', b'k', ..]
+            | [b'y', b'a', ..]
+            | [b'l', b'i', ..]
+            | [b'p', b'p', ..]
+            | [b'w', b'h', ..]
+            | [b'f', b'i', ..]
+            | [b'A', b'K' | b'S' | b'I' | b'G' | b'T', ..]
+            | [b'S', b'G', ..]
+            | [b'G', b'O', ..]
+            | [b'P', b'M', ..]
+            | [b'N', b'R', ..]
+            | [b'1', b'/', ..]
+    )
+}
+
 fn token(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"AKIA") || bytes.starts_with(b"ASIA") {
         let id = &bytes[..run(bytes, is_token)];
         return (id.len() == 20 && id.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then_some(20);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"dapi") {
+        let id = run(rest, is_token);
+        return (id == 32 && rest[..id].iter().all(u8::is_ascii_hexdigit)).then_some(4 + 32);
     }
     if bytes.starts_with(b"AIza") {
         return (run(&bytes[..bytes.len().min(40)], is_dashed) == 39).then_some(39);
@@ -1621,7 +2019,9 @@ fn token(bytes: &[u8]) -> Option<usize> {
         let len = run(&bytes[prefix.len()..], part);
         (len >= *least).then_some(prefix.len() + len)
     };
-    found(TOKENS, is_dashed).or_else(|| found(PLAIN_TOKENS, |b| b.is_ascii_alphanumeric()))
+    found(TOKENS, is_dashed)
+        .or_else(|| found(PLAIN_TOKENS, |b| b.is_ascii_alphanumeric()))
+        .or_else(|| found(WIDE_TOKENS, |b| is_dashed(b) || b"./+=".contains(&b)))
 }
 
 fn signed_token(bytes: &[u8]) -> Option<usize> {
@@ -2475,6 +2875,352 @@ mod tests {
         );
     }
 
+    #[track_caller]
+    fn logged(cases: &[(&str, &str)]) {
+        for (text, want) in cases {
+            assert_eq!(line(text), *want, "{text}");
+        }
+    }
+
+    #[track_caller]
+    fn shown(cases: &[&str]) {
+        for text in cases {
+            assert_eq!(line(text), *text);
+        }
+    }
+
+    #[test]
+    fn a_command_that_sudo_wrote_to_the_log_is_judged_like_one_that_runs() {
+        for (command, want) in [
+            ("docker login -u bob -p hunter2", "docker login -u bob -p ***"),
+            ("mysql -uroot -phunter2 shop", "mysql -uroot -p*** shop"),
+            ("curl -u bob:hunter2 https://h/", "curl -u bob:*** https://h/"),
+            ("useradd -m -p hunter2 bob", "useradd -m -p *** bob"),
+            ("sshpass -p hunter2 ssh -p 22 h", "sshpass -p *** ssh -p 22 h"),
+            ("smbclient -U bob%hunter2 //n/s", "smbclient -U bob%*** //n/s"),
+            ("env LANG=C mysql -phunter2", "env LANG=C mysql -p***"),
+            ("sh -c mysql -phunter2 shop", "sh -c mysql -p*** shop"),
+            ("bash -lc A=b mysql -phunter2 shop", "bash -lc A=b mysql -p*** shop"),
+            ("sh -c echo bob:hunter2 | chpasswd", "sh -c echo bob:*** | chpasswd"),
+            ("wpa_passphrase home hunter2", "wpa_passphrase home ***"),
+            ("ssh -p 22 host", "ssh -p 22 host"),
+            ("mkdir -p /srv/data", "mkdir -p /srv/data"),
+            ("journalctl -u mysql -p3", "journalctl -u mysql -p3"),
+            (
+                "docker run --name db -p 8080:80 mysql",
+                "docker run --name db -p 8080:80 mysql",
+            ),
+        ] {
+            for before in [
+                "bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/",
+                "bob : PWD=/ ; USER=root ; TSID=00001 ; ENV=LANG=C ; COMMAND=/usr/bin/",
+                "bob: Executing command [USER=root] [TTY=/dev/pts/0] [CWD=/home/my files] [COMMAND=/usr/bin/",
+                "Executing: /usr/bin/",
+                "app.service: Executing: /usr/bin/",
+                "bob ran command /usr/bin/",
+                "COMMAND=/usr/bin/",
+            ] {
+                assert_eq!(line(&format!("{before}{command}")), format!("{before}{want}"));
+            }
+        }
+        shown(&[
+            "bob : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/ls",
+            "bob : a password is required ; PWD=/ ; USER=root ; COMMAND=/usr/bin/true",
+            "bob : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=list",
+        ]);
+        logged(&[("COMMAND=run mysql -phunter2", "COMMAND=run mysql -p***")]);
+        removed(&[("sh -c mysql -phunter2", "sh -c mysql -p***")]);
+        kept(&["sh /opt/run.sh mysql -p3306", "sh -x /opt/run.sh mysql -p3306"]);
+    }
+
+    #[test]
+    fn options_of_any_program_that_hold_a_login_are_judged_by_the_value() {
+        removed(&[
+            ("app --pwd=hunter2 x", "app --pwd=*** x"),
+            ("app --pwd hunter2 x", "app --pwd *** x"),
+            ("app --jwt hunter2 x", "app --jwt *** x"),
+            ("app --jwt=hunter2 x", "app --jwt=*** x"),
+            ("app --auth bob:hunter2 x", "app --auth bob:*** x"),
+            ("app --auth=bob:hunter2 x", "app --auth=bob:*** x"),
+            ("app --cookie sid=hunter2 x", "app --cookie *** x"),
+            ("app --cookie=sid=hunter2 x", "app --cookie=*** x"),
+            ("app --auth Cookie:hunter2 x", "app --auth Cookie:*** x"),
+            ("app --cookie Cookie:hunter2 x", "app --cookie Cookie:*** x"),
+            ("app --auth password=hunter2 x", "app --auth password=*** x"),
+            ("etcdctl --user root:hunter2 get a", "etcdctl --user root:*** get a"),
+            ("etcdctl --user=root:hunter2 get a", "etcdctl --user=root:*** get a"),
+            ("ttyd -c bob:hunter2 bash", "ttyd -c bob:*** bash"),
+            ("ttyd -Wc bob:hunter2 bash", "ttyd -Wc bob:*** bash"),
+        ]);
+        kept(&[
+            "singularity exec --pwd=/data image",
+            "singularity exec --pwd ./data image",
+            "app --jwt --port 1",
+            "mongod --auth --port 27017",
+            "app --auth none --auth=oidc x",
+            "app --auth https://login.example/a x",
+            "app --auth=https://login.example/a x",
+            "app --auth-url=https://login.example:8443/a",
+            "app --cookie jar.txt --cookies a=b",
+            "app --user 1000:1000 -c a:b",
+            "app --key site.pem --pin 1234 --session gnome",
+        ]);
+    }
+
+    #[test]
+    fn the_password_of_a_new_web_user_is_the_last_word() {
+        removed(&[
+            ("htpasswd -b f bob hunter2", "htpasswd -b f bob ***"),
+            ("htpasswd -cB -b f bob hunter2", "htpasswd -cB -b f bob ***"),
+            ("htpasswd -bBC 10 f bob hunter2", "htpasswd -bBC 10 f bob ***"),
+            ("htpasswd -nbB bob hunter2", "htpasswd -nbB bob ***"),
+            ("htpasswd -Bbn bob -hunter2", "htpasswd -Bbn bob ***"),
+            ("htpasswd -b -n bob hunter2", "htpasswd -b -n bob ***"),
+        ]);
+        kept(&[
+            "htpasswd -c /etc/nginx/users bob",
+            "htpasswd -B -C 10 /etc/nginx/users bob",
+            "htpasswd -n bob > users",
+            "htpasswd users bob && systemctl reload nginx",
+            "htpasswd users bob; systemctl reload nginx",
+        ]);
+        let many = format!("htpasswd {}f bob hunter2", "-C 10 ".repeat(300));
+        assert!(!line(&many).contains("hunter2"));
+    }
+
+    #[test]
+    fn names_that_can_hold_a_way_to_log_in_or_a_login_are_judged_by_the_value() {
+        removed(&[
+            ("docker run -e JWT=hunter2 x", "docker run -e JWT=*** x"),
+            ("docker run -e AUTH=hunter2 x", "docker run -e AUTH=*** x"),
+            ("docker run -e AUTH=bob:secretly x", "docker run -e AUTH=*** x"),
+            ("docker run -e SMTP_AUTH=hunter2 x", "docker run -e SMTP_AUTH=*** x"),
+            ("docker run -e GH_PAT=hunter2 x", "docker run -e GH_PAT=*** x"),
+            ("PAT=hunter2 app", "PAT=*** app"),
+            ("OTP=123456 app", "OTP=*** app"),
+            (
+                "kubectl create secret generic mysql --from-literal=user=hunter2 --from-literal=b=c",
+                "kubectl create secret generic mysql --from-literal=user=*** --from-literal=b=***",
+            ),
+            (
+                "kubectl create secret generic a --from-literal user=hunter2",
+                "kubectl create secret generic a --from-literal user=***",
+            ),
+            (
+                "qemu-system-x86_64 -object secret,id=a,data=hunter2,format=raw",
+                "qemu-system-x86_64 -object secret,id=a,data=***,format=raw",
+            ),
+        ]);
+        kept(&[
+            "app AUTH=none SMTP_AUTH=plain AUTH=oauth2 AUTH=SCRAM-SHA-256 AUTH=1",
+            "app AUTH=https://auth1.example/a AUTH=/etc/auth1.conf AUTH=localhost:8080",
+            "app SSH_AUTH_SOCK=/run/user/1000/agent1 AUTHOR=bob123 XAUTHORITY=/run/a1",
+            "app PAT=*.log PATH=/usr/bin1 OTP=26 auth=user12",
+            "kubectl create configmap a --from-literal=color=blue",
+            "qemu-system-x86_64 -object secret,id=a,file=/run/a -drive id=b,data=c",
+        ]);
+    }
+
+    #[test]
+    fn what_an_address_holds_beside_a_password_is_removed_where_it_looks_like_one() {
+        let x = "0a1b2c3d4e5f6a7b8c9d";
+        let stream = "ab12-cd34-ef56-gh78-ij90";
+        for (text, want) in [
+            (
+                format!("git clone https://{x}@h.example/r.git"),
+                "git clone https://***@h.example/r.git",
+            ),
+            (
+                format!("git clone https://{x}:x-oauth@h.example/r"),
+                "git clone https://***@h.example/r",
+            ),
+            (
+                format!("GET /back?state=a&code={x} 200"),
+                "GET /back?state=a&code=*** 200",
+            ),
+            (
+                format!("GET /back?code={x}&state=a 200"),
+                "GET /back?code=***&state=a 200",
+            ),
+            (
+                format!("ffmpeg -i a -f flv rtmp://live.example/app/{stream}"),
+                "ffmpeg -i a -f flv rtmp://live.example/app/***",
+            ),
+            (
+                format!("ffmpeg -i a rtmps://live.example:443/app/{stream}?b=c -y"),
+                "ffmpeg -i a rtmps://live.example:443/app/*** -y",
+            ),
+            (
+                format!("GET https://api.telegram.org/bot123456789:{x}/getMe"),
+                "GET https://api.telegram.org/bot123456789:***/getMe",
+            ),
+            (
+                format!("bot 123456789:{x}abcdeABCDE-_123 is up"),
+                "bot 123456789:*** is up",
+            ),
+        ] {
+            removed(&[(&text, want)]);
+        }
+        kept(&[
+            "git clone https://bob@h.example/r.git",
+            "git clone https://build-agent-node-07@h.example/r.git",
+            "git clone https://first.last.of.company2026@h.example/r.git",
+            "git clone ssh://0a1b2c3d4e5f6a7b8c9d@h.example/r.git",
+            "GET /page?code=404&state=0a1b2c3d4e5f6a7b8c9d 200",
+            "GET /page?code=ERR_TOO_MANY_REDIRECTS_SEEN 200",
+            "ffmpeg -i a rtmp://localhost/live/camera1",
+            "ffmpeg -i a rtmp://localhost/live",
+            "epoch 1735603200:3f786850e387550fdab836ed7e6dc881de23001b",
+            "GET /robot123456:80 at 1735603200:12",
+        ]);
+    }
+
+    #[test]
+    fn what_is_written_into_a_program_that_reads_a_password_is_removed() {
+        for (script, want) in [
+            ("echo hunter2 | sudo -S id", "echo *** | sudo -S id"),
+            ("echo 'two words' | sudo -k -S id", "echo *** | sudo -k -S id"),
+            ("echo hunter2|sudo -S id", "echo ***|sudo -S id"),
+            (
+                "cd /; echo -n hunter2 | /usr/bin/sudo -u me -S id",
+                "cd /; echo -n *** | /usr/bin/sudo -u me -S id",
+            ),
+            ("printf '%s' hunter2 | sudo --stdin id", "printf *** | sudo --stdin id"),
+            ("echo \"bob:hunter2\" | chpasswd", "echo \"bob:***\" | chpasswd"),
+            ("echo bob:hunter2 | sudo chpasswd", "echo bob:*** | sudo chpasswd"),
+            (
+                "echo bob:hunter2|/usr/sbin/chpasswd -e",
+                "echo bob:***|/usr/sbin/chpasswd -e",
+            ),
+            (
+                "echo hunter2 | docker login --password-stdin",
+                "echo *** | docker login --password-stdin",
+            ),
+        ] {
+            assert_eq!(line(script), want);
+            assert_eq!(args(&["sh", "-c", script]), format!("sh -c {want}"));
+        }
+        shown(&[
+            "echo hello | grep -S x",
+            "echo hello | sudo tee /etc/motd",
+            "echo start; cat /run/pw | sudo -S id",
+            "echo start && cat /run/pw | sudo -S id",
+            "cat /run/users | chpasswd",
+            "sudo -S id",
+        ]);
+    }
+
+    #[test]
+    fn sentences_that_say_a_password_lose_it() {
+        logged(&[
+            ("PrivateKey = aGVsbG8=", "PrivateKey = ***"),
+            ("PresharedKey = /GVsbG8=", "PresharedKey = ***"),
+            ("password => hunter2", "password => ***"),
+            ("  [password] => hunter2", "  [password] => ***"),
+            ("'password' => 'two words', 'a' => 'b'", "'password' => *** 'a' => 'b'"),
+            (
+                "{\"password\"=>\"hunter2\", \"a\"=>\"b\"}",
+                "{\"password\"=>\"***\", \"a\"=>\"b\"}",
+            ),
+            ("{ \"password\" : \"hunter2\" }", "{ \"password\" : \"***\" }"),
+            ("the password is hunter2 now", "the password is *** now"),
+            ("Your password is: 'hunter2'.", "Your password is: ***"),
+            ("Password for bob: hunter2", "Password for bob: ***"),
+            ("Password for user bob: hunter2", "Password for user bob: ***"),
+            (
+                "A temporary password is generated for root@localhost: hun;ter,2",
+                "A temporary password is generated for root@localhost: ***",
+            ),
+            ("bob logs in with password hunter2", "bob logs in with password ***"),
+            ("bob logs in with password: swordfish", "bob logs in with password: ***"),
+            ("Your verification code is 123456.", "Your verification code is ***"),
+            ("one-time code: 12345678 sent", "one-time code: *** sent"),
+            ("OTP 123456 sent to bob", "OTP *** sent to bob"),
+            ("otp: 123456", "otp: ***"),
+        ]);
+        shown(&[
+            "PrivateKey = /etc/ssl/site.pem",
+            "PublicKey = aGVsbG8=",
+            "private key: (hidden)",
+            "color => blue1234",
+            "password is required",
+            "password is expired",
+            "Password is incorrect.",
+            "password is SHA-256 hashed",
+            "Password for bob:",
+            "Password for bob: ",
+            "Password for bob: expired",
+            "Password for 'https://bob@h.example': ",
+            "[sudo] password for bob: ",
+            "Failed password for bob from 192.0.2.7 port 53422 ssh2",
+            "Accepted password for bob1234 from 192.0.2.7 port 53422 ssh2",
+            "Failed password for invalid user admin1234 from 192.0.2.7 port 53422 ssh2",
+            "Invalid user hunter2 from 192.0.2.7 port 53422",
+            "logs in with password authentication",
+            "exit code is 123456",
+            "error code: 123456",
+            "verification code expired",
+            "OTP 26 is running, OTP 2026",
+            "Erlang/OTP 26 [erts-14.2.5]",
+        ]);
+    }
+
+    #[test]
+    fn labels_of_other_languages_hide_what_follows() {
+        logged(&[
+            ("Kennwort: hunter2", "Kennwort: ***"),
+            ("Passwort=hunter2", "Passwort=***"),
+            ("DB_PASSWORT=hunter2 x", "DB_PASSWORT=*** x"),
+            ("senha: hunter2", "senha: ***"),
+            ("contrasena=hunter2", "contrasena=***"),
+            ("motdepasse=hunter2", "motdepasse=***"),
+            ("Mot de passe : hunter2 ok", "Mot de passe : *** ok"),
+            ("mot de passe\u{a0}: hun,ter2 ok", "mot de passe\u{a0}: *** ok"),
+            ("mot de passe: \"two words\" ok", "mot de passe: \"***\" ok"),
+            ("Contraseña: hunter2", "Contraseña: ***"),
+            ("contraseña=hunter2", "contraseña=***"),
+            ("palavra-passe: hunter2", "palavra-passe: ***"),
+            ("parola d'ordine: hunter2", "parola d'ordine: ***"),
+        ]);
+        shown(&[
+            "Kennwort erforderlich",
+            "Das Passwort ist abgelaufen",
+            "Kennwort:",
+            "mot de passe : ",
+            "mot de passe expiré",
+            "la contraseña es obligatoria",
+            "resenha: bom",
+            "parola: ciao",
+            "passe: 2",
+        ]);
+    }
+
+    #[test]
+    fn every_token_on_the_lists_is_found_by_its_first_letters() {
+        let x = "aB3".repeat(40);
+        let mut tokens: Vec<String> = [TOKENS, PLAIN_TOKENS, WIDE_TOKENS]
+            .concat()
+            .iter()
+            .map(|(prefix, least)| format!("{prefix}{}", &x[..*least]))
+            .collect();
+        tokens.extend([
+            format!("dapi{}", "0a1b2c3d".repeat(4)),
+            format!("ya29.c.{}", &x[..60]),
+            format!("whsec_ab/c+{}=", &x[..30]),
+        ]);
+        for token in tokens {
+            assert_eq!(line(&format!("found {token} here")), "found *** here");
+            assert_eq!(args(&["app", &token]), "app ***");
+            assert_eq!(line(&format!("found x{token}")), format!("found x{token}"));
+        }
+        kept(&[
+            "ya29.short hvs.service shpat_x dckr_pat_x gsk_x lin_api_x xai-x pplx-x ntn_x",
+            "whsec_x figd_x PMAK-x NRAK-x ATATT3x dapi 1//0g dapi0a1b2c3d",
+            "xai-grok-client-for-the-command-line-of-everybody-2026",
+            "https://h.example/1//0/a lin_api_of_the_kernel_that_is_long_enough_for_it",
+        ]);
+    }
+
     const DENSE: &str = "sh -c \"PASS='a b' mysql -p\\\"x y\\\" --password=é 'q\" `curl -u a:b http://u:p@h/?token=é&k=v` \
                          -H 'Authorization: Bearer é' {\"password\":\"é\\\"\"} -----BEGIN PRIVATE KEY-----é \
                          # export password = é <password>é</password> define('PASS', 'é') $6$é machine é password é";
@@ -2550,6 +3296,27 @@ mod tests {
             "machine ",
             "#",
             "=>",
+            "COMMAND=/bin/",
+            "echo ",
+            "|",
+            "-S",
+            "chpasswd",
+            "htpasswd",
+            "-nC",
+            "secret,data",
+            "--from-literal",
+            "--pwd",
+            "AUTH",
+            "?code=",
+            "rtmp",
+            "http",
+            "/bot1234567",
+            "password is ",
+            "for ",
+            "code ",
+            "contraseña",
+            "\u{a0}",
+            "abc1234567890abcdefghijk",
         ];
         let mut seed = 1u64;
         for _ in 0..5_000 {
@@ -2623,6 +3390,27 @@ mod tests {
             "- ",
             "machine password ",
             "-----BEGIN ",
+            "rtmp://a/b/",
+            "rtmp://a/b/cdefghijklmnopqrstuvwxyz",
+            "https://a1:",
+            "?code=",
+            "?code=1",
+            "/bot123456:",
+            "123456789:",
+            "COMMAND=/bin/sh -c ",
+            "echo a | sudo -S ",
+            "|chpasswd ",
+            "-S ",
+            "--from-literal=a=b ",
+            "AUTH=",
+            "secret,data=,",
+            "contraseña:",
+            "mot de passe : ",
+            "\" :",
+            "'=>",
+            "password is generated for user ",
+            "htpasswd -C ",
+            "ya29.",
             " ",
         ] {
             let text = piece.repeat(300_000 / piece.len());
@@ -2647,13 +3435,25 @@ mod tests {
             format!("postgres://bob:{id}@host/db?password={id}"),
             format!("mysql -u root -p{id} --password={id}"),
             format!("-----BEGIN PRIVATE KEY-----{value}-----END PRIVATE KEY-----"),
+            format!("bob : USER=root ; COMMAND=/usr/bin/docker login -u bob -p {id}"),
+            format!("x [COMMAND=/usr/bin/sh -c echo 'é:{id}' | sudo -S chpasswd"),
+            format!("Executing: /usr/bin/htpasswd -nb é {id}"),
+            format!("app --pwd=é --jwt {id} --auth é:{id} --cookie é={id} -e AUTH=é:1{id} -e PAT=\"é1{id}\""),
+            format!("kubectl create secret generic é --from-literal=é={id} -object secret,data=é,a=b"),
+            format!("https://1{id}@h/?code=1{id}é&a=b rtmp://é/é/1{id}é /bot123456789:{id}é 123456789:{id}"),
+            format!("PrivateKey = é{id}= 'password' => 'é{id}' [password] => é"),
+            format!("password is generated for user é: é1{id} with password é1{id} one-time code: 123456"),
+            format!("mot de passe\u{a0}: é{id} contraseña=\"é {id}\" parola d’ordine: \"é Kennwort: é"),
+            format!("dapi{} ya29.c.{id} whsec_{id}/+=", "0".repeat(32)),
         ] {
-            for end in 0..=text.len() {
+            for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
                 line(&text[..end]);
+                setting(&text[..end]);
                 command(&text[..end]);
+                args(&text[..end].split(' ').collect::<Vec<_>>());
             }
         }
-        for (prefix, least) in TOKENS.iter().chain(PLAIN_TOKENS) {
+        for (prefix, least) in TOKENS.iter().chain(PLAIN_TOKENS).chain(WIDE_TOKENS) {
             let text = format!("{prefix}{}", "a".repeat(*least));
             for end in 0..=text.len() {
                 line(&text[..end]);
