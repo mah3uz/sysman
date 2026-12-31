@@ -76,8 +76,8 @@ fn six() -> Now {
         now.item(
             Kind::DiskFilling,
             Severity::Critical,
-            "/home: full in about 2 days at this rate".into(),
-            Target::Mount("/home".into()),
+            "/mnt/made-up: full in about 2 days at this rate".into(),
+            Target::Mount("/mnt/made-up".into()),
         );
         now.item(
             Kind::Restart,
