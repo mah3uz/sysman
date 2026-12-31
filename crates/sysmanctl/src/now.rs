@@ -41,7 +41,6 @@ pub struct Data {
     pub not_read: Vec<NotRead>,
 }
 
-/// What a failed service left behind.
 #[derive(Default)]
 pub struct Failure {
     pub facts: Vec<String>,
@@ -174,8 +173,8 @@ fn data(now: &Now, limit: usize, tz: &TimeZone, failed: impl Fn(&str, bool) -> F
                 Target::Unit { name, user } => failed(name, *user),
                 _ => Failure::default(),
             };
-            if let Some(why) = &failure.unread {
-                not_read.push(NotRead::new(&format!("log of {}", outside(&item.text)), outside(why)));
+            if let (Target::Unit { name, .. }, Some(why)) = (&item.target, &failure.unread) {
+                not_read.push(NotRead::new(&format!("log of {}", outside(name)), outside(why)));
             }
             entry(item, &failure, tz)
         })

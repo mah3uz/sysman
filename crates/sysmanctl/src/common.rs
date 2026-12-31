@@ -119,7 +119,6 @@ pub fn rfc3339(us: u64, tz: &TimeZone) -> String {
     zoned(us, tz).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
-/// An RFC 3339 time as a person reads it, without seconds and offset.
 pub fn short(rfc3339: &str) -> String {
     rfc3339.get(..16).unwrap_or(rfc3339).replace('T', " ")
 }
@@ -156,7 +155,6 @@ pub fn word(text: &str) -> String {
     }
 }
 
-/// `Package(Upgraded)` as `package_upgraded`.
 pub fn snake(value: impl std::fmt::Debug) -> String {
     let mut out = String::new();
     for c in format!("{value:?}").chars() {

@@ -83,7 +83,6 @@ pub struct Data {
     pub collector: Option<&'static str>,
     pub helper: Option<&'static str>,
     pub sysman_version: &'static str,
-    /// Lines of the user's own notes.
     pub user_notes: Vec<String>,
     pub more: Vec<More>,
     pub not_read: Vec<NotRead>,
