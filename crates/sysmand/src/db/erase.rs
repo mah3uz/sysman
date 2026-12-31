@@ -88,7 +88,8 @@ struct Running {
 
 enum Stage {
     Held,
-    Recent(i64),
+    /// The record done last, and the last one that was there when the delete began: later ones are always coming.
+    Recent(i64, i64),
     Packed(usize, i64),
     Connections(i64),
     Rows(usize),
@@ -380,16 +381,17 @@ impl Db {
         match &mut r.stage {
             Stage::Held => {
                 self.erase_held(r)?;
-                r.stage = Stage::Recent(i64::MIN);
+                let last: Option<i64> = self.conn.query_row("SELECT max(n) FROM recent", [], |r| r.get(0))?;
+                r.stage = Stage::Recent(i64::MIN, last.unwrap_or(i64::MIN));
             }
-            Stage::Recent(n) => {
-                let n = *n;
+            Stage::Recent(n, last) => {
+                let (n, last) = (*n, *last);
                 let erase = r.erase.clone();
                 r.stage = match erase.kinds.is_empty() {
                     true => Stage::Connections(i64::MIN),
                     false => match erase.recent(&mut self.conn, n, |tx, rows| r.save(tx, rows))?.next {
-                        Some(n) => Stage::Recent(n),
-                        None => Stage::Packed(0, i64::MIN),
+                        Some(n) if n <= last => Stage::Recent(n, last),
+                        _ => Stage::Packed(0, i64::MIN),
                     },
                 };
             }
@@ -1047,7 +1049,7 @@ pub(super) mod tests {
             steps += 1;
             let stage = match db.erasure.running.as_ref().unwrap().stage {
                 Stage::Held => "held",
-                Stage::Recent(_) => "recent",
+                Stage::Recent(..) => "recent",
                 Stage::Packed(..) => "packed",
                 Stage::Connections(_) => "connections",
                 Stage::Rows(_) => "rows",
@@ -1307,6 +1309,7 @@ pub(super) mod tests {
         let mut steps = 0;
         while db.erase_some().unwrap() != Next::Done {
             steps += 1;
+            assert!(steps < 200, "it never ends while samples come");
             db.write(&met(NOON + 240 + steps * 60, steps)).unwrap();
             db.write(&conns(NOON + 240 + steps * 60, vec![conn(1, 5)])).unwrap();
             if steps % 7 == 0 {
@@ -1314,7 +1317,7 @@ pub(super) mod tests {
             }
         }
         db.flush().unwrap();
-        assert!((20..200).contains(&steps), "{steps} steps");
+        assert!(steps > 20, "{steps} steps");
         let named = |kind, sql: &str| {
             let rows = readings(&db.conn, kind);
             let mut name = db.conn.prepare(sql).unwrap();
@@ -1328,13 +1331,13 @@ pub(super) mod tests {
         };
         let want =
             |name: &dyn Fn(i64) -> String| -> Vec<_> { (1..=steps).map(|n| (NOON + 240 + n * 60, name(n))).collect() };
-        assert_eq!(
-            named(
-                Kind::Points,
-                "SELECT path FROM series WHERE id = ?1 AND path LIKE '%met%'"
-            ),
-            want(&|n| format!("hwmon.chip.met{n}"))
+        let mut points = named(Kind::Points, "SELECT path FROM series WHERE id = ?1");
+        assert!(
+            points.iter().all(|(_, name)| !name.is_empty()),
+            "a reading without its name"
         );
+        points.retain(|(_, name)| name.contains("met"));
+        assert_eq!(points, want(&|n| format!("/hwmon/chip/met{n}")));
         assert_eq!(
             named(Kind::ProcPoints, "SELECT CAST(pid AS TEXT) FROM procs WHERE id = ?1"),
             want(&|n| (1000 + n).to_string())
