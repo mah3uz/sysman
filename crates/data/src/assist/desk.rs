@@ -14,7 +14,7 @@ use super::text::{Masker, masked_end, short};
 use super::words::{self, Notice};
 use crate::agent::message::{masked, masked_settings};
 use crate::agent::step::OUTPUT_BYTES;
-use crate::agent::{Ask, Change, Event, Held, State, Step, Stop, Talk, Trouble, limit};
+use crate::agent::{Ask, Change, Event, Held, State, Step, Stop, Talk, Trouble, limit, setup};
 use crate::cause;
 
 const TEXT_AT_ONCE: usize = 64 * 1024;
@@ -178,7 +178,7 @@ pub(super) fn serve(begin: Begin, stops: Stops, one: Arc<Mutex<()>>, news: &Sync
         return;
     }
     let home = env::home_dir().unwrap_or_default();
-    let own = || limit::narrow(begin.own.iter().cloned(), &home);
+    let own = || limit::narrow(begin.own.iter().cloned(), &home, &setup::root());
     let before = own::list(&own());
     let (talk, events) = match (begin.open)() {
         Ok(started) => started,

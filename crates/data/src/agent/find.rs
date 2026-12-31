@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sysman_config::xdg;
 
 use super::limit::{self, Held, Power};
+use super::setup::{self, Runs};
 
 const VERSION_TAKES: Duration = Duration::from_secs(15);
 const VERSION_BYTES: u64 = 4096;
@@ -95,6 +96,8 @@ struct Known {
     name: &'static str,
     program: &'static str,
     adapter: Option<&'static str>,
+    /// How the adapter is told to use the user's own program, and the oldest one that it can use.
+    takes: Option<(&'static str, [u32; 3])>,
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
     /// Names of its own for an account or a model, passed on from sysman's environment.
@@ -113,6 +116,7 @@ const PLAIN: Known = Known {
     name: "",
     program: "",
     adapter: None,
+    takes: None,
     args: &[],
     env: &[],
     keys: &[],
@@ -129,6 +133,7 @@ static KNOWN: &[Known] = &[
         name: "Claude",
         program: "claude",
         adapter: Some("claude-agent-acp"),
+        takes: Some(("CLAUDE_CODE_EXECUTABLE", [2, 1, 327])),
         env: &[("DISABLE_AUTOUPDATER", "1"), ("CLAUDE_CODE_TMPDIR", TEMPORARY)],
         keys: &[&[
             "ANTHROPIC_API_KEY",
@@ -150,6 +155,7 @@ static KNOWN: &[Known] = &[
         name: "Codex",
         program: "codex",
         adapter: Some("codex-acp"),
+        takes: Some(("CODEX_PATH", [0, 166, 0])),
         env: &[("CODEX_ACP_EXTERNAL_SANDBOX", "true")],
         keys: &[&["OPENAI_API_KEY", "CODEX_API_KEY"]],
         needs_hold: true,
@@ -255,7 +261,7 @@ pub struct Agent {
 
 pub type Hosting = Result<Launch, Missing>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missing {
     Adapter(&'static str),
     /// Only from this version on is it known how to make it ask.
@@ -277,14 +283,20 @@ pub struct Launch {
     pub(super) settings: Option<(String, String)>,
     pub(super) meta: Option<Value>,
     pub(crate) own: Vec<PathBuf>,
+    /// Of what sysman installed: to be held for as long as it runs.
+    pub(super) in_use: Option<PathBuf>,
 }
 
-#[cfg(any(test, debug_assertions, feature = "test-support"))]
 impl Launch {
     /// Of an assistant that is not there: there is nothing that could be started.
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     pub fn nowhere() -> Self {
+        Self::plain("/nonexistent".into())
+    }
+
+    pub(super) fn plain(program: PathBuf) -> Self {
         Self {
-            program: "/nonexistent".into(),
+            program,
             args: vec![],
             env: BTreeMap::new(),
             passes: vec![],
@@ -292,21 +304,22 @@ impl Launch {
             settings: None,
             meta: None,
             own: vec![],
+            in_use: None,
         }
     }
 }
 
 /// Runs a program only where its version decides, which can take seconds.
 pub fn find() -> Vec<Agent> {
-    search(&usual(), &limit::held())
+    look(&usual(), &limit::held(), Some(VERSION_TAKES), &setup::root())
 }
 
 /// As [`find`], but runs nothing.
 pub fn present() -> Vec<Agent> {
-    look(&usual(), &limit::held(), None)
+    look(&usual(), &limit::held(), None, &setup::root())
 }
 
-fn usual() -> Vec<PathBuf> {
+pub(super) fn usual() -> Vec<PathBuf> {
     let home = env::home_dir().unwrap_or_default();
     folders(&env::var_os("PATH").unwrap_or_default(), &home)
 }
@@ -342,7 +355,7 @@ pub(crate) fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether only this user and root can change what lies there.
-fn trusted(path: &Path, is_folder: bool) -> bool {
+pub(super) fn trusted(path: &Path, is_folder: bool) -> bool {
     const STICKY: u32 = 0o1000;
     let Ok(path) = path.canonicalize() else {
         return false;
@@ -395,33 +408,46 @@ pub(crate) fn environment(
         .collect()
 }
 
+#[cfg(test)]
 fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
-    look(folders, held, Some(VERSION_TAKES))
+    look(folders, held, Some(VERSION_TAKES), Path::new("/nonexistent"))
 }
 
+pub(super) fn place(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    folders.iter().map(|dir| dir.join(name)).find(|file| can_run(file))
+}
+
+fn can_run(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && trusted(file, false)
+}
+
+/// What speaks to other programs, and the user's own program where it is told to use that.
+type Speaks = (Runs, Option<PathBuf>);
+
 /// Without `ask` no program is run.
-fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>) -> Vec<Agent> {
-    let place = |name: &str| {
-        folders.iter().map(|dir| dir.join(name)).find(|file| {
-            file.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                && trusted(file, false)
-        })
-    };
+pub(super) fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>, root: &Path) -> Vec<Agent> {
+    let place = |name: &str| place(name, folders);
     let hosted = KNOWN.iter().filter_map(|known| {
         let own = place(known.program);
-        let speaks = known.adapter.map_or_else(|| own.clone(), &place);
-        let program = own.or_else(|| speaks.clone())?;
-        let version = ask
-            .filter(|_| known.oldest > 0)
-            .and_then(|within| version(&program, folders, within));
-        let hosting = match (speaks, known.adapter) {
-            (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
-            (Some(_), _) if known.oldest > 0 && ask.is_none() => Err(Missing::Unasked),
-            (Some(_), _) if major(version.as_deref()) < known.oldest => Err(Missing::Newer(known.oldest)),
-            (Some(_), _) if known.needs_hold && !held.stops(Power::WriteFiles) => Err(Missing::Hold),
-            (Some(speaks), _) => Ok(launch(known, speaks, folders)),
+        let made = setup::made(root, known.name)
+            .filter(|made| can_run(&made.program) && made.files().all(|file| trusted(file, false)));
+        let asked = |program: &Path| version(program, folders, ask?);
+        let (version, speaks) = match known.adapter {
+            Some(adapter) => {
+                let runs = place(adapter).map(Runs::of_user).or(made);
+                connected(known, adapter, own.clone(), runs, asked)
+            }
+            None => alone(known, own.clone(), made, asked, ask.is_some()),
         };
+        let program = own.or_else(|| Some(speaks.as_ref().ok()?.0.program.clone()))?;
+        let hosting = speaks.and_then(|(runs, own)| {
+            if known.needs_hold && !held.stops(Power::WriteFiles) {
+                return Err(Missing::Hold);
+            }
+            Ok(launch(known, runs, own.as_deref(), folders))
+        });
         Some(Agent {
             name: known.name,
             program,
@@ -441,14 +467,107 @@ fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>) -> Vec<Agent> {
     hosted.chain(others).collect()
 }
 
-fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
+fn alone(
+    known: &Known,
+    own: Option<PathBuf>,
+    made: Option<Runs>,
+    asked: impl FnOnce(&Path) -> Option<String>,
+    asks: bool,
+) -> (Option<String>, Result<Speaks, Missing>) {
+    if known.oldest == 0 {
+        let runs = own.map(Runs::of_user).or(made);
+        return (
+            None,
+            runs.map(|runs| (runs, None)).ok_or(Missing::Adapter(known.program)),
+        );
+    }
+    let version = own.as_deref().and_then(asked);
+    let fits = major(version.as_deref()) >= known.oldest;
+    let missing = if asks {
+        Missing::Newer(known.oldest)
+    } else {
+        Missing::Unasked
+    };
+    match (own.filter(|_| fits), made) {
+        (Some(own), _) => (version, Ok((Runs::of_user(own), None))),
+        (None, Some(made)) => (made.version.clone(), Ok((made, None))),
+        (None, None) => (version, Err(missing)),
+    }
+}
+
+fn connected(
+    known: &Known,
+    adapter: &'static str,
+    own: Option<PathBuf>,
+    runs: Option<Runs>,
+    asked: impl FnOnce(&Path) -> Option<String>,
+) -> (Option<String>, Result<Speaks, Missing>) {
+    let Some(runs) = runs else {
+        return (None, Err(Missing::Adapter(adapter)));
+    };
+    let version = own.as_deref().and_then(asked);
+    let fits = version.as_deref().map(|version| fits(known, version));
+    // One that did not say its version is still better than none.
+    let own = own.filter(|_| fits.unwrap_or(!runs.whole));
+    if own.is_none() && !runs.whole {
+        return (version, Err(Missing::Adapter(adapter)));
+    }
+    (version, Ok((runs, own)))
+}
+
+fn fits(known: &Known, version: &str) -> bool {
+    let mut parts = version.split('.').map(|n| n.parse().unwrap_or(0));
+    let version: [u32; 3] = std::array::from_fn(|_| parts.next().unwrap_or(0));
+    known.takes.is_some_and(|(_, oldest)| version >= oldest)
+}
+
+fn known(name: &str) -> Option<&'static Known> {
+    KNOWN.iter().find(|known| known.name == name)
+}
+
+/// The user's own program, if an adapter can use it. Runs it to learn that.
+pub(super) fn usable(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    let known = known(name)?;
+    let own = place(known.program, folders)?;
+    let version = version(&own, folders, VERSION_TAKES)?;
+    fits(known, &version).then_some(own)
+}
+
+pub(super) fn is_there(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    place(known(name)?.program, folders)
+}
+
+pub(super) fn can_be_held(name: &str, held: &Held) -> bool {
+    known(name).is_none_or(|known| !known.needs_hold || held.stops(Power::WriteFiles))
+}
+
+/// `None` for one that is not known.
+pub(super) fn launch_of(name: &str, runs: Runs, own: Option<&Path>, folders: &[PathBuf]) -> Option<Launch> {
+    Some(launch(known(name)?, runs, own, folders))
+}
+
+/// 0 for a program that does not say it.
+pub(super) fn major_of(program: &Path, folders: &[PathBuf]) -> u32 {
+    major(version(program, folders, VERSION_TAKES).as_deref())
+}
+
+fn launch(known: &Known, runs: Runs, own: Option<&Path>, folders: &[PathBuf]) -> Launch {
+    let Runs {
+        program, args, in_use, ..
+    } = runs;
     let mut env: BTreeMap<_, _> = known.env.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
     if let Some(path) = path_for(&program, folders).into_string().ok().filter(|p| !p.is_empty()) {
         env.insert("PATH".to_owned(), path);
     }
+    if let (Some((variable, _)), Some(own)) = (known.takes, own) {
+        env.insert(variable.to_owned(), own.to_string_lossy().into_owned());
+    }
     Launch {
         program,
-        args: known.args.iter().map(|&a| a.to_owned()).collect(),
+        args: args
+            .into_iter()
+            .chain(known.args.iter().map(|&a| a.to_owned()))
+            .collect(),
         env,
         passes: known
             .keys
@@ -468,6 +587,7 @@ fn launch(known: &Known, program: PathBuf, folders: &[PathBuf]) -> Launch {
                 if below.is_empty() { base } else { base.join(below) }
             })
             .collect(),
+        in_use,
     }
 }
 
@@ -572,7 +692,12 @@ mod tests {
         // a page that only tells how things are must not start a program of another maker
         let bin = tempfile::tempdir().unwrap();
         program(bin.path(), "opencode", "touch \"$0.ran\"; echo 2.0.0");
-        let found = look(&[bin.path().to_owned()], &limit::held(), None);
+        let found = look(
+            &[bin.path().to_owned()],
+            &limit::held(),
+            None,
+            Path::new("/nonexistent"),
+        );
         assert_eq!(found[0].hosting, Err(Missing::Unasked));
         assert!(!bin.path().join("opencode.ran").exists());
     }
@@ -669,7 +794,7 @@ mod tests {
             "TMUX",
         ];
         let all = names.map(|name| (name.into(), "x".into()));
-        let claude = launch(&KNOWN[0], "/usr/bin/claude-agent-acp".into(), &[]);
+        let claude = launch(&KNOWN[0], Runs::of_user("/usr/bin/claude-agent-acp".into()), None, &[]);
         let passed: Vec<_> = environment(all, &claude.passes).into_keys().collect();
         assert_eq!(passed, ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", "LC_TIME"]);
     }

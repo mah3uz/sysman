@@ -232,12 +232,17 @@ pub(super) fn no_more_rights() -> io::Result<()> {
     }
 }
 
-/// Folders whose opening would open the whole home are left out, however an environment variable came to name them.
-pub(crate) fn narrow(places: impl IntoIterator<Item = PathBuf>, home: &Path) -> Vec<PathBuf> {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+/// Leaves out what would open the whole home or `programs`, however an environment variable came to name it.
+pub(crate) fn narrow(places: impl IntoIterator<Item = PathBuf>, home: &Path, programs: &Path) -> Vec<PathBuf> {
+    let [home, programs] = [home, programs].map(|kept| kept.canonicalize().unwrap_or_else(|_| kept.to_owned()));
     places
         .into_iter()
-        .filter(|place| place.is_absolute() && place.canonicalize().is_ok_and(|real| !home.starts_with(real)))
+        .filter(|place| {
+            place.is_absolute()
+                && place.canonicalize().is_ok_and(|real| {
+                    !home.starts_with(&real) && !programs.starts_with(&real) && !real.starts_with(&programs)
+                })
+        })
         .collect()
 }
 
@@ -273,7 +278,10 @@ mod tests {
     fn a_folder_that_holds_the_home_is_never_opened_for_writing() {
         let home = tempfile::tempdir().unwrap();
         let settings = home.path().join(".agent");
+        let data = home.path().join(".data");
+        let programs = data.join("assistants");
         std::fs::create_dir(&settings).unwrap();
+        std::fs::create_dir_all(programs.join("claude")).unwrap();
         let places = [
             settings.clone(),
             home.path().to_owned(),
@@ -281,7 +289,10 @@ mod tests {
             "/".into(),
             home.path().join(".agent/.."),
             "relative".into(),
+            data,
+            programs.clone(),
+            programs.join("claude"),
         ];
-        assert_eq!(narrow(places, home.path()), [settings]);
+        assert_eq!(narrow(places, home.path(), &programs), [settings]);
     }
 }
