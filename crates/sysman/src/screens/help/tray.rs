@@ -203,6 +203,12 @@ impl Tray {
         self.quiet();
     }
 
+    /// A key is never used again: a file of an earlier talk may still be read.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.quiet();
+    }
+
     pub fn quiet(&mut self) {
         self.refused.clear();
         self.named.clear();

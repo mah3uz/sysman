@@ -235,7 +235,7 @@ impl Help {
             let go_on = labelled(Button::new("help-go-on").small().primary(), "Go on", cx)
                 .debug_selector(|| "help-go-on".into())
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.assistant.update(cx, |a, cx| a.say("go on", cx));
+                    this.assistant.update(cx, |a, cx| a.go_on(cx));
                 }))
                 .into_any_element();
             buttons = vec![end, go_on];

@@ -445,12 +445,26 @@ impl Assistant {
         }));
     }
 
+    /// With the files in the tray, once all of them were read.
     pub fn say(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let Some(talking) = &mut self.talking else {
+        let sees = self.sees();
+        let Some(Ok(files)) = self.tray.to_send(sees) else {
             return false;
         };
-        let sees = talking.assist.takes_pictures();
-        let Some(Ok(files)) = self.tray.to_send(sees) else {
+        let sent = self.send_on(text, files, cx);
+        if sent {
+            self.tray.sent(sees);
+        }
+        sent
+    }
+
+    /// Only these words: what waits in the tray belongs to a message of the user's own.
+    pub fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.send_on("go on", Attachments::default(), cx);
+    }
+
+    fn send_on(&mut self, text: &str, files: Attachments, cx: &mut Context<Self>) -> bool {
+        let Some(talking) = &mut self.talking else {
             return false;
         };
         if text.trim().is_empty() && files.is_empty() {
@@ -469,7 +483,6 @@ impl Assistant {
                 talking.own.insert(*key, own.as_str().len());
             }
             talking.stamp();
-            self.tray.sent(sees);
         }
         let sent = talking.not_sent.is_none();
         self.show_files(cx);
@@ -728,7 +741,8 @@ impl Assistant {
     /// Ends whatever runs, and forgets it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         (self.offer, self.talking, self._poll, self._meter) = (None, None, None, None);
-        (self.tray, self.shot) = (Tray::default(), None);
+        self.tray.clear();
+        self.shot = None;
         self.small.clear();
         cx.notify();
     }

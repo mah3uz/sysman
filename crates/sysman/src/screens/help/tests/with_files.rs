@@ -300,6 +300,33 @@ fn nothing_is_sent_while_a_file_is_read_and_it_can_be_taken_out_meanwhile(cx: &m
 }
 
 #[gpui::test]
+fn a_file_of_an_earlier_talk_never_comes_into_the_next(cx: &mut TestAppContext) {
+    let mut scene = Scene::new("echo with pictures", cx);
+    let first = asked(&scene.shell, scene.cx)[0].clone();
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.offer(&first, cx);
+        a.add(vec![log("private.log")], cx);
+        a.clear(cx);
+        a.offer(&first, cx);
+        a.add(vec![log("app.log")], cx);
+    });
+    draw(scene.cx);
+    assert_eq!(scene.tray(), ["app.log"]);
+}
+
+#[gpui::test]
+fn go_on_sends_nothing_but_these_words(cx: &mut TestAppContext) {
+    let mut scene = Scene::talks("echo with pictures", cx);
+    scene.add(vec![log("app.log")]);
+    scene.assistant.update(scene.cx, |a, cx| a.go_on(cx));
+    scene.idle();
+    let heard = scene.heard();
+    let last = heard.last().unwrap();
+    assert!(last.contains("go on") && !last.contains("app.log"), "{last}");
+    assert_eq!(scene.tray(), ["app.log"]);
+}
+
+#[gpui::test]
 fn files_can_be_dropped_anywhere_on_the_page(cx: &mut TestAppContext) {
     let mut scene = Scene::talks("echo with pictures", cx);
     let file = scene.folder.join("app.log");
