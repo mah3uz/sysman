@@ -6,6 +6,7 @@ use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
+use crate::ui::widgets::table::{self, Col as _};
 use crate::ui::widgets::timeline::Brushed;
 
 thread_local! {
@@ -258,4 +259,26 @@ fn a_range_from_another_screen_is_what_looking_back_shows_and_now_stays_live(cx:
     assert_eq!(remotes(&s, cx), ["192.0.2.7"], "only what talked then");
     s.update(cx, |this, cx| this.set_when(When::Now, cx));
     cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+}
+
+#[test]
+fn a_narrow_list_shows_whole_columns_and_never_one_direction_alone() {
+    let talking = Talking::default();
+    for room in (420..1200).step_by(20).map(|r| r as f32) {
+        for cols in [
+            talking.cols(room),
+            Talking {
+                past: true,
+                ..Default::default()
+            }
+            .cols(room),
+        ] {
+            let taken: f32 = cols.iter().map(|c| c.width()).sum();
+            assert!(taken <= room - table::SCROLLBAR, "{taken} in {room}");
+            assert_eq!(cols.contains(&Col::Down), cols.contains(&Col::Up));
+            assert_eq!(cols.contains(&Col::Received), cols.contains(&Col::Sent));
+        }
+        let taken: f32 = PortCol::fitting(room).iter().map(|c| c.width()).sum();
+        assert!(taken <= room - table::SCROLLBAR, "ports: {taken} in {room}");
+    }
 }

@@ -1571,7 +1571,12 @@ impl Processes {
             return picked;
         }
         let needed: Vec<Col> = Col::NEEDED.into_iter().filter(|c| picked.contains(c)).collect();
-        table::fitting(&picked, &needed, 1, room)
+        let mut cols = table::fitting(&picked, &needed, 1, room - table::SCROLLBAR);
+        // one direction alone reads as if the other were nothing
+        if !cols.contains(&Col::NetTx) {
+            cols.retain(|c| *c != Col::NetRx);
+        }
+        cols
     }
 
     fn with_rows<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProcessRows) -> R) -> R {

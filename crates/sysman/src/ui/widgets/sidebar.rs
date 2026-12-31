@@ -20,6 +20,7 @@ const ANIMATION: Duration = Duration::from_millis(150);
 const STRIP: f32 = 14.;
 const SASH: f32 = 6.;
 const GUTTER: f32 = 22.;
+const OUTSIDE: f32 = 14.;
 const UNDER_SHARE: f32 = 0.45;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,11 +446,16 @@ fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, over: bool, t:
         .items_center()
         .justify_center()
         .rounded(rem_px(6.))
-        .bg(t.control)
+        .bg(if over { t.window.blend(t.control) } else { t.control })
         .border_1()
         .border_color(t.control_border)
         .text_color(t.text_secondary)
         .opacity(if over { 1. } else { 0. })
+        // always seen there, so it stands outside the edge and not on the words
+        .when(over, |d| match side {
+            Side::Left => d.ml(rem_px(OUTSIDE)).occlude(),
+            Side::Right => d.mr(rem_px(OUTSIDE)).occlude(),
+        })
         .group_hover(SharedString::from(key), |d| d.opacity(1.))
         .hover(|d| d.text_color(t.text))
         .cursor_pointer()

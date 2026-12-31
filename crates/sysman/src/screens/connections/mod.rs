@@ -990,7 +990,13 @@ impl Render for Connections {
             }
         }
         if let Some(state) = &self.listening.state {
-            grid::fit(state, PortCol::ALL.to_vec(), room, window, cx);
+            grid::fit(
+                state,
+                PortCol::fitting(room / window.rem_size() * 16.),
+                room,
+                window,
+                cx,
+            );
         }
         let back = self.looking_back();
         let ready = back || self.page == Page::Ready;

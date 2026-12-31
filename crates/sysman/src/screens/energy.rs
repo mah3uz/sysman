@@ -1379,9 +1379,7 @@ impl Energy {
         let sinks = self.sinks(snap, snap.cpu_w.unwrap_or(NOMINAL_W), End::HubOut(0), &mut links, cx);
         let flow = EnergyFlow {
             sources: vec![FlowSource::Plug {
-                caption: total.map_or("AC power".into(), |(w, _)| {
-                    format!("AC power · {w:.0} W measured").into()
-                }),
+                caption: total.map_or("AC power".into(), |(w, _)| format!("AC power · {w:.0} W").into()),
                 color: t.blue,
             }],
             hubs,

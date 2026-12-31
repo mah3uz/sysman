@@ -326,7 +326,7 @@ impl List {
             Part::Accounts => privileges::account_cols(room),
         };
         let needed: Vec<Col> = NEEDED.into_iter().filter(|c| all.contains(c)).collect();
-        table::fitting(&all, &needed, 2, room)
+        table::fitting(&all, &needed, 2, room - table::SCROLLBAR)
     }
 
     fn found(&self, g: &Group) -> bool {
