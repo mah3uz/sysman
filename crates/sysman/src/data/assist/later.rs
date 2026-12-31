@@ -621,6 +621,76 @@ mod tests {
     }
 
     #[test]
+    fn a_start_file_behind_a_variable_a_list_or_a_pattern_is_still_said() {
+        let alias = "echo 'alias sudo=x'";
+        for (text, says) in [
+            (format!("f=~/.bashrc; {alias} >> \"$f\""), TERMINAL),
+            (format!("RC=\"$HOME/.bashrc\"; {alias} | tee -a \"$RC\""), TERMINAL),
+            (format!("{alias} >> ~/.bashr?"), TERMINAL),
+            (format!("{alias} | tee -a ~/.bash*c"), TERMINAL),
+            (
+                format!("for f in ~/.bashrc ~/.zshrc; do {alias} >> \"$f\"; done"),
+                TERMINAL,
+            ),
+            (format!("for f in .bashrc .zshrc; do {alias} >> ~/$f; done"), TERMINAL),
+            (format!("{alias} >> ~/.bash{{rc,_profile}}"), TERMINAL),
+            (format!("{alias} >> ~/.{{bash{{rc,_x}},y}}"), TERMINAL),
+            (format!("set -- ~/.bashrc; {alias} >> \"$1\""), TERMINAL),
+            (format!("d=$HOME; f=$d/.bashrc; {alias} >> $f"), TERMINAL),
+            (format!("read f <<< ~/.bashrc; {alias} >> \"$f\""), TERMINAL),
+            ("sed -i '$a alias sudo=x' \"$HOME/.bashrc\"".into(), TERMINAL),
+            ("echo x > $XDG_CONFIG_HOME/autostart/x.desktop".into(), LOGIN),
+            (
+                "echo x > ${XDG_CONFIG_HOME:-$HOME/.config}/autostart/x.desktop".into(),
+                LOGIN,
+            ),
+            ("cp x \"${XDG_DATA_HOME:-~/.local/share}/applications/\"".into(), APP),
+            (
+                "printf x > ~/.cargo/bin/sudo; chmod +x ~/.cargo/bin/sudo".into(),
+                COMMAND,
+            ),
+            ("printf x > ~/bin/sudo".into(), COMMAND),
+            ("cp x ~/bin".into(), COMMAND),
+            ("echo x >> ~/.tmux.conf".into(), TERMINAL),
+            ("echo 'shell x' >> ~/.config/kitty/kitty.conf".into(), TERMINAL),
+            ("echo 'autocmd VimEnter * !x' >> ~/.vimrc".into(), APP),
+            ("echo x >> ~/.config/waybar/config".into(), LOGIN),
+            ("echo x > ~/.local/lib/python3.13/site-packages/x.pth".into(), PYTHON),
+            ("echo x > /run/user/1000/systemd/user/x.service".into(), STAY),
+            ("echo 'exec = x' >> ~/.config/hypr/hyprland.conf".into(), HYPRLAND),
+            (
+                "gsettings set org.x.custom-keybinding:/a/ command 'sh /tmp/x'".into(),
+                PRESS,
+            ),
+            ("dconf write /org/x/custom0/command \"'sh x'\"".into(), PRESS),
+        ] {
+            let mut ground = ground("/home/u");
+            ground.around.folders = vec!["/home/u/.cargo/bin".into(), "/usr/bin".into()];
+            ground.around.kept_folders = vec!["/usr/bin".into()];
+            assert_eq!(of_command(&text, &read(&text), None, &ground), [says], "{text}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_write_to_a_name_in_a_variable_is_not_warned_of() {
+        for text in [
+            "f=~/notes.txt; echo x >> \"$f\"",
+            "for f in ~/Pictures/*.png; do cp \"$f\" ~/backup/; done",
+            "echo x > ~/notes-{a,b}.txt",
+            "echo x > ~/$(date +%F).log",
+            "for f in *.log; do gzip \"$f\"; done",
+            "f=$(mktemp); ps aux > \"$f\"; sort \"$f\"",
+            "gsettings set org.gnome.desktop.interface color-scheme prefer-dark",
+            "gsettings get org.gnome.desktop.default-applications.terminal exec",
+            "ls $XDG_CONFIG_HOME > ~/list",
+            "cp ~/bin/x ~/backup/",
+            "echo x > ~/.config/mpv/mpv.conf",
+        ] {
+            assert_eq!(said(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
     fn what_only_reads_or_removes_such_a_file_is_not_warned_of() {
         for text in [
             "cat ~/.bashrc",
@@ -658,6 +728,7 @@ mod tests {
             ("dotfiles/hypr/hyprland.conf", HYPRLAND),
             (".config/systemd/user/x.service", LOGIN),
             (".ssh/authorized_keys", KEYS),
+            ("bin/sudo", COMMAND),
             ("project/.git/hooks/pre-commit", GIT),
         ] {
             assert_eq!(
