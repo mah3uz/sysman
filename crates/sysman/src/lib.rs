@@ -1,5 +1,5 @@
 pub mod charts;
-pub mod data;
+pub use sysman_data as data;
 pub mod request;
 pub mod running;
 pub mod screens;

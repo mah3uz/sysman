@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::data::events;
 use crate::data::history::{History, db_path};
 use crate::data::open_files::start_time;
+pub use crate::data::text::{TEXT_MAX, Text};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 
-pub const TEXT_MAX: usize = 64 * 1024;
 const TOKEN_MAX: usize = 1024;
 const UNIT_MAX: usize = 255;
 /// From 2000 to 2100: outside of it a number is no time of a log.
@@ -160,7 +160,7 @@ impl Request {
             Self::Open(Screen::Explorer) => (Tab::Explorer, None),
             Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
             Self::Ask(About::Nothing) => (Tab::Help, None),
-            Self::Ask(About::Question(Text(text))) => (Tab::Help, Some(Subject::Question(text))),
+            Self::Ask(About::Question(text)) => (Tab::Help, Some(Subject::Question(text.as_str().to_owned()))),
             Self::Ask(About::Unit { name, user }) => (Tab::Help, Some(Subject::Unit { name: name.0, user })),
             Self::Ask(About::Process { pid, start_time }) => {
                 let comm = fs::read(format!("/proc/{pid}/comm"))
@@ -197,53 +197,6 @@ impl Request {
         let start_time = start_time(pid)?;
         Some(Self::Ask(About::Process { pid, start_time }))
     }
-}
-
-/// Someone else's words: bounded, and with nothing in them that a terminal acts on or that reorders the text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(from = "String")]
-pub struct Text(String);
-
-impl From<String> for Text {
-    fn from(text: String) -> Self {
-        Self::with_note(&text, None)
-    }
-}
-
-impl Text {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn of(text: &str) -> Option<Self> {
-        Some(Self::from(text.to_owned())).filter(|t| !t.0.is_empty())
-    }
-
-    fn with_note(text: &str, note: Option<&str>) -> Self {
-        let cut = cut();
-        let note = if text.len() > TEXT_MAX {
-            Some(cut.as_str())
-        } else {
-            note
-        };
-        let note = note.map(|n| format!("\n[{n}]")).unwrap_or_default();
-        let text = &text[..text.floor_char_boundary(TEXT_MAX - note.len())];
-        let lines: Vec<String> = text.split('\n').map(clean_str).collect();
-        let mut text = lines.join("\n");
-        text.retain(
-            |c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'),
-        );
-        let text = text.trim();
-        Self(if text.is_empty() {
-            String::new()
-        } else {
-            format!("{text}{note}")
-        })
-    }
-}
-
-fn cut() -> String {
-    format!("Only the first {} KB were taken.", TEXT_MAX / 1024)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -384,7 +337,7 @@ mod tests {
     }
 
     fn text(json: &str) -> String {
-        serde_json::from_value::<Text>(json.into()).unwrap().0
+        serde_json::from_value::<Text>(json.into()).unwrap().as_str().to_owned()
     }
 
     #[test]

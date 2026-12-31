@@ -8,9 +8,13 @@ pub mod ask_window;
 pub mod closing;
 pub mod context;
 pub mod did;
+pub mod events;
 pub mod keys_sheet;
+pub mod looks;
+pub mod lookup;
 #[cfg(test)]
 mod named;
+pub mod now;
 pub mod palette;
 pub mod places;
 pub mod raise;

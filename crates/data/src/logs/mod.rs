@@ -1,0 +1,197 @@
+//! Rows are answered from the [`Index`]; text, patterns and fields, which it does not hold, by [`Logs::search`].
+
+pub mod accounts;
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
+mod demo;
+mod fetch;
+pub mod files;
+mod index;
+mod journalctl;
+pub mod names;
+mod query;
+mod scan;
+pub mod session;
+pub mod similar;
+pub mod time;
+mod walk;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Result;
+use journal::reader::{self, Access, Backend, Journal};
+
+pub use accounts::{People, group_name, is_user, user_id, user_name};
+pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
+pub use index::{
+    BootEnd, BootSummary, Bucket, CategoryCounts, Count, Field, Index, Lane, Matches, Origin, PARTS, Row, Split, Tally,
+    Top, Visible, bucket_span, buckets_in, end_note, same_value,
+};
+pub use journalctl::{Command, journalctl};
+pub use query::{
+    BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
+    without_times, written,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use scan::fake;
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, booted_us, current_boot_id, entry_hash, now_us};
+#[cfg(any(test, feature = "test-support"))]
+pub use walk::made_up;
+pub use walk::{Chosen, Of, Read, only, still_there};
+
+/// What the page needs for its access and backend banners, and to tell "nothing happened" from "can't tell".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    /// `OwnOnly` means the system journal is unreadable: show the `systemd-journal` group banner.
+    pub access: Access,
+    /// `None` when neither libsystemd nor `journalctl` works.
+    pub backend: Option<Backend>,
+    /// No journal directory exists, as under WSL without systemd or in a container.
+    pub no_journal: bool,
+    /// systemd-coredump records crashes in the journal; without it a crash leaves no entry to find.
+    pub crash_reports: bool,
+    /// A package manager whose history is not read, when no history that is read was found.
+    pub unread_packages: Option<&'static str>,
+}
+
+/// Checks the journal permission and which reader opens. Cheap enough for page open, not for every frame.
+pub fn status() -> Status {
+    #[allow(unused_mut)]
+    let mut s = Status {
+        access: access(),
+        backend: open_journal().ok().map(|j| j.backend()),
+        no_journal: !["/var/log/journal", "/run/log/journal"]
+            .iter()
+            .any(|d| Path::new(d).is_dir()),
+        crash_reports: crash_reports(),
+        unread_packages: unread_packages(),
+    };
+    #[cfg(debug_assertions)]
+    {
+        let var = |name: &str| std::env::var(format!("SYSMAN_DEV_LOGS_{name}")).ok();
+        s.no_journal |= var("JOURNAL").as_deref() == Some("none");
+        s.crash_reports &= var("COREDUMP").as_deref() != Some("missing");
+        if let Some(p) = var("PACKAGES") {
+            s.unread_packages = Some(if p == "zypper" { "zypper" } else { "dnf" });
+        }
+    }
+    s
+}
+
+/// The journal, or with `SYSMAN_DEV_LOGS_DEMO` the made-up week of [`demo`].
+pub fn open_journal() -> Result<Journal> {
+    #[cfg(any(test, feature = "test-support"))]
+    anyhow::ensure!(!scan::fake::installed(), "the fake journal holds no messages");
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(paths) = walk::made_up::instead() {
+        return Journal::open_files(&paths);
+    }
+    #[cfg(debug_assertions)]
+    if let Some(demo) = demo::get() {
+        return Journal::open_files(std::slice::from_ref(&demo.journal));
+    }
+    Journal::open()
+}
+
+/// The message without terminal colour codes, which some programs write into the journal.
+pub fn plain(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while chars.next().is_some_and(|c| !c.is_ascii_alphabetic()) {}
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The journal permission; `SYSMAN_DEV_LOGS_ACCESS=own` pretends only the user's own journal is readable.
+pub fn access() -> Access {
+    #[cfg(debug_assertions)]
+    if std::env::var("SYSMAN_DEV_LOGS_ACCESS").as_deref() == Ok("own") {
+        return Access::OwnOnly;
+    }
+    reader::access()
+}
+
+fn crash_reports() -> bool {
+    let on_path =
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("coredumpctl").is_file()));
+    let piped = std::fs::read_to_string("/proc/sys/kernel/core_pattern")
+        .map_or(true, |p| p.starts_with('|') && p.contains("systemd-coredump"));
+    on_path && piped
+}
+
+fn unread_packages() -> Option<&'static str> {
+    let read = ["/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log"];
+    if read.iter().any(|p| Path::new(p).exists()) {
+        return None;
+    }
+    [("dnf", "/usr/bin/dnf"), ("zypper", "/usr/bin/zypper")]
+        .into_iter()
+        .find(|(_, bin)| Path::new(bin).exists())
+        .map(|(name, _)| name)
+}
+
+/// Owns the current scan and search so a new one cancels the old.
+#[derive(Default)]
+pub struct Logs {
+    scan: Option<Arc<Scan>>,
+    search: Option<Arc<Search>>,
+}
+
+impl Logs {
+    /// Starts scanning `scope`, cancelling the running scan and search first.
+    pub fn scan(&mut self, scope: Scope) -> Arc<Scan> {
+        self.cancel();
+        let scan = Scan::start(scope);
+        self.scan = Some(scan.clone());
+        scan
+    }
+
+    pub fn current(&self) -> Option<&Arc<Scan>> {
+        self.scan.as_ref()
+    }
+
+    /// `None` (and the old search cancelled) when the query needs none or there is no scan.
+    pub fn search(&mut self, query: &Query) -> Option<Arc<Search>> {
+        if let Some(old) = self.search.take() {
+            old.cancel();
+        }
+        let spec = query.search()?;
+        let search = Search::start(self.scan.clone()?, spec);
+        self.search = Some(search.clone());
+        Some(search)
+    }
+
+    /// A reader for whole entries over the current scan's index.
+    pub fn fetcher(&self) -> Result<Fetcher> {
+        match &self.scan {
+            Some(scan) => Ok(Fetcher::new(scan.clone())),
+            None => anyhow::bail!("no scan has been started"),
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(s) = self.search.take() {
+            s.cancel();
+        }
+        if let Some(s) = &self.scan {
+            s.cancel();
+        }
+    }
+}
+
+impl Drop for Logs {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod real;

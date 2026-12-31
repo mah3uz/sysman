@@ -3,33 +3,20 @@ use gpui::{App, Div, Hsla, ParentElement, SharedString, Styled, div, px};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::text::said;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Bad,
-    Warning,
-    Notice,
-    Good,
-    Quiet,
+pub use crate::data::insights::Tone;
+
+pub trait ToneColour {
+    fn colour(self, t: &Theme) -> Hsla;
 }
 
-impl Tone {
-    pub fn colour(self, t: &Theme) -> Hsla {
+impl ToneColour for Tone {
+    fn colour(self, t: &Theme) -> Hsla {
         match self {
             Self::Bad => t.red,
             Self::Warning => t.orange,
             Self::Notice => t.blue,
             Self::Good => t.green,
             Self::Quiet => t.text_tertiary,
-        }
-    }
-
-    /// The colour in words, for what says it by colour alone.
-    pub fn word(self) -> Option<&'static str> {
-        match self {
-            Self::Bad => Some("Problem"),
-            Self::Warning => Some("Warning"),
-            Self::Notice => Some("Note"),
-            Self::Good | Self::Quiet => None,
         }
     }
 }
