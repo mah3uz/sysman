@@ -100,8 +100,12 @@ crates/sysman/src/
 - Keys are declared in one table, `ui/actions.rs`: Ctrl+1 … Ctrl+9 open the
   first nine tabs, Alt+Left and Alt+Right go Back and Forward, Ctrl+, opens
   Settings, Ctrl+K the palette, `/` or Ctrl+F go to the search field (the
-  palette where a screen has none), `t` goes to a time in Explorer, and `?`
-  lists them all, drawn from the same table. A key that types text does
+  palette where a screen has none), `t` goes to a time in Explorer and Logs,
+  and `?` lists those that work on the open screen, drawn from the same table.
+  In Logs `f` follows, `n` and `N` go to the next and previous error, `]` and
+  `[` to the next and previous finding, `x` hides the selected line's app and
+  `o` shows only it, `m` marks a line, `b` bookmarks. Tab never rests on a
+  table: its rows are moved from the list with the arrows. A key that types text does
   nothing while a field has the focus, and none acts behind an open dialog.
 - The palette (`ui/palette.rs`) finds screens and their views, actions,
   settings, services and other units, processes, users, disks, adapters,
@@ -754,7 +758,7 @@ what sysman recorded at the same moment. Reading and the index live in
      the boot's own clock, so setting the clock does not change them; across
      boots, and for packages, they come from the computer's clock and say
      "clock".
-     Shift+click and Shift+arrows select a range, Ctrl+click and `x` one row
+     Shift+click and Shift+arrows select a range, Ctrl+click and `m` one row
      more, Ctrl+A all the filter shows; a plain click is one row again. A
      folded row counts as all its lines. The selection is ranges of rows, not
      a list of them, so selecting two million costs nothing; new lines do not

@@ -7,6 +7,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::chip::remove_button;
+use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::said;
 
 pub fn sidebar_list(id: &'static str, cx: &App) -> Stateful<Div> {
@@ -120,7 +121,7 @@ pub fn value_item(
 
 fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
-    div()
+    let line = div()
         .id(gpui::ElementId::Name(id.into()))
         .role(Role::ListBoxOption)
         .aria_selected(selected)
@@ -135,7 +136,8 @@ fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> 
         .text_size(t.caption)
         .cursor_pointer()
         .when(selected, |d| d.bg(t.selection))
-        .when(!selected, |d| d.hover(|d| d.bg(t.card)))
+        .when(!selected, |d| d.hover(|d| d.bg(t.card)));
+    ring(line, t.blue)
 }
 
 /// Takes an item out of the list; seen while the pointer is over `group`, which the item has to be.

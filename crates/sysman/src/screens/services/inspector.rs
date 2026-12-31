@@ -377,7 +377,27 @@ pub(super) fn runs(all: &[Run], open: &dyn Fn(&Run) -> bool, cx: &App) -> Option
     history("Runs", &past.collect::<Vec<_>>(), cx)
 }
 
+/// Those with a button, and those this unit must not be given.
+fn verbs(i: &Inspected, u: &Unit) -> (Vec<Verb>, Vec<Verb>) {
+    let about = i.about.as_ref().and_then(|a| a.as_ref().ok());
+    sensible(u, about).into_iter().partition(|v| offered(*v, &u.name))
+}
+
 impl Services {
+    fn busy(&self, id: &Id) -> bool {
+        self.action.as_ref().is_some_and(|a| a.id == *id && a.result.is_none())
+    }
+
+    /// What the buttons of the selected unit would do now.
+    pub(super) fn open_verbs(&self, cx: &App) -> Vec<(Id, Verb)> {
+        let Some(i) = self.inspected.as_ref().filter(|_| self.inspecting(cx)) else {
+            return Vec::new();
+        };
+        let unit = self.rows(cx).units.get(&i.id).filter(|_| !self.busy(&i.id));
+        let verbs = unit.map(|u| verbs(i, u).0).unwrap_or_default();
+        verbs.into_iter().map(|verb| (i.id.clone(), verb)).collect()
+    }
+
     pub(super) fn ask_to(&self, id: &Id, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
         let Some(u) = self.rows(cx).units.get(id).cloned() else {
             return;
@@ -493,9 +513,8 @@ impl Services {
 
     fn buttons(&self, i: &Inspected, u: &Unit, cx: &mut Context<Self>) -> Div {
         let about = i.about.as_ref().and_then(|a| a.as_ref().ok());
-        let busy = self.action.as_ref().is_some_and(|a| a.id == i.id && a.result.is_none());
-        let sensible = sensible(u, about);
-        let (shown, withheld): (Vec<Verb>, Vec<Verb>) = sensible.into_iter().partition(|v| offered(*v, &u.name));
+        let busy = self.busy(&i.id);
+        let (shown, withheld) = verbs(i, u);
         let verbs = shown.into_iter().map(|verb| {
             let id = i.id.clone();
             action(label(verb), icon(verb), label(verb))

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, SharedString,
-    Task, UniformListScrollHandle, Window,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};
@@ -532,18 +532,6 @@ impl Find {
             cx.observe(&table, |this, _, cx| this.sync(cx)).detach();
             self.files.state = Some(table);
         }
-        // the table takes Tab for its columns, and what comes after it would be out of reach
-        if self
-            .files
-            .state
-            .as_ref()
-            .is_some_and(|t| t.focus_handle(cx).is_focused(window))
-        {
-            match window.modifiers().shift {
-                true => window.focus_prev(cx),
-                false => window.focus_next(cx),
-            }
-        }
         if std::mem::take(&mut self.unfocused) {
             let listed = self.count(cx) > 0;
             match &self.inputs {
@@ -574,16 +562,18 @@ impl Find {
                     self.list.scroll_to_item(row, ScrollStrategy::Nearest);
                 }
             }
-            Some(ListKey::Open) => {
-                if let Some(chosen) = &self.chosen {
-                    item::open(&chosen.path, window, cx);
-                }
-            }
+            Some(ListKey::Open) => self.open_chosen(window, cx),
             Some(ListKey::Copy) => self.copy(cx),
             Some(ListKey::Close) if self.chosen.is_some() => self.choose(None, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn open_chosen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chosen) = &self.chosen {
+            item::open(&chosen.path, window, cx);
+        }
     }
 
     fn copy(&self, cx: &mut Context<Self>) {

@@ -48,7 +48,10 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
-use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
+use crate::ui::actions::{
+    ContinueProcess, CopyRow, EndProcess, KillProcess, PauseProcess, RestoreProcess, SlowProcess, ToggleDetails,
+    ToggleHierarchy,
+};
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
@@ -70,7 +73,7 @@ use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::ring::field_ring;
-use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
 use crate::ui::widgets::text::caption;
@@ -907,7 +910,7 @@ fn send(p: &Process, signal: Signal) -> Result<(), String> {
     }
 }
 
-fn current_user() -> Option<String> {
+pub(crate) fn current_user() -> Option<String> {
     user_name(unsafe { libc::getuid() })
 }
 
@@ -2896,11 +2899,35 @@ impl Render for Processes {
         let endable = selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
+        let calm = self.calm.read(cx);
+        let (pause, slow) = (calm.offers(Kind::Paused), calm.offers(Kind::Slowed));
+        let (paused, slowed) = (calm.mark_of(Kind::Paused), calm.mark_of(Kind::Slowed));
         div()
             .size_full()
             .flex()
             .flex_row()
             .track_focus(&self.keys)
+            .key_context(LIST_CONTEXT)
+            .when_some(pause, |d, key| {
+                d.on_action(cx.listener(move |this, _: &PauseProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.ask_to_pause(key, window, cx))
+                }))
+            })
+            .when_some(slow, |d, key| {
+                d.on_action(cx.listener(move |this, _: &SlowProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.slow(key, window, cx))
+                }))
+            })
+            .when_some(paused, |d, mark| {
+                d.on_action(cx.listener(move |this, _: &ContinueProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.undo(&mark, window, cx))
+                }))
+            })
+            .when_some(slowed, |d, mark| {
+                d.on_action(cx.listener(move |this, _: &RestoreProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.undo(&mark, window, cx))
+                }))
+            })
             .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
             .when(self.inspected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
@@ -3761,5 +3788,16 @@ mod tests {
         go(Tab::Processes, link((7, 1007)).into(), cx);
         let wanted = on_screen(&shell, cx).0.wanted.unwrap();
         assert_eq!(wanted.instance, Some(key(&reused)));
+    }
+
+    #[gpui::test]
+    fn a_row_taken_by_mouse_is_walked_on_by_keys(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        feed(&shell, (1..=6).map(|pid| proc(pid, 0, "fire", 1)).collect(), cx);
+        go(Tab::Processes, Link::default(), cx);
+        let screen = shell.read_with(cx, |s, _| s.screen::<Processes>().unwrap());
+        let keys = screen.read_with(cx, |this, _| this.keys.clone());
+        let selected = |cx: &mut VisualTestContext| screen.read_with(cx, |this, cx| this.rows(cx).model.selected);
+        table::worked_by_mouse(keys, true, selected, cx);
     }
 }

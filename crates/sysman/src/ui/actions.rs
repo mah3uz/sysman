@@ -22,11 +22,34 @@ actions!(
         CopyRow,
         SelectRow,
         BookmarkRow,
+        FollowLog,
+        NextError,
+        PreviousError,
+        NextFinding,
+        PreviousFinding,
+        HideApp,
+        OnlyApp,
         SelectAll,
         SelectAbove,
         SelectBelow,
         EndProcess,
-        KillProcess
+        KillProcess,
+        PauseProcess,
+        SlowProcess,
+        ContinueProcess,
+        RestoreProcess,
+        StartUnit,
+        StopUnit,
+        RestartUnit,
+        ReloadUnit,
+        EnableUnit,
+        DisableUnit,
+        ClearUnitFailure,
+        RunFind,
+        StopFind,
+        CopyFindCommand,
+        ChooseFindFolder,
+        OpenFound
     ]
 );
 
@@ -85,7 +108,24 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("alt-left", GoBack, "Back"),
         Binding::new("alt-right", GoForward, "Forward"),
         Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
-        Binding::new("x", SelectRow, "Select this row too, or not")
+        Binding::new("f", FollowLog, "Follow new entries, or stop")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("n", NextError, "Next error").unless_typing().on_screen(),
+        Binding::new("shift-n", PreviousError, "Previous error")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("]", NextFinding, "Next finding")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("[", PreviousFinding, "Previous finding")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("x", HideApp, "Hide this app").unless_typing().on_screen(),
+        Binding::new("o", OnlyApp, "Show only this app")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("m", SelectRow, "Select this row too, or not")
             .unless_typing()
             .on_screen(),
         Binding::new("b", BookmarkRow, "Bookmark this row, or not")
@@ -105,6 +145,22 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("", ToggleHierarchy, "Show processes as a tree").on_screen(),
         Binding::new("", EndProcess, "End the selected process…").on_screen(),
         Binding::new("", KillProcess, "Force the selected process to quit…").on_screen(),
+        Binding::new("", PauseProcess, "Pause the selected process…").on_screen(),
+        Binding::new("", SlowProcess, "Give the selected process less of the processor").on_screen(),
+        Binding::new("", ContinueProcess, "Continue the paused process").on_screen(),
+        Binding::new("", RestoreProcess, "Give the slowed process its usual share").on_screen(),
+        Binding::new("", StartUnit, "Start the selected service…").on_screen(),
+        Binding::new("", StopUnit, "Stop the selected service…").on_screen(),
+        Binding::new("", RestartUnit, "Restart the selected service…").on_screen(),
+        Binding::new("", ReloadUnit, "Reload the selected service…").on_screen(),
+        Binding::new("", EnableUnit, "Enable the selected service…").on_screen(),
+        Binding::new("", DisableUnit, "Disable the selected service…").on_screen(),
+        Binding::new("", ClearUnitFailure, "Clear the selected service's failure…").on_screen(),
+        Binding::new("", RunFind, "Find files now").on_screen(),
+        Binding::new("", StopFind, "Stop finding").on_screen(),
+        Binding::new("", CopyFindCommand, "Copy the search as a command").on_screen(),
+        Binding::new("", ChooseFindFolder, "Choose the folder to look in").on_screen(),
+        Binding::new("", OpenFound, "Open the selected file").on_screen(),
     ])
     .collect()
 }
@@ -157,9 +213,13 @@ fn unless_dialog(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static
 mod tests {
     use std::collections::HashSet;
 
-    use gpui::Keystroke;
+    use gpui::{Keystroke, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::data::logs::fake;
+    use crate::screens::logs::testing::entries;
+    use crate::ui::shell::{Tab, navigate, settle, test_window};
+    use crate::ui::views::View;
 
     #[test]
     fn a_key_does_one_thing_in_its_context() {
@@ -195,5 +255,38 @@ mod tests {
             assert_eq!(b.label, Tab::ALL[i].label());
             assert!(b.action.partial_eq(&OpenTab(Tab::ALL[i])));
         }
+    }
+
+    #[gpui::test]
+    fn no_letter_is_taken_with_ctrl_alt_or_super(cx: &mut TestAppContext) {
+        fake::install(entries());
+        let (_shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Logs, View::Main, Default::default(), cx));
+        settle(cx);
+        cx.simulate_keystrokes("home");
+        settle(cx);
+        let mut letters = 0;
+        for b in bindings() {
+            let plain = Keystroke::parse(&b.keys).unwrap();
+            let m = plain.modifiers;
+            if plain.key.chars().count() != 1 || m.control || m.alt || m.platform {
+                continue;
+            }
+            letters += 1;
+            let fires = |keys: &str, cx: &mut VisualTestContext| {
+                let pressed = [Keystroke::parse(keys).unwrap()];
+                cx.update(|window, cx| {
+                    let keymap = cx.key_bindings();
+                    let (found, _) = keymap.borrow().bindings_for_input(&pressed, &window.context_stack());
+                    found.iter().any(|f| f.action().partial_eq(b.action.as_ref()))
+                })
+            };
+            assert!(fires(&b.keys, cx), "{} is bound", b.keys);
+            for held in ["ctrl", "alt", "super"] {
+                let keys = format!("{held}-{}", b.keys);
+                assert!(!fires(&keys, cx), "{keys} does what {} does", b.keys);
+            }
+        }
+        assert!(letters > 8);
     }
 }

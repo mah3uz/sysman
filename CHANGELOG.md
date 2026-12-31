@@ -66,6 +66,7 @@
   earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **More from the keyboard:** Tab leaves tables, Logs has keys for following, errors, findings and filtering by app (`x` now hides the app; `m` marks a line), Ctrl+K acts on the selected service, process or search, and `?` lists only what works on the open screen.
 - **Why a service failed:** Help shows its own last words from the log, what they mean where sysman knows, what changed since it last worked, and what to try. Ask about a line of the log, and it explains it or says that it does not know.
 - **Deleting history:** `sysmand` can delete what it recorded, all of it or a time range, so that nothing of it stays in its files.
 - **Narrow windows:** side panels make room for the list or chart and come back by themselves when there is space again.

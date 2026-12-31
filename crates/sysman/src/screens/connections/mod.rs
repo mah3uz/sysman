@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    div, prelude::FluentBuilder,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
@@ -36,7 +36,7 @@ use crate::data::desktop::IconIndex;
 use crate::data::live::socket_path;
 use crate::data::why::Why;
 use crate::screens::processes::Icons;
-use crate::ui::actions::ToggleDetails;
+use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::settings;
@@ -47,7 +47,7 @@ use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{self, Ranges, Scope, picked};
-use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -466,6 +466,22 @@ impl Connections {
             Show::Listening => self.listening.with(cx, |l| l.select(None)),
         }
         self.sync(cx);
+    }
+
+    fn copy_row(&self, cx: &mut Context<Self>) {
+        let text = match self.show {
+            Show::Talking => {
+                let rows = self.current().read(cx);
+                grid::selected_row(rows).and_then(|row| rows.details(row))
+            }
+            Show::Listening => {
+                let rows = self.listening.read(cx);
+                grid::selected_row(rows).and_then(|row| rows.details(row))
+            }
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn inspector_open(&self) -> bool {
@@ -1018,8 +1034,10 @@ impl Render for Connections {
             .flex()
             .flex_col()
             .track_focus(&self.keys)
+            .key_context(LIST_CONTEXT)
             .when(self.inspected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+                    .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_row(cx)))
             })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
@@ -1029,6 +1047,9 @@ impl Render for Connections {
                     Some(ListKey::Close) if this.inspected.is_some() => this.deselect(cx),
                     Some(ListKey::Open) if this.keys.is_focused(window) && this.inspected.is_some() && this.folded => {
                         this.toggle_inspector(cx)
+                    }
+                    Some(ListKey::Copy) if this.keys.is_focused(window) && this.inspected.is_some() => {
+                        this.copy_row(cx)
                     }
                     Some(ListKey::Step(by)) => match this.show {
                         Show::Talking => this.current_mut().step(by, cx),

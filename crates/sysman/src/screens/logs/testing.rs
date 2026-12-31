@@ -1,5 +1,6 @@
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use journal::Entry;
+use journal::categories::ids;
 
 use super::Logs;
 use crate::data::logs::{fake, now_us};
@@ -66,4 +67,17 @@ pub fn shown(logs: &Entity<Logs>, cx: &mut VisualTestContext) -> u64 {
 pub fn focus(logs: &Entity<Logs>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| logs.read(cx).keys.clone().focus(window, cx));
     cx.run_until_parked();
+}
+
+/// [`entries`] with two crashes, so that there are two findings.
+pub fn crashing() -> Vec<Entry> {
+    let mut all = entries();
+    let crash = |i: usize, comm| {
+        let extra = [("MESSAGE_ID", ids::COREDUMP), ("COREDUMP_COMM", comm), ("_COMM", comm)];
+        fake::entry(all[i].t_us + 1, 2, "systemd-coredump", "dumped core", &extra)
+    };
+    let both = [crash(2, "old"), crash(8, "new")];
+    all.extend(both);
+    all.sort_by_key(|e| e.t_us);
+    all
 }
