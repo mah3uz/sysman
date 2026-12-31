@@ -28,6 +28,7 @@ use crate::data::live::{Conn, Live};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
+use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{self, Subject};
 use crate::ui::events::EventLook as _;
@@ -36,11 +37,12 @@ use crate::ui::now::{Watch, follow};
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::{app_icon, known_icon};
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
-use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::rows;
@@ -56,6 +58,7 @@ const CPU_TICKS: [f64; 4] = [0., BUSY, HEAVY, 100.];
 const CHART_HEIGHT: f32 = 150.;
 const RAIL_CHART_HEIGHT: f32 = 120.;
 const TOP_ROWS: usize = 5;
+const ROW_ICON: f32 = 16.;
 const EVENT_ROWS: usize = 5;
 const CPU_CAPTION: &str = "Live values are the latest sample, not selected-range means. Total CPU is the share of all \
                            cores in use, 0-100%. Per-process CPU uses one core as 100%, so multi-threaded work can exceed 100%.";
@@ -326,6 +329,7 @@ impl Dashboard {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
+        Icons::want(cx);
         let mut this = Self {
             me: cx.weak_entity(),
             live,
@@ -583,28 +587,25 @@ pub(crate) fn readout(
         )
 }
 
-/// Each row, a name, its value and the process behind it, opens that process.
-pub(crate) fn top_list(
-    id: &'static str,
-    rows: Vec<(String, String, (u32, u64))>,
-    empty: &'static str,
-    cx: &App,
-) -> AnyElement {
+/// Each row, a process and its value, opens that process.
+pub(crate) fn top_list(id: &'static str, rows: Vec<(&Process, String)>, empty: &'static str, cx: &App) -> AnyElement {
     let t = theme(cx);
     if rows.is_empty() {
         return caption(empty, cx).into_any_element();
     }
+    let icons = Icons::index(cx);
     div()
         .flex()
         .flex_col()
         .gap(rem_px(6.))
         .text_size(t.caption)
-        .children(rows.into_iter().enumerate().map(|(i, (name, value, instance))| {
-            let comm = name.clone();
+        .children(rows.into_iter().enumerate().map(|(i, (process, value))| {
+            let (comm, instance) = (process.comm.clone(), (process.pid, process.start_time));
             div()
                 .id((id, i))
                 .flex()
                 .flex_row()
+                .items_center()
                 .gap(rem_px(8.))
                 .mx(rem_px(-4.))
                 .px(rem_px(4.))
@@ -617,13 +618,14 @@ pub(crate) fn top_list(
                     let (tab, link) = context::process(&comm, Some(instance), context::still_running(instance));
                     navigate(tab, View::Main, link, cx)
                 })
+                .child(app_icon(process.into(), &icons, ROW_ICON))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(name),
+                        .child(process.comm.clone()),
                 )
                 .child(
                     div()
@@ -1171,7 +1173,7 @@ impl Dashboard {
         let top_cpu = by_cpu
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), format!("{:.1}%", r.cpu_pct), (r.pid, r.start_time)))
+            .map(|r| (r, format!("{:.1}%", r.cpu_pct)))
             .collect();
         let io = |r: &Process| (r.read_bps.unwrap_or(0) + r.write_bps.unwrap_or(0)) as f64;
         let mut by_io: Vec<&Process> = rows.iter().filter(|r| io(r) > 0.).collect();
@@ -1179,7 +1181,7 @@ impl Dashboard {
         let top_disk = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), Unit::BytesPerSec.format(io(r)), (r.pid, r.start_time)))
+            .map(|r| (r, Unit::BytesPerSec.format(io(r))))
             .collect();
 
         div()
@@ -1275,6 +1277,7 @@ impl Dashboard {
         }
         let now = self.now(cx);
         let today = clock(now, "%F");
+        let icons = Icons::index(cx);
         div()
             .flex()
             .flex_col()
@@ -1292,25 +1295,21 @@ impl Dashboard {
                 let (tab, link) = e.screen();
                 let (asked, at_us) = (Subject::Event(e.summary.to_string().into()), e.t_us());
                 let tint = if e.over() { t.text_secondary } else { e.kind.color(t) };
-                rows::menu_by_key(link_line(
-                    ("recent-event", i),
-                    e.kind.icon(),
-                    tint,
-                    e.summary.clone(),
-                    cx,
-                ))
-                .truncate()
-                .when(e.over(), |d| d.text_color(t.text_secondary))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(t.text_secondary)
-                        .font_features(t.numbers.clone())
-                        .child(clock(at, pattern)),
-                )
-                .aria_label(format!("{}, {}", e.summary, clock(at, pattern)))
-                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
-                .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
+                let card = e.behind.as_ref().and_then(|b| known_icon(b.who(), &icons, ROW_ICON));
+                let front = [glyph(e.kind.icon(), tint, cx)].into_iter().chain(card);
+                rows::menu_by_key(link_line_of(("recent-event", i), front, e.summary.clone(), cx))
+                    .truncate()
+                    .when(e.over(), |d| d.text_color(t.text_secondary))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(t.text_secondary)
+                            .font_features(t.numbers.clone())
+                            .child(clock(at, pattern)),
+                    )
+                    .aria_label(format!("{}, {}", e.summary, clock(at, pattern)))
+                    .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
             }))
             .into_any_element()
     }

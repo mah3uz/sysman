@@ -147,6 +147,7 @@ fn a_critical_alert_leads_and_a_silent_daemon_leaves_alerts_unconfirmed() {
         summary: "Disk almost full".into(),
         alert: None,
         port: None,
+        behind: None,
     };
     let now = assess(Inputs {
         restart: Ok(Some(Vec::new())),
@@ -206,7 +207,39 @@ fn crashes_and_wrong_passwords_are_counted_but_offered_keys_are_not() {
             "1 failed sign-in with a wrong password in the last 24 hours"
         ]
     );
-    assert_eq!(now.items[1].target, Target::Times { from_us: 30, to_us: 30 });
+    assert_eq!(
+        now.items[1].target,
+        Target::Times {
+            from_us: 30,
+            to_us: 30,
+            behind: None
+        }
+    );
+}
+
+#[test]
+fn only_what_all_of_them_happened_to_is_behind_a_count() {
+    // the card of one of two programs would blame it for both
+    let dump = |t_us, comm| {
+        let fields = [
+            ("MESSAGE_ID", ids::COREDUMP),
+            ("COREDUMP_COMM", comm),
+            ("COREDUMP_PID", "7"),
+        ];
+        entry(t_us, &fields)
+    };
+    let of = |entries| {
+        let now = assess(Inputs {
+            journal: Ok(journal(entries)),
+            ..quiet()
+        });
+        let item = &now.items[0];
+        assert_eq!((item.kind, now.items.len()), (Kind::Crashes, 1));
+        item.who().map(|who| format!("{who:?}"))
+    };
+    let tool = of(vec![dump(10, "tool"), dump(20, "tool")]).unwrap();
+    assert!(tool.contains("\"tool\""), "{tool}");
+    assert_eq!(of(vec![dump(10, "tool"), dump(20, "other")]), None);
 }
 
 #[test]

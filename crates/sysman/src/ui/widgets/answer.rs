@@ -14,13 +14,18 @@ use crate::ui::widgets::text::{body_said, footnote_said, mono, said};
 
 /// What was found, in one sentence; callers add how sure that is.
 pub fn headline(icon: IconName, tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
+    headline_of(tile(icon, tint), text, cx)
+}
+
+/// As [`headline`] with the card of the program or service it is about.
+pub fn headline_of(front: impl IntoElement, text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(rem_px(12.))
-        .child(tile(icon, tint))
+        .child(front)
         .child(
             div()
                 .flex_1()

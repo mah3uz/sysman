@@ -15,7 +15,10 @@ use super::{Help, Open, question};
 use crate::charts::format;
 use crate::data::agent::State as Went;
 use crate::data::assist::{Body, How, Item, Matter, Notice, OwnFiles, State, StepItem, Written};
+use crate::data::desktop::{Program, Who};
+use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::inspector::{action, facts_card};
 use crate::ui::widgets::mark::ToneColour as _;
@@ -400,6 +403,8 @@ impl Help {
                 format::bytes(used.memory as f64)
             )
         });
+        let command = name.to_lowercase();
+        let card = known_icon(Who::Program(Program::new(&command, "")), &Icons::index(cx), 16.);
         let end = action("help-end", IconName::CircleStop, "End the talk")
             .debug_selector(|| "help-end".into())
             .on_click(cx.listener(|this, _, _, cx| this.end(cx)));
@@ -411,6 +416,7 @@ impl Help {
                 .items_center()
                 .gap(rem_px(6.))
                 .child(dot(t.green, 6.))
+                .children(card)
                 .child(footnote_said(format!("{name} is running"), cx).text_color(t.text))
                 .children(used.map(|used| caption_said(used, cx).font_features(t.numbers.clone())))
                 .child(div().flex_1())

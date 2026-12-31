@@ -7,8 +7,11 @@ use gpui_kit_assets::IconName;
 use super::super::list::Kind;
 use super::said::time;
 use crate::data::boot::{Activation, Boot, Link};
+use crate::data::desktop::Who;
 use crate::data::why::unescape;
+use crate::screens::processes::Icons;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::app_icon::{RowLooks, card};
 use crate::ui::widgets::mark::badge;
 use crate::ui::widgets::table::{self, absent_because, number};
 use crate::ui::widgets::timeline::{Span, spans};
@@ -140,7 +143,7 @@ impl table::Col for Col {
 
     fn width(self) -> f32 {
         match self {
-            Self::Name => 200.,
+            Self::Name => 230.,
             Self::When => 100.,
             Self::Began => 86.,
             Self::Took => 80.,
@@ -172,6 +175,7 @@ pub struct Counts {
 }
 
 pub struct UnitRows {
+    pub looks: RowLooks<usize>,
     pub units: Vec<Activation>,
     pub chain: Vec<Link>,
     pub axis: Axis,
@@ -185,6 +189,7 @@ pub struct UnitRows {
 impl UnitRows {
     pub fn new(filter: Filter, selected: Option<String>) -> Self {
         Self {
+            looks: RowLooks::default(),
             units: Vec::new(),
             chain: Vec::new(),
             axis: Axis::default(),
@@ -211,6 +216,7 @@ impl UnitRows {
     }
 
     pub fn rebuild(&mut self) {
+        self.looks = RowLooks::default();
         let of = |f: &Filter| self.units.iter().filter(|u| self.takes(f, u)).count();
         let plain = Filter {
             query: String::new(),
@@ -261,6 +267,8 @@ impl UnitRows {
         }
     }
 }
+
+const ICON: f32 = 18.;
 
 impl table::Rows for UnitRows {
     type Col = Col;
@@ -319,6 +327,11 @@ impl table::Rows for UnitRows {
                 .items_center()
                 .gap(rem_px(6.))
                 .min_w_0()
+                .child(card(
+                    self.looks.of(row, Who::Unit(&u.name), &Icons::index(cx)),
+                    kind(&u.name).icon(),
+                    ICON,
+                ))
                 .child(div().min_w_0().truncate().child(display_name(&u.name)))
                 .children(
                     self.in_chain(&u.name)

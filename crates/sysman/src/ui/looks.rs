@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
 use appmarks::Look;
-use schema::processes::Process;
 
-use crate::data::desktop::{IconIndex, KEPT, file_name, given, is_electron, runs_others};
+pub use crate::data::desktop::Program;
+use crate::data::desktop::{IconIndex, KEPT, Who, file_name, given, is_electron, runs_others};
 use crate::data::why::unescape;
 
 /// What stands for a program or a service beside its name.
@@ -15,42 +15,6 @@ pub enum Shown {
     Card(Look),
     Icon(PathBuf),
     Nothing,
-}
-
-/// A process as far as its row knows it; `cmdline` is empty where it isn't known.
-#[derive(Debug, Clone, Copy)]
-pub struct Program<'a> {
-    pub comm: &'a str,
-    pub cmdline: &'a str,
-    pub kernel: bool,
-}
-
-impl<'a> Program<'a> {
-    pub fn new(comm: &'a str, cmdline: &'a str) -> Self {
-        Self {
-            comm,
-            cmdline,
-            kernel: false,
-        }
-    }
-
-    /// From the history, which has no command line only for a kernel thread.
-    pub fn recorded(comm: &'a str, cmdline: Option<&'a str>) -> Self {
-        Self {
-            kernel: cmdline.is_none(),
-            ..Self::new(comm, cmdline.unwrap_or_default())
-        }
-    }
-}
-
-impl<'a> From<&'a Process> for Program<'a> {
-    fn from(p: &'a Process) -> Self {
-        Self {
-            // an older history has no parents
-            kernel: p.pid == 2 || p.ppid == 2 || (p.ppid == 0 && p.cmdline.is_empty()),
-            ..Self::new(&p.comm, &p.cmdline)
-        }
-    }
 }
 
 struct Known {
@@ -155,12 +119,20 @@ fn icon(icons: &IconIndex, name: Name) -> Option<Shown> {
 }
 
 pub trait Looks {
+    fn who(&self, who: Who) -> Shown;
     fn program(&self, p: Program) -> Shown;
     /// `.service` goes without saying; a mount or a target is no program, whatever it is called.
     fn service(&self, unit: &str) -> Shown;
 }
 
 impl Looks for IconIndex {
+    fn who(&self, who: Who) -> Shown {
+        match who {
+            Who::Program(p) => self.program(p),
+            Who::Unit(name) => self.service(name),
+        }
+    }
+
     fn program(&self, p: Program) -> Shown {
         if p.kernel {
             let own = Name::of(p.comm, [None; 2]).look();

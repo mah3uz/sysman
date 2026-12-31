@@ -59,6 +59,7 @@ fn six() -> Now {
     let day = Target::Times {
         from_us: logs::now_us() - 3_600_000_000,
         to_us: logs::now_us() - 60_000_000,
+        behind: None,
     };
     with(|now| {
         now.item(
@@ -119,6 +120,7 @@ fn memory() -> Now {
             Target::Times {
                 from_us: logs::now_us() - 3_600_000_000,
                 to_us: logs::now_us() - 240_000_000,
+                behind: None,
             },
         );
     })

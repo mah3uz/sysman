@@ -5,6 +5,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
+use crate::desktop::Behind;
 use crate::history::History;
 use crate::marks;
 
@@ -69,6 +70,8 @@ pub struct Event {
     pub summary: Arc<str>,
     pub alert: Option<Alert>,
     pub port: Option<u16>,
+    /// Whose name its words have.
+    pub behind: Option<Behind>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +117,7 @@ pub fn with_marks(events: &mut Vec<Event>, from: i64, to: i64) {
         },
         alert: None,
         port: None,
+        behind: None,
     }));
     events.sort_by_key(|e| e.t);
 }
@@ -185,9 +189,14 @@ fn query(history: &History, sql: &str, params: impl Params) -> Result<Option<Vec
                 // Only an explicit null, so a row we can't read is never pinned for good.
                 active: data.get("ended").is_some_and(Value::is_null),
             });
+            let of_one = matches!(
+                kind,
+                Kind::Crash | Kind::Oom | Kind::UnitFailed | Kind::RestartLoop | Kind::Port
+            );
             out.push(Event {
                 t,
                 kind,
+                behind: Behind::of(&data).filter(|_| of_one),
                 summary: summary.into(),
                 alert,
                 port: data["port"]
@@ -233,6 +242,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::desktop::Program;
 
     fn history(schema: &str) -> (tempfile::TempDir, History) {
         let dir = tempfile::tempdir().unwrap();
@@ -273,6 +283,29 @@ mod tests {
     }
 
     #[test]
+    fn an_event_is_of_the_program_or_service_it_names_and_of_no_other() {
+        let rows = r#"INSERT INTO events VALUES
+            (1, 'crash', 'a', 'b', '', '{"comm": "Web Content", "exe": "/opt/web/web", "unit": "x.service"}'),
+            (2, 'oom', 'b', 'b', '', '{"unit": "x.service"}'),
+            (3, 'port', 'c', 'b', '', '{"program": "/usr/bin/web", "name": "web", "unit": null}'),
+            (4, 'port', 'd', 'b', '', '{"program": null, "name": "A program", "unit": null}'),
+            (5, 'packages', 'e', 'b', '', '{"command": "pacman -Syu"}');"#;
+        let (_dir, h) = history(&format!("{}{rows}", schema::db::SCHEMA));
+        let program = |name, exe| Some(Behind::program(Program::new(name, exe)));
+        let got = between(&h, 0, 100).unwrap().unwrap();
+        let got: Vec<_> = got.into_iter().map(|e| e.behind).collect();
+        let unit = Some(Behind::Unit("x.service".into()));
+        let expected = [
+            program("Web Content", "/opt/web/web"),
+            unit,
+            program("web", "/usr/bin/web"),
+            None,
+            None,
+        ];
+        assert_eq!(got, expected);
+    }
+
+    #[test]
     fn the_worst_list_ranks_by_severity_and_leaves_out_boots_and_sleep() {
         let e = |t, kind| Event {
             t,
@@ -280,6 +313,7 @@ mod tests {
             summary: Arc::default(),
             alert: None,
             port: None,
+            behind: None,
         };
         let events = [
             e(1, Kind::Packages),
@@ -409,6 +443,7 @@ mod tests {
             summary: "".into(),
             alert: None,
             port: None,
+            behind: None,
         };
         let mut events = vec![suspend];
         with_marks(&mut events, 0, 100);

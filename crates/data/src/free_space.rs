@@ -175,6 +175,8 @@ pub struct Item {
     /// The program that uses it is running now.
     pub running: bool,
     pub program: Option<String>,
+    /// That program, or the tool that clears it, as it is called when it runs; only where it is known which.
+    pub runs: Option<String>,
     pub refused: Option<String>,
     pub project: Option<PathBuf>,
     place: Option<Place>,
@@ -182,6 +184,11 @@ pub struct Item {
 }
 
 impl Item {
+    pub(crate) fn of(self, program: &str) -> Self {
+        let runs = Some(program.to_owned());
+        Self { runs, ..self }
+    }
+
     pub(crate) fn new(id: impl Into<String>, name: impl Into<String>, group: Group) -> Self {
         Self {
             id: id.into(),
@@ -198,6 +205,7 @@ impl Item {
             newest: None,
             disk: None,
             paths: Vec::new(),
+            runs: None,
             removal: Removal::Trash,
             running: false,
             program: None,

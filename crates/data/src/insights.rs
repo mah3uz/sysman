@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::Result;
 use store::proc_minute::{CPU_AVG, RSS_AVG};
 
+use crate::desktop::{Program, Who};
 use crate::format::{bytes, duration};
 use crate::history::{Bucket, History, db_path};
 use crate::pressure::{self, Band};
@@ -98,6 +99,15 @@ pub enum Target {
     None,
     Process { comm: String, pid: u32, start_time: u64 },
     Gpu,
+}
+
+impl Target {
+    pub fn who(&self) -> Option<Who<'_>> {
+        match self {
+            Self::Process { comm, .. } => Some(Who::Program(Program::new(comm, ""))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

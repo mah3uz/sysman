@@ -43,6 +43,20 @@ fn made(id: &str, name: &str, group: Group, gb: f64, days: u64) -> Made {
     item.newest = ago(days);
     item.oldest = ago(days + 200);
     item.disk = Some(disk(18.4));
+    let runs = [
+        "firefox",
+        "docker",
+        "podman",
+        "flatpak",
+        "snap",
+        "npm",
+        "cargo",
+        "pip",
+        "snapper",
+        "timeshift",
+    ];
+    let tool = id.rsplit(':').next().unwrap_or(id);
+    item.runs = runs.into_iter().find(|name| *name == tool).map(Into::into);
     Made { item, known: false }
 }
 

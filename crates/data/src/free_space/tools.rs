@@ -24,6 +24,7 @@ fn size(text: &str) -> Option<u64> {
 
 fn runtimes_item() -> Item {
     Item::new("flatpak", "App runtimes no app uses", Group::ComesBack)
+        .of("flatpak")
         .says(
             "Shared parts that apps need, left behind after apps were updated or removed.",
             "They are downloaded again if an app needs them.",
@@ -67,6 +68,7 @@ pub(super) fn flatpak(env: &Env, out: &Out) {
 
 fn snap_item() -> Item {
     Item::new("snap", "Old versions of snap apps", Group::LosesPast)
+        .of("snap")
         .says(
             "The versions from before the last updates.",
             "You can no longer go back to them.",
@@ -117,6 +119,7 @@ fn containers_item(engine: &str) -> Item {
         format!("Unused container data ({engine})"),
         Group::LookFirst,
     )
+    .of(&engine.to_lowercase())
     .says(
         "Downloaded images, stopped containers and build leftovers that nothing running uses.",
         "Stopped containers and images you built yourself cannot be downloaded again. Networks that nothing uses go \

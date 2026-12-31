@@ -79,6 +79,7 @@ mod tests {
 
     fn event(kind: Kind, alert: Option<(&str, bool)>, port: Option<u16>) -> Event {
         Event {
+            behind: None,
             t: 1,
             kind,
             summary: "".into(),

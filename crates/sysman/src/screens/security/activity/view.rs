@@ -25,10 +25,12 @@ use crate::data::activity::{self as data, Format, LANES, LaneKind, Mark, PerHour
 use crate::data::conn_history::Problem;
 use crate::data::logs::now_us;
 use crate::screens::logs::model::ticks;
+use crate::screens::processes::Icons;
 use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
+use crate::ui::widgets::app_icon::{self, who_icon};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::chip::{chip, words as said};
 use crate::ui::widgets::hairline_bottom;
@@ -669,7 +671,11 @@ impl Activity {
                 .text_color(t.text_secondary)
         };
         if let Some((kind, m)) = self.selected_mark(cx) {
-            return self.mark_details(kind, &m, icon(kind), close, cx);
+            let front = match data::who(kind, &m) {
+                who @ Some(_) => who_icon(who, &Icons::index(cx), app_icon::TITLE),
+                None => icon(kind).into_any_element(),
+            };
+            return self.mark_details(kind, &m, front, close, cx);
         }
         let list = self.list.read(cx);
         let Some((kind, What::Slice(at))) = list.chosen() else {
@@ -716,7 +722,7 @@ impl Activity {
         &self,
         kind: LaneKind,
         m: &Mark,
-        icon: Icon,
+        icon: AnyElement,
         close: impl Fn(&mut Window, &mut App) + 'static,
         cx: &Context<Self>,
     ) -> Div {

@@ -253,6 +253,39 @@ fn every_lane_has_what_happened() {
 }
 
 #[test]
+fn a_mark_has_the_name_of_its_own_program_or_of_none() {
+    // the card of another program beside a name tells a lie faster than its words can correct it
+    let h = busy();
+    h.sql(&format!(
+        "INSERT INTO conn_owners VALUES (8, 1000, 2, 0), (9, 1000, 0, 0);
+         INSERT INTO conn_1m VALUES ({0}, 8, 'out', 'tcp', x'c0000203', 443, 1, 0, 1, 1, 0, NULL),
+           ({0}, 9, 'out', 'tcp', x'c0000204', 443, 1, 0, 1, 1, 0, NULL);",
+        T + 180
+    ));
+    h.event(T + 62, "crash", "x", r#"{"pid":100}"#);
+    let a = everything(&h, Subject::Everything);
+    let whose = |kind| a.lane(kind).marks.iter().map(|m| who(kind, m)).collect::<Vec<_>>();
+    let program = |name, exe| Some(Who::Program(Program::new(name, exe)));
+    assert_eq!(whose(LaneKind::Programs)[0], program("make", "run 100"));
+    let links = whose(LaneKind::Connections);
+    assert_eq!(links[0], program("curl", "/usr/bin/curl"));
+    assert!(links.contains(&Some(Who::Unit("web.service"))) && links.contains(&None));
+    assert_eq!(whose(LaneKind::Crashes), [program("cc", ""), program("make", ""), None]);
+    for of_people in [
+        LaneKind::SignIns,
+        LaneKind::Rights,
+        LaneKind::Accounts,
+        LaneKind::Packages,
+    ] {
+        assert!(whose(of_people).iter().all(Option::is_none), "{of_people:?}");
+    }
+
+    assert_eq!(ran(UNNAMED, ""), None);
+    let spaced = ran("main", "/opt/git tools/main").unwrap();
+    assert_eq!(spaced.cmdline, "", "its folder is not what runs");
+}
+
+#[test]
 fn a_user_does_not_get_anothers_marks() {
     // the same program, run by two people: one must not answer for the other
     let h = busy();

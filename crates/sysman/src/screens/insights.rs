@@ -1,3 +1,4 @@
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
 use crate::ui::widgets::rows::menu_by_key;
@@ -599,6 +600,8 @@ impl Insights {
         let t = theme(cx);
         let tint = insight.severity.tone().colour(t);
         let (tab, link) = destination(insight);
+        let who = insight.target.who();
+        let card = who.and_then(|who| known_icon(who, &Icons::index(cx), 22.));
         let asked = match link.subject.clone() {
             Some(subject @ Subject::Process { .. }) => subject,
             _ => Subject::Event(insight.title.clone().into()),
@@ -615,6 +618,7 @@ impl Insights {
         .cursor_pointer()
         .hover(|d| d.bg(tint.opacity(0.13)))
         .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+        .children(card.map(|card| div().my_auto().child(card)))
         .child(
             div()
                 .flex_shrink_0()

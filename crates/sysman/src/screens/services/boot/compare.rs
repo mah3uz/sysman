@@ -21,13 +21,16 @@ use super::{Boot, colours, lane, phase_colour, second_ticks};
 use crate::data::boot::Recorded;
 use crate::data::boot::compare::{Comparison, How, Reading, Said, Start, UnitTime, Which, With};
 use crate::data::changes::{Change, Kind as Changed};
+use crate::data::desktop::Who;
+use crate::screens::processes::Icons;
 use crate::screens::processes::unit_logs_query;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::fold::fold;
-use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel;
@@ -378,11 +381,11 @@ impl Boot {
                 Which::This => Tone::Warning,
                 Which::Earlier => Tone::Quiet,
             };
+            let card = known_icon(Who::Unit(&f.name), &Icons::index(cx), 16.);
             let to = at(unit_logs_query(&f.name), f.at_us);
             line(
                 ("compare-failed", i),
-                IconName::CircleX,
-                tone.colour(t),
+                [glyph(IconName::CircleX, tone.colour(t), cx)].into_iter().chain(card),
                 failed(f),
                 only(f.which),
                 to,
@@ -432,7 +435,14 @@ impl Boot {
             };
             let to = at("unit:kernel".into(), d.when.to_us);
             let (icon, text) = device(d);
-            line(("compare-device", i), icon, colour, text, only(which), to, cx)
+            line(
+                ("compare-device", i),
+                [glyph(icon, colour, cx)],
+                text,
+                only(which),
+                to,
+                cx,
+            )
         });
         (lines.len() > 0).then(|| {
             panel::section(IconName::Usb, "Devices of one start only", cx)
@@ -459,8 +469,7 @@ fn only(which: Which) -> String {
 
 fn line(
     id: (&'static str, usize),
-    icon: IconName,
-    tint: gpui::Hsla,
+    front: impl IntoIterator<Item = AnyElement>,
     text: String,
     note: String,
     to: Link,
@@ -468,7 +477,7 @@ fn line(
 ) -> Stateful<Div> {
     let whole = text.clone();
     let said = format!("{text}, {note}");
-    link_line(id, icon, tint, text, cx)
+    link_line_of(id, front, text, cx)
         .aria_label(said)
         .truncate()
         .child(
@@ -493,8 +502,7 @@ fn change_line(i: usize, c: &Change, cx: &App) -> Stateful<Div> {
     };
     line(
         ("compare-change", i),
-        icon,
-        theme(cx).text_secondary,
+        [glyph(icon, theme(cx).text_secondary, cx)],
         text,
         when,
         to,
@@ -509,11 +517,11 @@ fn unit_line(i: usize, u: &UnitTime, cx: &App) -> Stateful<Div> {
         _ => t.text_secondary,
     };
     let icon = super::list::kind(&u.name).icon();
+    let card = known_icon(Who::Unit(&u.name), &Icons::index(cx), 16.);
     let to = at(unit_logs_query(&u.name), u.at_us);
     line(
         ("compare-unit", i),
-        icon,
-        tint,
+        [glyph(icon, tint, cx)].into_iter().chain(card),
         super::list::display_name(&u.name),
         unit(u),
         to,
@@ -539,8 +547,7 @@ fn said_line(i: usize, s: &Said, cx: &App) -> Stateful<Div> {
     let text = format!("{}: {}", s.source, s.text);
     line(
         ("compare-said-line", i),
-        IconName::TriangleAlert,
-        tone.colour(t),
+        [glyph(IconName::TriangleAlert, tone.colour(t), cx)],
         text,
         times,
         to,

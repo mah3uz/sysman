@@ -100,7 +100,11 @@ mod tests {
             text: String::new(),
             target,
         };
-        let times = Target::Times { from_us: 1, to_us: 9 };
+        let times = Target::Times {
+            from_us: 1,
+            to_us: 9,
+            behind: None,
+        };
         let (_, link) = item(Kind::FailedSignIns, times.clone()).screen();
         assert_eq!(
             link.subject,

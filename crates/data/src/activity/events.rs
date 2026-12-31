@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use super::subject::Who;
 use super::{Ask, Gather, Lane, LaneKind, Leads, Mark, Problem, Span, SpanKind, Subject, US, Why, base, has};
+use crate::desktop::Behind;
 use crate::history::{History, bucket_width};
 
 /// The journal's line and the collector's record of one account change come within this.
@@ -150,6 +151,7 @@ pub(super) fn crashes(history: &History, who: &Who, ask: &Ask) -> Result<Lane, P
             ended: Some(super::Ended::Failed),
             leads: Leads {
                 process: pid.map(|pid| (pid, e.t)),
+                behind: Behind::of(&e.data),
                 unit: unit.map(str::to_owned),
                 ..Leads::default()
             },

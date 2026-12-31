@@ -4,6 +4,10 @@ use std::process::Command;
 
 use crate::about::{Runs, is_interpreter, script};
 
+mod whose;
+
+pub use whose::{Behind, Program, Who};
+
 /// The kernel keeps this much of a program's name.
 pub const KEPT: usize = 15;
 

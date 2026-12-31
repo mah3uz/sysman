@@ -37,6 +37,7 @@ use crate::data::insights::Insight;
 use crate::data::live::Live;
 use crate::data::logs::now_us;
 use crate::data::units::{ActError, Id, Verb};
+use crate::screens::processes::Icons;
 use crate::ui::context::Link;
 use crate::ui::now::{Watch, follow};
 use crate::ui::shell::Tab;
@@ -195,6 +196,7 @@ struct Agreed {
 
 impl Help {
     pub fn new(live: Entity<Live>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         let watch = follow(cx);
         cx.observe(&watch, |this: &mut Self, _, cx| this.read_findings(cx))
             .detach();

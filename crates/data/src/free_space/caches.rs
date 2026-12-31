@@ -363,6 +363,10 @@ pub(super) fn apps(env: &Env, out: &Out) {
             item.removal = Removal::Trash;
         }
         item.running = running(env, &cache, &folder);
+        // models and an IDE's index are kept for any of several
+        if !matches!(rule.kind, Kind::Ide | Kind::Models) {
+            item.runs = rule.processes.first().map(ToString::to_string);
+        }
         item.program = Some(match rule.kind {
             Kind::Browser(browser) => browser.into(),
             Kind::Ide => "A JetBrains program".into(),

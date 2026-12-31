@@ -16,6 +16,7 @@ use schema::activity::{Activity as Recording, Lost};
 use schema::startup::clean;
 
 use crate::conn_history::Problem;
+use crate::desktop::{Behind, Program, Who};
 use crate::history::History;
 use crate::logs::{self, Stop};
 
@@ -24,6 +25,7 @@ pub use hourly::{Hour, PerHour, Suggestion, per_hour, subjects};
 pub use tree::{Node, Tree, tree};
 
 const US: i64 = 1_000_000;
+const UNNAMED: &str = "Unnamed program";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
@@ -62,7 +64,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LaneKind {
     SignIns,
     Rights,
@@ -108,6 +110,8 @@ impl Ended {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leads {
+    /// Whose name the title has where it is a sentence, `None` where nobody knows.
+    pub behind: Option<Behind>,
     pub line: Option<String>,
     /// PID and the second it was seen to start, as `Subject::Process` takes them.
     pub process: Option<(u32, i64)>,
@@ -418,10 +422,25 @@ fn base(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Whose name a mark has, `None` where that isn't known or it is of something else.
+pub fn who(kind: LaneKind, m: &Mark) -> Option<Who<'_>> {
+    match kind {
+        LaneKind::Programs => ran(&m.title, &m.detail).map(Who::Program),
+        _ => m.leads.behind.as_ref().map(Behind::who),
+    }
+}
+
+/// `command` is the program's file where its command line isn't known.
+pub fn ran<'a>(name: &'a str, command: &'a str) -> Option<Program<'a>> {
+    let file = command.strip_suffix(name).is_some_and(|folder| folder.ends_with('/'));
+    let program = if file { Program::file } else { Program::new };
+    (name != UNNAMED).then(|| program(name, command))
+}
+
 /// What a program is called: its name, else its file's.
 fn called<'a>(comm: &'a str, exe: &'a str) -> &'a str {
     match (comm, exe) {
-        ("", "") => "Unnamed program",
+        ("", "") => UNNAMED,
         ("", exe) => base(exe),
         (comm, _) => comm,
     }

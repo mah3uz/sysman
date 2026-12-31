@@ -11,12 +11,15 @@ use super::super::inspector::length;
 use super::super::list::Owner;
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Bad, Job, Started, When};
+use crate::data::desktop::{Program, Who};
 use crate::data::startup::clean;
 use crate::data::timers::{Outcome, Timer};
 use crate::data::units::Id;
 use crate::data::why::unescape;
+use crate::screens::processes::Icons;
 use crate::screens::processes::wall_clock;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::{RowLooks, card, no_app_icon};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, absent, number, text};
@@ -163,6 +166,16 @@ pub fn sentence_case(text: &str) -> String {
 }
 
 impl Row {
+    /// The unit or the program that runs, where it is one.
+    pub fn who(&self) -> Option<Who<'_>> {
+        match &self.item {
+            Item::Timer(t) if t.unit.is_empty() => Some(Who::Unit(&t.name)),
+            Item::Timer(t) => Some(Who::Unit(&t.unit)),
+            Item::Job(j) => Program::run_by(&j.command).map(Who::Program),
+            _ => None,
+        }
+    }
+
     pub fn timer(timer: Timer) -> Self {
         let run = timer.run.as_ref().and_then(|r| r.start_us);
         Self {
@@ -458,7 +471,8 @@ impl table::Col for Col {
 
     fn share(self) -> f32 {
         match self {
-            Self::Name | Self::Description => 1.,
+            Self::Name => 1.6,
+            Self::Description => 1.,
             Self::Schedule => 1.2,
             Self::Original => 0.8,
             _ => 0.,
@@ -510,6 +524,7 @@ pub struct Counts {
 }
 
 pub struct ScheduleRows {
+    pub looks: RowLooks<usize>,
     pub all: Vec<Row>,
     pub filter: Filter,
     pub selected: Option<Key>,
@@ -521,6 +536,7 @@ pub struct ScheduleRows {
 impl ScheduleRows {
     pub fn new(filter: Filter, selected: Option<Key>) -> Self {
         Self {
+            looks: RowLooks::default(),
             all: Vec::new(),
             filter,
             selected,
@@ -531,6 +547,7 @@ impl ScheduleRows {
     }
 
     pub fn rebuild(&mut self) {
+        self.looks = RowLooks::default();
         let mut shown: Vec<usize> = (0..self.all.len())
             .filter(|i| self.filter.takes(&self.all[*i]))
             .collect();
@@ -594,6 +611,8 @@ fn count(rows: &[Row], filter: &Filter) -> Counts {
         }),
     }
 }
+
+const ICON: f32 = 18.;
 
 impl table::Rows for ScheduleRows {
     type Col = Col;
@@ -670,6 +689,10 @@ impl table::Rows for ScheduleRows {
                 .items_center()
                 .gap(rem_px(6.))
                 .min_w_0()
+                .child(match r.who() {
+                    Some(who) => card(self.looks.of(row, who, &Icons::index(cx)), r.kind().icon(), ICON),
+                    None => no_app_icon(r.kind().icon(), ICON),
+                })
                 .child(div().min_w_0().truncate().child(r.name()))
                 .children(r.user().then(|| badge("user", t.text_secondary, cx).flex_shrink_0()))
                 .into_any_element(),

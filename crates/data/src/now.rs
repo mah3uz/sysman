@@ -8,10 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use journal::Entry;
 use journal::auth::auth_event;
 use journal::categories::ids;
-use journal::findings::{Detector, FindingKind};
+use journal::findings::{Detector, Finding, FindingKind};
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
 
+use super::desktop::{Behind, Program, Who};
 use super::events::{self, Event, Kind as EventKind};
 use super::history::{Bucket, History, bucket_width, db_path};
 use super::insights::{self, Severity};
@@ -64,9 +65,17 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     None,
-    Unit { name: String, user: bool },
+    Unit {
+        name: String,
+        user: bool,
+    },
     Alert(Event),
-    Times { from_us: u64, to_us: u64 },
+    Times {
+        from_us: u64,
+        to_us: u64,
+        /// What all of them happened to.
+        behind: Option<Behind>,
+    },
     Mount(String),
 }
 
@@ -79,6 +88,16 @@ pub struct Item {
 }
 
 impl Item {
+    /// Whose card stands beside its words.
+    pub fn who(&self) -> Option<Who<'_>> {
+        match &self.target {
+            Target::Unit { name, .. } => Some(Who::Unit(name)),
+            Target::Alert(event) => event.behind.as_ref().map(Behind::who),
+            Target::Times { behind, .. } => behind.as_ref().map(Behind::who),
+            _ => None,
+        }
+    }
+
     pub fn means(&self) -> &'static str {
         match self.kind {
             Kind::FailedUnit => "A program that works in the background stopped with an error.",
@@ -292,6 +311,17 @@ fn names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
     out
 }
 
+/// The one program or service that all of these are about.
+fn behind(findings: &[&Finding]) -> Option<Behind> {
+    let of = |f: &Finding| {
+        let text = |name: &str| f.data.get(name).filter(|text| !text.is_empty()).cloned();
+        let program = text("comm").map(|name| Behind::program(Program::new(&name, "")));
+        program.or_else(|| text("unit").map(Behind::Unit))
+    };
+    let first = of(findings.first()?)?;
+    findings.iter().all(|f| of(f).as_ref() == Some(&first)).then_some(first)
+}
+
 fn listed(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(NAMES).map(|n| clean(n)).collect();
     let more = if names.len() > NAMES { " and others" } else { "" };
@@ -412,6 +442,7 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
             Target::Times {
                 from_us: from.first_us,
                 to_us: to,
+                behind: behind(&kills),
             },
         );
     }
@@ -433,6 +464,7 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
             Target::Times {
                 from_us: from.first_us,
                 to_us: to,
+                behind: behind(&crashes),
             },
         );
     }
@@ -448,6 +480,7 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
             Target::Times {
                 from_us: first,
                 to_us: last,
+                behind: None,
             },
         );
     }

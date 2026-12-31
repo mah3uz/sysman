@@ -18,12 +18,15 @@ use gpui_kit_assets::IconName;
 
 use crate::data::live::Live;
 use crate::data::prefs::prefs;
+use crate::screens::processes::Icons;
 use crate::ui::actions::commands;
 use crate::ui::context::{Link, Subject};
+use crate::ui::looks::Looks as _;
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::{self, card};
 use crate::ui::widgets::keys::keys;
 use crate::ui::widgets::rows::{cell, row, rows};
 use crate::ui::widgets::sheet::sheet;
@@ -33,6 +36,7 @@ use rank::{Score, score};
 use recent::Recent;
 use sources::{Entry, Go, Kind, Source};
 
+const CARD: f32 = 16.;
 const WIDTH: f32 = 680.;
 const HEIGHT: f32 = 460.;
 const WORD: f32 = 74.;
@@ -57,6 +61,7 @@ struct Palette {
 }
 
 pub fn open(live: Entity<Live>, window: &mut Window, cx: &mut App) {
+    Icons::want(cx);
     let commands = commands();
     let can = |c: &crate::ui::actions::Binding| !c.on_screen || window.is_action_available(c.action.as_ref(), cx);
     let mut entries = {
@@ -285,7 +290,14 @@ impl Palette {
         let t = theme(cx);
         let e = &self.entries[self.found[at]];
         row(("found", at), at == self.selected, cx)
-            .child(Icon::new(e.icon).small().text_color(t.text_secondary))
+            .child(match &e.behind {
+                Some(behind) => card(Icons::index(cx).who(behind.who()), e.icon, CARD),
+                None => app_icon::room(CARD)
+                    .flex()
+                    .justify_center()
+                    .child(Icon::new(e.icon).small().text_color(t.text_secondary))
+                    .into_any_element(),
+            })
             .child(div().flex_shrink_0().max_w_1_2().truncate().child(e.name.clone()))
             .child(
                 div()

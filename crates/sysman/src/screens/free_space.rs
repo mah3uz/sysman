@@ -25,11 +25,15 @@ use gpui_kit_assets::IconName;
 pub(crate) use self::foot::foot;
 use self::store::{Look, Store, store};
 use crate::charts::format::bytes;
+use crate::data::desktop::{Program, Who};
 use crate::data::free_space::{self, Group, Item, Removal, Way, item_at, projects, totals};
 use crate::screens::disk_map::{modified_text, now_s};
+use crate::screens::processes::Icons;
+use crate::ui::looks::Looks as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
+use crate::ui::widgets::app_icon::{card, no_app_icon};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
@@ -56,6 +60,8 @@ const WITH_HOW: f32 = 600.;
 const GROUPS: [Group; 3] = [Group::ComesBack, Group::LosesPast, Group::LookFirst];
 /// Several build folders stand under one line.
 const SEVERAL: usize = 2;
+
+const CARD: f32 = 22.;
 
 struct Kind {
     icon: IconName,
@@ -103,6 +109,35 @@ fn way_icon(item: &Item) -> IconName {
         Way::Program => IconName::AppWindow,
         Way::ByItself => IconName::Clock,
     }
+}
+
+/// The program or tool whose card stands beside it.
+fn who(item: &Item) -> Option<Who<'_>> {
+    let runs = item.runs.as_deref()?;
+    Some(Who::Program(Program::new(runs, "")))
+}
+
+/// On a plain card, for what is of no program that is known.
+fn glyph(item: &Item) -> IconName {
+    match item.id.as_str() {
+        "trash" => IconName::Trash,
+        "journal" => IconName::FileText,
+        "core-dumps" => IconName::Skull,
+        "packages" => IconName::Blocks,
+        "kernels" => IconName::CircuitBoard,
+        _ if item.program.is_some() => IconName::AppWindow,
+        _ => IconName::Folder,
+    }
+}
+
+fn beside(card: AnyElement, words: Div) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(10.))
+        .child(card)
+        .child(words.flex_1().min_w_0())
 }
 
 fn up_to(n: u64) -> String {
@@ -207,6 +242,7 @@ impl Focusable for FreeSpace {
 
 impl FreeSpace {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         let store = store(cx);
         cx.observe(&store, |this: &mut Self, store, cx| {
             let work = store.read(cx).work.is_some();
@@ -740,7 +776,7 @@ impl FreeSpace {
             Line::Fold,
             label,
             front.into_any_element(),
-            Self::words(name, says.into(), cx),
+            beside(no_app_icon(IconName::Folder, CARD), Self::words(name, says.into(), cx)),
             how,
             None,
             (Some(sum), Group::LookFirst),
@@ -823,6 +859,12 @@ impl FreeSpace {
             id: id.to_owned(),
             inside,
         };
+        let icons = Icons::index(cx);
+        let card = match who(item) {
+            Some(who) => card(icons.who(who), IconName::AppWindow, CARD),
+            None => no_app_icon(glyph(item), CARD),
+        };
+        let words = beside(card, words);
         self.row(line, label, front, words, how, age, of, room, cx)
             .test_support()
             .into_any_element()

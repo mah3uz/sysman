@@ -4,8 +4,11 @@ use std::net::IpAddr;
 use rusqlite::types::ValueRef;
 
 use super::subject::Who;
-use super::{Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, US, Why, called, has, number};
+use super::{
+    Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, UNNAMED, US, Why, called, has, number,
+};
 use crate::conn_history::{HOUR, MINUTES_S};
+use crate::desktop::{Behind, Program};
 use crate::format::{bytes, plural};
 use crate::history::History;
 
@@ -15,6 +18,7 @@ struct Owner {
     uid: Option<u32>,
     program: Option<String>,
     unit: Option<String>,
+    behind: Option<Behind>,
 }
 
 pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Problem> {
@@ -73,6 +77,7 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
                         uid: owner.uid,
                         program: owner.program.clone(),
                     }),
+                    behind: owner.behind.clone(),
                     unit: owner.unit.clone(),
                     ..Leads::default()
                 },
@@ -123,8 +128,22 @@ fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> 
             Subject::Process { .. } => false,
         };
         if is {
+            let behind = match &program {
+                Some((exe, comm)) => {
+                    (called(comm, exe) != UNNAMED).then(|| Behind::program(Program::file(called(comm, exe), exe)))
+                }
+                None => unit.clone().map(Behind::Unit),
+            };
             let program = program.map(|(exe, comm)| called(&comm, &exe).to_owned());
-            owners.insert(r.get(0)?, Owner { uid, program, unit });
+            owners.insert(
+                r.get(0)?,
+                Owner {
+                    uid,
+                    program,
+                    unit,
+                    behind,
+                },
+            );
         }
     }
     Ok(owners)

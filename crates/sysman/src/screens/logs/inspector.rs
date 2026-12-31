@@ -1,3 +1,6 @@
+use crate::data::desktop::{Program, Who};
+use crate::screens::processes::Icons;
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::ring::stop;
 use gpui::{
@@ -100,6 +103,11 @@ impl Logs {
                 .unwrap_or_default()
         };
         let inspected = self.inspected.as_ref().filter(|i| i.row == row);
+        let who = match from.ends_with(".service") {
+            true => Who::Unit(&from),
+            false => Who::Program(Program::new(&from, "")),
+        };
+        let card = known_icon(who, &Icons::index(cx), 18.);
         let header = state_line(
             priority_tone(priority).colour(t),
             priority_label(priority),
@@ -153,7 +161,15 @@ impl Logs {
                             .flex()
                             .flex_col()
                             .gap(rem_px(8.))
-                            .child(header)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(rem_px(8.))
+                                    .children(card)
+                                    .child(header.flex_1().min_w_0()),
+                            )
                             .child(message)
                             .children(times)
                             .children(now)
