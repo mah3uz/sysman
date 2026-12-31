@@ -1,12 +1,14 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
 
-use gpui::{Entity, Modifiers, Pixels, Point, Role, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext, Entity, Modifiers, Pixels, Point, Role, TestAppContext, VisualTestContext, px, size};
 use gpui_base::test_support::ElementSnapshot;
 use gpui_component::WindowExt;
 
+use super::FreeSpace;
 use super::names::promise;
 use super::store::{Look, Source, Store, store};
 use super::work::told;
@@ -724,4 +726,42 @@ fn another_disk_than_the_one_above_is_named(cx: &mut TestAppContext) {
         .store
         .update(scene.cx, |s, _| s.work.as_mut().unwrap().summary = Some(done));
     assert!(told(&scene).starts_with("/mnt/archive: "), "{}", told(&scene));
+}
+
+#[gpui::test]
+fn the_page_is_drawn_again_each_minute_for_the_ages_in_it(cx: &mut TestAppContext) {
+    let scene = page(cx);
+    let drawn = Rc::<Cell<usize>>::default();
+    let count = drawn.clone();
+    let _page = scene.cx.update(|_, cx| {
+        let page = cx.new(FreeSpace::new);
+        cx.observe(&page, move |_, _| count.set(count.get() + 1)).detach();
+        page
+    });
+    settle(scene.cx);
+    let before = drawn.get();
+    for minute in 1..4 {
+        scene.cx.executor().advance_clock(Duration::from_secs(60));
+        scene.cx.run_until_parked();
+        assert_eq!(drawn.get(), before + minute);
+    }
+}
+
+#[gpui::test]
+fn a_row_keeps_its_height_whatever_its_age_is(cx: &mut TestAppContext) {
+    let ages = [10, 59 * 60, 23 * 3600, 6 * 86_400, 200 * 86_400];
+    let shown = ["firefox", "packages", "maps", "previews", "journal"];
+    let mut items = made_up::items();
+    for (id, age) in shown.iter().zip(ages) {
+        let item = items.iter_mut().find(|i| i.id == *id).unwrap();
+        item.newest = Some(SystemTime::now() - Duration::from_secs(age));
+    }
+    let mut scene = page_of(items, cx);
+    scene.store.update(scene.cx, |s, cx| s.tick("maps", true, cx));
+    for width in [860., 1000., 1280.] {
+        scene.cx.simulate_resize(size(px(width), px(900.)));
+        settle(scene.cx);
+        let heights = shown.map(|id| scene.find(&format!("free-space-{id}")).unwrap().bounds().size.height);
+        assert!(heights.iter().all(|h| *h == heights[0]), "{width}: {heights:?}");
+    }
 }
