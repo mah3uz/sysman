@@ -19,7 +19,7 @@ use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::mark::{Tone, ToneColour as _, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::note;
-use crate::ui::widgets::state::command;
+use crate::ui::widgets::state::to_copy;
 use crate::ui::widgets::text::{body_said, footnote_said, mono};
 
 impl Help {
@@ -133,16 +133,6 @@ fn with_commands(lines: &[String]) -> Vec<(String, Option<String>)> {
     all
 }
 
-fn to_copy(text: &str, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(rem_px(4.))
-        .py(rem_px(6.))
-        .children(command(text.to_owned(), cx))
-}
-
 fn of_part(kept: &Part, cx: &App) -> Div {
     let lines = kept.lines.iter().enumerate();
     let part = match &*kept.title {
@@ -155,7 +145,7 @@ fn of_part(kept: &Part, cx: &App) -> Div {
             part.gap(gpui::px(2.)).children(rows.map(|(n, (says, command))| {
                 let (title, detail) = split(&says);
                 let row = step(n == 0, title.to_owned(), detail.to_owned(), cx);
-                let command = command.map(|text| to_copy(&text, cx));
+                let command = command.map(|text| to_copy(text, cx).py(rem_px(6.)));
                 div().id(("help-try", n)).child(row).children(command)
             }))
         }
@@ -177,6 +167,6 @@ fn recorded(text: &str, cx: &App) -> Div {
         div()
             .id(("help-recorded", n))
             .children((!says.is_empty()).then(|| footnote_said(says, cx)))
-            .children(command.map(|text| to_copy(&text, cx)))
+            .children(command.map(|text| to_copy(text, cx).py(rem_px(6.))))
     }))
 }

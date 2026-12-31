@@ -150,8 +150,8 @@ pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
         "starting" => state = State::Starting,
         "idle" => {}
         "signin" => {
-            let said = Trouble::NeedsLogin("Authentication required".into());
-            state = ending(Some(words::notice(&said, MARLO)));
+            let notice = words::not_signed_in(MARLO, Some("marlo login"));
+            state = ended(notice, Some("Authentication required"));
         }
         "network" => state = ending(Some(words::no_network(MARLO))),
         "silent" => {

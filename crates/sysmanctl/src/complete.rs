@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::io::Write;
-use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,8 +38,6 @@ const TIMES: [(&str, &str); 7] = [
 const SCREENS: [&str; 4] = ["disk", "processes", "logs", "explorer"];
 const KINDS: [&str; 5] = ["alert", "oom", "port", "crash", "boot_end"];
 /// Those sysman can install, known here because asking for them runs other programs.
-const OFFERED: [&str; 4] = ["Claude", "Codex", "OpenCode", "goose"];
-
 pub fn run(args: &[String]) {
     std::panic::set_hook(Box::new(|_| {}));
     let [program, at, dashes, words @ ..] = args else {
@@ -244,18 +241,12 @@ fn sysmanctl(before: &[&str], line: &[&str], out: &Out) {
         ]),
         Command::Assistants => match positionals[..] {
             [] => out.give([
-                ("list", "each one, and what comes next"),
-                ("connect", "install or connect one"),
-                ("update", "one, or all"),
-                ("check", "whether it starts"),
-                ("remove", "take away what sysman installed"),
+                ("list", "each one, and what connects it"),
                 ("first", "the one Ask uses first"),
             ]),
-            [sub] => {
-                let found = sysman_data::agent::present();
-                let ready: Vec<&str> = found.iter().filter(|a| a.hosting.is_ok()).map(|a| a.name).collect();
-                let root = sysman_config::data_dir().join("assistants");
-                out.names(assistant_names(sub, &ready, &root));
+            ["first"] => {
+                let ready = sysman_data::agent::present().into_iter().filter(|a| a.hosting.is_ok());
+                out.names(ready.map(|a| (a.name.to_lowercase(), a.name.to_owned())));
             }
             _ => {}
         },
@@ -284,9 +275,6 @@ fn options_of(command: Command, sub: Option<&str>) -> Vec<&'static str> {
     let own: &[&str] = match command {
         Command::Agent if sub == Some("setup") => return vec!["--for", "--replace", "--help"],
         Command::Agent | Command::Mcp => return vec!["--help"],
-        Command::Assistants if matches!(sub, Some("connect" | "install" | "update" | "remove")) => {
-            return vec!["--json", "--yes", "--help"];
-        }
         Command::Assistants => return vec!["--json", "--help"],
         Command::Processes => &["--by"],
         Command::Services => &["--failed", "--all", "--user"],
@@ -348,24 +336,6 @@ fn values(command: Option<Command>, option: &str, out: &Out) {
     }
 }
 
-fn assistant_names(sub: &str, ready: &[&str], root: &Path) -> Vec<(String, String)> {
-    let installed = |name: &str| {
-        let versions = std::fs::read_dir(root.join(name.to_lowercase()));
-        versions
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|v| v.path().join("sysman.json").is_file())
-    };
-    let names: Vec<&str> = match sub {
-        "connect" | "install" => OFFERED.into_iter().filter(|n| !ready.contains(n)).collect(),
-        "update" | "remove" => OFFERED.into_iter().filter(|n| installed(n)).collect(),
-        "check" | "first" => ready.to_vec(),
-        _ => vec![],
-    };
-    names.into_iter().map(|n| (n.to_lowercase(), n.to_owned())).collect()
-}
-
 fn about(option: &str) -> &'static str {
     match option {
         "--json" => "one JSON object instead of text",
@@ -384,7 +354,6 @@ fn about(option: &str) -> &'static str {
         "--files" => "the log files",
         "--for" => "one agent only",
         "--replace" => "also over pages you changed",
-        "--yes" => "do not ask",
         "--title" => "what the problem is",
         "--moment" => "when it happened",
         "--unit" => "a service or unit",
@@ -679,40 +648,11 @@ mod tests {
             ["yes", "no", "unknown"]
         );
         assert_eq!(offered("sysmanctl", "sysmanctl agent "), ["status", "setup", "remove"]);
+        assert_eq!(offered("sysmanctl", "sysmanctl assistants "), ["list", "first"]);
         assert_eq!(offered("sysmanctl", "sysmanctl processes --by m"), ["memory"]);
         assert!(offered("sysmanctl", "sysmanctl why sl").contains(&"slow".into()));
         assert!(!offered("sysmanctl", "sysmanctl case show c1 -").contains(&"--fix".into()));
         assert!(commands().all(|(name, about)| !name.is_empty() && !about.is_empty()));
-    }
-
-    #[test]
-    fn an_assistant_is_offered_only_where_the_command_can_do_something_with_it() {
-        assert_eq!(
-            offered("sysmanctl", "sysmanctl assistants "),
-            ["list", "connect", "update", "check", "remove", "first"]
-        );
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("codex/1.0")).unwrap();
-        std::fs::write(root.path().join("codex/1.0/sysman.json"), "{}").unwrap();
-        let names = |sub| {
-            let all = assistant_names(sub, &["Claude"], root.path());
-            all.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
-        };
-        assert_eq!(names("connect"), ["codex", "opencode", "goose"]);
-        assert_eq!(names("remove"), ["codex"]);
-        assert_eq!(names("update"), ["codex"]);
-        assert_eq!(names("first"), ["claude"]);
-    }
-
-    #[test]
-    fn the_names_and_folders_kept_here_are_those_sysman_installs() {
-        let catalogue = include_str!("../../data/src/agent/setup/catalogue.rs");
-        let of = |key: &str| {
-            let after = catalogue.split(key).skip(1);
-            after.filter_map(|s| s.split('"').next()).collect::<Vec<_>>()
-        };
-        assert_eq!(of("\n            name: \""), OFFERED);
-        assert_eq!(of("\n            id: \""), OFFERED.map(str::to_lowercase));
     }
 
     #[test]

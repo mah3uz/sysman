@@ -4,6 +4,7 @@ mod assistant;
 mod cards;
 pub mod cases;
 mod changed;
+mod connect;
 mod earlier;
 mod files;
 mod guard;
@@ -47,7 +48,7 @@ use crate::data::live::Live;
 use crate::data::logs::now_us;
 use crate::data::units::{ActError, Id, Verb};
 use crate::screens::processes::Icons;
-use crate::ui::assistants::{Assistants, assistants, told};
+use crate::ui::assistants::{Assistants, Connecting, assistants};
 use crate::ui::context::Link;
 use crate::ui::now::{Returned, Watch, cases_changed, follow, follow_cases};
 use crate::ui::shell::Tab;
@@ -210,8 +211,7 @@ pub struct Help {
     assistants: Entity<Assistants>,
     /// It is said that only an assistant looks at files, before one is picked for nobody.
     explains: bool,
-    /// One was set up while the first page was open, so its end is said there too.
-    set_up_here: bool,
+    connecting: Connecting,
     ready: Option<cards::Ready>,
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
@@ -257,7 +257,7 @@ impl Help {
         cases_changed(cx);
         let assistants = assistants(cx);
         cx.observe(&assistants, |this: &mut Self, all, cx| {
-            this.set_up_here |= all.read(cx).at_work().is_some();
+            this.connecting.follow(all.read(cx));
             cx.notify();
         })
         .detach();
@@ -305,7 +305,7 @@ impl Help {
             boxes: None,
             writing: None,
             agreed: Agreed::default(),
-            set_up_here: assistants.read(cx).at_work().is_some(),
+            connecting: Connecting::at_first(),
             assistants,
             explains: false,
             ready: None,
@@ -395,14 +395,16 @@ impl Help {
             (self.at_end, self.news) = (!looks, looks);
             (self.pending, self.bring) = (None, None);
             self.open.clear();
-            (self.explains, self.set_up_here) = (false, false);
+            self.explains = false;
+            self.connecting = Connecting::at_first();
             if !looks {
                 return;
             }
         }
         if now.round != before.round {
             self.open.clear();
-            (self.explains, self.set_up_here) = (false, false);
+            self.explains = false;
+            self.connecting = Connecting::at_first();
         }
         if now.offered && !before.offered {
             self.bring = Some(Row::Offer);
@@ -625,6 +627,12 @@ impl Help {
                 }
             })
             .detach();
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.connecting.any() {
+                    this.assistants.update(cx, |all, cx| all.look(cx));
+                }
+            })
+            .detach();
         }
         self.agree(window, cx);
     }
@@ -844,9 +852,9 @@ impl Render for Help {
             .when(!self.alone, |d| d.child(bar))
             .children(self.spoken(cx).map(|said| announced("help-announce", said)))
             .children(
-                told(self.assistants.read(cx))
-                    .filter(|_| self.set_up_here)
-                    .map(|said| announced("help-announce-assistant", said)),
+                self.connecting
+                    .came()
+                    .map(|name| announced("help-announce-assistant", format!("{name} is connected."))),
             )
             .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(

@@ -124,7 +124,7 @@ const PLACES: [(&str, &str, Tab); 23] = [
     ),
     (
         "Assistants",
-        "assistant Claude Codex Antigravity Gemini OpenCode goose local model AI connect install update remove disconnect sign in account Ask",
+        "assistant Claude Codex Gemini OpenCode goose AI connect command install sign in account Ask",
         Tab::Assistants,
     ),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
@@ -1018,10 +1018,13 @@ fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab != Tab::Assistants {
+            self.assistants.leave();
+        }
         let body = match self.tab {
             Tab::General => self.general(cx),
             Tab::CanSee => self.can_see_page(cx),
-            Tab::Assistants => self.assistants_page(cx),
+            Tab::Assistants => self.assistants_page(window, cx),
             Tab::Collector => self.collector(window, cx),
             Tab::Storage => {
                 let keeping = self.form.update(cx, |form, cx| form.keeping(window, cx));

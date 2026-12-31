@@ -142,6 +142,16 @@ pub fn command(text: impl Into<SharedString>, cx: &App) -> [AnyElement; 2] {
     ]
 }
 
+/// [`command`] as a line of its own.
+pub fn to_copy(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(4.))
+        .children(command(text, cx))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::AssetSource;

@@ -54,7 +54,7 @@ fn completed(command: &str) -> Words {
     let subs: &[&str] = match command {
         "case" => &["", "list", "show", "add", "note", "tried", "close", "remove"],
         "agent" => &["", "setup"],
-        "assistants" => &["", "list", "connect", "update", "check", "remove", "first"],
+        "assistants" => &["", "list", "first"],
         _ => &[""],
     };
     let mut all = Words::new();

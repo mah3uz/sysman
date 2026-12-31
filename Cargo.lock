@@ -6289,7 +6289,6 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -7200,13 +7199,10 @@ dependencies = [
  "image",
  "jiff",
  "libc",
- "lzma-rust2",
  "md-5",
  "regex",
  "rusqlite",
  "rustix",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7215,7 +7211,6 @@ dependencies = [
  "sysman-redact",
  "sysman-schema",
  "sysman-store",
- "tar",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "ureq",
@@ -7367,16 +7362,6 @@ dependencies = [
  "core-foundation-sys",
  "libc",
  "objc",
-]
-
-[[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
- "libc",
 ]
 
 [[package]]
@@ -7933,8 +7918,6 @@ dependencies = [
  "base64 0.23.1",
  "log",
  "percent-encoding",
- "rustls",
- "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
 ]

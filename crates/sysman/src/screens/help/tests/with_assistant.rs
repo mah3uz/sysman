@@ -510,7 +510,7 @@ fn only_in_a_terminal() -> Choice {
         name: "Goose",
         program: "/nonexistent".into(),
         version: None,
-        hosting: Err(crate::data::agent::Missing::NotTried),
+        hosting: Err(crate::data::agent::Missing::Hold),
     })
 }
 

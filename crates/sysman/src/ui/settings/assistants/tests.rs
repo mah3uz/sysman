@@ -2,10 +2,9 @@ use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
 use gpui_component::WindowExt;
 
 use super::*;
-use crate::data::agent::setup::{Outcome, Problem};
-use crate::ui::assistants::scene::{claude, ready};
+use crate::data::agent::need::{NEEDS_NODE, made_up};
 use crate::ui::assistants::tests::Fake;
-use crate::ui::settings::open_assistants;
+use crate::ui::settings::{open_assistants, open_storage};
 use crate::ui::shell::{settle, test_window};
 use crate::ui::widgets::{met, nameless, press};
 
@@ -51,85 +50,112 @@ fn clicks(label: &str, times: usize, cx: &mut VisualTestContext) {
     }
 }
 
+const COPY: &str = "Copy the command";
+
+fn command() -> String {
+    made_up("Claude", State::NotConnected, true)
+        .step
+        .unwrap()
+        .command
+        .unwrap()
+}
+
 #[gpui::test]
-fn one_click_connects_and_a_double_click_does_no_more(cx: &mut TestAppContext) {
+fn the_command_appears_with_the_click_which_starts_nothing(cx: &mut TestAppContext) {
     let (fake, cx) = shown(|_| {}, cx);
     let before = said(cx);
-    let fetches = fetches(claude().download.as_ref().unwrap());
     assert!(
-        before.contains(&fetches),
-        "it is fetched without having been said: {before}"
+        before.contains("Claude: Not connected") && !before.contains(COPY),
+        "{before}"
     );
+    let looked = fake.counts()[1];
     clicks("Connect Claude", 2, cx);
-    assert_eq!(fake.asked(), ["start Claude"]);
-    let all = cx.update(|_, cx| assistants(cx));
-    assert!(
-        !all.read_with(cx, |all, _| all.stopping()),
-        "the second click stopped it"
-    );
     let now = said(cx);
-    assert!(now.contains("Fetching the connector"), "{now}");
-
-    click("Stop setting up Claude", cx);
-    assert!(all.read_with(cx, |all, _| all.stopping()));
-    cx.update(|_, cx| fake.ends(Outcome::Stopped, cx));
-    settle(cx);
-    assert!(said(cx).contains("Nothing was changed"));
-    click("Connect Claude", cx);
-    assert_eq!(fake.asked().len(), 2);
-}
-
-#[gpui::test]
-fn a_failure_says_why_and_can_be_tried_again(cx: &mut TestAppContext) {
-    let (fake, cx) = shown(
-        |fake| *fake.outcome.lock().unwrap() = Some(Outcome::Failed(Problem::NoNetwork)),
-        cx,
+    assert!(
+        now.contains("Run this in a terminal."),
+        "a double click closed it again: {now}"
     );
-    click("Connect Claude", cx);
-    assert!(said(cx).contains(&Problem::NoNetwork.text()));
-    click("Try again to set up Claude", cx);
-    assert_eq!(fake.asked().len(), 2);
+    assert_eq!(fake.counts()[1], looked, "a program was run for a click");
+    click(COPY, cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(command()));
 }
 
 #[gpui::test]
-fn closing_settings_stops_nothing(cx: &mut TestAppContext) {
+fn it_becomes_connected_by_itself_once_the_command_was_run(cx: &mut TestAppContext) {
     let (fake, cx) = shown(|_| {}, cx);
     click("Connect Claude", cx);
-    cx.update(|window, cx| window.close_all_dialogs(cx));
-    settle(cx);
-    let all = cx.update(|_, cx| assistants(cx));
-    assert!(all.read_with(cx, |all, _| all.at_work().is_some() && !all.stopping()));
-    cx.update(|_, cx| fake.ends(Outcome::Done, cx));
-    settle(cx);
-    cx.update(|_, cx| open_assistants(cx));
-    settle(cx);
-    assert!(said(cx).contains("Ready. Continue with Claude in Ask."));
+    fake.runs_the_command();
+    Fake::wait(cx);
+    let now = said(cx);
+    assert!(now.contains("Claude: Connected. Ready to use in Ask."), "{now}");
+    assert!(!now.contains(COPY), "the row stays open");
+    assert!(fake.is_quiet(cx), "it still looks for what is there");
 }
 
 #[gpui::test]
-fn nothing_is_removed_before_the_user_agrees(cx: &mut TestAppContext) {
-    let (fake, cx) = shown(|fake| fake.offers.lock().unwrap()[0] = ready(claude()), cx);
-    click("Details of Claude", cx);
-    click("Disconnect Claude", cx);
-    assert!(fake.asked().is_empty());
-    let question = removing("Claude", &ready(claude()).installed.unwrap());
-    assert!(
-        question
-            .explain
-            .contains("Your own Claude, its settings and your login stay")
-    );
-    cx.simulate_keystrokes("escape");
+fn one_that_is_found_but_can_not_run_says_why_and_stays_open(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|_| {}, cx);
+    click("Connect Claude", cx);
+    fake.runs_the_command();
+    fake.is("Claude", State::NeedsNode);
+    Fake::wait(cx);
+    let now = said(cx);
+    assert!(now.contains(NEEDS_NODE) && now.contains("Not connected"), "{now}");
+}
+
+// looking on where nobody sees it would cost power for nothing
+#[gpui::test]
+fn closing_the_row_another_page_or_settings_ends_the_looking(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|_| {}, cx);
+    click("Connect Claude", cx);
+    assert!(!fake.is_quiet(cx));
+    click("Cancel connecting Claude", cx);
+    assert!(fake.is_quiet(cx), "the row is closed");
+
+    click("Connect Claude", cx);
+    assert!(!fake.is_quiet(cx));
+    cx.update(|_, cx| open_storage(cx));
     settle(cx);
-    assert!(fake.asked().is_empty(), "Escape is a no");
-    click("Disconnect Claude", cx);
-    click("Disconnect", cx);
-    assert_eq!(fake.asked(), ["remove Claude"]);
-    assert!(said(cx).contains("Disconnected. Your own Claude and your login stay."));
+    assert!(fake.is_quiet(cx), "another page is shown");
+
+    cx.update(|_, cx| open_assistants(cx));
+    settle(cx);
+    click("Connect Claude", cx);
+    assert!(!fake.is_quiet(cx));
+    cx.update(|window, cx| window.close_all_dialogs(cx));
+    settle(cx);
+    assert!(fake.is_quiet(cx), "Settings is closed");
+}
+
+#[gpui::test]
+fn coming_back_to_the_window_finds_what_was_added_without_a_click(cx: &mut TestAppContext) {
+    let (fake, cx) = shown(|_| {}, cx);
+    cx.deactivate_window();
+    settle(cx);
+    fake.runs_the_command();
+    fake.is("goose", State::Connected);
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
+    let now = said(cx);
+    assert!(
+        now.contains("Claude: Connected") && now.contains("goose: Connected"),
+        "{now}"
+    );
+}
+
+#[gpui::test]
+fn one_that_is_not_here_has_only_the_page_of_its_maker(cx: &mut TestAppContext) {
+    let (_, cx) = shown(|_| {}, cx);
+    assert!(!said(cx).contains("Connect goose"));
+    click("How to install goose, in the browser", cx);
+    let page = made_up("goose", State::Absent, true).step.unwrap().page;
+    assert_eq!(cx.opened_url().as_deref(), page);
 }
 
 #[gpui::test]
 fn it_works_with_the_keys_alone_and_all_of_it_has_a_name(cx: &mut TestAppContext) {
-    let (fake, cx) = shown(|_| {}, cx);
+    let (_, cx) = shown(|_| {}, cx);
     assert_eq!(nameless(&met(cx)), Vec::<String>::new());
     let reached = (0..40).any(|_| {
         cx.simulate_keystrokes("tab");
@@ -140,14 +166,15 @@ fn it_works_with_the_keys_alone_and_all_of_it_has_a_name(cx: &mut TestAppContext
     });
     assert!(reached, "Tab never comes to it");
     press("space", cx);
-    assert_eq!(fake.asked(), ["start Claude"]);
     settle(cx);
     let all = met(cx);
-    let stop = all
-        .iter()
-        .find(|e| e.label() == Some("Stop setting up Claude"))
-        .unwrap();
-    assert_eq!(stop.focused(), Some(true), "the keys are lost with the button");
+    assert_eq!(nameless(&all), Vec::<String>::new());
+    let cancel = all.iter().find(|e| e.label() == Some("Cancel connecting Claude"));
+    assert_eq!(
+        cancel.unwrap().focused(),
+        Some(true),
+        "the keys are lost with the button"
+    );
 }
 
 #[gpui::test]
@@ -160,13 +187,10 @@ fn which_one_ask_uses_first_can_be_chosen_once_there_is_a_choice(cx: &mut TestAp
             .find(|l| l.starts_with("Use first"));
         label.map(str::to_owned)
     };
-    let (fake, cx) = shown(|fake| fake.offers.lock().unwrap()[0] = ready(claude()), cx);
+    let (fake, cx) = shown(|fake| fake.is("Claude", State::Connected), cx);
     assert_eq!(first(cx), None, "one alone is no choice");
     let all = cx.update(|_, cx| assistants(cx));
-    {
-        let mut offers = fake.offers.lock().unwrap();
-        offers[1] = ready(offers[1].clone());
-    }
+    fake.is("Codex", State::Connected);
     all.update(cx, |all, cx| all.look(cx));
     settle(cx);
     assert_eq!(first(cx).as_deref(), Some("Use first: Claude"));
