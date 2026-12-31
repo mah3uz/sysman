@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 use journal::patterns::{Patterns, TemplateId, more_than_before, new_since};
 
 use super::facts::*;
+use super::failed::{looping, reason};
+use super::said::Clue;
 use super::world::{Body, Facts, News, Seen, World};
 use super::{Source, Thing};
-use crate::data::changes::Changes;
+use crate::data::changes::{self, Changes, Kind};
 use crate::data::units::Id;
+use crate::data::units::log::Failed;
 
 const POLL: Duration = Duration::from_millis(50);
 const LOG_BUDGET: Duration = Duration::from_secs(15);
@@ -23,12 +26,12 @@ const AROUND_US: u64 = 15 * 60_000_000;
 const AFTER_US: u64 = 2 * 60_000_000;
 const MAX_RECENT: usize = 2_000;
 const MAX_DETAILS: usize = 40;
+const MAX_RUNS: usize = 6;
 const TOP: usize = 3;
 const WARNING: u8 = 4;
 
 pub enum Part {
     Units(bool, Read<Vec<UnitFact>>),
-    Detail(Id, Read<UnitFact>),
     Programs(Vec<ProcessFact>, Option<String>),
     Devices(Read<Vec<DeviceFact>>),
     Sound(Read<Option<DeviceFact>>),
@@ -41,6 +44,11 @@ pub enum Part {
     StartUp(Read<StartUp>),
     Holders(String, Read<Vec<Holder>>),
     About(Vec<String>),
+    Run(Id, Box<Read<UnitFact>>, Option<Read<Option<Failed>>>),
+    Path(PathFact),
+    Port(u16, Read<PortFact>),
+    Package(Id, Option<String>),
+    Common(Read<Common>),
 }
 
 struct Halt(Arc<AtomicBool>);
@@ -58,6 +66,8 @@ pub struct Gather {
     rx: Receiver<(Source, Part)>,
     waiting: Vec<Source>,
     asked_for: HashSet<String>,
+    moment: Option<u64>,
+    runs: usize,
     pub facts: Facts,
 }
 
@@ -77,6 +87,8 @@ impl Gather {
             rx,
             waiting: Vec::new(),
             asked_for: HashSet::new(),
+            moment,
+            runs: 0,
         };
         g.read(Source::SystemServices, |m, _| Part::Units(false, m.units(false)));
         g.read(Source::UserServices, |m, _| Part::Units(true, m.units(true)));
@@ -141,7 +153,14 @@ impl Gather {
         match part {
             Part::Units(false, units) => f.system_units = Some(units),
             Part::Units(true, units) => f.user_units = Some(units),
-            Part::Detail(id, unit) => drop(f.details.insert(id, unit)),
+            Part::Run(id, unit, run) => {
+                f.runs.extend(run.map(|r| (id.clone(), r)));
+                f.details.insert(id, *unit);
+            }
+            Part::Path(path) => drop(f.paths.insert(path.path.clone(), path)),
+            Part::Port(port, fact) => drop(f.ports.insert(port, fact)),
+            Part::Package(id, package) => f.packages.extend(package.map(|p| (id, p))),
+            Part::Common(common) => f.common = Some(common),
             Part::Programs(rows, unread) => f.programs = Some((rows, unread)),
             Part::Devices(devices) => f.devices = Some(devices),
             Part::Sound(output) => f.sound = Some(output),
@@ -164,11 +183,12 @@ impl Gather {
                 if asked.contains(i)
                     || u.active == "failed"
                     || u.sub == "auto-restart"
+                    || self.began_failing(u)
                     || (reached[i] <= 1 && !asked.contains(&0)) =>
             {
                 Some((
                     !asked.contains(i),
-                    u.active != "failed",
+                    u.active != "failed" && !looping(u, self.facts.now_us),
                     reached[i],
                     u.name.clone(),
                     u.user,
@@ -178,8 +198,11 @@ impl Gather {
         });
         let mut units: Vec<_> = units.collect();
         units.sort();
-        for (.., name, user) in units.into_iter().take(MAX_DETAILS) {
+        for (beside, whole, _, name, user) in units.into_iter().take(MAX_DETAILS) {
             if self.once(format!("unit {user} {name}")) {
+                let run = !beside || ((!whole || self.moment.is_some()) && self.runs < MAX_RUNS);
+                self.runs += usize::from(run && beside);
+                let moment = self.moment;
                 let source = if user {
                     Source::UserServices
                 } else {
@@ -187,10 +210,16 @@ impl Gather {
                 };
                 self.read(source, move |m, _| {
                     let unit = m.unit(&name, user);
-                    Part::Detail(Id { name, user }, unit)
+                    let run = unit.as_ref().ok().filter(|_| run).filter(|u| {
+                        // one that runs well is not asked for the last time it did not
+                        moment.is_some() || u.active != "active" || looping(u, m.now_us())
+                    });
+                    let run = run.map(|u| m.failed_run(u, moment));
+                    Part::Run(Id { name, user }, Box::new(unit), run)
                 });
             }
         }
+        self.follow_reasons(world, asked);
         let programs = world.nodes.iter().enumerate().filter_map(|(i, n)| match &n.body {
             Body::Program(p) if !p.all.is_empty() => Some((i, &n.label, p)),
             _ => None,
@@ -239,6 +268,64 @@ impl Gather {
         {
             self.read(Source::Programs, move |m, _| Part::About(m.about(pid, start)));
         }
+    }
+}
+
+impl Gather {
+    fn began_failing(&self, u: &UnitFact) -> bool {
+        let unit = changes::Thing::Unit {
+            name: u.name.clone(),
+            user: u.user,
+        };
+        let near = |t: u64| self.moment.is_some_and(|m| t + AROUND_US >= m && t <= m + AFTER_US);
+        let all = self.facts.changes.iter().flat_map(|c| &c.changes);
+        all.filter(|c| c.kind == Kind::BeganFailing && near(c.when.to_us))
+            .any(|c| c.touches.contains(&unit))
+    }
+
+    /// Looks at the file, the port or the package which the last words of a failed service are about.
+    fn follow_reasons(&mut self, world: &World, asked: &[usize]) {
+        let mut clues: Vec<Clue> = Vec::new();
+        let mut packages: Vec<(Id, String)> = Vec::new();
+        for (id, run) in &self.facts.runs {
+            let (Ok(Some(run)), Some(i)) = (run, world.unit(&id.name, id.user)) else {
+                continue;
+            };
+            let Body::Unit(u) = &world.nodes[i].body else { continue };
+            clues.extend(reason(u, run).map(|r| r.clue));
+            if asked.contains(&i) {
+                packages.extend(u.files.first().map(|f| (id.clone(), f.clone())));
+            }
+        }
+        for (id, file) in packages {
+            if self.once(format!("package {} {}", id.user, id.name)) {
+                self.read(Source::Files, move |m, _| Part::Package(id, m.package_of(&file)));
+            }
+        }
+        for clue in clues {
+            self.look_at(&clue);
+        }
+    }
+
+    pub fn look_at(&mut self, clue: &Clue) {
+        if let Some(path) = clue.path.clone()
+            && self.once(format!("path {path}"))
+        {
+            self.read(Source::Files, move |m, _| Part::Path(m.path(&path)));
+        }
+        if let Some(port) = clue.port.filter(|_| clue.is_here())
+            && self.once(format!("port {port}"))
+        {
+            self.read(Source::Ports, move |m, _| Part::Port(port, m.port(port)));
+        }
+    }
+
+    pub fn ask_line(&mut self, line: &AskedLine) {
+        let line = line.clone();
+        self.read(Source::Log, move |m, halt| {
+            let deadline = Instant::now() + LOG_BUDGET;
+            Part::Common(m.common(&line, Stop { cancel: halt, deadline }))
+        });
     }
 }
 

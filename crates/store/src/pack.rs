@@ -97,7 +97,7 @@ pub fn add_quarters(tx: &Transaction, rows: Readings) -> Result<()> {
     put(tx, rows, Age::Newer)
 }
 
-fn quarters(minutes: &Readings) -> Readings {
+pub(crate) fn quarters(minutes: &Readings) -> Readings {
     let mut out = Readings::new(Kind::Quarter);
     for (i, (_, t)) in minutes.keys().iter().enumerate() {
         out.push_at(minutes, i, t - t.rem_euclid(900));

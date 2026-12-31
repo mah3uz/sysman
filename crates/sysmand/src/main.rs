@@ -31,7 +31,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -224,6 +224,8 @@ fn run() -> Result<()> {
     let hub = Arc::new(socket::Hub::default());
     let _ = hub.history.set(history.shared());
     let _ = HISTORY.set(history.shared());
+    let log = Arc::new(Mutex::new(CrashLog::open(data.join("log"), log_days)?));
+    let _ = hub.eraser.set(db::Eraser::start(history.shared(), log.clone()));
     match config::socket_path() {
         // two daemons would interleave writes to the same log and database
         Some(path) if socket::in_use(&path) => bail!("{} is in use; is another sysmand running?", path.display()),
@@ -242,6 +244,7 @@ fn run() -> Result<()> {
         announce_kills.then(|| notifier.clone()),
         announce_ports.then_some(notifier),
         kernel_error.clone(),
+        history.shared().forget_events(),
     );
     if daemon.config().connections.enabled {
         conn_history::spawn(history.sender(), Sys::host());
@@ -251,17 +254,17 @@ fn run() -> Result<()> {
     let mut trimmed = 0;
     let mut danger = Danger::default();
     let mut meta = serde_json::Value::Null;
-    let mut log = CrashLog::open(data.join("log"), log_days)?;
+    let log = || log.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         let now = unix_now();
         thread::sleep(Duration::from_secs_f64(base as f64 - now % base as f64));
         let now = unix_now();
         let today = local_date(now);
-        if log.day() != Some(today) {
-            log.start_day(today);
+        if log().day() != Some(today) {
+            log().start_day(today);
             meta = daemon.meta_record();
             meta["history"] = serde_json::json!(history.status().latest());
-            log.write(&meta, general.fsync)?;
+            log().write(&meta, general.fsync)?;
             danger.set_meta(&meta);
             hub.publish(&meta);
             alerts.set_meta(&meta);
@@ -275,7 +278,7 @@ fn run() -> Result<()> {
         first = false;
         if let Some(record) = daemon.sample_record(due) {
             let sync = danger.must_sync(&record, kernel_error.swap(false, Ordering::Relaxed));
-            log.write(
+            log().write(
                 &loggable(&record, MODULES),
                 general.fsync && (sync || general.fsync_every_sample),
             )?;

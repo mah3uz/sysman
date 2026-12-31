@@ -8,12 +8,15 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use rustix::net::sockopt::socket_peercred;
+use rustix::process::geteuid;
+use schema::history::Deletion;
 use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
 use crate::connections::Connections;
 use crate::daemon::unix_now;
-use crate::db::Shared;
+use crate::db::{Eraser, Shared};
 use crate::notify::Handle;
 use crate::sys::Sys;
 
@@ -33,6 +36,7 @@ struct State {
 pub struct Hub {
     state: Mutex<State>,
     pub history: OnceLock<Shared>,
+    pub eraser: OnceLock<Arc<Eraser>>,
 }
 
 impl Hub {
@@ -92,14 +96,13 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()>
 
 fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
     let mut out = stream.try_clone()?;
+    let peer = socket_peercred(&stream).ok().map(|peer| peer.uid);
     let mut scanner: Option<ProcessScanner> = None;
     let mut table = Connections::default();
     for line in BufReader::new(stream).lines() {
         let line = line?;
-        let cmd = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| v["cmd"].as_str().map(str::to_owned));
-        let reply = match cmd.as_deref() {
+        let request = serde_json::from_str::<Value>(&line).unwrap_or_default();
+        let reply = match request["cmd"].as_str() {
             Some("meta") => hub
                 .state
                 .lock()
@@ -129,9 +132,19 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
                 Some(Err(e)) => error(&format!("{e:#}")),
                 None => error("no history yet"),
             },
+            Some("delete") if peer != Some(geteuid()) => error("only the user whose history it is can delete from it"),
+            Some("delete") => match hub.eraser.get().map(|eraser| eraser.ask(request.clone())) {
+                Some(Ok(job)) => deletion("delete", &job),
+                Some(Err(e)) => error(&format!("{e:#}")),
+                None => error("no history yet"),
+            },
+            Some("delete_status") => match hub.eraser.get().and_then(|e| e.status(request["id"].as_u64())) {
+                Some(job) => deletion("delete_status", &job),
+                None => error("no such delete"),
+            },
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, flush"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, flush, delete, delete_status"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -188,6 +201,14 @@ fn connections(table: &mut Connections, sys: &Sys) -> Result<String> {
     let mut reply = serde_json::to_value(table.scan(sys)?)?;
     reply["type"] = "connections".into();
     Ok(reply.to_string())
+}
+
+fn deletion(kind: &str, job: &Deletion) -> String {
+    let mut reply = json!({ "type": kind });
+    if let (Some(reply), Value::Object(job)) = (reply.as_object_mut(), json!(job)) {
+        reply.extend(job);
+    }
+    reply.to_string()
 }
 
 fn error(msg: &str) -> String {

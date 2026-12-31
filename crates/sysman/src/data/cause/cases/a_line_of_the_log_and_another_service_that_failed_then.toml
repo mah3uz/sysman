@@ -1,0 +1,12 @@
+machine = "server"
+unit = [{ name = "backup.service", description = "Backup", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "30m" }]
+change = [{ at_ago = "30m", kind = "began_failing", name = "backup.service", unit = "backup.service" }]
+[line]
+text = "clocksource: timekeeping watchdog on CPU3: hpet wd-wd read-back delay"
+source = "kernel"
+at_ago = "30m"
+[expect]
+thing = "system:backup.service"
+sure = "possible"
+says = ["backup.service"]
+about = ["does not know what this message means", "The kernel wrote it"]

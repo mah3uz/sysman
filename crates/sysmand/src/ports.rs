@@ -17,6 +17,8 @@ use crate::sys::Sys;
 
 const FORGET_DAYS: i64 = 30;
 const MOST_KNOWN: usize = 2000;
+/// The day of one that is dropped unless the next reading finds it open.
+const FORGOTTEN: i64 = 0;
 const DUMP_WAIT: Duration = Duration::from_millis(1500);
 // DHCP, SSDP, WS-Discovery, LLMNR and mDNS: a socket here asks and listens for answers, whatever the program
 const CLIENT_UDP: [u16; 7] = [68, 546, 1900, 3702, 5353, 5355, 5357];
@@ -108,6 +110,34 @@ impl Watch {
                 Vec::new()
             }
         }
+    }
+
+    /// Drops what was seen from `from` until before `to` and is not open now, which nothing is said about.
+    pub fn forget(
+        saved: &mut Option<String>,
+        (from, to): (i64, i64),
+        read: impl FnOnce(&mut Option<String>) -> Vec<Event>,
+    ) -> Vec<Event> {
+        let Some(mut seen) = saved.as_deref().and_then(|s| serde_json::from_str::<Seen>(s).ok()) else {
+            *saved = None;
+            return Vec::new();
+        };
+        let days = from.div_euclid(86_400)..=(to - 1).div_euclid(86_400);
+        for k in seen.known.iter_mut().filter(|k| days.contains(&k.day)) {
+            k.day = FORGOTTEN;
+        }
+        *saved = serde_json::to_string(&seen).ok();
+        let events = read(saved);
+        let mut seen: Seen = saved
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        // of what could not be read just now the next reading learns what is open, as the first one did
+        for k in seen.known.extract_if(.., |k| k.day == FORGOTTEN) {
+            *(if k.udp { &mut seen.udp } else { &mut seen.tcp }) = false;
+        }
+        *saved = serde_json::to_string(&seen).ok();
+        events
     }
 
     fn counts(&self, s: &Sock) -> bool {
@@ -210,7 +240,8 @@ impl Watch {
         seen.tcp = true;
         seen.udp |= udp_read;
         // after the reading has refreshed what is open, so a long time off forgets nothing that still is
-        seen.known.retain(|k| today - k.day <= FORGET_DAYS);
+        seen.known
+            .retain(|k| today - k.day <= FORGET_DAYS || (k.udp && !udp_read));
         if seen.known.len() > MOST_KNOWN {
             seen.known.sort_by_key(|k| -k.day);
             seen.known.truncate(MOST_KNOWN);
@@ -361,6 +392,15 @@ mod tests {
             };
             assert_eq!(m.minute(), [] as [&str; 0]);
             m
+        }
+
+        fn forget(&mut self, times: (i64, i64), udp: bool) -> Vec<String> {
+            let (watch, now) = (&mut self.watch, self.now);
+            let (tcp, udp) = (self.tcp.clone(), udp.then(|| self.udp.clone()));
+            let said = Watch::forget(&mut self.saved, times, |saved| {
+                watch.observe(saved, tcp, udp, now, |_| None)
+            });
+            said.into_iter().map(|e| e.summary).collect()
         }
 
         fn open(&mut self, exe: &str, proto: Proto, address: &str, port: u16) -> u64 {
@@ -577,5 +617,49 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(60));
             }
         }
+    }
+
+    #[test]
+    fn a_deleted_time_s_closed_ports_are_forgotten_and_open_ones_are_not_reported_as_new() {
+        let mut m = Machine::new();
+        let (web, db) = ("/usr/bin/web", "/usr/bin/db");
+        m.open(web, Proto::Tcp, "0.0.0.0", 80);
+        m.open("/usr/bin/dns", Proto::Udp, "0.0.0.0", 53);
+        let closed = m.open(db, Proto::Tcp, "0.0.0.0", 5432);
+        m.minute();
+        m.minute();
+        m.tcp.retain(|s| s.inode != closed);
+        m.now += 3 * DAY;
+        m.minute();
+        assert!(m.saved.as_ref().unwrap().contains(db), "remembered though it is closed");
+
+        let from = m.now - 5 * DAY;
+        let outside = m.saved.clone();
+        m.forget((from - DAY, from), true);
+        assert_eq!(m.saved, outside, "a day of which nothing was deleted");
+        assert_eq!(m.forget((from, m.now + 1), true), [] as [&str; 0]);
+        let saved = m.saved.clone().unwrap();
+        assert!(
+            !saved.contains(db) && saved.contains(web) && saved.contains("dns"),
+            "{saved}"
+        );
+        assert_eq!(
+            [m.minute(), m.minute()],
+            [vec![], vec![] as Vec<String>],
+            "what is open is not news"
+        );
+        m.open(db, Proto::Tcp, "0.0.0.0", 5432);
+        m.minute();
+        assert_eq!(m.minute().len(), 1, "but what opens again is");
+
+        // where UDP cannot be read, nothing says which of them is open
+        m.forget((from, m.now + 1), false);
+        assert!(!m.saved.as_ref().unwrap().contains("dns"));
+        assert_eq!(
+            [m.minute(), m.minute()],
+            [vec![], vec![] as Vec<String>],
+            "all is learned anew"
+        );
+        assert!(m.saved.as_ref().unwrap().contains("dns"));
     }
 }

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, params};
 use schema::db::{ADDED_COLUMNS, AFTER_ADDED, PLAIN, SCHEMA};
 use sysman_store::{
-    Cell, Ids, KINDS, Kind, Reader, Readings, add_quarters, append, convert_step, minute, oldest_span, oldest_time,
-    pack_step, prune, set_aside,
+    Cell, Erase, Ids, KINDS, Kind, Reader, Readings, add_quarters, append, convert_step, minute, oldest_span,
+    oldest_time, pack_step, prune, set_aside, strike_packed, strike_recent,
 };
 
 const START: i64 = 1_800_000_000 / 86400 * 86400;
@@ -713,4 +713,137 @@ fn quarters_written_in_parts_beside_minutes_add_up() {
         );
         while pack_step(&mut conn, START + 86400, ROWS).unwrap() {}
     }
+}
+
+fn erase(conn: &mut Connection, e: &Erase) {
+    let mut n = i64::MIN;
+    while let Some(next) = e.recent(conn, n, |_, _| Ok(())).unwrap().next {
+        n = next;
+    }
+    for kind in KINDS {
+        let mut key = i64::MIN;
+        while let Some(next) = e.packed(conn, kind, key, |_, _| Ok(())).unwrap().next {
+            key = next;
+        }
+    }
+}
+
+fn erase_plain(conn: &Connection, e: &Erase) {
+    for kind in KINDS {
+        if let Some((from, to)) = e.times(kind) {
+            let sql = format!("DELETE FROM {} WHERE t >= ?1 AND t < ?2", table(kind).0);
+            conn.execute(&sql, [from, to]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn what_is_erased_does_not_come_back_from_other_kinds_and_the_rest_stays_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = old_database(&dir.path().join("old.db"));
+    let mut conn = new_database(&dir.path().join("new.db"));
+    let mut dice = Dice(11);
+    let mut half_packed = 0;
+    for round in 0..18 {
+        for minute in 0..50 {
+            let at = START + (round * 50 + minute) * 60;
+            let rows = a_minute(&mut dice, at);
+            rows.iter().for_each(|r| write_plain(&reference, r));
+            write_packed(&mut conn, rows);
+            if dice.below(3) == 0 {
+                pack_step(&mut conn, at, ROWS).unwrap();
+            }
+        }
+        half_packed += conn
+            .query_row("SELECT count(*) FROM packing", [], |r| r.get::<_, u32>(0))
+            .unwrap();
+        // mostly the last hours, whose quarters are not stored yet
+        let to = START + (round + 1) * 3000 - dice.below(9000) as i64;
+        let e = Erase {
+            kinds: KINDS.into_iter().filter(|_| dice.below(2) == 0).collect(),
+            from: to - 1 - dice.below(20_000) as i64,
+            to,
+        };
+        erase(&mut conn, &e);
+        erase_plain(&reference, &e);
+        assert_same(&reference, &conn, &format!("after round {round}, {e:?}"));
+    }
+    assert!(half_packed > 3, "{half_packed}");
+    while pack_step(&mut conn, START * 2, ROWS).unwrap() {}
+    assert_same(&reference, &conn, "once all is packed");
+}
+
+#[test]
+fn a_kill_at_any_point_of_an_erasure_loses_nothing_outside_it_and_it_can_be_done_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = old_database(&dir.path().join("old.db"));
+    let path = dir.path().join("new.db");
+    let mut conn = new_database(&path);
+    let mut dice = Dice(3);
+    for m in 0..200 {
+        let rows = a_minute(&mut dice, START + m * 60);
+        rows.iter().for_each(|r| write_plain(&reference, r));
+        write_packed(&mut conn, rows);
+    }
+    for _ in 0..12 {
+        pack_step(&mut conn, START + 200 * 60, ROWS).unwrap();
+    }
+    log_from_here(&conn);
+    let e = Erase {
+        kinds: vec![Kind::Points, Kind::Minute, Kind::ProcPoints],
+        from: START + 50 * 60 + 7,
+        to: START + 190 * 60 + 9,
+    };
+    erase(&mut conn, &e);
+    erase_plain(&reference, &e);
+
+    let outside = |conn: &Connection, kind: Kind| {
+        let (from, to) = e.times(kind).unwrap_or_default();
+        let all = stored(conn, kind, Ids::All, ALWAYS.0, ALWAYS.1);
+        let mut out = Readings::new(kind);
+        for (i, (_, t)) in all.keys().iter().enumerate() {
+            if *t < from || *t >= to {
+                out.push_row(&all, i);
+            }
+        }
+        out
+    };
+    let log = std::fs::metadata(format!("{}-wal", path.display())).unwrap().len();
+    let cut = dir.path().join("cut.db");
+    for part in 0..=20 {
+        copy_cut(&path, &cut, log * part / 20);
+        let mut conn = Connection::open(&cut).unwrap();
+        for kind in KINDS {
+            assert!(
+                alike(&plain(&reference, kind), &outside(&conn, kind)),
+                "{kind:?} at {part} of 20"
+            );
+        }
+        erase(&mut conn, &e);
+        assert_same(&reference, &conn, &format!("erased again at {part} of 20"));
+    }
+}
+
+#[test]
+fn an_id_is_unused_only_when_no_block_of_any_age_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = new_database(&dir.path().join("new.db"));
+    let one = |id: i64, t: i64| {
+        let mut rows = Readings::new(Kind::Points);
+        rows.push(id, t, &[1.0.into()]);
+        rows
+    };
+    write_packed(&mut conn, vec![one(1, START), one(40, START + 86400)]);
+    while pack_step(&mut conn, START * 2, ROWS).unwrap() {}
+    write_packed(&mut conn, vec![one(2, START + 90000)]);
+    let mut unused = (1..=41).collect();
+    strike_recent(&conn, &[Kind::Points], &mut unused).unwrap();
+    assert_eq!(unused.len(), 40);
+    let mut key = i64::MAX;
+    while let Some(next) = strike_packed(&conn, Kind::Points, key, &mut unused).unwrap() {
+        key = next;
+    }
+    let mut left: Vec<i64> = unused.into_iter().collect();
+    left.sort();
+    assert_eq!(left, (3..=41).filter(|id| *id != 40).collect::<Vec<_>>());
 }
