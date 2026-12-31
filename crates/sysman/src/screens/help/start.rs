@@ -1,8 +1,9 @@
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
+    Context, Div, Global, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -10,6 +11,7 @@ use super::page::column;
 use super::{CHANGES, Help, Question};
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
+use crate::data::marks::{self, Mark};
 use crate::data::now::{Now, Verdict};
 use crate::screens::energy::is_system_battery;
 use crate::screens::insights::{destination, kind_icon};
@@ -19,7 +21,7 @@ use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::answer::part_title;
-use crate::ui::widgets::button::button;
+use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::layout::stacked;
@@ -30,6 +32,8 @@ use crate::ui::widgets::text::{footnote_said, said};
 
 const FINDINGS: usize = 2;
 const NOTICED: usize = 4;
+const MARKS: usize = 5;
+const MARK_LABEL: usize = 60;
 const OFTEN: [(IconName, &str); 6] = [
     (IconName::Gauge, "It is slow"),
     (IconName::Volume2, "No sound"),
@@ -80,6 +84,65 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
     items.chain(findings).collect()
 }
 
+/// Kept after a mark is deleted, to put it back.
+struct Deleted(Mark);
+
+impl Global for Deleted {}
+
+/// Today's marks, each asked about as "It just happened" is, at its own time.
+fn marked(cx: &mut Context<Help>) -> Vec<Div> {
+    let today = |t: i64| marks::clock(t, "%F");
+    let now = today(now_us() as i64 / 1_000_000);
+    let all = marks::shown();
+    let shown = all.iter().rev().filter(|m| today(m.t) == now).take(MARKS);
+    let line = || div().flex().flex_row().items_center().gap(rem_px(6.));
+    let mut rows: Vec<Div> = shown
+        .enumerate()
+        .map(|(i, mark)| {
+            let at = marks::clock(mark.t, "%H:%M");
+            let words: String = mark.words.chars().take(MARK_LABEL).collect();
+            let label = if words.is_empty() {
+                format!("Marked at {at}")
+            } else {
+                format!("{at} · {words}")
+            };
+            let delete = Button::new(("help-mark-delete", i))
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::X));
+            let (asked, gone) = (mark.t.max(0) as u64 * 1_000_000, mark.clone());
+            line()
+                .child(
+                    button(("help-mark", i), label, cx)
+                        .icon(Icon::new(IconName::Bookmark))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ask_link(&Link::at(asked), cx);
+                        })),
+                )
+                .child(
+                    named(delete, format!("Delete the mark of {at}")).on_click(cx.listener(move |_, _, _, cx| {
+                        if marks::remove(&marks::path(), &gone).is_ok() {
+                            cx.set_global(Deleted(gone.clone()));
+                        }
+                        cx.notify();
+                    })),
+                )
+        })
+        .collect();
+    if let Some(Deleted(mark)) = cx.try_global::<Deleted>() {
+        let mark = mark.clone();
+        let said = format!("Deleted the mark of {}.", marks::clock(mark.t, "%H:%M"));
+        let undo = button("help-mark-undo", "Undo", cx).on_click(cx.listener(move |_, _, _, cx| {
+            if marks::add(&marks::path(), mark.t, &mark.words).is_ok() {
+                cx.remove_global::<Deleted>();
+            }
+            cx.notify();
+        }));
+        rows.push(line().child(footnote_said(said, cx)).child(undo));
+    }
+    rows
+}
+
 fn section() -> Div {
     div().flex().flex_col().gap(rem_px(10.))
 }
@@ -103,6 +166,7 @@ impl Help {
                 })
                 .child(footnote_said("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
             )
+            .children(marked(cx))
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
                     this.ask(CHANGES, Question::Changes, None, None, cx);
@@ -248,5 +312,68 @@ impl Help {
                     .icon(Icon::new(icon))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_words(text, cx)))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::data::cause::Start;
+    use crate::ui::shell::{Shell, settle, test_window};
+    use crate::ui::widgets::met;
+
+    #[track_caller]
+    fn click(label: &str, cx: &mut VisualTestContext) {
+        let found = met(cx).into_iter().find(|e| e.label() == Some(label));
+        let at = found.unwrap_or_else(|| panic!("no {label:?}")).bounds().center();
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    }
+
+    fn shown(label: &str, cx: &mut VisualTestContext) -> bool {
+        met(cx).iter().any(|e| e.label() == Some(label))
+    }
+
+    fn asked_about(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
+        let help = shell.read_with(cx, |shell, _| shell.screen::<Help>()).unwrap();
+        help.read_with(cx, |help, _| {
+            let moment = |a: &super::super::Asked| match a.question {
+                Question::Cause(Start::Moment(at_us)) => Some(at_us),
+                _ => None,
+            };
+            help.talk.asked.iter().filter_map(moment).collect()
+        })
+    }
+
+    // the mark is worth keeping only if it can later be asked about at its own time, and dropped by mistake, got back
+    #[gpui::test]
+    fn a_mark_of_today_is_asked_about_at_its_time_and_can_be_deleted_and_put_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("marks.json");
+        marks::INSTEAD.set(path.clone());
+        let now = now_us() as i64 / 1_000_000;
+        marks::add(&path, now - 3 * 86_400, "last week").unwrap();
+        let mark = marks::add(&path, now, "froze").unwrap();
+        let (shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+        settle(cx);
+        let label = format!("{} · froze", marks::clock(now, "%H:%M"));
+        let delete = format!("Delete the mark of {}", marks::clock(now, "%H:%M"));
+        assert!(
+            !met(cx)
+                .iter()
+                .any(|e| e.label().is_some_and(|l| l.contains("last week")))
+        );
+
+        click(&delete, cx);
+        assert!(!shown(&label, cx));
+        assert_eq!(marks::read(&path).len(), 1, "the older one stays");
+        click("Undo", cx);
+        assert_eq!(marks::read(&path)[1], mark);
+
+        click(&label, cx);
+        assert_eq!(asked_about(&shell, cx), [now as u64 * 1_000_000]);
     }
 }

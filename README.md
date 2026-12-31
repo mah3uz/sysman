@@ -135,7 +135,14 @@ sysman ask --event crash KEY         # an event of the history; notifications us
 systemctl status cups 2>&1 | sysman ask   # what a command says, up to 64 KB
 ```
 
-They only open and fill in a screen; sysman answers from this computer, and
+`sysman mark` keeps the time, with up to 200 characters of your words, when
+something has just happened. It opens no window, takes no focus and works with
+the app closed. Put `sysman mark` on a keyboard shortcut in the settings of your
+desktop, press it when the computer stutters, and look later: the mark is on the
+charts and under **It just happened** in Ask. In the app it is `Ctrl+M`. The last
+50 are kept in `~/.local/share/sysman/marks.json`.
+
+The other commands only open and fill in a screen; sysman answers from this computer, and
 nothing is changed or sent anywhere. `sysman ask` can be put on a keyboard
 shortcut in the settings of your desktop. Whether the window may take the focus
 is up to the desktop; one that refuses marks it as asking for attention.
@@ -151,6 +158,7 @@ can be undone.
 | Config | `~/.config/sysman/config.toml` (optional; defaults apply without it) |
 | History | `~/.local/share/sysman/history.db` |
 | Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
+| Marks | `~/.local/share/sysman/marks.json` (`sysman mark`) |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 

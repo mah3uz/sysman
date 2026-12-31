@@ -264,7 +264,10 @@ fn load(period: Period, now: f64) -> Result<Stored> {
         let source = metric.source(known.iter().map(String::as_str));
         buckets.insert(metric, source.query(&history, from, to, BUCKETS)?);
     }
-    let events = events::between(&history, from, to + 1)?;
+    let mut events = events::between(&history, from, to + 1)?;
+    if let Some(events) = &mut events {
+        events::with_marks(events, from, to + 1);
+    }
     let active_alerts = events::active_alerts(&history)?;
     Ok(Stored {
         period,

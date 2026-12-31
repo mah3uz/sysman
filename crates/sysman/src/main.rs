@@ -5,6 +5,7 @@ use gpui_component::Root;
 
 use sysman::data::agent::keep;
 use sysman::data::history::db_path;
+use sysman::data::marks;
 use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
 use sysman::ui;
@@ -20,15 +21,18 @@ usage: sysman                          open sysman, or bring its window to the f
        sysman ask --pid NUMBER         ask about a process
        sysman ask --event KIND KEY     ask about an event of the history, as notifications do
        COMMAND 2>&1 | sysman ask       ask about what a command says
+       sysman mark [WORDS]             remember this moment, without opening a window
 
 sysman runs once: a second start hands its request to the window that is open.
-A request only opens a screen and fills it in. It never changes anything.";
+A request only opens a screen and fills it in. It never changes anything.
+A mark is a time and your words, kept in a file of sysman's own; delete it in the app.";
 
 #[derive(Debug, PartialEq)]
 enum Args {
     Ask(Request),
     AskInput,
     AskProcess(u32),
+    Mark(String),
     Help,
     Bad(String),
 }
@@ -56,6 +60,10 @@ fn parse_args(args: &[&str]) -> Args {
         ["ask", "--", words @ ..] => question(words),
         ["ask", first, ..] if first.starts_with('-') => Args::Bad(String::new()),
         ["ask", words @ ..] => question(words),
+        ["mark", "--help" | "-h"] => Args::Help,
+        ["mark", "--", words @ ..] => Args::Mark(words.join(" ")),
+        ["mark", first, ..] if first.starts_with('-') => Args::Bad(String::new()),
+        ["mark", words @ ..] => Args::Mark(words.join(" ")),
         _ => Args::Bad(String::new()),
     }
 }
@@ -86,6 +94,14 @@ fn stop(why: &str) -> ! {
     std::process::exit(2)
 }
 
+fn mark(words: &str) {
+    let now = jiff::Timestamp::now().as_second();
+    match marks::add(&marks::path(), now, words) {
+        Ok(mark) => println!("Marked {}.", marks::clock(mark.t, "%H:%M:%S")),
+        Err(e) => stop(&format!("sysman: could not keep the mark: {e}")),
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
@@ -102,6 +118,7 @@ fn main() {
             None => stop(&format!("sysman: there is no process {pid}")),
         },
         Args::Help => return println!("{USAGE}"),
+        Args::Mark(words) => return mark(&words),
         Args::Bad(why) if why.is_empty() => stop(USAGE),
         Args::Bad(why) => stop(&format!("sysman: {why}\n\n{USAGE}")),
     };
@@ -245,6 +262,18 @@ mod tests {
         };
         assert_eq!(parse_args(&["ask", "--unit", "ssh"]), service(false));
         assert_eq!(parse_args(&["ask", "--unit", "ssh", "--user"]), service(true));
+    }
+
+    // a shortcut passes whatever it is given, so nothing after `mark` may mean anything but words
+    #[test]
+    fn mark_takes_words_and_no_orders() {
+        let mark = |words: &str| Args::Mark(words.into());
+        assert_eq!(parse_args(&["mark"]), mark(""));
+        assert_eq!(parse_args(&["mark", "it", "froze"]), mark("it froze"));
+        assert_eq!(parse_args(&["mark", "--", "--delete"]), mark("--delete"));
+        for wrong in [&["mark", "--delete", "1"][..], &["mark", "--list"]] {
+            assert_eq!(parse_args(wrong), Args::Bad(String::new()), "{wrong:?}");
+        }
     }
 
     #[test]

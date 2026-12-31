@@ -545,7 +545,6 @@ pub fn pids(table: &[Process]) -> Vec<Entry> {
     table
         .iter()
         .map(|p| {
-            let detail = p.user.as_ref().map_or_else(String::new, |u| format!("· {u}"));
             let subject = Subject::Process {
                 comm: p.comm.clone(),
                 instance: Some((p.pid, p.start_time)),
@@ -556,7 +555,7 @@ pub fn pids(table: &[Process]) -> Vec<Entry> {
                 Kind::Pid,
                 IconName::AppWindow,
                 &name,
-                detail.trim_start_matches("· "),
+                p.user.as_deref().unwrap_or_default(),
                 go,
             );
             entry.id = format!("pid:{}:{}", p.pid, p.start_time);

@@ -14,6 +14,7 @@ use super::sources::category_icon;
 use crate::charts::format::temperature;
 use crate::data::history::Bucket;
 use crate::data::logs::{BootEnd, bucket_span};
+use crate::data::marks;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
@@ -24,6 +25,7 @@ const LABELS: f32 = 128.;
 const FLAGS: f32 = 15.;
 /// Between a boot rule and its label.
 const FLAG_MARGIN: f32 = 4.;
+const MARK_WORDS: usize = 32;
 // From idle to throttling on every CPU sysman reads, in °C.
 const COOLEST: f64 = 20.;
 const WARMTH: f64 = 80.;
@@ -144,6 +146,18 @@ impl Logs {
                     flags.push((frac(boot.last_us), [label, "No shutdown".into()], t.red, true, 0));
                 }
             }
+        }
+        for mark in marks::shown().iter() {
+            let us = mark.t.max(0) as u64 * 1_000_000;
+            if !inside(us) {
+                continue;
+            }
+            rules.push((frac(us), t.blue));
+            let mut words: String = mark.words.chars().take(MARK_WORDS).collect();
+            if words.is_empty() {
+                words = format!("Marked {}", model::clock(us, "%H:%M:%S", &self.tz));
+            }
+            flags.push((frac(us), [words, "Mark".into()], t.blue, false, 2));
         }
         flags.sort_by_key(|f| f.4);
         let width = f32::from(self.brush.area().size.width);

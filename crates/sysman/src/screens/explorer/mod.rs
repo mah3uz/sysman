@@ -174,11 +174,13 @@ fn read(req: &Request) -> Result<Read> {
         }
         charts.push((*id, lines));
     }
+    let mut events = events::between(&history, req.from, req.to + 1)?.unwrap_or_default();
+    events::with_marks(&mut events, req.from, req.to + 1);
     Ok(Read {
         known,
         charts,
         oldest: oldest.map(|t| t as f64),
-        events: events::between(&history, req.from, req.to + 1)?.unwrap_or_default(),
+        events,
     })
 }
 
