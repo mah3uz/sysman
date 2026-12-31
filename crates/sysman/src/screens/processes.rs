@@ -1102,6 +1102,9 @@ impl table::Rows for ProcessRows {
             let open = !self.model.collapsed.contains(&key(p));
             said.push_str(if open { ", branch open" } else { ", branch closed" });
         }
+        if self.model.hierarchy {
+            said = format!("{said}, level {}", line.depth + 1);
+        }
         if let Some(Change::New) = self.model.changes.get(&key(p)) {
             said.push_str(", new");
         } else if let Some(&Change::By(d)) = self.model.changes.get(&key(p)) {
@@ -2167,6 +2170,31 @@ impl Processes {
         }
     }
 
+    /// Opens the selected branch; closing one that is closed or has nothing under it goes to the parent.
+    fn branch(&mut self, open: bool, cx: &mut Context<Self>) {
+        use table::Rows as _;
+        let Some(table) = &self.table else { return };
+        table.update(cx, |state, cx| {
+            let rows = &mut state.delegate_mut().rows;
+            let Some(at) = table::selected_row(rows).filter(|_| rows.model.hierarchy) else {
+                return;
+            };
+            let (line, own) = (rows.model.lines[at], rows.model.selected);
+            if let Some(own) = own.filter(|own| line.children && rows.model.collapsed.contains(own) == open) {
+                if open {
+                    rows.model.collapsed.remove(&own);
+                } else {
+                    rows.model.collapsed.insert(own);
+                }
+                rows.model.rebuild();
+            } else if !open && let Some(parent) = rows.model.lines[..at].iter().rposition(|l| l.depth < line.depth) {
+                rows.select(rows.key(parent));
+                state.scroll_to_row(parent, cx);
+            }
+            cx.notify();
+        });
+    }
+
     fn copy_row(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = &self.inspected {
             let row = format!("{}\t{}\t{}", p.comm, p.pid, p.cmdline);
@@ -3187,6 +3215,9 @@ impl Render for Processes {
                     Some(ListKey::Open) if on_list && selected && !this.inspector_open() => this.toggle_inspector(cx),
                     Some(ListKey::Menu) if on_list && selected => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Copy) if on_list && selected => this.copy_row(cx),
+                    None if on_list && selected && matches!(e.keystroke.key.as_str(), "left" | "right") => {
+                        this.branch(e.keystroke.key == "right", cx);
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -4041,5 +4072,54 @@ mod tests {
         let keys = screen.read_with(cx, |this, _| this.keys.clone());
         let selected = |cx: &mut VisualTestContext| screen.read_with(cx, |this, cx| this.rows(cx).model.selected);
         table::worked_by_mouse(keys, true, selected, cx);
+    }
+
+    #[gpui::test]
+    fn a_branch_of_the_tree_is_opened_closed_and_climbed_by_arrows(cx: &mut TestAppContext) {
+        use crate::ui::widgets::table::Rows;
+
+        let (shell, cx) = test_window(cx);
+        let table = vec![proc(1, 0, "init", 3), proc(2, 1, "shell", 2), proc(3, 2, "worker", 1)];
+        feed(&shell, table, cx);
+        go(Tab::Processes, Link::default(), cx);
+        let screen = shell.read_with(cx, |s, _| s.screen::<Processes>().unwrap());
+        screen.update(cx, |this, cx| {
+            this.with_rows(cx, |t| {
+                t.model.hierarchy = true;
+                t.model.sort = Col::Pid;
+                t.model.descending = false;
+                t.model.rebuild();
+            })
+        });
+        let keys = screen.read_with(cx, |this, _| this.keys.clone());
+        cx.update(|window, cx| keys.focus(window, cx));
+        settle(cx);
+        let selected = |cx: &VisualTestContext| {
+            screen.read_with(cx, |this, cx| {
+                let rows = this.rows(cx);
+                let at = table::selected_row(rows).expect("a row is selected");
+                (rows.name(at, cx), rows.model.lines.len())
+            })
+        };
+        cx.simulate_keystrokes("down down");
+        settle(cx);
+        let (row, shown) = selected(cx);
+        assert!(
+            row.starts_with("shell") && row.ends_with(", branch open, level 2"),
+            "{row}"
+        );
+        assert_eq!(shown, 3);
+        cx.simulate_keystrokes("left");
+        let (row, shown) = selected(cx);
+        assert!(
+            row.starts_with("shell") && row.ends_with(", branch closed, level 2"),
+            "{row}"
+        );
+        assert_eq!(shown, 2);
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected(cx).1, 3);
+        cx.simulate_keystrokes("down left");
+        let (row, _) = selected(cx);
+        assert!(row.starts_with("shell"), "a leaf climbs to its parent: {row}");
     }
 }
