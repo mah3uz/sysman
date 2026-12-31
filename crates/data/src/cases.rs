@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::cause::{Answer, Evidence, Thing};
+pub use crate::folder::Broken;
 use crate::format::thousands;
 use crate::logs;
 
@@ -17,7 +18,7 @@ pub use like::{Match, like};
 pub use report::report;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::INSTEAD;
-pub use store::{All, Broken, Head, add, change, clear_before, heads, list, path, read, remove, save, size};
+pub use store::{All, Head, add, change, clear_before, heads, list, path, read, remove, save, size};
 pub use watch::{Ended, Watch, look_due};
 
 pub const COUNT_MAX: usize = 1000;

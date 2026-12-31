@@ -1,16 +1,14 @@
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use super::{ALL_MAX, COUNT_MAX, Case, FILE_MAX, State, TITLE_MAX, VERSION, Watch, clean, not_said, tidy_name};
 use crate::draft;
+use crate::folder::{self, Broken, cannot, open};
 
-const PATIENCE: Duration = Duration::from_secs(5);
+const WHAT: &str = "case";
 const ROOM: &str = "Delete closed ones first: Settings, Storage, or sysmanctl case remove.";
 
 #[cfg(any(test, feature = "test-support"))]
@@ -23,14 +21,6 @@ pub fn path() -> PathBuf {
     return INSTEAD.with(|p| p.borrow().clone());
     #[cfg(not(any(test, feature = "test-support")))]
     sysman_config::data_dir().join("cases")
-}
-
-/// A file that is there and is left as it is, since this version cannot read all of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Broken {
-    pub id: String,
-    pub path: PathBuf,
-    pub why: String,
 }
 
 #[derive(Debug)]
@@ -81,42 +71,8 @@ fn numbers(dir: &Path) -> Result<Vec<u32>, String> {
     Ok(all)
 }
 
-/// Never waits for the other end of a pipe, and never follows a link.
-fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
-    let file = options
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
-        .open(path);
-    let file = file.map_err(|e| match e.raw_os_error() {
-        Some(libc::ELOOP) => io::Error::other("it is a link"),
-        Some(libc::ENXIO) => io::Error::other("it is not a file"),
-        _ => e,
-    })?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("it is not a file"));
-    }
-    Ok(file)
-}
-
-fn cannot(path: &Path, why: &str) -> String {
-    format!("{} cannot be read: {why}", path.display())
-}
-
-fn bytes_of(path: &Path, id: &str) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    open(path, OpenOptions::new().read(true))
-        .and_then(|f| f.take(FILE_MAX as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| match e.kind() {
-            ErrorKind::NotFound => format!("There is no case {id}."),
-            _ => cannot(path, &e.to_string()),
-        })?;
-    if bytes.len() > FILE_MAX {
-        return Err(cannot(path, "it is larger than a case may be"));
-    }
-    Ok(bytes)
-}
-
 fn load(path: &Path, id: &str) -> Result<Case, String> {
-    let bytes = bytes_of(path, id)?;
+    let bytes = folder::bytes_of(path, WHAT, id, FILE_MAX)?;
     let cannot = |why: String| cannot(path, &why);
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| cannot(e.to_string()))?;
     if value["version"].as_u64().is_some_and(|v| v > u64::from(VERSION)) {
@@ -133,7 +89,7 @@ pub fn read(id: &str) -> Result<Case, String> {
 }
 
 fn head(path: &Path, id: &str) -> Result<Head, String> {
-    let bytes = bytes_of(path, id)?;
+    let bytes = folder::bytes_of(path, WHAT, id, FILE_MAX)?;
     let mut head = match serde_json::from_slice::<Head>(&bytes) {
         Ok(head) if head.version <= VERSION => head,
         Ok(_) => return Err(cannot(path, "a newer sysman wrote it")),
@@ -183,49 +139,6 @@ pub(super) fn one_by_one() -> Result<impl Iterator<Item = Case>, String> {
     Ok(each(load)?.flatten())
 }
 
-fn not_saved(e: &std::io::Error) -> String {
-    format!("The case could not be saved: {}", draft::why(e))
-}
-
-/// Held over every read that a write depends on, by the app and the terminal alike.
-fn locked(dir: &Path) -> Result<File, String> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .and_then(|()| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)))
-        .map_err(|e| not_saved(&e))?;
-    let path = dir.join(".lock");
-    let lock = open(
-        &path,
-        OpenOptions::new().write(true).create(true).truncate(false).mode(0o600),
-    )
-    .map_err(|e| format!("{} cannot be used: {}", path.display(), draft::why(&e)))?;
-    let end = Instant::now() + PATIENCE;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if Instant::now() < end => thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => {
-                return Err(
-                    "Another program has kept the cases locked for 5 seconds. Nothing was written; try again.".into(),
-                );
-            }
-            Err(TryLockError::Error(e)) => return Err(not_saved(&e)),
-        }
-    }
-}
-
-fn write(path: &Path, text: &str) -> Result<(), String> {
-    if path.is_symlink() {
-        return Err(format!(
-            "{} is a link, and sysman does not write through one. Nothing was written.",
-            path.display()
-        ));
-    }
-    draft::write(path, text).map_err(|e| not_saved(&e))
-}
-
 /// Bytes that the cases take, without the one of this path.
 fn others(dir: &Path, path: &Path) -> Result<u64, String> {
     let all = numbers(dir)?.into_iter().map(|n| dir.join(format!("c{n}.json")));
@@ -255,13 +168,13 @@ fn put(dir: &Path, case: &mut Case) -> Result<(), String> {
             "The cases together may take 20 MB, and this would be more. {ROOM}"
         ));
     }
-    write(&path, &text)
+    folder::write(&path, WHAT, &text)
 }
 
 /// Gives the case the next id, which no case had before, and writes it.
 pub fn add(mut case: Case) -> Result<Case, String> {
     let dir = path();
-    let _turn = locked(&dir)?;
+    let _turn = folder::locked(&dir, WHAT)?;
     let taken = numbers(&dir)?;
     if taken.len() >= COUNT_MAX {
         return Err(format!("There are 1,000 cases already. {ROOM}"));
@@ -283,7 +196,7 @@ pub fn add(mut case: Case) -> Result<Case, String> {
             next.display()
         ));
     };
-    write(&next, &after.to_string())?;
+    folder::write(&next, WHAT, &after.to_string())?;
     case.id = format!("c{n}");
     if file(&dir, &case.id)?.symlink_metadata().is_ok() {
         return Err(format!("There is a case {} already. Nothing was written.", case.id));
@@ -296,7 +209,7 @@ pub fn add(mut case: Case) -> Result<Case, String> {
 /// Writes a case that was read before, unless someone else wrote it since.
 pub fn save(case: &mut Case) -> Result<(), String> {
     let dir = path();
-    let _turn = locked(&dir)?;
+    let _turn = folder::locked(&dir, WHAT)?;
     let now = load(&file(&dir, &case.id)?, &case.id)?;
     if now.revision != case.revision {
         return Err(format!(
@@ -315,7 +228,7 @@ pub fn change(id: &str, f: impl FnOnce(&mut Case)) -> Result<Case, String> {
     let dir = path();
     // so that asking for a case that is not there makes no folder
     load(&file(&dir, id)?, id)?;
-    let _turn = locked(&dir)?;
+    let _turn = folder::locked(&dir, WHAT)?;
     let mut case = load(&file(&dir, id)?, id)?;
     f(&mut case);
     put(&dir, &mut case)?;
@@ -329,7 +242,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     if path.symlink_metadata().is_err() {
         return Err(format!("There is no case {id}."));
     }
-    let _turn = locked(&dir)?;
+    let _turn = folder::locked(&dir, WHAT)?;
     fs::remove_file(path).map_err(|e| format!("Case {id} could not be removed: {}", draft::why(&e)))
 }
 
@@ -345,7 +258,7 @@ pub fn clear_before(t_us: u64) -> Result<usize, String> {
     if !dir.is_dir() {
         return Ok(0);
     }
-    let _turn = locked(&dir)?;
+    let _turn = folder::locked(&dir, WHAT)?;
     let mut removed = 0;
     for case in one_by_one()? {
         if case.closed_us.is_some_and(|t| t < t_us) {

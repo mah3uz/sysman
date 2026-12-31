@@ -3,6 +3,7 @@
 pub mod about;
 pub mod activity;
 pub mod agent;
+pub mod asks;
 pub mod asn;
 pub mod assist;
 pub mod bookmarks;
@@ -23,6 +24,7 @@ pub mod events;
 pub mod find_files;
 pub mod find_text;
 pub mod first_start;
+mod folder;
 pub mod format;
 pub mod free_space;
 pub mod groups;

@@ -70,6 +70,14 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
     draft.keep()
 }
 
+/// The name of a draft. One that nobody writes any more was left by a crash.
+pub(crate) fn is_left(name: &str) -> bool {
+    let numbers = name.strip_prefix(".sysman-").and_then(|n| n.strip_suffix(".part"));
+    let numbers = numbers.and_then(|n| n.split_once('-'));
+    let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    numbers.is_some_and(|(process, n)| is_number(process) && is_number(n))
+}
+
 pub fn why(e: &io::Error) -> String {
     match e.kind() {
         ErrorKind::StorageFull => "the disk is full".into(),
