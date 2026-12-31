@@ -327,7 +327,7 @@ fn one_large_download_restore_or_first_sync_is_not_a_rate() {
 fn a_day_of_builds_is_not_a_rate_before_or_after_it_is_deleted() {
     for from in [1.5, 2., 6.] {
         let made = forecasts(14., |d| {
-            let builds = if d < from + 1.5 { written(d, 60., from, 24.) } else { 0. };
+            let builds = if d < from + 2.5 { written(d, 60., from, 24.) } else { 0. };
             10. * GB + builds
         });
         assert_eq!(made, [], "built on day {from}");
