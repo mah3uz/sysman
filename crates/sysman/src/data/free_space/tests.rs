@@ -18,6 +18,7 @@ impl Fixture {
         for folder in ["home", "sys", "bin"] {
             fs::create_dir(dir.path().join(folder)).unwrap();
         }
+        fs::create_dir_all(dir.path().join("home/.local/share")).unwrap();
         Self { dir }
     }
 
@@ -121,21 +122,27 @@ fn a_build_folder_is_offered_only_with_its_project_file() {
     let app = format!("build:{}", f.path("home/code/app/target").display());
     let web = format!("build:{}", f.path("home/code/web/node_modules").display());
     assert_eq!(ids(&items), [app.as_str(), web.as_str()]);
-    let words = cargo::words(&f.path("home/code/app/target"));
-    let program = "cargo";
-    assert_eq!(find(&items, &app).removal, Removal::Tool { program, words });
+    // nothing in it says that cargo made it, so only the person can tell
+    let unsure = find(&items, &app);
+    assert_eq!((unsure.level, &unsure.removal), (Level::YourDecision, &Removal::Trash));
     assert_eq!(find(&items, &web).removal, Removal::Trash);
     assert!(items.iter().all(|i| i.group == Group::LookFirst));
 }
 
 #[test]
-fn a_profile_is_never_a_cache() {
+fn what_holds_a_login_is_for_the_person_to_decide() {
     let f = Fixture::new();
     f.write("home/.cache/browserish/Default/Cookies", 100);
     f.write("home/.cache/browserish/Default/big", 30 * MB);
     f.write("home/.cache/editor/blob", 30 * MB);
     let items = look(&f.env(&[]), &[caches::apps]);
-    assert_eq!(ids(&items), ["cache:editor"]);
+    assert_eq!(ids(&items), ["cache:browserish", "cache:editor"]);
+    let warning = |id| find(&items, id).warning.clone().unwrap();
+    assert!(warning("cache:browserish").contains("holds a login"));
+    assert!(!warning("cache:editor").contains("holds"));
+    let sums = totals(&items);
+    assert_eq!((sums.comes_back, sums.look_first), (0, sums.your_decision));
+    assert_eq!(sums.all(), sums.look_first);
 }
 
 #[test]
@@ -190,13 +197,16 @@ fn an_odd_folder_variable_stops_the_rule_and_widens_nothing() {
             );
         }
     }
-    for cache in [f.path("home").into_os_string(), f.path("").into_os_string(), "".into()] {
+    for cache in [f.path("home").into_os_string(), f.path("").into_os_string()] {
         let mut env = f.env(&[]);
         env.vars.insert("XDG_CACHE_HOME".into(), cache);
         let items = look(&env, &[caches::apps]);
         assert_eq!(items.len(), 1);
         assert!(items[0].unknown.is_some() && items[0].paths.is_empty());
     }
+    let mut env = f.env(&[]);
+    env.vars.insert("XDG_CACHE_HOME".into(), "".into());
+    assert_eq!(ids(&look(&env, &[caches::apps])), ["cache:editor"]);
 }
 
 #[test]
@@ -207,7 +217,7 @@ fn nothing_is_counted_twice() {
     f.write("home/.cache/thumbnails/large/a.png", 30 * MB);
     f.write("home/.cache/editor/blob", 30 * MB);
     f.write("home/.cache/nest/uv/a", 30 * MB);
-    f.write("home/.cache/nest/own", 30 * MB);
+    f.write("home/.cache/nest/own/x", 30 * MB);
     let mut env = f.env(&[]);
     env.vars
         .insert("UV_CACHE_DIR".into(), f.path("home/.cache/nest/uv").into());
@@ -225,8 +235,8 @@ fn nothing_is_counted_twice() {
     assert_eq!(find(&items, "dev:pip").removal, pip);
     // no uv to run, so only the files themselves can go
     assert_eq!(find(&items, "dev:uv").removal, Removal::Trash);
-    // trashing all of nest would take the uv folder with it
-    assert!(matches!(find(&items, "cache:nest").removal, Removal::InProgram(_)));
+    // moving all of nest would take the uv folder with it
+    assert_eq!(find(&items, "cache:nest").paths, [f.path("home/.cache/nest/own")]);
 }
 
 #[test]
@@ -239,7 +249,7 @@ fn a_running_program_is_marked_and_kept_out_of_the_rest() {
     env.programs.names = ["firefox".into()].into();
     env.programs.open = vec![f.path("home/.cache/editor/blob")];
     let items = look(&env, &[caches::apps]);
-    assert!(find(&items, "cache:mozilla").running);
+    assert!(find(&items, "cache:mozilla/firefox").running && find(&items, "cache:editor").running);
     assert_eq!(find(&items, "cache:other").paths, [f.path("home/.cache/quiet")]);
 }
 
@@ -276,8 +286,10 @@ fn a_disk_inside_a_folder_is_not_entered() {
         env.mounts.add(line.as_bytes(), b"/", 0, &|| false);
     }
     let items = look(&env, &[caches::apps]);
-    assert_eq!(ids(&items), ["cache:other"]);
+    assert_eq!(ids(&items), ["cache:editor"]);
     assert!(items[0].bytes.unwrap() < MB as u64);
+    assert_eq!(items[0].level, Level::Never);
+    assert!(!items[0].can_tick());
 }
 
 fn packaged(f: &Fixture, answers: Answers) -> Vec<Item> {

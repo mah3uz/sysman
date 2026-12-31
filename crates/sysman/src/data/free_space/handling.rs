@@ -1,12 +1,14 @@
 use std::ffi::{OsStr, OsString};
 
 use super::super::find_files::quoted;
-use super::{Item, Removal};
+use super::{Item, Level, Place, Removal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
-    /// sysman does it; only these can be ticked.
+    /// sysman does it; only these two can be ticked.
     Itself,
+    /// sysman does it, but the Trash can't take it.
+    ForGood,
     Command,
     Program,
     ByItself,
@@ -19,6 +21,8 @@ pub struct Handling {
     pub short: String,
     pub text: String,
     pub command: Option<String>,
+    /// What a person has to say yes to before it goes.
+    pub warnings: Vec<String>,
     pub blocked: Option<String>,
 }
 
@@ -34,7 +38,7 @@ pub(super) fn line(program: &str, words: &[OsString]) -> String {
 impl Item {
     pub fn can_tick(&self) -> bool {
         let handling = self.handling();
-        handling.way == Way::Itself && handling.blocked.is_none()
+        matches!(handling.way, Way::Itself | Way::ForGood) && handling.blocked.is_none()
     }
 
     pub fn handling(&self) -> Handling {
@@ -56,6 +60,12 @@ impl Item {
                     None,
                 )
             }
+            Removal::Delete { why } => (
+                Way::ForGood,
+                "sysman deletes it for good".into(),
+                format!("The Trash can't take this. It is deleted for good and can't be put back. {why}"),
+                None,
+            ),
             Removal::Empty => (
                 Way::Itself,
                 "sysman empties it".into(),
@@ -96,9 +106,9 @@ impl Item {
             ),
             Removal::ByItself { when, text } => (Way::ByItself, when.clone(), text.clone(), None),
         };
-        let blocked = (way == Way::Itself).then(|| self.blocked()).flatten();
+        let own = matches!(way, Way::Itself | Way::ForGood);
+        let blocked = own.then(|| self.blocked()).flatten();
         let short = match &blocked {
-            Some(_) if self.refused.is_none() && self.running => format!("Close {} first", self.user()),
             Some(_) => "sysman can't do it".into(),
             None => short,
         };
@@ -109,24 +119,31 @@ impl Item {
             text,
             // one that would act on another folder is not handed out to be run by hand either
             command: command.filter(|_| self.refused.is_none()),
+            warnings: if own { self.warnings() } else { Vec::new() },
             blocked,
         }
     }
 
-    fn user(&self) -> &str {
-        self.program.as_deref().unwrap_or("what uses it")
+    fn warnings(&self) -> Vec<String> {
+        let running = self.running.then(|| {
+            let program = self.program.as_deref().unwrap_or("A program that uses it");
+            format!("{program} is running. Close it first, or it may lose what it is doing.")
+        });
+        self.warning.clone().into_iter().chain(running).collect()
     }
 
     fn blocked(&self) -> Option<String> {
         if let Some(why) = self.unknown.as_ref().or(self.refused.as_ref()) {
             return Some(why.clone());
         }
+        let unsure = self.place == Some(Place::Unknown) || self.seen.iter().any(|s| !s.told.is_empty());
+        let told = self.level == Level::YourDecision && self.warning.is_some();
+        if self.level == Level::Never || (unsure || self.level == Level::YourDecision) && !told {
+            return Some("It is not one that sysman removes.".into());
+        }
         if self.paths.is_empty() || self.place.is_none() || self.seen.len() != self.paths.len() {
             return Some("It changed while sysman looked. Choose Look again.".into());
         }
-        self.running.then(|| match &self.program {
-            Some(program) => format!("{program} is running. Close it, then choose Look again."),
-            None => "A program is using it. Close that, then choose Look again.".into(),
-        })
+        None
     }
 }

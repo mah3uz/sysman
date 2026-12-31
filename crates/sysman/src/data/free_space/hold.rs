@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -15,7 +15,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use super::super::diskmap::encode;
-use super::measure::PROFILE;
+use super::measure;
 
 const HOLD: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
@@ -32,10 +32,10 @@ const NAMES: usize = 10_000;
 const NOTE: u64 = 64 << 10;
 
 pub(super) const STOPPED: &str = "You stopped it before this was done.";
+const OTHER_PART: &str = "Part of it is on another disk, or on another part of this one.";
 const LATER: &str = "It came after sysman looked, so it was left.";
 const CHANGED: &str = "It changed after sysman looked, so it was left.";
-const TAKEN: &str =
-    "It was taken out of the Trash meanwhile, so sysman stopped there. What was removed before that is gone.";
+const TAKEN: &str = "It was moved meanwhile, so sysman stopped there. What was removed before that is gone.";
 
 /// The time of birth tells a folder from a later one that was given the same number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +89,21 @@ impl Id {
 pub(super) struct Seen {
     pub id: Id,
     pub at: SystemTime,
+    /// What was said to be in it; more than that needs a new yes.
+    pub told: BTreeSet<String>,
     pub inside: Vec<(OsString, Id)>,
+}
+
+impl Seen {
+    pub(super) fn of(path: &Path, at: SystemTime, told: BTreeSet<String>) -> Option<Self> {
+        let id = Id::at(path)?;
+        let inside = Vec::new();
+        Some(Self { id, at, told, inside })
+    }
+}
+
+pub(super) fn new_since(what: &str) -> String {
+    format!("This was not so when sysman looked: {what}")
 }
 
 pub(super) struct Stop<'a> {
@@ -191,28 +205,51 @@ fn is_dir(stat: &Stat) -> bool {
     FileType::from_raw_mode(stat.st_mode) == FileType::Directory
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Found {
+    /// What comes free; a file with a name left elsewhere keeps its space.
+    pub bytes: u64,
+    pub things: u64,
+}
+
 struct Look<'a> {
     uid: u32,
     dev: u64,
-    no_profile: bool,
+    told: &'a BTreeSet<String>,
+    levels: usize,
     stop: &'a Stop<'a>,
     bytes: u64,
-    linked: HashSet<u64>,
+    things: u64,
+    /// The bytes of files with several names, and how many of those were not seen.
+    linked: HashMap<u64, (u64, u64)>,
 }
 
-pub(super) fn inspect(held: &Held, uid: u32, no_profile: bool, stop: &Stop) -> Result<u64, String> {
+/// Looks at everything inside, and at the names down to `levels`.
+pub(super) fn inspect(
+    held: &Held,
+    uid: u32,
+    told: &BTreeSet<String>,
+    levels: usize,
+    stop: &Stop,
+) -> Result<Found, String> {
     let dir = openat(&held.dir, ".", LIST, Mode::empty()).map_err(why)?;
     let top = fstat(&dir).map_err(why)?;
     let mut look = Look {
         uid,
         dev: top.st_dev,
-        no_profile,
+        told,
+        levels,
         stop,
         bytes: top.st_blocks as u64 * 512,
-        linked: HashSet::new(),
+        things: 0,
+        linked: HashMap::new(),
     };
     look.folder(&dir, 0)?;
-    Ok(look.bytes)
+    let whole = look.linked.values().filter(|(_, unseen)| *unseen == 0);
+    Ok(Found {
+        bytes: look.bytes + whole.map(|(bytes, _)| bytes).sum::<u64>(),
+        things: look.things,
+    })
 }
 
 impl Look<'_> {
@@ -232,20 +269,26 @@ impl Look<'_> {
                 return Err("Some of it belongs to another user.".into());
             }
             if stat.st_dev != self.dev {
-                return Err("Another disk is attached inside it.".into());
+                return Err(OTHER_PART.into());
             }
-            if self.no_profile && name.to_str().is_some_and(|n| PROFILE.contains(&n)) {
-                return Err("It holds saved logins or cookies, which are not a cache.".into());
+            let named = (depth < self.levels).then(|| measure::kept(&name)).flatten();
+            if let Some(named) = named.filter(|n| !self.told.contains(*n)) {
+                return Err(new_since(named));
             }
             let folder = is_dir(&stat);
-            if folder || stat.st_nlink == 1 || self.linked.insert(stat.st_ino) {
-                self.bytes += stat.st_blocks as u64 * 512;
+            let bytes = stat.st_blocks as u64 * 512;
+            self.things += 1;
+            if folder || stat.st_nlink == 1 {
+                self.bytes += bytes;
+            } else {
+                let linked = self.linked.entry(stat.st_ino).or_insert((bytes, stat.st_nlink as u64));
+                linked.1 = linked.1.saturating_sub(1);
             }
             if folder {
                 match below(dir, &name, LIST) {
                     Ok(inner) => self.folder(&inner, depth + 1)?,
                     Err(Errno::NOENT) => {}
-                    Err(Errno::XDEV) => return Err("Another disk is attached inside it.".into()),
+                    Err(Errno::XDEV) => return Err(OTHER_PART.into()),
                     Err(_) => return Err(UNREAD.into()),
                 }
             }
@@ -262,10 +305,20 @@ pub(super) struct Bin {
 pub(super) const ELSEWHERE: &str =
     "The Trash is on another disk, or another part of this one, so moving it there would copy it and free nothing.";
 
+/// Why a thing did not go to the Trash.
+#[derive(Debug)]
+pub(super) enum Refused {
+    /// The Trash can't take it; it could still be removed for good.
+    Trash(String),
+    Thing(String),
+    /// Something else had its place and is in the Trash now.
+    Swapped,
+}
+
 impl Bin {
-    pub(super) fn open(data: &Path, uid: u32, item: &Id) -> Result<Self, String> {
-        let data = openat2(CWD, data, HOLD, Mode::empty(), NO_LINKS).map_err(|e| format!("The Trash: {}", why(e)))?;
-        let trash = Self::part(&data, "Trash", uid, item)?;
+    pub(super) fn open(base: &Path, name: &str, uid: u32, item: &Id) -> Result<Self, String> {
+        let base = openat2(CWD, base, HOLD, Mode::empty(), NO_LINKS).map_err(|e| format!("The Trash: {}", why(e)))?;
+        let trash = Self::part(&base, name, uid, item)?;
         Ok(Self {
             files: Self::part(&trash, "files", uid, item)?,
             info: Self::part(&trash, "info", uid, item)?,
@@ -303,7 +356,7 @@ fn with(name: &OsStr, end: &str) -> OsString {
 }
 
 /// A move within the disk, never a copy, by the freedesktop trash specification.
-pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) -> Result<(), String> {
+pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) -> Result<(), Refused> {
     for n in 1..NAMES {
         let name = match n {
             1 => held.name.clone(),
@@ -314,7 +367,7 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let file = match openat(&bin.info, &note, flags, Mode::RUSR | Mode::WUSR) {
             Err(Errno::EXIST) => continue,
-            made => made.map_err(why)?,
+            made => made.map_err(|e| Refused::Trash(why(e)))?,
         };
         let forget = || unlinkat(&bin.info, &note, AtFlags::empty());
         let text = format!("[Trash Info]\nPath={}\nDeletionDate={deleted_at}\n", encode(path));
@@ -322,7 +375,7 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
         let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
         if let Err(e) = written {
             let _ = forget();
-            return Err(why(Errno::from_io_error(&e).unwrap_or(Errno::IO)));
+            return Err(Refused::Trash(why(Errno::from_io_error(&e).unwrap_or(Errno::IO))));
         }
         let _ = fsync(&bin.info);
         match renameat_with(&held.parent, &held.name, &bin.files, &name, RenameFlags::NOREPLACE) {
@@ -333,7 +386,11 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
             }
             Err(e) => {
                 let _ = forget();
-                return Err(if e == Errno::XDEV { ELSEWHERE.into() } else { why(e) });
+                return Err(match e {
+                    Errno::XDEV => Refused::Trash(ELSEWHERE.into()),
+                    Errno::NOSPC | Errno::DQUOT => Refused::Trash(why(e)),
+                    _ => Refused::Thing(why(e)),
+                });
             }
         }
         // the name could be given to something else up to the very move
@@ -344,12 +401,12 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
         return Err(match back {
             Ok(()) => {
                 let _ = forget();
-                "Something else took its place, so that was put back.".into()
+                Refused::Thing("Something else took its place, so that was put back.".into())
             }
-            Err(_) => "Something else took its place and is now in the Trash; restore it from there.".into(),
+            Err(_) => Refused::Swapped,
         });
     }
-    Err("The Trash has too many things of that name.".into())
+    Err(Refused::Trash("The Trash has too many things of that name.".into()))
 }
 
 #[derive(Default)]
@@ -512,7 +569,7 @@ fn empty_one(
         moved => moved.map_err(why)?,
     };
     let done = if Id::inside(files, &aside).as_ref() == Ok(id) {
-        remover.remove(files, &aside, Some(id.ino), within, 0)
+        remover.remove(files, &aside, Some(id.ino), Some(within), 0)
     } else {
         Err(LATER.into())
     };
@@ -538,6 +595,23 @@ fn empty_one(
             aside.display()
         )),
     }
+}
+
+/// Removes a folder for good where it is, but not what came or changed after the look. Tells how much went.
+pub(super) fn delete(held: &Held, since: SystemTime, uid: u32, stop: &Stop) -> (u64, Result<(), String>) {
+    let mut remover = Remover {
+        uid,
+        dev: 0,
+        since,
+        stop,
+        gone: 0,
+        linked: HashSet::new(),
+    };
+    let done = fstat(&held.dir).map_err(why).and_then(|found| {
+        remover.dev = found.st_dev;
+        remover.remove(&held.parent, &held.name, Some(held.id.ino), None, 0)
+    });
+    (remover.gone, done)
 }
 
 /// A folder and those above it, to tell whether it is still where it was found.
@@ -590,7 +664,7 @@ impl Remover<'_> {
         dir: &OwnedFd,
         name: &OsStr,
         number: Option<u64>,
-        up: &Level,
+        up: Option<&Level>,
         depth: usize,
     ) -> Result<(), String> {
         self.stop.check()?;
@@ -606,7 +680,7 @@ impl Remover<'_> {
             return Err(CHANGED.into());
         }
         // a person can take it out at any time, and open folders would go along
-        if number.is_some_and(|n| n != found.st_ino) || !up.in_place() {
+        if number.is_some_and(|n| n != found.st_ino) || !up.is_none_or(Level::in_place) {
             return Err(TAKEN.into());
         }
         if !is_dir(&found) {
@@ -630,11 +704,11 @@ impl Remover<'_> {
         if now.st_mode & 0o300 != 0o300 {
             fchmod(&inner, Mode::RWXU).map_err(why)?;
         }
-        let here = Level::of(dir, name, &now, Some(up));
+        let here = Level::of(dir, name, &now, up);
         let mut first = Ok(());
         let inside: Result<Vec<OsString>, Errno> = names(&inner).and_then(|names| names.collect());
         for name in inside.map_err(why)? {
-            let done = self.remove(&inner, &name, None, &here, depth + 1);
+            let done = self.remove(&inner, &name, None, Some(&here), depth + 1);
             self.stop.check()?;
             first = first.and(done);
         }

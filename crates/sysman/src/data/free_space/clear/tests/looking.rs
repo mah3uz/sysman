@@ -24,7 +24,7 @@ fn a_project_can_neither_hold_up_the_look_nor_fill_the_memory() {
         });
         let found = rx.recv_timeout(Duration::from_secs(10)).expect("the look never ends");
         let app = found.iter().find(|i| i.id == id).unwrap();
-        app.refused.clone().unwrap_or_default()
+        app.warning.clone().unwrap_or_default()
     };
     assert_eq!(refused(), "");
     pipe(&file);
@@ -49,7 +49,7 @@ fn cargo_gets_no_more_memory_than_it_needs_and_downloads_nothing() {
     let says = "echo \"error: $(ulimit -v) $RUSTUP_AUTO_INSTALL\" >&2; exit 1";
     cargo(&f, says, "");
     let app = item(&f, &project(&f));
-    let why = app.refused.unwrap();
+    let why = app.warning.unwrap();
     assert!(why.ends_with(&format!("error: {} 0", 2 << 20)), "{why}");
 }
 
@@ -60,6 +60,7 @@ fn all_projects_together_get_one_time_limit() {
     for n in 0..6 {
         f.text(&format!("home/code/p{n}/Cargo.toml"), "");
         f.write(&format!("home/code/p{n}/target/debug/app"), 2 * MB);
+        f.text(&format!("home/code/p{n}/target/debug/app.d"), "");
         f.text(&format!("home/code/p{n}/target/CACHEDIR.TAG"), TAG);
     }
     let mut env = f.env(&[]);
@@ -69,11 +70,18 @@ fn all_projects_together_get_one_time_limit() {
     // every one that waits its own turn would take the limit again
     assert!(began.elapsed() < Duration::from_millis(1200), "{:?}", began.elapsed());
     assert_eq!(found.len(), 6);
-    assert!(found.iter().all(|i| i.refused.as_ref().unwrap().contains("took too long")));
+    assert!(
+        found
+            .iter()
+            .all(|i| i.warning.as_ref().unwrap().contains("took too long"))
+    );
 }
 
 #[test]
 fn a_name_that_turns_the_text_around_is_spelled_out_in_the_line_to_copy() {
     let line = line("cargo", &cargo::words(Path::new("/home/me/a\u{202e}gnp/target")));
-    assert!(!line.contains('\u{202e}') && line.contains(r"a\xe2\x80\xaegnp"), "{line}");
+    assert!(
+        !line.contains('\u{202e}') && line.contains(r"a\xe2\x80\xaegnp"),
+        "{line}"
+    );
 }

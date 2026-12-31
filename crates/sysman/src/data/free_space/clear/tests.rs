@@ -72,6 +72,11 @@ fn run_in(f: &Fixture, plan: Plan, here: &Here) -> (Vec<Done>, Summary) {
     (done, summary.unwrap())
 }
 
+fn agreed(plan: &Plan) -> Vec<Yes> {
+    let asked = [plan.your_decision(), plan.for_good()];
+    asked.into_iter().flatten().map(Question::yes).collect()
+}
+
 fn one(f: &Fixture, item: &Item) -> Done {
     let plan = Plan::of([item]);
     assert_eq!(plan.left_out(), []);
@@ -96,9 +101,9 @@ fn editor(f: &Fixture) -> Item {
 }
 
 fn seen(bin: &Path) -> Seen {
-    let at = SystemTime::now();
-    let (id, inside) = (hold::Id::at(bin).unwrap(), hold::listed(bin));
-    Seen { id, at, inside }
+    let mut seen = Seen::of(bin, SystemTime::now(), Default::default()).unwrap();
+    seen.inside = hold::listed(bin);
+    seen
 }
 
 fn throw_away(f: &Fixture, name: &str, len: usize) {
@@ -195,8 +200,8 @@ fn what_is_swapped_in_at_the_last_moment_is_put_back() {
     let ready = step.check(&env, &path, &step.seen[0], &stop).unwrap();
     fs::rename(&path, f.path("home/moved")).unwrap();
     let work = f.write("home/.cache/editor/work", 100);
-    let did = step.to_trash(&env, &path, ready);
-    assert!(!did.removed && did.left[0].1.contains("put back"), "{did:?}");
+    let did = step.to_trash(&|_| f.env(&[]), &path, &step.seen[0], ready);
+    assert!(did.removed == Removed::None && did.left[0].1.contains("put back"), "{did:?}");
     assert!(work.exists());
     assert_eq!(count(&f.path(&format!("{TRASH}/files"))), 0);
     assert_eq!(count(&f.path(&format!("{TRASH}/info"))), 0);
@@ -242,7 +247,7 @@ fn logins_or_another_tools_downloads_that_arrived_since_are_kept() {
     let f = fixture();
     let editor = editor(&f);
     let cookies = f.write("home/.cache/editor/Default/Cookies", 10);
-    left(&one(&f, &editor), "saved logins");
+    left(&one(&f, &editor), "It holds a login");
     fs::remove_file(cookies).unwrap();
     let uv = f.write("home/.cache/editor/uv/a", 10);
     let with = |name: &'static str, value: PathBuf| {
@@ -254,10 +259,10 @@ fn logins_or_another_tools_downloads_that_arrived_since_are_kept() {
         }
     };
     let moved = with("UV_CACHE_DIR", uv.parent().unwrap().into());
-    left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "another tool");
+    left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "no longer a folder that sysman would offer");
     // a program's settings kept in there are not a cache either
     let moved = with("XDG_CONFIG_HOME", f.path("home/.cache/editor/deep"));
-    left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "must stay");
+    left(&run_in(&f, Plan::of([&editor]), &moved).0[0], "settings and saved work");
     assert!(uv.exists());
 }
 
@@ -416,7 +421,7 @@ fn what_belongs_to_another_user_is_not_removed() {
     };
     assert!(hold::empty(&held, &seen(&bin), me + 1, &stop).is_err());
     assert!(
-        hold::inspect(&held, me + 1, false, &stop)
+        hold::inspect(&held, me + 1, &Default::default(), 0, &stop)
             .unwrap_err()
             .contains("another user")
     );
@@ -435,7 +440,7 @@ fn what_belongs_to_another_user_is_not_removed() {
             gone: 0,
             linked: Default::default(),
         };
-        assert!(remover.remove(&files, name.as_ref(), None, &up, 0).is_err());
+        assert!(remover.remove(&files, name.as_ref(), None, Some(&up), 0).is_err());
     }
     assert!(bin.join("files/old").exists() && bin.join("files/folder/a").exists());
 }
@@ -556,6 +561,7 @@ fn project(f: &Fixture) -> String {
     );
     f.text("home/code/app/src/main.rs", "fn main() {}\n");
     f.write("home/code/app/target/debug/app", 2 * MB);
+    f.text("home/code/app/target/debug/app.d", "");
     f.text("home/code/app/target/CACHEDIR.TAG", TAG);
     format!("build:{}", f.path("home/code/app/target").display())
 }
@@ -611,7 +617,7 @@ fn the_real_cargo_cleans_and_runs_nothing_of_the_project() {
         &format!("[build]\nrustc = \"{evil}\"\nrustc-wrapper = \"{evil}\"\n"),
     );
     let app = item(&f, &id);
-    assert_eq!(app.refused, None);
+    assert_eq!(app.warning, None);
     let done = one(&f, &app);
     assert_eq!(done.outcome, Outcome::Cleared, "{done:?}");
     assert!(!f.path("home/code/app/target").exists());
@@ -627,11 +633,11 @@ fn a_tool_that_would_clean_elsewhere_is_refused() {
         change(&mut env);
         let items = look(&env, RULES);
         let app = items.iter().find(|i| i.id == id).unwrap();
-        let said = app.refused.clone().unwrap_or_default();
+        let said = app.warning.clone().unwrap_or_default();
         assert!(said.contains(why), "{why}: {said}");
         assert_eq!(app.handling().command, None);
-        assert!(!app.can_tick() && Plan::of([app]).steps().is_empty());
-        assert_eq!(Plan::of([app]).left_out()[0].1, said);
+        // the person can still put it away, but cargo is not sent
+        assert_eq!((app.level, &app.removal), (Level::YourDecision, &Removal::Trash));
     };
     let same = |_: &mut Env| {};
     refused("was not found", &same);
@@ -672,7 +678,7 @@ fn a_tool_that_would_clean_elsewhere_is_refused() {
         env.vars.insert("PATH".into(), f.path("home/code/app/bin").into());
     });
     f.text("home/code/app/.cargo/config.toml", "[build]\ntarget-dir = \"target\"\n");
-    assert_eq!(item(&f, &id).refused, None);
+    assert_eq!(item(&f, &id).warning, None);
     // a folder of that name that cargo did not make may hold anything
     f.text("home/code/app/target/CACHEDIR.TAG", "something else");
     refused("Nothing in it says that cargo made it", &same);
@@ -754,9 +760,10 @@ fn stopping_ends_the_tool_by_its_own_way_out_and_begins_nothing_more() {
     assert_own(&f);
     let (busy, end) = (f.path("home/code/app/busy"), f.path("home/code/app/end"));
     let plan = Plan::of([&editor, &app]);
+    let yes = agreed(&plan);
     let f = Arc::new(f);
     let own = f.clone();
-    let clearing = start_with(plan, move |_| own.env(&[]));
+    let clearing = start_with(plan, yes, move |_| own.env(&[])).unwrap();
     assert_eq!(clearing.plan().steps().len(), 2);
     let began = Instant::now();
     while !busy.exists() {
@@ -798,9 +805,9 @@ fn a_tool_that_fails_says_so_in_plain_text() {
 #[test]
 fn only_what_sysman_does_itself_can_be_ticked() {
     let f = fixture();
-    f.write("home/.cache/mozilla/a", 30 * MB);
+    f.write("home/.cache/mozilla/firefox/a", 30 * MB);
     let editor = editor(&f);
-    let mut others = vec![item(&f, "cache:mozilla")];
+    let mut others = vec![item(&f, "cache:mozilla/firefox")];
     for root in [true, false] {
         let line = "tool clean".to_string();
         others.push(Item::new("c", "c", super::super::Group::ComesBack).by(Removal::Command { line, root }));
@@ -812,15 +819,12 @@ fn only_what_sysman_does_itself_can_be_ticked() {
     assert_eq!(others[1].handling().command.unwrap(), "sudo tool clean");
     assert_eq!(others[2].handling().command.unwrap(), "tool clean");
 
-    let mut running = editor.clone();
-    running.running = true;
-    assert_eq!(running.handling().short, "Close editor first");
     // built from nothing that was listed
     let mut made_up = Item::new("x", "x", super::super::Group::ComesBack);
     made_up.paths = vec![f.path("home/Documents")];
     let mut widened = editor.clone();
     widened.paths.push(f.path("home/Documents"));
-    others.extend([running, made_up, widened]);
+    others.extend([made_up, widened]);
     assert!(others.iter().all(|i| !i.can_tick()));
     let plan = Plan::of(others.iter().chain([&editor, &editor]));
     assert_eq!((plan.steps().len(), plan.left_out().len()), (1, others.len()));
@@ -932,7 +936,7 @@ fn a_real_disk_inside_is_found_without_the_list_of_mounts() {
     let inside = f.path("home/.cache/editor/share");
     fs::create_dir(&inside).unwrap();
     mount_bind(f.path("home/Documents"), &inside).unwrap();
-    left(&one(&f, &editor), "Another disk is attached inside");
+    left(&one(&f, &editor), "another part of this one");
     rustix::mount::unmount(&inside, rustix::mount::UnmountFlags::empty()).unwrap();
 
     let top = f.path("home/.cache/editor");
@@ -963,7 +967,8 @@ fn a_trash_on_another_disk_is_refused_and_nothing_is_copied() {
     assert!(!trash.exists(), "a Trash was made where it is of no use");
     rustix::mount::unmount(f.path("home/.local/share"), rustix::mount::UnmountFlags::empty()).unwrap();
     attach(&trash, c"size=100m");
-    assert!(item(&f, "cache:editor").refused.unwrap().contains("on another disk"));
+    let for_good = item(&f, "cache:editor");
+    assert!(matches!(&for_good.removal, Removal::Delete { why } if why.contains("on another disk")));
     left(&one(&f, &editor), "on another disk");
     assert_eq!(count(&trash), 0);
     assert!(f.path("home/.cache/editor/deep/blob").exists());
@@ -1019,7 +1024,7 @@ fn the_result_is_measured_and_not_the_promise() {
     let (done, all) = run_in(&f, Plan::of([&bin()]), &here);
     let freed = done[0].freed.unwrap();
     assert!((8 * MB as u64..9 * MB as u64).contains(&freed), "{freed}");
-    assert_eq!((done[0].text.as_str(), all.came_free()), ("", freed));
+    assert_eq!((done[0].text.as_str(), all.came_free()), ("", Some(freed)));
     assert_eq!(all.disks[0].after.free - all.disks[0].before.free, freed);
 
     throw_away(&f, "open", 8 * MB);
@@ -1028,7 +1033,7 @@ fn the_result_is_measured_and_not_the_promise() {
     bin.doubts.push(Doubt::Open);
     let (done, all) = run_in(&f, Plan::of([&bin]), &here);
     assert_eq!(done[0].outcome, Outcome::Cleared);
-    assert!(done[0].freed.unwrap() < MB as u64 && all.came_free() < MB as u64);
+    assert!(done[0].freed.unwrap() < MB as u64 && all.came_free().unwrap() < MB as u64);
     assert!(all.disks[0].expected >= 8 * MB as u64);
     assert!(
         done[0].text.contains("still has some of the files open"),
@@ -1038,7 +1043,8 @@ fn the_result_is_measured_and_not_the_promise() {
 
     let editor = editor(&f);
     let (_, all) = run_in(&f, Plan::of([&editor]), &here);
-    assert!(all.in_trash >= 30 * MB as u64 && all.came_free() < MB as u64, "{all:?}");
+    assert!(all.in_trash >= 30 * MB as u64 && all.came_free() == Some(0), "{all:?}");
+    assert!(all.disks.is_empty());
 }
 
 #[test]

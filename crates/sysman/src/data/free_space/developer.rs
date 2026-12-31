@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::find_files::shown;
-use super::hold::Stop;
-use super::{Env, Group, Item, Out, Place, Removal, cargo, measure};
+use super::hold::{Seen, Stop};
+use super::{Env, Group, Item, Out, Place, Removal, caches, cargo, measure, own};
 
 const DEPTH: usize = 12;
+/// Further in are packages of other people, which can have any names.
+pub(super) const LEVELS: usize = 1;
 const WORTH_SHOWING: u64 = 1 << 20;
 
 struct Tool {
@@ -20,6 +22,8 @@ struct Tool {
     base: Base,
     parts: &'static [&'static str],
     programs: &'static [&'static str],
+    /// Something else that a person should know goes with it.
+    also: Option<&'static str>,
     /// The tool's own way, when it is installed.
     command: Option<(&'static str, &'static str)>,
 }
@@ -40,6 +44,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::Cache("pip"),
         parts: &[],
         programs: &["pip", "pip3"],
+        also: None,
         command: Some(("pip", "pip cache purge")),
     },
     Tool {
@@ -50,6 +55,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::Cache("uv"),
         parts: &[],
         programs: &["uv", "uvx"],
+        also: Some("Environments that were set up with links into it stop working until they are made again."),
         command: Some(("uv", "uv cache clean")),
     },
     Tool {
@@ -60,6 +66,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::Home(".npm"),
         parts: &["_cacache"],
         programs: &["npm", "npx"],
+        also: None,
         command: Some(("npm", "npm cache clean --force")),
     },
     Tool {
@@ -70,6 +77,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::GoModules,
         parts: &[],
         programs: &["go", "gopls"],
+        also: None,
         command: Some(("go", "go clean -modcache")),
     },
     Tool {
@@ -80,6 +88,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::Cache("go-build"),
         parts: &[],
         programs: &["go", "gopls"],
+        also: Some("Inputs that fuzz tests found go too, and take long to find again."),
         command: None,
     },
     Tool {
@@ -90,6 +99,7 @@ const TOOLS: [Tool; 6] = [
         base: Base::Home(".cargo"),
         parts: &["registry/cache", "registry/src", "git/checkouts"],
         programs: &["cargo", "rustc", "rust-analyzer"],
+        also: None,
         command: None,
     },
 ];
@@ -150,10 +160,9 @@ pub(super) fn caches(env: &Env, out: &Out) {
         if env.stopped() {
             return;
         }
-        let item = Item::new(tool.id, tool.name, Group::ComesBack).says(
-            tool.what,
-            "They are downloaded or built again when needed, if still published and you are online.",
-        );
+        let again = "They are downloaded or built again when needed, if still published and you are online.";
+        let loses = tool.also.map_or(again.into(), |also| format!("{again} {also}"));
+        let item = Item::new(tool.id, tool.name, Group::ComesBack).says(tool.what, loses);
         let folder = match find(env, tool) {
             Ok(Some(folder)) => folder,
             Ok(None) => continue,
@@ -164,21 +173,26 @@ pub(super) fn caches(env: &Env, out: &Out) {
         };
         let mut size = measure::Size::default();
         let paths = roots(env, tool, folder);
+        let mut seen = Vec::new();
         for path in &paths {
-            size.merge(measure::folder(env, path, &[]));
+            let one = measure::folder(env, path, LEVELS);
+            seen.extend(Seen::of(path, env.now, one.kept.clone()));
+            size.merge(one);
         }
         if size.files == 0 {
             continue;
         }
         let mut item = match tool.command {
-            Some((program, line)) if env.has(program) => item.by(Removal::Command {
+            // the tool would take along what only the person can judge
+            Some((program, line)) if env.has(program) && size.kept.is_empty() => item.by(Removal::Command {
                 line: line.into(),
                 root: false,
             }),
             _ => item,
         };
-        size.fill(&mut item);
+        caches::found(&mut item, &size);
         if item.removal == Removal::Trash {
+            item.seen = seen;
             item.place = Some(Place::Developer);
             item.running = tool.programs.iter().any(|p| env.programs.runs(p));
             item.program = Some(tool.programs[0].into());
@@ -248,7 +262,7 @@ fn measured(env: &Env, out: &Out, Project { folder, node }: Project, left: &mut 
     if !fs::symlink_metadata(&folder).is_ok_and(|m| m.uid() == env.uid) {
         return;
     }
-    let size = measure::folder(env, &folder, &[]);
+    let size = measure::folder(env, &folder, 0);
     if size.bytes() < WORTH_SHOWING {
         return;
     }
@@ -284,8 +298,18 @@ fn measured(env: &Env, out: &Out, Project { folder, node }: Project, left: &mut 
             cancel: &env.cancel,
             until: began + *left,
         };
-        item.refused = cargo::check(env, &folder, &stop).err();
+        let refused = cargo::check(env, &folder, &stop).err();
         *left = left.saturating_sub(began.elapsed());
+        // whatever keeps cargo from cleaning it, the person can still put the folder away
+        if let Some(why) = refused {
+            let own = own::look(env, &folder);
+            if let Some(text) = own.text().filter(|text| *text != why) {
+                item.decide(&text);
+            }
+            item.decide(&why);
+            item.removal = Removal::Trash;
+            item.seen = Seen::of(&folder, env.now, own.all()).into_iter().collect();
+        }
     }
     item.paths = vec![folder];
     out.send(item);

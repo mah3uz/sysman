@@ -75,7 +75,7 @@ fn what_is_restored_at_any_moment_stays() {
         // one file may be on its way out at the very moment
         assert!(files_below(&home) + 1 >= restored, "{restored} {done:?}");
         if files_below(&home) > 0 {
-            assert!(done.text.contains("taken out of the Trash"), "{done:?}");
+            assert!(done.text.contains("moved meanwhile"), "{done:?}");
         }
         assert_eq!(names(&f.path(&format!("{TRASH}/files"))), [""; 0]);
         assert_eq!(names(&f.path(&format!("{TRASH}/info"))), [""; 0]);
@@ -438,8 +438,8 @@ fn another_thing_that_has_the_name_by_then_is_not_removed() {
         linked: Default::default(),
     };
     let number = fs::metadata(trash.join("files/photos")).unwrap().ino();
-    let mut remove = |number| remover.remove(&files, "photos".as_ref(), Some(number), &up, 0);
-    assert!(remove(number + 1).unwrap_err().contains("taken out of the Trash"));
+    let mut remove = |number| remover.remove(&files, "photos".as_ref(), Some(number), Some(&up), 0);
+    assert!(remove(number + 1).unwrap_err().contains("moved meanwhile"));
     assert_eq!(files_below(&trash.join("files/photos")), 2);
     remove(number).unwrap();
     assert!(!trash.join("files/photos").exists());

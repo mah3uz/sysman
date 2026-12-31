@@ -12,7 +12,7 @@ use rustix::process::{Pid, Resource, Signal, getrlimit, kill_process_group, setr
 use serde_json::Value;
 
 use super::hold::{STOPPED, Stop};
-use super::{Env, find_files::shown, plain_file, small_file};
+use super::{Env, find_files::shown, own, plain_file, small_file};
 
 const ANSWER: u64 = 16 << 20;
 const SAID: u64 = 16 << 10;
@@ -37,10 +37,15 @@ pub(super) fn words(folder: &Path) -> Vec<OsString> {
     words.map(OsStr::to_owned).to_vec()
 }
 
+pub(super) fn of_project(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.with_file_name("Cargo.toml")).is_ok_and(|m| m.is_file())
+}
+
+/// Whether cargo itself can clean this folder and nothing else goes with it.
 pub(super) fn check(env: &Env, folder: &Path, stop: &Stop) -> Result<(), String> {
     let project = folder.parent().ok_or("It has no project.")?;
     let manifest = project.join("Cargo.toml");
-    if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
+    if !of_project(folder) {
         return Err("Its project file, Cargo.toml, is no longer beside it.".into());
     }
     let mut start = Vec::new();
@@ -51,7 +56,10 @@ pub(super) fn check(env: &Env, folder: &Path, stop: &Stop) -> Result<(), String>
         let _ = file.take(TAG.len() as u64).read_to_end(&mut start);
     }
     if start != TAG {
-        return Err("Nothing in it says that cargo made it, so sysman leaves it alone.".into());
+        return Err("Nothing in it says that cargo made it.".into());
+    }
+    if let Some(own) = own::look(env, folder).text() {
+        return Err(own);
     }
     for name in ELSEWHERE {
         if let Some(value) = env.vars.get(name)

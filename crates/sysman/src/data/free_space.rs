@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
@@ -22,6 +22,7 @@ mod developer;
 mod handling;
 mod hold;
 mod measure;
+mod own;
 mod system;
 mod tools;
 mod trash;
@@ -40,6 +41,17 @@ pub enum Group {
     LookFirst,
 }
 
+/// How sure sysman is of an item. What it did not judge is never removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Level {
+    #[default]
+    Never,
+    /// A rule names it.
+    Known,
+    /// Only the person can know whether it is still needed; `Item::warning` says why.
+    YourDecision,
+}
+
 /// How an item goes. A `Command` is only text to copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removal {
@@ -49,6 +61,10 @@ pub enum Removal {
     },
     /// The user's own files: `paths` may be moved to the Trash.
     Trash,
+    /// The Trash can't take them, so they can only be removed for good.
+    Delete {
+        why: String,
+    },
     Empty,
     /// A tool that sysman may run itself, with these words after its name.
     Tool {
@@ -124,6 +140,7 @@ impl Disk {
 enum Place {
     Thumbnails,
     Cache,
+    Unknown,
     Developer,
     Libraries,
     Build,
@@ -138,6 +155,9 @@ pub struct Item {
     pub what: String,
     pub loses: String,
     pub group: Group,
+    pub level: Level,
+    /// What a person has to know before deciding; only with `Level::YourDecision`.
+    pub warning: Option<String>,
     /// Up to this much comes free; `None` when it could not be told.
     pub bytes: Option<u64>,
     /// Why there is no size.
@@ -165,6 +185,8 @@ impl Item {
             what: String::new(),
             loses: String::new(),
             group,
+            level: Level::Never,
+            warning: None,
             bytes: None,
             unknown: None,
             doubts: Vec::new(),
@@ -193,6 +215,16 @@ impl Item {
         self
     }
 
+    /// Leaves it to the person; what is not sure never counts among what comes back by itself.
+    fn decide(&mut self, warning: &str) {
+        self.level = Level::YourDecision;
+        self.group = Group::LookFirst;
+        self.warning = Some(match self.warning.take() {
+            Some(before) => format!("{before} {warning}"),
+            None => warning.into(),
+        });
+    }
+
     fn cant_tell(mut self, why: impl Into<String>) -> Self {
         self.bytes = None;
         self.unknown = Some(why.into());
@@ -205,6 +237,8 @@ pub struct Totals {
     pub comes_back: u64,
     pub loses_past: u64,
     pub look_first: u64,
+    /// The part of `look_first` that sysman is not sure of.
+    pub your_decision: u64,
 }
 
 impl Totals {
@@ -223,6 +257,9 @@ pub fn totals<'a>(items: impl IntoIterator<Item = &'a Item>) -> Totals {
             Group::LookFirst => &mut out.look_first,
         };
         *sum += item.bytes.unwrap_or(0);
+        if item.level == Level::YourDecision {
+            out.your_decision += item.bytes.unwrap_or(0);
+        }
     }
     out
 }
@@ -475,7 +512,12 @@ impl Env {
     /// The folder `var` names, else `below` the home folder. `Ok(None)` when there is none.
     fn folder(&self, var: &str, below: &str) -> Result<Option<PathBuf>, String> {
         let home = self.home()?;
-        let (path, name) = match self.vars.get(var) {
+        // an empty one counts as not set by the XDG base directory specification
+        let set = self
+            .vars
+            .get(var)
+            .filter(|v| !(v.is_empty() && var.starts_with("XDG_")));
+        let (path, name) = match set {
             Some(value) => (PathBuf::from(value), var),
             None => {
                 let path = home.join(below);
@@ -521,6 +563,55 @@ impl Env {
             .any(|m| !m.point.is_empty() && bytes_path(&m.point) == path)
     }
 
+    fn attached(&self, path: &Path) -> bool {
+        let points = self.mounts.all().filter(|m| !m.point.is_empty());
+        points
+            .map(|m| bytes_path(&m.point))
+            .any(|point| point.starts_with(path))
+    }
+
+    /// Why this is nothing to remove, whatever the person says.
+    fn never(&self, path: &Path) -> Option<String> {
+        let home = match self.home() {
+            Ok(home) => home,
+            Err(why) => return Some(why),
+        };
+        let real = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let trash = trash::data(self).ok().map(|data| real(data.join("Trash")));
+        if home.starts_with(path) || path.parent().is_none() {
+            Some("Your home folder is inside it.".into())
+        } else if trash.is_some_and(|t| t.starts_with(path) || path.starts_with(t)) {
+            Some("It is where the Trash is.".into())
+        } else if self.cache().ok().flatten().is_some_and(|c| c.starts_with(path)) {
+            Some("It is the folder where programs keep all their caches.".into())
+        } else if self.attached(path) {
+            Some("Another disk is attached there.".into())
+        } else if fs::symlink_metadata(path).is_ok_and(|m| m.uid() != self.uid) {
+            Some("It belongs to another user.".into())
+        } else {
+            None
+        }
+    }
+
+    /// Says so when programs keep settings or work in there, or it is a part of such a folder.
+    fn saved_work(&self, path: &Path) -> Option<String> {
+        let kept = [
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ];
+        let kept = kept.iter().filter_map(|(var, below)| self.folder(var, below).ok()?);
+        let kept: Vec<PathBuf> = kept.collect();
+        let cargo = self.folder("CARGO_HOME", ".cargo").ok().flatten();
+        if kept.iter().chain(&cargo).any(|k| k.starts_with(path)) {
+            return Some("Your settings and saved work of all your programs are in it.".into());
+        }
+        let name = find_files::shown(path.file_name().unwrap_or_default());
+        kept.iter()
+            .any(|k| path.starts_with(k))
+            .then(|| format!("Your settings and saved work of {name} are in it."))
+    }
+
     /// A real folder, not a link to one and not another disk.
     fn plain_folder(&self, path: &Path) -> bool {
         fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) && !self.is_mount(path)
@@ -545,6 +636,9 @@ fn small_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
         return Ok(None);
     };
     let mut out = Vec::new();
+    if file.metadata()?.len() > SMALL {
+        return Ok(None);
+    }
     file.take(SMALL + 1).read_to_end(&mut out)?;
     Ok((out.len() as u64 <= SMALL).then_some(out))
 }
@@ -570,21 +664,51 @@ impl Out<'_> {
             }
             item.disk = Some(disk);
         }
-        if item.place.is_some() && item.seen.is_empty() {
-            let ids = item.paths.iter().filter_map(|p| hold::Id::at(p));
-            let at = self.env.now;
-            item.seen = ids
-                .map(|id| hold::Seen {
-                    id,
-                    at,
-                    inside: Vec::new(),
-                })
-                .collect();
-        }
-        if item.removal == Removal::Trash && item.refused.is_none() {
-            item.refused = trash::refuses(self.env, &item.seen);
+        if item.removal == Removal::Empty {
+            item.level = Level::Known;
+        } else if item.place.is_some() {
+            self.judge(&mut item);
         }
         let _ = self.events.send(Event::Item(Box::new(item)));
+    }
+
+    fn judge(&self, item: &mut Item) {
+        if item.seen.is_empty() {
+            let seen = item
+                .paths
+                .iter()
+                .filter_map(|p| hold::Seen::of(p, self.env.now, BTreeSet::new()));
+            item.seen = seen.collect();
+        }
+        if item.level == Level::Never {
+            item.level = Level::Known;
+        }
+        if let Some(why) = item.paths.iter().find_map(|p| self.env.never(p)) {
+            item.level = Level::Never;
+            item.refused = Some(why);
+            return;
+        }
+        let saved: Vec<_> = item.paths.iter().map(|p| self.env.saved_work(p)).collect();
+        for (saved, seen) in saved.iter().zip(&mut item.seen) {
+            seen.told.extend(saved.clone());
+        }
+        for saved in saved.into_iter().flatten().collect::<BTreeSet<_>>() {
+            item.decide(&saved);
+        }
+        if item.removal == Removal::Trash && item.refused.is_none() {
+            let taken = item
+                .paths
+                .iter()
+                .zip(&item.seen)
+                .map(|(p, seen)| trash::takes(self.env, p, &seen.id));
+            let taken: Vec<_> = taken.collect();
+            // one that only takes a part is found out when that part's turn comes
+            if let Some(Err(why)) = taken.first()
+                && taken.iter().all(Result::is_err)
+            {
+                item.removal = Removal::Delete { why: why.clone() };
+            }
+        }
     }
 }
 
