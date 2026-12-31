@@ -43,7 +43,10 @@ fn begins(name: &str) -> Option<i64> {
     let (_, rest) = name.strip_suffix(".journal")?.split_once('@')?;
     let mut parts = rest.split('-');
     let us = parts.nth(2)?;
-    i64::from_str_radix(us, 16).ok().filter(|us| *us > 0).map(|us| us / 1_000_000)
+    i64::from_str_radix(us, 16)
+        .ok()
+        .filter(|us| *us > 0)
+        .map(|us| us / 1_000_000)
 }
 
 fn first_entry() -> Option<i64> {

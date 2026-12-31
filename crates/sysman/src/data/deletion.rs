@@ -269,7 +269,9 @@ pub(crate) mod tests {
                 for stream in listener.incoming() {
                     let mut stream = stream.unwrap();
                     let mut line = String::new();
-                    BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
                     seen.lock().unwrap().push(serde_json::from_str(&line).unwrap());
                     let answer = says.lock().unwrap().clone();
                     if !answer.is_null() {
@@ -414,7 +416,11 @@ pub(crate) mod tests {
         ]);
         let room = |p: Plan| p.room(Some(&h));
         assert_eq!(room(plan(&every(), None, None)), Room::About(106));
-        assert_eq!(room(plan(&["events"], Some(50), None)), Room::About(1), "from before all of it");
+        assert_eq!(
+            room(plan(&["events"], Some(50), None)),
+            Room::About(1),
+            "from before all of it"
+        );
         assert_eq!(room(plan(&every(), None, Some(700))), Room::AtMost(51));
         assert_eq!(room(plan(&["points"], None, Some(700))), Room::Nothing);
         assert_eq!(room(plan(&["crash_log"], None, None)), Room::Same);
@@ -438,13 +444,19 @@ pub(crate) mod tests {
             "Delete 90 days of history",
             "what there is, not what could be"
         );
-        assert_eq!(action(plan(&["events"], None, Some(170 * day))), "Delete 50 days of events");
+        assert_eq!(
+            action(plan(&["events"], None, Some(170 * day))),
+            "Delete 50 days of events"
+        );
         assert_eq!(
             action(plan(&every(), Some(now - 5400), Some(now + day))),
             "Delete 90 minutes of history"
         );
         assert_eq!(action(plan(&["crash_log"], None, None)), "Delete the crash log");
-        assert_eq!(action(plan(&["events", "points"], None, None)), "Delete all of these 2 kinds");
+        assert_eq!(
+            action(plan(&["events", "points"], None, None)),
+            "Delete all of these 2 kinds"
+        );
         assert_eq!(action(plan(&["events"], None, Some(day))), "Delete this time of events");
     }
 
@@ -459,10 +471,16 @@ pub(crate) mod tests {
             }
         };
         assert!(said("delete 4 is still running").starts_with("Another delete"));
-        assert!(said("a history from an older version is still being converted; delete again once that is done")
-            .contains("older version"));
+        assert!(
+            said("a history from an older version is still being converted; delete again once that is done")
+                .contains("older version")
+        );
         assert!(said("the history is busy just now; nothing was deleted, try again in a minute").contains("a minute"));
-        assert_eq!(said("disk I/O error"), "Nothing was deleted: disk I/O error.", "its own reason");
+        assert_eq!(
+            said("disk I/O error"),
+            "Nothing was deleted: disk I/O error.",
+            "its own reason"
+        );
         fake.answers(json!({"error": "unknown command \"delete\"; known: meta, latest"}));
         assert_eq!(ask(Some(&fake.socket()), &Delete::default()), Err(Problem::TooOld));
         assert_eq!(status(Some(&fake.socket())), Err(Problem::TooOld));

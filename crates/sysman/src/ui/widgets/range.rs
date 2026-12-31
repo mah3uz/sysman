@@ -15,7 +15,7 @@ mod picker;
 
 #[cfg(debug_assertions)]
 pub use exact::pick_from_env;
-pub(crate) use exact::{Form, Typed};
+pub(crate) use exact::{Form, Typed, typed};
 pub use picker::{link_mark, range_picker};
 
 /// Narrower than this, a series read every few seconds shows too little to read.
