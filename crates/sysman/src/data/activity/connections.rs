@@ -93,7 +93,6 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
     Ok(lane)
 }
 
-/// The owners that are the subject.
 fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> {
     let mut stmt = history.conn().prepare(
         "SELECT o.id, o.uid, o.program_id, u.name, p.exe, p.comm FROM conn_owners o

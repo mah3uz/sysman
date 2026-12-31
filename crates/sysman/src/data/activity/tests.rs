@@ -545,11 +545,14 @@ fn tree_of(h: &History, subject: Subject, limits: Limits) -> Tree {
     tree::build(&h.path, &subject, &ask, &shells).unwrap()
 }
 
-fn shape(tree: &Tree) -> Vec<(usize, u32, Option<(u64, u64)>)> {
+/// (depth, pid, folded)
+type Line = (usize, u32, Option<(u64, u64)>);
+
+fn shape(tree: &Tree) -> Vec<Line> {
     tree.nodes.iter().map(|n| (n.depth, n.pid, n.folded)).collect()
 }
 
-/// A shell with six short programs at its start, then work; PID 12 is used again by a stranger.
+/// A shell with six short programs at its start, then work; PID 20 is used again by a stranger.
 fn shell() -> History {
     let h = history();
     h.ran((T + 10, 10, 1, 1000, 3, 1, Some(T + 500), Some(0)));

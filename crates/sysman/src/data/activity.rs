@@ -106,10 +106,8 @@ impl Ended {
     }
 }
 
-/// What a mark can open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leads {
-    /// The journal cursor of its line.
     pub line: Option<String>,
     /// PID and the second it was seen to start, as `Subject::Process` takes them.
     pub process: Option<(u32, i64)>,
@@ -166,7 +164,6 @@ pub struct Folded {
     pub slices: Vec<Slice>,
 }
 
-/// Why a lane does not hold everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
     Off,
@@ -239,7 +236,6 @@ impl Activity {
     }
 }
 
-/// Collects one lane within its limit.
 struct Gather {
     from_us: i64,
     slice_s: i64,
@@ -361,8 +357,7 @@ fn has(history: &History, table: &str) -> Result<bool, Problem> {
     Ok(history.conn().query_row(sql, [table], |r| r.get(0))?)
 }
 
-/// Everything known of `subject` from `from` until before `to`, in seconds. Blocks; run it off the UI thread.
-/// `recording` is what the collector says of itself, if it answered.
+/// Blocks; from `from` until before `to`, in seconds. `recording` is what the collector says of itself, if it answered.
 pub fn read(
     path: &Path,
     subject: &Subject,
@@ -415,7 +410,6 @@ fn uid_of(subject: &Subject) -> u32 {
     }
 }
 
-/// A count or a size, which is never below zero.
 fn number(r: &rusqlite::Row, column: usize) -> rusqlite::Result<u64> {
     r.get::<_, i64>(column).map(|n| n.max(0) as u64)
 }

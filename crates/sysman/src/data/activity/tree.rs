@@ -42,8 +42,7 @@ pub struct Tree {
     pub limit: Option<Why>,
 }
 
-/// Who started what, for a process or a session. A program that only forked, and never started another, is not
-/// recorded, so what it started has no parent.
+/// What a program started has no parent here if it only forked and ran nothing itself, as that is not recorded.
 pub fn tree(path: &Path, subject: &Subject, from: i64, to: i64, limits: Limits, stop: &Stop) -> Result<Tree, Problem> {
     let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
     let shells = shells
@@ -233,7 +232,6 @@ fn name(history: &History, found: &mut [Found]) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Puts them in the order of a tree, folding what shells ran to start up.
 fn order(found: Vec<Found>, shells: &HashSet<String>, most: usize, tree: &mut Tree) {
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); found.len()];
     let mut roots = Vec::new();

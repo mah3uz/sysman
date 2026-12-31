@@ -11,7 +11,6 @@ const START_SLACK_S: i64 = 2;
 /// The subject as the history's tables name it.
 pub(super) struct Who {
     pub subject: Subject,
-    /// The name of a user.
     pub user: Option<String>,
     /// Rows of `programs` that are the program.
     pub programs: HashSet<i64>,

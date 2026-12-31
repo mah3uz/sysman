@@ -13,7 +13,6 @@ const FIELD_BYTES: usize = 16 * 1024;
 /// systemd's "a unit was started", which is where `run0` leaves its command.
 const UNIT_STARTED: &str = "39f53479d3a045ac8e11786248231fbf";
 
-/// What the journal gave: newest first.
 #[derive(Default)]
 pub(super) struct Read {
     pub entries: Vec<Entry>,
@@ -72,7 +71,6 @@ fn read(from: i64, to: i64, stop: &Stop) -> anyhow::Result<Read> {
     Ok(read)
 }
 
-/// Sign-ins, administrator rights, and changes of accounts.
 pub(super) fn lanes(machine: &Machine, who: &Who, ask: &Ask) -> Result<[Lane; 3], Problem> {
     let read = (machine.journal)(ask.from, ask.to, ask.stop);
     ask.check()?;
@@ -130,7 +128,6 @@ fn lane_of(e: &AuthEvent) -> usize {
     }
 }
 
-/// The program a command begins with.
 fn first_word(command: &str) -> &str {
     base(command.split_whitespace().next().unwrap_or_default())
 }
