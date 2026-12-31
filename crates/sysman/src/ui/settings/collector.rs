@@ -399,6 +399,8 @@ impl CollectorForm {
                         format!("Remove {name}"),
                         t.blue,
                     )
+                    // a margin below zero makes the chip too narrow for its words
+                    .m_0()
                     .flex_shrink_0()
                     .rounded(rem_px(3.))
                     .text_color(t.text_secondary)

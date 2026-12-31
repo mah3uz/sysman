@@ -153,10 +153,16 @@ fn main() {
             open(message, inbox, notice, cx);
             ui::now::watch_cases(cx);
             #[cfg(debug_assertions)]
-            match std::env::var("SYSMAN_DEV_SETTINGS").as_deref() {
-                Ok("connections") => sysman::ui::settings::open_connections(cx),
-                Ok(_) => sysman::ui::settings::open(cx),
-                Err(_) => {}
+            if let Ok(page) = std::env::var("SYSMAN_DEV_SETTINGS") {
+                cx.spawn(async move |cx| {
+                    // gpui panics if asked for the active window while the desktop's first settings arrive
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    cx.update(|cx| match page.as_str() {
+                        "connections" => sysman::ui::settings::open_connections(cx),
+                        _ => sysman::ui::settings::open(cx),
+                    });
+                })
+                .detach();
             }
         });
 }

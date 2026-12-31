@@ -51,7 +51,7 @@ pub fn growing(dialog: Dialog, view: Entity<impl Render>, width: f32, window: &W
         .content(move |content, _, _| content.child(view.clone()))
 }
 
-/// A dialog that is one view from edge to edge, in the middle of the window and never taller than it.
+/// A dialog that is one view from edge to edge, in the middle of the window and never larger than it.
 pub fn sheet(
     dialog: Dialog,
     view: Entity<impl Render>,
@@ -62,8 +62,9 @@ pub fn sheet(
     let t = theme(cx);
     let (rem, room) = (window.rem_size(), window.viewport_size().height);
     let height = rem_px(height).to_pixels(rem).min(room - px(32.));
+    let width = rem_px(width).to_pixels(rem).min(window.viewport_size().width - px(32.));
     dialog
-        .w(rem_px(width).to_pixels(rem))
+        .w(width)
         .h(height)
         .margin_top(((room - height) / 2.).max(px(16.)))
         .close_button(false)

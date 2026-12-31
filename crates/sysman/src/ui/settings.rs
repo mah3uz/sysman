@@ -40,8 +40,8 @@ use collector::CollectorForm;
 pub use owners::NetworkOwners;
 use storage::{Eraser, Storage};
 
-const WIDTH: f32 = 560.;
-const HEIGHT: f32 = 640.;
+const WIDTH: f32 = 720.;
+const HEIGHT: f32 = 800.;
 /// systemd's view is re-read this often while Settings is open, to follow changes made elsewhere.
 const POLL: Duration = Duration::from_secs(5);
 /// Both settings files are checked this often for edits made by hand.
