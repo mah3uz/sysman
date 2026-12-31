@@ -580,7 +580,9 @@ fn two_presses_on_one_spot_never_answer_two_questions(cx: &mut TestAppContext) {
         scene.press_at(at);
         scene.press_at(at);
         settle(scene.cx);
-        assert!(scene.find(next).is_some(), "right after it");
+        let yes = scene.find(next).expect("right after it").bounds();
+        // the height of a question changes with its list, so only the side is sure to differ
+        assert!(yes.right() < at.x || yes.left() > at.x, "{next} came to where {id} was");
         for _ in 0..2 {
             scene.press_at(at);
             settle(scene.cx);
