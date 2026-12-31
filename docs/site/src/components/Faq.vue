@@ -31,6 +31,7 @@ const paths = [
   ['History', '~/.local/share/sysman/history.db'],
   ['Crash log', '~/.local/share/sysman/log/samples.ring'],
   ['Cases', '~/.local/share/sysman/cases/'],
+  ['Conversations', '~/.local/share/sysman/asks/'],
   ['Socket', '$XDG_RUNTIME_DIR/sysman.sock'],
 ]
 </script>
@@ -42,7 +43,8 @@ const paths = [
         <p v-reveal class="eyebrow">FAQ</p>
         <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight sm:text-5xl">Questions, answered.</h2>
         <p v-reveal="120" class="mt-5 leading-relaxed text-muted">
-          Something else? Open an issue on
+          Something else? Look in the
+          <a href="/manual" class="font-medium text-accent underline-offset-4 hover:underline">manual</a>, or open an issue on
           <a href="https://github.com/mah3uz/sysman/issues" class="font-medium text-accent underline-offset-4 hover:underline">GitHub</a>.
         </p>
       </div>
@@ -85,9 +87,13 @@ const paths = [
             <p>
               Readings of the hardware and of every process, short summaries of events such as a crash or an
               update, which program connected to which address and how much went over, and every program that
-              starts (from Linux 6.6 on). Never the text of the logs, and never what was sent. Passwords and
+              starts (from Linux 6.6 on). Not the text of the logs, and never what was sent. Passwords and
               access tokens in command lines are replaced before anything is stored, as far as they can be
               recognised.
+            </p>
+            <p class="mt-3">
+              Your conversations in Ask are kept for 30 days after the last question, with the lines of the log that an
+              answer shows. Passwords are taken out as far as sysman recognises them. Settings, Storage turns this off.
             </p>
             <p class="mt-3">
               It stays in your home folder, readable only by you. Settings, Collector turns each part off, and
@@ -100,10 +106,23 @@ const paths = [
           <summary>Which assistants work with Ask, and what can they do?</summary>
           <div class="answer">
             <p>
-              Claude, Codex, Gemini, OpenCode and goose, if one is installed. None is needed. By itself an
-              assistant can read what you can read and write only in its own folders. Each command and each change
-              to your files is shown to you in full and waits for your yes, and a change to a file can be taken
-              back while the talk is open, where the card said so.
+              Claude, Codex, Gemini, OpenCode (2.5 or newer) and goose (1.40 or newer), if one is installed. None is
+              needed. By itself an assistant can read what you can read and write only in its own folders. Each command
+              and each change to your files is shown to you in full and waits for your yes, also when you allowed it for
+              always in that assistant before. A change to a file can be taken back while the talk is open, where the card
+              said so.
+            </p>
+          </div>
+        </details>
+
+        <details name="faq" class="group py-1">
+          <summary>How do I connect my assistant?</summary>
+          <div class="answer">
+            <p>
+              Settings, Assistants lists those on your computer. Choose Connect, copy the command it shows and run it in a
+              terminal; sysman notices by itself when it is done. It installs nothing itself. Claude and Codex need Node.js
+              22 or newer with npm for this. The manual has
+              <a href="/manual#assistant" class="font-medium text-accent underline-offset-4 hover:underline">each step</a>.
             </p>
           </div>
         </details>
