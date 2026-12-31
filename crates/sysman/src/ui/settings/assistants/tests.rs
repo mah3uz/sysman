@@ -113,7 +113,11 @@ fn nothing_is_removed_before_the_user_agrees(cx: &mut TestAppContext) {
     click("Disconnect Claude", cx);
     assert!(fake.asked().is_empty());
     let question = removing("Claude", &ready(claude()).installed.unwrap());
-    assert!(question.explain.contains("Your own Claude, its settings and your login stay"));
+    assert!(
+        question
+            .explain
+            .contains("Your own Claude, its settings and your login stay")
+    );
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(fake.asked().is_empty(), "Escape is a no");
