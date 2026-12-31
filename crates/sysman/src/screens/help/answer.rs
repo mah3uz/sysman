@@ -162,7 +162,12 @@ impl Help {
             .flex_row()
             .items_center()
             .gap(rem_px(8.))
-            .child(Icon::new(icon).small().text_color(tone.colour(t)).flex_shrink_0())
+            .child(
+                Icon::new(icon)
+                    .small()
+                    .text_color(t.ink(tone.colour(t)))
+                    .flex_shrink_0(),
+            )
             .child(body_said(text, cx).min_w_0())
             .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
             .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0())

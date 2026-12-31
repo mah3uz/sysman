@@ -263,7 +263,7 @@ impl Sheet {
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .text_color(color)
+                .text_color(t.ink(color))
                 .font_features(t.numbers.clone())
                 .child(text)
         };
@@ -377,7 +377,9 @@ impl Render for Sheet {
                     .child(range_picker(d.scope)),
             )
             .children(not_kept(d.scope, cx))
-            .when_some(self.error.clone(), |d, e| d.child(caption(e, cx).text_color(t.orange)))
+            .when_some(self.error.clone(), |d, e| {
+                d.child(caption(e, cx).text_color(t.ink(t.orange)))
+            })
             .child(if empty {
                 div()
                     .h(px(CHART_HEIGHT))

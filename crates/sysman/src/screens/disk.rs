@@ -49,6 +49,7 @@ use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions};
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
@@ -703,7 +704,7 @@ fn capsule(text: impl Into<SharedString>, color: Hsla, cx: &App) -> impl IntoEle
         .py(px(1.))
         .rounded_full()
         .bg(color.opacity(0.16))
-        .text_color(color)
+        .text_color(t.ink(color))
         .text_size(t.small_caption)
         .font_weight(t.weight_semibold)
         .child(text.into())
@@ -839,7 +840,7 @@ impl Disk {
                         cx,
                     ))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -865,7 +866,7 @@ impl Disk {
             )
     }
 
-    fn cards(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
+    fn cards(&self, sample: Option<&Sample>, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let device = self.selected.as_ref().and_then(|d| sample?.disk.as_ref()?.get(d));
         let fs = self.filesystem(sample, cx).map(|(_, f)| f);
@@ -877,10 +878,7 @@ impl Disk {
                 .fixed(f.total_bytes as f64, bytes(f.total_bytes as f64)),
             None => self.spark(Metric::Free, t.blue, cx),
         };
-        div()
-            .flex()
-            .flex_row()
-            .gap(rem_px(10.))
+        layout::cards(4, layout::page_room(window, cx), window)
             .child(self.detail_card(
                 Metric::Read,
                 "card-read",
@@ -961,7 +959,7 @@ impl Disk {
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(tint)
+                            .text_color(t.ink(tint))
                             .child(busy.map_or("–".into(), |b| format!("{b:.0}%"))),
                     )
                     .child(bar(busy.unwrap_or(0.) / 100., tint, cx).w(rem_px(80.))),
@@ -984,7 +982,9 @@ impl Disk {
             div()
                 .flex()
                 .flex_row()
-                .gap(rem_px(28.))
+                .flex_wrap()
+                .gap_x(rem_px(28.))
+                .gap_y(rem_px(10.))
                 .child(readout(
                     "Read latency",
                     ms(device.map(|d| d.read_await_ms)),
@@ -1112,7 +1112,12 @@ impl Disk {
                 .flex_row()
                 .gap(px(4.))
                 .child(div().text_color(t.text_tertiary).child(label))
-                .child(div().text_color(color).font_features(t.numbers.clone()).child(value))
+                .child(
+                    div()
+                        .text_color(t.ink(color))
+                        .font_features(t.numbers.clone())
+                        .child(value),
+                )
         };
         let medium = drive.map(|d| if d.rotational { "Rotational" } else { "Solid state" }.to_owned());
         let state_label = state.clone().unwrap_or_else(|| "–".into());
@@ -1211,7 +1216,7 @@ impl Disk {
             .items_center()
             .gap(rem_px(6.))
             .text_size(t.caption)
-            .child(Icon::new(IconName::CircleCheck).small().text_color(tint))
+            .child(Icon::new(IconName::CircleCheck).small().text_color(t.ink(tint)))
             .child(div().font_weight(t.weight_semibold).child(match &state {
                 Some(s) => format!("Controller {s}"),
                 None => "Controller state –".into(),
@@ -1541,74 +1546,58 @@ impl Disk {
             })
     }
 
-    fn overview(&self, sample: Option<&Sample>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn overview(&self, sample: Option<&Sample>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.header(sample, cx).into_any_element();
         let devices = self.devices_panel(sample, cx).into_any_element();
         let drive = self.aimed.as_ref().is_some_and(|a| a.drive);
         let cx: &Context<Self> = cx;
         let t = theme(cx);
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_row()
-            .child(
+        let page = layout::railed(
+            div().id("disk-main").child(
                 div()
-                    .id("disk-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.page_padding)
-                            .pt(rem_px(12.))
-                            .pb(t.page_padding)
-                            .child(header)
-                            .child(self.cards(sample, cx))
-                            .child(self.throughput_panel(cx))
-                            .child(self.operations_panel(sample, cx))
-                            .child(devices),
-                    ),
-            )
-            .child(
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.page_padding)
+                    .pt(rem_px(12.))
+                    .pb(t.page_padding)
+                    .child(header)
+                    .child(self.cards(sample, window, cx))
+                    .child(self.throughput_panel(cx))
+                    .child(self.operations_panel(sample, cx))
+                    .child(devices),
+            ),
+            div().id("disk-rail").child(
                 div()
-                    .id("disk-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.gap)
+                    .pr(t.page_padding)
+                    .pt(rem_px(12.))
+                    .pb(t.page_padding)
+                    .children(drive.then(|| self.in_use_panel(sample, cx)).flatten())
+                    .child(self.health_panel(sample, cx))
+                    .child(self.free_space_panel(sample, cx))
+                    .when(self.much_deleted(cx), |d| {
+                        d.child(
+                            section(IconName::Trash, "Deleted files that still take space", cx)
+                                .gap(rem_px(8.))
+                                .child(self.deleted.clone()),
+                        )
+                    })
+                    .children((!drive).then(|| self.in_use_panel(sample, cx)).flatten())
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.gap)
-                            .pr(t.page_padding)
-                            .pt(rem_px(12.))
-                            .pb(t.page_padding)
-                            .children(drive.then(|| self.in_use_panel(sample, cx)).flatten())
-                            .child(self.health_panel(sample, cx))
-                            .child(self.free_space_panel(sample, cx))
-                            .when(self.much_deleted(cx), |d| {
-                                d.child(
-                                    section(IconName::Trash, "Deleted files that still take space", cx)
-                                        .gap(rem_px(8.))
-                                        .child(self.deleted.clone()),
-                                )
-                            })
-                            .children((!drive).then(|| self.in_use_panel(sample, cx)).flatten())
-                            .child(
-                                section(IconName::FolderOpen, "Who uses a file or folder", cx)
-                                    .gap(rem_px(10.))
-                                    .child(self.ask.clone()),
-                            )
-                            .child(self.processes_panel(cx)),
-                    ),
-            )
+                        section(IconName::FolderOpen, "Who uses a file or folder", cx)
+                            .gap(rem_px(10.))
+                            .child(self.ask.clone()),
+                    )
+                    .child(self.processes_panel(cx)),
+            ),
+            window,
+            cx,
+        );
+        div().flex_1().min_h_0().child(page)
     }
 }
 
@@ -1636,6 +1625,7 @@ impl Disk {
                     .gap(rem_px(5.))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
@@ -1644,6 +1634,8 @@ impl Disk {
                     .when_some(detail, |d, detail| {
                         d.child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .pb(rem_px(2.))
                                 .text_size(t.small_caption)
                                 .text_color(t.text_secondary)
@@ -1783,7 +1775,7 @@ impl Disk {
 }
 
 impl Render for Disk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
         let view = views::current(Tab::Disk, cx);
         if view != View::Find
@@ -1796,7 +1788,7 @@ impl Render for Disk {
         let body = match view {
             View::DiskMap => AnyView::from(self.mapped(cx)).cached(whole).into_any_element(),
             View::Find => AnyView::from(self.finding(cx)).cached(whole).into_any_element(),
-            _ => self.overview(sample.as_deref(), cx).into_any_element(),
+            _ => self.overview(sample.as_deref(), window, cx).into_any_element(),
         };
         div().size_full().flex().flex_col().child(body)
     }

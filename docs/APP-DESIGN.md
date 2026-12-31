@@ -56,6 +56,16 @@ crates/sysman/src/
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.
+- When a window is too narrow for both panes, `layout::place` decides, the same
+  way on every screen: the main column keeps 420 px (more with larger text),
+  so the inspector shrinks to its smallest width, then the left pane folds to
+  its strip, then the inspector lies over the content. In Logs it lies under
+  the list below 1000 px. The strip or the toolbar's button brings a folded
+  pane out over the content. Remembered widths are not changed, and a pane
+  that folded by itself comes back when there is room; one the user folded
+  stays folded.
+- In a narrow window a page's side column goes below its main column, and its
+  cards stand in rows of three, then two.
 - Tabs in order, with their Lucide icons: Dashboard `gauge`, Processes `list`,
   Services `layers`, Logs `file-text`, Network `network`, Disk `hard-drive`,
   Explorer `activity`, Help `life-buoy`, GPU `monitor`, Energy `zap`,
@@ -117,8 +127,34 @@ Dark and light, with System following the desktop; every token lives in
 | panel fill | white 5% over window |
 | card fill / hover | white 5% / 8% |
 | hairline | white 8%, 0.5 px |
-| text / secondary / tertiary | white 92% / 60% / 38% |
+| selected row / picked item | `#0A5AD0` 34% / white 10% |
+| text / secondary / tertiary | white 92% / 72% / 58% |
+| faint | white 38% |
 | green orange red blue teal purple pink indigo | `30D158 FF9F0A FF453A 0A84FF 40C8E0 BF5AF2 FF375F 5E5CE6` |
+| the same as text | `41D565 FFA922 FF9382 7BBDFF 50CDE3 D899F7 FF8EA4 AAA9F2` |
+
+**Contrast.** Text and small icons have at least 4.5:1 on every surface they can
+stand on, in dark and light: window, panel, card, sidebar, popover, and a row that
+is hovered, selected or new. A test in `ui/theme.rs` works it out with the real
+blending and prints the table
+(`cargo test -p sysman --lib -- theme::tests::everything --nocapture`); a new
+surface or text colour goes into it.
+
+| On the panel (lowest anywhere) | Dark | Light |
+| --- | --- | --- |
+| text | 11.7 (8.6) | 16.6 (12.5) |
+| secondary | 7.8 (5.2) | 7.9 (6.3) |
+| tertiary | 5.6 (4.6) | 5.1 (4.7) |
+| accents as text | 6.2–7.2 (4.5) | 6.3–7.6 (4.5) |
+
+- An accent is a fill, a line or a dot. To write in it, or to draw a small icon in
+  it, use `t.ink(colour)`: darker on light, lighter on dark. Any other hue is
+  written in the nearest accent.
+- `faint` is for decoration, controls that are off and marks that are named beside
+  them. Nothing that has to be read uses it, and `opacity` is not a way to make
+  text quieter: secondary and tertiary are.
+- White on the accent blue of a selected segment is the exception: 3.7:1 on dark,
+  4.8:1 on light.
 
 Selected segments of every segmented control and range picker are filled with
 the accent blue.
@@ -144,6 +180,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | --- | --- |
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
+| What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
@@ -847,6 +884,15 @@ worth changing. Its parts share one sidebar, search and inspector:
 - *Administrator*: who ran what as whom. Refused comes first. Wrong passwords
   before a command are told on its line.
 - *Accounts*: accounts, groups, shells and passwords that were changed.
+- *Blocked* (`data/security/blocked.rs`): what AppArmor, SELinux and the
+  firewall stopped, one line per cause (program, rule and what it wanted; for
+  the firewall a port and protocol, with the number of addresses), said as a
+  sentence. Only the kernel's and the audit daemon's lines count, and a record
+  that arrives twice counts once. Complain and permissive mode are "would be
+  blocked", a firewall prefix without drop, reject, block or deny is "logged
+  only". An empty list never claims more than is known: logging off, auditd or
+  rules that need an administrator are said. The details say where the rule is
+  and keep the log line; nothing advises switching a protection off.
 - *Checks* (`data/checks.rs`): what a careful person would look at, in three
   states, worst first: Look at this, Can't tell, Fine. Read when the section is
   opened and on reload, without administrator rights and without changing
@@ -857,7 +903,9 @@ worth changing. Its parts share one sidebar, search and inspector:
   something else is found (`app.security.ignored` in `ui.toml`).
 
 The journal is read once per range, newest first, at most 500,000 lines or
-100,000 events; past that a banner says from when. Commands pass through
+100,000 events; past that a banner says from when. Kernel and audit lines
+are read apart, with the same limits, so a flood there costs the other
+sections nothing. Commands pass through
 `redact` before they are kept, so no list, copy, file or filter holds a
 password. A name that is no account here is "Unknown user" and is only
 counted, since people type passwords into the name field. Words stay factual:

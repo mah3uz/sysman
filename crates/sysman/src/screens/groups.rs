@@ -37,6 +37,7 @@ use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1283,6 +1284,7 @@ impl Render for Groups {
             cx.defer_in(window, move |this, window, cx| this.open_editor(target, window, cx));
         }
         let header = self.header(cx).into_any_element();
+        layout::place(Some(&self.list), None, window, cx);
         let sidebar = sidebar::showing(&self.list, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.list, sidebar, window, cx);
         let detail = match self.selected {
@@ -1293,7 +1295,7 @@ impl Render for Groups {
                 .flex_col()
                 .items_center()
                 .gap(rem_px(6.))
-                .child(Icon::new(IconName::Layers).size(rem_px(28.)).text_color(theme(cx).text_tertiary))
+                .child(Icon::new(IconName::Layers).size(rem_px(28.)).text_color(theme(cx).faint))
                 .child(
                     div()
                         .text_size(theme(cx).panel_title)
@@ -1326,7 +1328,7 @@ impl Render for Groups {
                     .px(t.page_padding)
                     .pb(rem_px(6.))
                     .text_size(t.caption)
-                    .text_color(t.orange)
+                    .text_color(t.ink(t.orange))
                     .child(n)
             }))
             .child(
@@ -1599,7 +1601,7 @@ impl Editor {
                 .flex()
                 .flex_row()
                 .gap(rem_px(6.))
-                .text_color(t.orange)
+                .text_color(t.ink(t.orange))
                 .child("No conditions yet: this group matches nothing.")
         } else {
             div().flex().flex_row().gap(rem_px(6.)).child(format!(
@@ -1741,7 +1743,7 @@ impl Render for Editor {
                     .child(div().flex_1().child(Input::new(&self.name)))
                     .child(swatches),
             )
-            .children(problem.map(|p| caption(p, cx).text_color(t.orange)))
+            .children(problem.map(|p| caption(p, cx).text_color(t.ink(t.orange))))
             .child(caption_label("Membership", cx))
             .child(
                 div()
@@ -1865,7 +1867,7 @@ impl Render for Renamer {
             .flex_col()
             .gap(rem_px(10.))
             .child(Input::new(&self.name))
-            .children(problem.map(|p| caption(p, cx).text_color(t.orange)))
+            .children(problem.map(|p| caption(p, cx).text_color(t.ink(t.orange))))
             .child(
                 div()
                     .flex()

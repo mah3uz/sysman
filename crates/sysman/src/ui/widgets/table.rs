@@ -13,7 +13,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows;
 use crate::ui::widgets::text::said;
 
-const SCROLLBAR: f32 = 16.;
+pub const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
 const LEAD_PAD: f32 = 12.;
 const TEXT: f32 = 14.;

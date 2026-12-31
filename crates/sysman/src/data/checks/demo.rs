@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use schema::listeners::{Holder, Listener, Listeners, Protocol};
 
 use super::{Check, DAY, Machine, Os, SECOND, UPDATES_US, assess, now_us};
+#[cfg(test)]
+use super::{Guards, guards_of};
 use crate::data::changes::{self, Change, Changes, PackageChange, Source, Subject, When};
 use crate::data::systemd::{Ran, Runner};
 
@@ -187,9 +189,29 @@ impl Made {
             .is_none()
             .then(|| "the package log begins after the start of this time".to_owned());
         assess(&Machine {
+            packages: Changes {
+                changes: days.map(update).into_iter().collect(),
+                checked: vec![changes::Check {
+                    subject: Subject::Packages,
+                    unread,
+                }],
+                ..Changes::default()
+            },
+            now_us,
+            ..self.machine(root)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn guards(&self, root: &Path) -> Guards {
+        guards_of(&self.machine(root))
+    }
+
+    fn machine<'a>(&self, root: &'a Path) -> Machine<'a> {
+        Machine {
             root,
             home: Path::new("/home/alex"),
-            now_us,
+            now_us: now_us(),
             os: Os::read(root),
             container: crate::data::now::in_container(root),
             services: self
@@ -205,16 +227,9 @@ impl Made {
                     holders_error: None,
                 })
                 .ok_or("/proc/net could not be read".into()),
-            packages: Changes {
-                changes: days.map(update).into_iter().collect(),
-                checked: vec![changes::Check {
-                    subject: Subject::Packages,
-                    unread,
-                }],
-                ..Changes::default()
-            },
+            packages: Changes::default(),
             runner: &NoPrograms,
-        })
+        }
     }
 }
 

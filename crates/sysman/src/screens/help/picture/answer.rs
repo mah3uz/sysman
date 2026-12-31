@@ -206,7 +206,7 @@ impl Help {
                     (IconName::CircleAlert, Tone::Warning)
                 };
                 let colour = tone.colour(t);
-                line.child(Icon::new(icon).small().text_color(colour).flex_shrink_0())
+                line.child(Icon::new(icon).small().text_color(t.ink(colour)).flex_shrink_0())
                     .child(div().min_w_0().child(done))
                     .when(undo, |d| {
                         d.child(
@@ -295,7 +295,12 @@ pub(super) fn short(a: &'static Answer, cx: &App) -> Div {
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .child(Icon::new(a.icon).small().text_color(a.tone.colour(t)).flex_shrink_0())
+        .child(
+            Icon::new(a.icon)
+                .small()
+                .text_color(t.ink(a.tone.colour(t)))
+                .flex_shrink_0(),
+        )
         .child(body(a.problem, cx).min_w_0())
         .child(caption(a.sure, cx).flex_shrink_0())
 }

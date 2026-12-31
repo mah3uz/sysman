@@ -390,7 +390,7 @@ impl Scheduled {
                 cx,
             )
             .child(number(n).when_some(tone.filter(|_| n > 0), |d, tone| {
-                d.text_color(tone.colour(t)).font_weight(t.weight_semibold)
+                d.text_color(t.ink(tone.colour(t))).font_weight(t.weight_semibold)
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(|f| f.status = s, cx)));
             let note = (s == Status::Failed && by_cron).then(|| "Cron keeps no result".to_owned());

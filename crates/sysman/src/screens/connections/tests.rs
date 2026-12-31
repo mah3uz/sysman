@@ -6,6 +6,7 @@ use crate::data::conn_history::tests::Recorded;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
+use crate::ui::widgets::table::{self, Col as _};
 use crate::ui::widgets::timeline::Brushed;
 
 thread_local! {
@@ -90,6 +91,14 @@ fn coming_back_keeps_the_filter_and_the_selection_and_a_link_wins_over_them(cx: 
         assert_eq!(names, ["fox"], "the old filter would have hidden it");
         assert_eq!(model.selected, None);
     });
+}
+
+#[gpui::test]
+fn a_link_to_a_port_opens_what_listens_on_it(cx: &mut TestAppContext) {
+    let (shell, cx) = test_window(cx);
+    go(Tab::Network, View::Main, Subject::Port(8080).into(), cx);
+    let kept = screen(&shell, cx).read_with(cx, |this, cx| this.keep(cx));
+    assert_eq!((kept.show, kept.text.as_str()), (Show::Listening, "port:8080"));
 }
 
 #[test]
@@ -258,4 +267,26 @@ fn a_range_from_another_screen_is_what_looking_back_shows_and_now_stays_live(cx:
     assert_eq!(remotes(&s, cx), ["192.0.2.7"], "only what talked then");
     s.update(cx, |this, cx| this.set_when(When::Now, cx));
     cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+}
+
+#[test]
+fn a_narrow_list_shows_whole_columns_and_never_one_direction_alone() {
+    let talking = Talking::default();
+    for room in (420..1200).step_by(20).map(|r| r as f32) {
+        for cols in [
+            talking.cols(room),
+            Talking {
+                past: true,
+                ..Default::default()
+            }
+            .cols(room),
+        ] {
+            let taken: f32 = cols.iter().map(|c| c.width()).sum();
+            assert!(taken <= room - table::SCROLLBAR, "{taken} in {room}");
+            assert_eq!(cols.contains(&Col::Down), cols.contains(&Col::Up));
+            assert_eq!(cols.contains(&Col::Received), cols.contains(&Col::Sent));
+        }
+        let taken: f32 = PortCol::fitting(room).iter().map(|c| c.width()).sum();
+        assert!(taken <= room - table::SCROLLBAR, "ports: {taken} in {room}");
+    }
 }

@@ -34,7 +34,8 @@ const CUSTOM: [&str; 2] = ["alerts", "custom"];
 
 const DRIVE_HEALTH: &str = "drive_health";
 /// Each built-in rule's key, what it says, and when.
-const BUILT_IN: [(&str, &str, &str); 5] = [
+const NEW_PORT: &str = "new_port";
+const BUILT_IN: [(&str, &str, &str); 6] = [
     (
         "disk_space",
         "A disk is almost full",
@@ -59,6 +60,11 @@ const BUILT_IN: [(&str, &str, &str); 5] = [
         "drive_temp",
         "A drive is too hot",
         "At or above the drive's own temperature limit for 60 s.",
+    ),
+    (
+        NEW_PORT,
+        "A program opens a port to the network",
+        "Once for each program and port: others can then reach that program, unless a firewall stops them.",
     ),
 ];
 
@@ -177,6 +183,12 @@ impl RuleText {
     }
 }
 
+fn switched_on(draft: Option<&Draft>, key: &str) -> bool {
+    let item = draft.and_then(|d| d.get(&["alerts", key]));
+    // the one rule that is off until asked for
+    item.and_then(Item::as_bool).unwrap_or(key != NEW_PORT)
+}
+
 fn rules(draft: &Draft) -> Vec<RuleText> {
     let table = draft.get(&CUSTOM).and_then(Item::as_table_like);
     table
@@ -219,8 +231,7 @@ impl CollectorForm {
     }
 
     fn alert_switch(&self, key: &str) -> bool {
-        let item = self.draft().and_then(|d| d.get(&["alerts", key]));
-        item.and_then(Item::as_bool).unwrap_or(true)
+        switched_on(self.draft(), key)
     }
 
     pub fn alerts_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -323,7 +334,7 @@ impl CollectorForm {
             Test::Sent => Some(
                 div()
                     .text_size(t.caption)
-                    .text_color(t.green)
+                    .text_color(t.ink(t.green))
                     .child(said("Sent"))
                     .into_any_element(),
             ),
@@ -847,6 +858,16 @@ mod tests {
             draft.set(&["alerts", key], false);
             draft.check().unwrap_or_else(|e| panic!("{key}: {e:#}"));
         }
+    }
+
+    #[test]
+    fn a_file_that_says_nothing_shows_the_port_rule_off_and_the_others_on() {
+        // a switch shown on while the daemon has the rule off would promise notifications that never come
+        let draft = Draft::parse("[alerts]\n").unwrap();
+        let defaults = sysman_config::Config::parse("").unwrap().alerts;
+        assert_eq!(switched_on(Some(&draft), NEW_PORT), defaults.new_port);
+        assert!(!switched_on(Some(&draft), NEW_PORT));
+        assert!(switched_on(Some(&draft), "oom"));
     }
 
     #[test]

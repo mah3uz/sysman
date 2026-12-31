@@ -89,7 +89,7 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
             .h_full()
             .min_w(px(2.))
             .rounded_full()
-            .bg(of.colour.unwrap_or(t.text_tertiary))
+            .bg(of.colour.unwrap_or(t.faint))
             .w(relative(of.share.clamp(0., 1.))),
     );
     div()

@@ -99,7 +99,7 @@ pub fn change(p: &Permission, cx: &App) -> Div {
                     .px(rem_px(6.))
                     .rounded(rem_px(4.))
                     .bg(colour.opacity(0.12))
-                    .child(div().text_color(colour).child(sign))
+                    .child(div().text_color(t.ink(colour)).child(sign))
                     .child(div().min_w_0().child(said(text)))
             };
             facts_card(cx)
@@ -149,12 +149,12 @@ fn take_back(p: &Permission, cx: &App) -> Div {
         .child(
             Icon::new(icon)
                 .small()
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .flex_shrink_0()
                 .mt(rem_px(3.)),
         )
         .child(body_said(text, cx).min_w_0().when(p.take_back.is_err(), |d| {
-            d.text_color(colour).font_weight(t.weight_medium)
+            d.text_color(t.ink(colour)).font_weight(t.weight_medium)
         }))
 }
 

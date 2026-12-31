@@ -135,10 +135,7 @@ impl Logs {
             }
             if inside(boot.last_us) && !boot.current && boot.end != BootEnd::Running {
                 let lost = boot.end == BootEnd::Abrupt;
-                rules.push((
-                    frac(boot.last_us),
-                    if lost { t.red } else { t.text_tertiary.opacity(0.6) },
-                ));
+                rules.push((frac(boot.last_us), if lost { t.red } else { t.faint.opacity(0.6) }));
                 if lost {
                     let label = format!(
                         "Ended without shutdown {}",
@@ -237,7 +234,7 @@ impl Logs {
                 })
                 .text_size(t.small_caption)
                 .font_weight(t.weight_medium)
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .font_features(t.numbers.clone())
                 .whitespace_nowrap()
                 .child(text)

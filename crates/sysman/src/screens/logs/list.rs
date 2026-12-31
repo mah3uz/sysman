@@ -232,7 +232,7 @@ impl Logs {
                 None => div().flex_1().min_w_0(),
             })
             .when(line.marked, |d| {
-                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.blue))
+                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.ink(t.blue)))
             })
             .when(v.count > 1, |d| {
                 d.child(
@@ -309,7 +309,7 @@ pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
         .gap(rem_px(10.))
         .px(rem_px(14.))
         .text_size(t.small_caption)
-        .text_color(if bad { t.red } else { t.text_secondary })
+        .text_color(if bad { t.ink(t.red) } else { t.text_secondary })
         .child(rule())
         .when(bad, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
         .child(div().min_w_0().truncate().child(text))

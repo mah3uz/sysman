@@ -145,7 +145,8 @@ pub fn columns(width: f32, grid: bool) -> usize {
     match (grid, width) {
         (false, _) => 1,
         (true, w) if w >= 760. => 3,
-        _ => 2,
+        (true, w) if w >= 440. => 2,
+        _ => 1,
     }
 }
 
@@ -346,6 +347,11 @@ mod tests {
     fn grid_and_colour_slots() {
         assert_eq!(columns(900., true), 3);
         assert_eq!(columns(600., true), 2);
+        assert_eq!(
+            columns(420., true),
+            1,
+            "two charts in the least the panels leave would have no room for their names"
+        );
         assert_eq!(columns(900., false), 1);
         assert_eq!(
             free_slot(&[0, 1, 3]),

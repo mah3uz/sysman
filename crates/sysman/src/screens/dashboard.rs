@@ -36,6 +36,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::panel::{caption_label, panel, section};
@@ -561,7 +562,9 @@ pub(crate) fn readout(
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(color)))
+                .when_some(icon, |d, icon| {
+                    d.child(Icon::new(icon).xsmall().text_color(t.ink(color)))
+                })
                 .child(caption_label(label, cx)),
         )
         .child(
@@ -569,7 +572,7 @@ pub(crate) fn readout(
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -686,7 +689,9 @@ impl Dashboard {
                                         .child(format!("booted {}", clock(s.boot_time as f64, "%b %-d %H:%M"))),
                                 )
                             })
-                            .when_some(self.error.clone(), |d, e| d.child(div().text_color(t.orange).child(e))),
+                            .when_some(self.error.clone(), |d, e| {
+                                d.child(div().text_color(t.ink(t.orange)).child(e))
+                            }),
                     ),
             )
             .child(
@@ -701,7 +706,7 @@ impl Dashboard {
             )
     }
 
-    fn cards(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
+    fn cards(&self, sample: Option<&Sample>, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let memory = sample.and_then(|s| s.memory.as_ref());
         let total = memory.map_or(1., |m| m.total_bytes as f64);
@@ -728,10 +733,7 @@ impl Dashboard {
         let swap_total = memory.map_or(0., |m| m.swap_total_bytes as f64);
         let fixed = |spark: Sparkline, max: f64, label: &str| spark.fixed(max, label.to_owned());
         let pressure_colour = pressure_colour(index.unwrap_or(0.), t);
-        div()
-            .flex()
-            .flex_row()
-            .gap(rem_px(10.))
+        layout::cards(6, layout::page_room(window, cx), window)
             .child(
                 metric_card(
                     "card-pressure",
@@ -1139,12 +1141,12 @@ impl Dashboard {
                 Segment {
                     name: "Other".into(),
                     bytes: other,
-                    color: t.text_tertiary,
+                    color: t.faint,
                 },
                 Segment {
                     name: "Free".into(),
                     bytes: free,
-                    color: t.text_tertiary.opacity(0.4),
+                    color: t.faint.opacity(0.4),
                 },
             ]);
             stacked_bar(segments, total, cx)
@@ -1310,8 +1312,6 @@ impl Render for Dashboard {
         if std::env::var_os("SYSMAN_DEV_RAIL_END").is_some() {
             self.rail_scroll.scroll_to_bottom();
         }
-        #[cfg(not(debug_assertions))]
-        let _ = window;
         let sample = self.live.read(cx).latest.clone();
         let sample = sample.as_deref();
         let (net_down, net_up) = sample.and_then(|s| s.net.as_ref()).map_or((0., 0.), |net| {
@@ -1332,67 +1332,50 @@ impl Render for Dashboard {
         let header = self.header(sample, cx).into_any_element();
         let cx: &App = cx;
         let t = theme(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
+        layout::railed(
+            div().id("dashboard-main").child(
                 div()
-                    .id("dashboard-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.page_padding)
-                            .py(t.page_padding)
-                            .child(header)
-                            .child(now::strip(self.watch.read(cx).now(), cx))
-                            .child(self.cards(sample, cx))
-                            .child(self.pressure_panel(cx))
-                            .child(self.cpu_panel(sample, cx))
-                            .child(self.io_panel(
-                                IconName::Globe,
-                                "Network",
-                                &self.charts.net,
-                                [
-                                    (Metric::NetDown, "Download", t.green, IconName::ArrowDown, net_down),
-                                    (Metric::NetUp, "Upload", t.red, IconName::ArrowUp, net_up),
-                                ],
-                                cx,
-                            ))
-                            .child(self.io_panel(
-                                IconName::HardDrive,
-                                "Disk",
-                                &self.charts.disk,
-                                [
-                                    (Metric::DiskRead, "Read", t.blue, IconName::ArrowDown, disk_read),
-                                    (Metric::DiskWrite, "Write", t.orange, IconName::ArrowUp, disk_write),
-                                ],
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.page_padding)
+                    .py(t.page_padding)
+                    .child(header)
+                    .child(now::strip(self.watch.read(cx).now(), cx))
+                    .child(self.cards(sample, window, cx))
+                    .child(self.pressure_panel(cx))
+                    .child(self.cpu_panel(sample, cx))
+                    .child(self.io_panel(
+                        IconName::Globe,
+                        "Network",
+                        &self.charts.net,
+                        [
+                            (Metric::NetDown, "Download", t.green, IconName::ArrowDown, net_down),
+                            (Metric::NetUp, "Upload", t.red, IconName::ArrowUp, net_up),
+                        ],
+                        cx,
+                    ))
+                    .child(self.io_panel(
+                        IconName::HardDrive,
+                        "Disk",
+                        &self.charts.disk,
+                        [
+                            (Metric::DiskRead, "Read", t.blue, IconName::ArrowDown, disk_read),
+                            (Metric::DiskWrite, "Write", t.orange, IconName::ArrowUp, disk_write),
+                        ],
+                        cx,
+                    )),
+            ),
+            div().id("dashboard-rail").track_scroll(&self.rail_scroll).child(
                 div()
-                    .id("dashboard-rail")
-                    .track_scroll(&self.rail_scroll)
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .pl(t.gap)
-                            .pr(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.rail(sample, cx)),
-                    ),
-            )
+                    .pl(t.gap)
+                    .pr(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.rail(sample, cx)),
+            ),
+            window,
+            cx,
+        )
     }
 }
 

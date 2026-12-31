@@ -72,7 +72,7 @@ pub fn more(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, cx: &
         .px(rem_px(8.))
         .py(rem_px(4.))
         .text_size(t.small_caption)
-        .text_color(t.blue)
+        .text_color(t.ink(t.blue))
         .cursor_pointer()
         .hover(|d| d.underline())
         .child(text)

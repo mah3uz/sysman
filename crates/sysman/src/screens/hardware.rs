@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, prelude::FluentBuilder, px,
+    ParentElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -31,12 +31,15 @@ use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Period, Ranges, Scope, period};
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
+/// Narrower than this, a card beside another breaks its values into single words.
+const TWO_CARDS: f32 = 42.;
 const OUTLINE: Widths = Widths::new(300., 240., 440.);
 const CHART_SPAN_S: f64 = 300.;
 const CHART_BUCKETS: u32 = 120;
@@ -486,8 +489,10 @@ impl Hardware {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(rem_px(14.))
+            .gap_x(rem_px(14.))
+            .gap_y(rem_px(8.))
             .px(t.page_padding)
             .py(rem_px(12.))
             .bg(t.card.opacity(0.6))
@@ -499,7 +504,7 @@ impl Hardware {
                     .flex_col()
                     .gap(px(3.))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(180.))
                     .child(
                         div()
                             .text_size(rem_px(17.))
@@ -999,7 +1004,7 @@ impl Hardware {
                         .items_center()
                         .gap(px(3.))
                         .text_size(t.small_caption)
-                        .text_color(t.blue)
+                        .text_color(t.ink(t.blue))
                         .hover(|d| d.opacity(0.75))
                         .child(Icon::new(IconName::ChevronRight).xsmall())
                         .child("Details")
@@ -1008,10 +1013,11 @@ impl Hardware {
         )
     }
 
-    fn overview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(&self, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let gap = t.gap;
-        let pair = |a: Div, b: Div| div().flex().flex_row().gap(gap).child(a).child(b);
+        let columns = if room < window.rem_size() * TWO_CARDS { 1 } else { 2 };
+        let pair = |a: Div, b: Div| div().grid().grid_cols(columns).gap(gap).child(a).child(b);
         let live = self.live.read(cx);
         let meta = live.meta.clone();
         let sample = live.latest.clone();
@@ -1231,7 +1237,7 @@ impl Hardware {
                         .border_1()
                         .border_color(t.blue.opacity(0.35))
                         .text_size(rem_px(12.))
-                        .child(Icon::new(IconName::Zap).small().text_color(t.blue))
+                        .child(Icon::new(IconName::Zap).small().text_color(t.ink(t.blue)))
                         .child(
                             div()
                                 .font_weight(t.weight_medium)
@@ -1766,7 +1772,12 @@ impl Hardware {
                                     .text_ellipsis()
                                     .child(domain.title()),
                             )
-                            .child(div().font_features(t.numbers.clone()).text_color(colour).child(value)),
+                            .child(
+                                div()
+                                    .font_features(t.numbers.clone())
+                                    .text_color(t.ink(colour))
+                                    .child(value),
+                            ),
                     )
                     .child(chart)
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sensors(domain, window, cx)))
@@ -1874,9 +1885,10 @@ impl Render for Hardware {
             }
         }
         let header = self.header(cx).into_any_element();
+        let room = layout::place(Some(&self.outline), None, window, cx);
         let sidebar = sidebar::showing(&self.outline, cx).then(|| self.sidebar(cx).into_any_element());
         let detail = match self.selected {
-            Selection::Overview => self.overview(window, cx),
+            Selection::Overview => self.overview(room, window, cx),
             Selection::Category(c) => self.detail(c, None, cx),
             Selection::Node(c, i) => self.detail(c, Some(i), cx),
         };
@@ -2001,7 +2013,7 @@ impl Render for SensorSheet {
                                     .flex()
                                     .justify_end()
                                     .font_features(t.numbers.clone())
-                                    .text_color(colour)
+                                    .text_color(t.ink(colour))
                                     .child(value),
                             )
                     })),

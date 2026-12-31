@@ -29,6 +29,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1011,7 +1012,7 @@ fn reading_row(
                 .flex()
                 .justify_end()
                 .font_features(t.numbers.clone())
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .child(value.into()),
         )
 }
@@ -1077,7 +1078,7 @@ impl Energy {
                     )
                     .child(caption(subtitle, cx))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -1092,7 +1093,7 @@ impl Energy {
             )
     }
 
-    fn battery_cards(&self, s: &Supply, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn battery_cards(&self, s: &Supply, snap: &Snapshot, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (green, blue, orange, teal, indigo) = (t.green, t.blue, t.orange, t.teal, t.indigo);
         let range = self.period.label();
@@ -1186,10 +1187,10 @@ impl Energy {
             "1 year",
             cx,
         ));
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
-    fn desktop_cards(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn desktop_cards(&self, snap: &Snapshot, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (green, blue, orange, purple) = (t.green, t.blue, t.orange, t.purple);
         let range = self.period.label();
@@ -1249,7 +1250,7 @@ impl Energy {
             &range,
             cx,
         ));
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
     fn battery_flow(&self, s: &Supply, snap: &Snapshot, cx: &App) -> impl IntoElement {
@@ -1378,9 +1379,7 @@ impl Energy {
         let sinks = self.sinks(snap, snap.cpu_w.unwrap_or(NOMINAL_W), End::HubOut(0), &mut links, cx);
         let flow = EnergyFlow {
             sources: vec![FlowSource::Plug {
-                caption: total.map_or("AC power".into(), |(w, _)| {
-                    format!("AC power · {w:.0} W measured").into()
-                }),
+                caption: total.map_or("AC power".into(), |(w, _)| format!("AC power · {w:.0} W").into()),
                 color: t.blue,
             }],
             hubs,
@@ -1427,9 +1426,12 @@ impl Energy {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
+                    .gap_x(rem_px(16.))
+                    .gap_y(rem_px(4.))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_grow_1()
                             .text_size(t.caption)
                             .font_weight(t.weight_medium)
                             .child(status),
@@ -1581,7 +1583,7 @@ impl Energy {
                             .child(div().text_color(t.text_secondary).child("Charge"))
                             .child(div().flex_1())
                             .when(a.charging, |d| {
-                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.green))
+                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.ink(t.green)))
                             })
                             .child(
                                 Icon::new(if a.charging {
@@ -1590,7 +1592,7 @@ impl Energy {
                                     a.level.map_or(IconName::Battery, Level::icon)
                                 })
                                 .small()
-                                .text_color(colour),
+                                .text_color(t.ink(colour)),
                             )
                             .child(
                                 div()
@@ -1643,7 +1645,7 @@ impl Energy {
                             .text_size(rem_px(22.))
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(colour)
+                            .text_color(t.ink(colour))
                             .child(health.map_or("–".into(), |h| format!("{h:.0}%"))),
                     )
                     .child(caption("max capacity", cx)),
@@ -2051,7 +2053,7 @@ fn short_gpu(name: &str) -> String {
 }
 
 impl Render for Energy {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = if self.dev_rail { &self.rail_scroll } else { &self.scroll };
         if let Some(y) = self.dev_scroll
             && handle.max_offset().y > px(0.)
@@ -2088,8 +2090,8 @@ impl Render for Energy {
         };
         let header = self.header(subtitle, cx).into_any_element();
         let cards = match &battery {
-            Some(s) => self.battery_cards(s, &snap, cx).into_any_element(),
-            None => self.desktop_cards(&snap, cx).into_any_element(),
+            Some(s) => self.battery_cards(s, &snap, window, cx).into_any_element(),
+            None => self.desktop_cards(&snap, window, cx).into_any_element(),
         };
         let sheet = self.sheet.map(|k| self.sheet(k, &snap, cx).into_any_element());
         let desktop_electrical = (battery.is_none() && self.live.read(cx).latest.is_some())
@@ -2128,31 +2130,16 @@ impl Render for Energy {
                     .child(self.electrical_panel(s, &snap, cx))
             })
             .children(desktop_electrical);
+        let rail = div().pl(t.gap).pr(t.page_padding).py(t.page_padding).child(rail);
         div()
             .relative()
             .size_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .id("energy-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(main),
-            )
-            .child(
-                div()
-                    .id("energy-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.rail_scroll)
-                    .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).child(rail)),
-            )
+            .child(layout::railed(
+                div().id("energy-main").track_scroll(&self.scroll).child(main),
+                div().id("energy-rail").track_scroll(&self.rail_scroll).child(rail),
+                window,
+                cx,
+            ))
             .children(sheet)
     }
 }

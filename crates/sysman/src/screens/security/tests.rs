@@ -1,5 +1,6 @@
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
+use super::blocked;
 use super::*;
 use crate::data::logs::Query;
 use crate::data::security::tests as logged;
@@ -31,6 +32,7 @@ fn group(part: Part, outcome: Outcome, network: Option<Network>, values: &[(Fiel
         values: values.iter().map(|(f, v)| (*f, Text::from(*v))).collect(),
         times,
         query: "source:sshd".into(),
+        line: None,
     }
 }
 
@@ -251,7 +253,7 @@ fn every_line_opens_logs_with_a_question_logs_understands(cx: &mut TestAppContex
     go(Tab::Logs, View::Security, Link::default(), cx);
     cx.run_until_parked();
     let s = screen(&shell, cx);
-    for part in [Part::SignIns, Part::Rights, Part::Accounts] {
+    for part in [Part::SignIns, Part::Rights, Part::Accounts, Part::Blocked] {
         s.update(cx, |this, cx| {
             this.set_part(part, cx);
             let l = this.list.read(cx);
@@ -377,4 +379,80 @@ fn a_range_from_another_screen_is_shown_and_all_stays_its_own(cx: &mut TestAppCo
     cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::M5)));
     s.update(cx, |this, cx| this.set_since(Since::Week, cx));
     cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::D7)));
+}
+
+// the sentence is what a person reads: one row a port, with every sender counted
+#[test]
+fn the_firewalls_senders_of_one_port_are_one_line_in_words() {
+    let packet = |wanted: &str, from: &str, ago: &[u64]| {
+        let values = [
+            (Field::Guard, "Firewall"),
+            (Field::Rule, "[UFW BLOCK]"),
+            (Field::Wanted, wanted),
+            (Field::From, from),
+        ];
+        group(Part::Blocked, Outcome::Refused, Some(Network::Internet), &values, ago)
+    };
+    let l = list(
+        Part::Blocked,
+        vec![
+            packet("to reach port 22", "203.0.113.1", &[1, 2]),
+            packet("to reach port 22", "203.0.113.2", &[3]),
+            packet("to reach port 80", "203.0.113.2", &[9]),
+        ],
+    );
+    let said: Vec<String> = l.lines.iter().map(|line| blocked::say(line, &l.groups)).collect();
+    assert_eq!(
+        said,
+        [
+            "The firewall blocked 3 tries to reach port 22 from 2 addresses",
+            "The firewall blocked 1 try to reach port 80 from 1 address",
+        ]
+    );
+    assert_eq!(l.export().rows.len(), 2);
+    assert_eq!(l.logs_query(&l.lines[0]).split(' ').next(), Some("source:sshd"));
+}
+
+#[test]
+fn what_apparmor_and_selinux_stopped_is_said_in_words() {
+    let stopped = |guard: &str, program: &str, rule: &str, outcome| {
+        let values = [
+            (Field::Guard, guard),
+            (Field::Program, program),
+            (Field::Rule, rule),
+            (Field::Wanted, "reading /etc/shadow"),
+        ];
+        group(Part::Blocked, outcome, None, &values, &[1])
+    };
+    let l = list(
+        Part::Blocked,
+        vec![
+            stopped("AppArmor", "firefox", "firefox", Outcome::Refused),
+            stopped("SELinux", "httpd", "httpd_t", Outcome::Changed),
+        ],
+    );
+    let mut said: Vec<String> = l.lines.iter().map(|line| blocked::say(line, &l.groups)).collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "AppArmor stopped firefox from reading /etc/shadow",
+            "SELinux would have stopped httpd_t (httpd) from reading /etc/shadow",
+        ]
+    );
+}
+
+#[test]
+fn with_room_for_all_no_part_loses_a_column() {
+    let kept = |part| {
+        List {
+            part,
+            ..Default::default()
+        }
+        .cols(4000.)
+    };
+    assert_eq!(kept(Part::SignIns), signins::cols(4000.));
+    assert_eq!(kept(Part::Rights), privileges::rights_cols(4000.));
+    assert_eq!(kept(Part::Accounts), privileges::account_cols(4000.));
+    assert_eq!(kept(Part::Blocked), blocked::cols(4000.));
 }

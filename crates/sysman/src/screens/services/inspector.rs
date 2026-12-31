@@ -724,7 +724,7 @@ impl Services {
                     .id(("services-relation", n))
                     .max_w_full()
                     .truncate()
-                    .text_color(t.blue)
+                    .text_color(t.ink(t.blue))
                     .cursor_pointer()
                     .hover(|d| d.underline())
                     .child(unescape(name))

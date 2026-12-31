@@ -614,7 +614,7 @@ impl Insights {
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(tint)
+                .text_color(t.ink(tint))
                 .child(insight.value.clone()),
         )
         .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
@@ -709,7 +709,7 @@ impl Insights {
                         .gap(rem_px(12.))
                         .py(rem_px(8.))
                         .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
-                        .child(Icon::new(icon).small().text_color(colour))
+                        .child(Icon::new(icon).small().text_color(t.ink(colour)))
                         .child(
                             div()
                                 .flex_1()
@@ -1029,7 +1029,7 @@ impl Insights {
                                     .child(c.comm.clone()),
                             )
                             .when(growing, |d| {
-                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.orange))
+                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.ink(t.orange)))
                             })
                             .child(div().flex_1())
                             .child(

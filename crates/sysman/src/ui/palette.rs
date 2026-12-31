@@ -335,7 +335,7 @@ impl Palette {
                 .id("palette-unread")
                 .min_w_0()
                 .truncate()
-                .text_color(t.orange)
+                .text_color(t.ink(t.orange))
                 .child(format!("Could not read {}", names.join(", ")))
                 .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
         });

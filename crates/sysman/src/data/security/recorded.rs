@@ -93,6 +93,7 @@ fn merge(book: &mut Book, changes: &[(i64, Value)]) {
                 values,
                 times: vec![time],
                 query: query.clone(),
+                line: None,
             }),
         }
     }
@@ -122,6 +123,7 @@ mod tests {
                     wrong: 0,
                 }],
                 query: String::new(),
+                line: None,
             }
         };
         let mut book = Book {

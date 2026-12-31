@@ -94,7 +94,12 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                 .gap(rem_px(8.))
                 .pl(rem_px(INSET))
                 .text_size(t.caption)
-                .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(tone.colour(t)))
+                .child(
+                    Icon::new(icon)
+                        .size_3p5()
+                        .flex_shrink_0()
+                        .text_color(t.ink(tone.colour(t))),
+                )
                 .child(div().min_w_0().truncate().child(said(title))),
         )
         .when(state == Verdict::Partly, |d| {
