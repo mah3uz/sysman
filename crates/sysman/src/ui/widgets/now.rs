@@ -1,5 +1,6 @@
 use gpui::{
-    App, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    App, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;

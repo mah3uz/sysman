@@ -6,7 +6,7 @@ use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use super::counted_seconds;
-use super::review::{Page, Review, entry, frame, icon, mono, small};
+use super::review::{Line, Page, Review, entry, frame, icon};
 use super::store::{Stopping, Turn, Work};
 use super::up_to;
 use crate::charts::format::bytes;
@@ -69,7 +69,7 @@ fn sign(outcome: Outcome, t: &Theme) -> gpui::AnyElement {
     icon(name, ink)
 }
 
-fn result(step: &Step, done: &Done, cx: &App) -> gpui::Div {
+fn result(step: &Step, done: &Done, cx: &App) -> gpui::AnyElement {
     let t = theme(cx);
     let of = format!("of {}", up_to(step.bytes));
     let (amount, under) = match done.outcome {
@@ -78,26 +78,20 @@ fn result(step: &Step, done: &Done, cx: &App) -> gpui::Div {
         Outcome::Cleared | Outcome::Partly if done.freed.is_none() => ("Not known".into(), of),
         _ => (bytes(done.freed.unwrap_or(0) as f64), of),
     };
-    let amount = div()
-        .child(
-            footnote_said(amount, cx)
-                .text_color(t.text)
-                .font_weight(t.weight_semibold),
-        )
-        .child(small(under, cx));
     let mut lines = Vec::new();
     if !done.text.is_empty() {
-        lines.push(footnote_said(done.text.clone(), cx).into_any_element());
+        lines.push(Line::Plain(done.text.clone()));
     }
     // the first reason is already in the text
     for (path, why) in done.left.iter().skip(1) {
-        lines.push(mono(path.display().to_string(), cx));
-        lines.push(footnote_said(why.clone(), cx).into_any_element());
+        lines.push(Line::Mono(path.display().to_string()));
+        lines.push(Line::Plain(why.clone()));
     }
-    entry(sign(done.outcome, t), step.name.clone(), lines, amount, cx)
+    let (id, icon) = (format!("done-{}", step.id), sign(done.outcome, t));
+    entry(id, icon, step.name.clone(), lines, [amount, under], cx)
 }
 
-fn turn(step: &Step, turn: &Turn, cx: &App) -> gpui::Div {
+fn turn(step: &Step, turn: &Turn, cx: &App) -> gpui::AnyElement {
     let t = theme(cx);
     let (front, text) = match turn {
         Turn::Waits => (icon(IconName::Clock, t.text_secondary), "Waits for its turn".to_owned()),
@@ -119,14 +113,8 @@ fn turn(step: &Step, turn: &Turn, cx: &App) -> gpui::Div {
             (sign(done.outcome, t), text.to_owned())
         }
     };
-    let amount = div().child(footnote_said(up_to(step.bytes), cx).text_color(t.text));
-    entry(
-        front,
-        step.name.clone(),
-        vec![footnote_said(text, cx).into_any_element()],
-        amount,
-        cx,
-    )
+    let (id, lines) = (format!("turn-{}", step.id), vec![Line::Plain(text)]);
+    entry(id, front, step.name.clone(), lines, [up_to(step.bytes)], cx)
 }
 
 impl Review {
@@ -213,7 +201,7 @@ impl Review {
                     button("free-space-offer", "Delete for good…", cx)
                         .on_click(cx.listener(|this, _, window, cx| this.offer_for_good(window, cx))),
                 );
-            body.push(frame(vec![line], cx).into_any_element());
+            body.push(frame(vec![line.into_any_element()], cx).into_any_element());
         }
         let measured = work.summary.as_ref().is_some_and(|s| !s.disks.is_empty());
         if measured {

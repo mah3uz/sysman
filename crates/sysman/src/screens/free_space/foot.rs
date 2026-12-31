@@ -1,4 +1,7 @@
-use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+};
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -12,7 +15,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::text::{body_said, footnote_said};
+use crate::ui::widgets::text::footnote;
 
 /// What is ticked, what is being cleared, or what came of it: the same below every list with boxes.
 pub(crate) fn foot(cx: &App) -> Option<AnyElement> {
@@ -41,17 +44,26 @@ fn bar(cx: &App) -> Div {
     )
 }
 
-fn words(bold: String, rest: String, cx: &App) -> Div {
+fn words(bold: String, rest: String, cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
     div()
+        .id("free-space-words")
+        .role(Role::Status)
+        .aria_label(format!("{bold}. {rest}"))
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(rem_px(1.))
         .font_features(t.numbers.clone())
-        .child(body_said(bold, cx).font_weight(t.weight_semibold))
-        .child(footnote_said(rest, cx))
+        .child(
+            div()
+                .text_size(t.panel_title)
+                .font_weight(t.weight_semibold)
+                .child(bold),
+        )
+        .child(footnote(rest, cx))
+        .test_support()
 }
 
 pub(super) fn sums(store: &Store) -> String {

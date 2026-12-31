@@ -3,6 +3,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
     Size, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
@@ -15,7 +16,7 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::sheet::growing;
-use crate::ui::widgets::text::{body_said, caption_said, footnote_said, key_value, said};
+use crate::ui::widgets::text::{body_said, footnote, footnote_said, key_value};
 
 const WIDTH: f32 = 720.;
 /// What stands around the list, so that the dialog fits into the window.
@@ -112,11 +113,12 @@ pub(super) struct Page {
 }
 
 /// A framed list, with a line between its entries.
-pub(super) fn frame(rows: Vec<Div>, cx: &App) -> Div {
+pub(super) fn frame(rows: Vec<AnyElement>, cx: &App) -> Div {
     let t = theme(cx);
-    let rows = rows.into_iter().enumerate().map(|(i, row)| match i {
-        0 => row,
-        _ => row.border_t_1().border_color(t.hairline),
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        div()
+            .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
+            .child(row)
     });
     hairline(
         div()
@@ -130,9 +132,70 @@ pub(super) fn frame(rows: Vec<Div>, cx: &App) -> Div {
     .children(rows)
 }
 
-pub(super) fn entry(icon: AnyElement, name: String, lines: Vec<AnyElement>, amount: Div, cx: &App) -> Div {
+/// A line below the name of an entry.
+pub(super) enum Line {
+    Plain(String),
+    /// So many bytes at its start are what matters.
+    Strong(usize, String),
+    Warning(String, Hsla),
+    Mono(String),
+}
+
+impl Line {
+    fn text(&self) -> &str {
+        match self {
+            Self::Plain(text) | Self::Strong(_, text) | Self::Warning(text, _) | Self::Mono(text) => text,
+        }
+    }
+
+    fn draw(self, t: &Theme) -> Div {
+        let line = div().text_size(t.caption).text_color(t.text_secondary);
+        match self {
+            Self::Plain(text) => line.child(text),
+            Self::Warning(text, ink) => line.text_color(ink).child(text),
+            Self::Mono(text) => line.text_color(t.text).font_family(t.mono.clone()).child(text),
+            Self::Strong(to, text) => {
+                let strong = HighlightStyle {
+                    color: Some(t.text),
+                    font_weight: Some(t.weight_semibold),
+                    ..HighlightStyle::default()
+                };
+                line.child(StyledText::new(text).with_highlights([(0..to, strong)]))
+            }
+        }
+    }
+}
+
+/// One sentence for a screen reader. Of two amounts the second only explains the first.
+pub(super) fn entry<const N: usize>(
+    id: String,
+    icon: AnyElement,
+    name: String,
+    lines: Vec<Line>,
+    amount: [String; N],
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
+    let head = match N {
+        0 => name.clone(),
+        _ => format!("{name}, {}", amount.join(" ")),
+    };
+    let told = [head.as_str()].into_iter().chain(lines.iter().map(Line::text));
+    let told = told.collect::<Vec<_>>().join(". ");
+    let amount = amount.into_iter().enumerate().map(|(i, text)| match i {
+        0 => div()
+            .text_size(t.caption)
+            .when(N > 1, |d| d.font_weight(t.weight_semibold))
+            .child(text),
+        _ => div()
+            .text_size(t.small_caption)
+            .text_color(t.text_secondary)
+            .child(text),
+    });
     div()
+        .id(SharedString::from(id))
+        .role(Role::ListItem)
+        .aria_label(told)
         .flex()
         .flex_row()
         .items_start()
@@ -147,35 +210,29 @@ pub(super) fn entry(icon: AnyElement, name: String, lines: Vec<AnyElement>, amou
                 .flex()
                 .flex_col()
                 .gap(rem_px(3.))
-                .child(body_said(name, cx).font_weight(t.weight_medium))
-                .children(lines),
+                .child(div().text_size(t.panel_title).font_weight(t.weight_medium).child(name))
+                .children(lines.into_iter().map(|line| line.draw(t))),
         )
         .child(
-            amount
+            div()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(rem_px(2.))
-                .font_features(t.numbers.clone()),
+                .font_features(t.numbers.clone())
+                .children(amount),
         )
+        .test_support()
+        .into_any_element()
 }
 
 pub(super) fn icon(name: IconName, ink: Hsla) -> AnyElement {
     Icon::new(name).size(rem_px(15.)).text_color(ink).into_any_element()
 }
 
-pub(super) fn mono(text: String, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    div()
-        .font_family(t.mono.clone())
-        .text_size(t.caption)
-        .child(said(text))
-        .into_any_element()
-}
-
-fn paths(of: &[std::path::PathBuf], cx: &App) -> Vec<AnyElement> {
-    of.iter().map(|p| mono(p.display().to_string(), cx)).collect()
+fn paths(of: &[std::path::PathBuf]) -> impl Iterator<Item = Line> {
+    of.iter().map(|p| Line::Mono(p.display().to_string()))
 }
 
 fn does_icon(does: &Does, t: &Theme) -> AnyElement {
@@ -187,52 +244,27 @@ fn does_icon(does: &Does, t: &Theme) -> AnyElement {
     }
 }
 
-fn step_row(step: &Step, cx: &App) -> Div {
-    let t = theme(cx);
+fn step_row(step: &Step, cx: &App) -> AnyElement {
     let text = format!("{} {}", step.promise(), step.text());
-    let strong = HighlightStyle {
-        color: Some(t.text),
-        font_weight: Some(t.weight_semibold),
-        ..HighlightStyle::default()
-    };
-    let strong = (!step.undo()).then_some((0..step.promise().len(), strong));
-    let text = div()
-        .id(SharedString::from(format!("text-{}", step.id)))
-        .role(Role::Label)
-        .aria_label(text.clone())
-        .text_size(t.caption)
-        .text_color(t.text_secondary)
-        .child(StyledText::new(text).with_highlights(strong));
-    let mut lines = vec![text.into_any_element()];
+    let mut lines = vec![match step.undo() {
+        true => Line::Plain(text),
+        false => Line::Strong(step.promise().len(), text),
+    }];
     match step.command() {
-        Some(line) => lines.push(mono(line, cx)),
-        None => lines.extend(paths(&step.paths, cx)),
+        Some(line) => lines.push(Line::Mono(line)),
+        None => lines.extend(paths(&step.paths)),
     }
-    let amount = div().child(footnote_said(up_to(step.bytes), cx).text_color(t.text));
-    entry(does_icon(&step.does, t), step.name.clone(), lines, amount, cx)
+    let (id, icon) = (format!("step-{}", step.id), does_icon(&step.does, theme(cx)));
+    entry(id, icon, step.name.clone(), lines, [up_to(step.bytes)], cx)
 }
 
-fn ask_row(ask: &Ask, step: Option<&Step>, colour: Hsla, cx: &App) -> Div {
-    let t = theme(cx);
-    let mut lines: Vec<AnyElement> = ask
-        .warnings
-        .iter()
-        .map(|w| {
-            footnote_said(w.clone(), cx)
-                .text_color(t.ink(colour))
-                .into_any_element()
-        })
-        .collect();
-    lines.extend(step.map(|s| footnote_said(s.loses.clone(), cx).into_any_element()));
-    lines.extend(paths(&ask.paths, cx));
-    let amount = div().child(footnote_said(up_to(ask.bytes), cx).text_color(t.text));
-    entry(
-        icon(IconName::TriangleAlert, t.ink(colour)),
-        ask.name.clone(),
-        lines,
-        amount,
-        cx,
-    )
+fn ask_row(ask: &Ask, step: Option<&Step>, colour: Hsla, cx: &App) -> AnyElement {
+    let ink = theme(cx).ink(colour);
+    let warnings = ask.warnings.iter().map(|w| Line::Warning(w.clone(), ink));
+    let loses = step.map(|s| Line::Plain(s.loses.clone()));
+    let lines = warnings.chain(loses).chain(paths(&ask.paths)).collect();
+    let (id, icon) = (format!("ask-{}", ask.id), icon(IconName::TriangleAlert, ink));
+    entry(id, icon, ask.name.clone(), lines, [up_to(ask.bytes)], cx)
 }
 
 fn these(n: usize) -> String {
@@ -420,18 +452,13 @@ impl Review {
             let sums = sums.into_iter().filter(|s| s.1 > 0);
             let sums = sums.map(|(name, n)| key_value(name, up_to(n), t.text, cx));
             let card = div().flex().flex_col().gap(rem_px(6.)).px(rem_px(14.)).py(rem_px(10.));
-            out.push(frame(vec![card.children(sums)], cx).into_any_element());
+            out.push(frame(vec![card.children(sums).into_any_element()], cx).into_any_element());
         }
         if !plan.left_out().is_empty() {
             let rows = plan.left_out().iter().map(|(name, why)| {
-                let line = footnote_said(why.clone(), cx).into_any_element();
-                entry(
-                    icon(IconName::CircleSlash, t.text_secondary),
-                    name.clone(),
-                    vec![line],
-                    div(),
-                    cx,
-                )
+                let icon = icon(IconName::CircleSlash, t.text_secondary);
+                let lines = vec![Line::Plain(why.clone())];
+                entry(format!("left-{name}"), icon, name.clone(), lines, [], cx)
             });
             out.push(
                 body_said("Left out", cx)
@@ -519,6 +546,9 @@ impl Render for Review {
             .pb(rem_px(12.))
             .child(
                 div()
+                    .id("free-space-title")
+                    .role(Role::Heading)
+                    .aria_label(format!("{}. {}", page.title, page.under))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -528,9 +558,10 @@ impl Render for Review {
                         div()
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
-                            .child(said(page.title)),
+                            .child(page.title),
                     )
-                    .when(!page.under.is_empty(), |d| d.child(footnote_said(page.under, cx))),
+                    .when(!page.under.is_empty(), |d| d.child(footnote(page.under, cx)))
+                    .test_support(),
             )
             .child(
                 named(Button::new("free-space-close"), "Close (Esc)")
@@ -578,8 +609,4 @@ impl Render for Review {
                     .border_color(t.hairline),
             )
     }
-}
-
-pub(super) fn small(text: impl Into<SharedString>, cx: &App) -> Div {
-    caption_said(text, cx)
 }
