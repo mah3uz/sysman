@@ -6,9 +6,6 @@ const fail = (what) => {
   process.exit(1)
 }
 
-// words of "sysmanctl assistants" that go with its change to only list and first; then this line goes too
-const going = ['connect', 'update', 'check', '--yes']
-
 const man = read('../../dist/sysmanctl.1').replaceAll('\\-', '-')
 const commandPart = man.slice(man.indexOf('.SH COMMANDS'), man.indexOf('.SH OPTIONS'))
 const entries = [...commandPart.matchAll(/^\.TP\n(.+)$/gm)].map((m) => m[1])
@@ -23,7 +20,7 @@ const part = page.slice(page.indexOf('id="sysmanctl"'), page.indexOf('id="open-a
 const codes = [...part.matchAll(/<code[^>]*>(.*?)<\/code>/gs)].map((m) => text(m[1])).join('\n')
 const inManual = (word) => new RegExp(`(?<![\\w-])${word}(?![\\w-])`).test(codes)
 
-const missing = [...commands, ...words, ...options].filter((w) => !going.includes(w) && !inManual(w))
+const missing = [...commands, ...words, ...options].filter((w) => !inManual(w))
 const unknown = (text(part).match(/(?<![\w-])--[a-z][\w-]*/g) ?? []).filter((o) => !options.includes(o))
 const found = [...missing.map((w) => `not in the manual: ${w}`), ...unknown.map((o) => `not in the man page: ${o}`)]
 if (found.length) fail([...new Set(found)])

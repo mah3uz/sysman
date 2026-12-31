@@ -55,8 +55,9 @@ journalctl --user -u sysmand -e" />
   <Topic id="no-assistant">
     <ol class="do">
       <li>Start the assistant by itself in a terminal. If that doesn’t work, or it wants you to sign in, settle this first.</li>
-      <li>Open Settings, <b>Assistants</b>. If it is not in the list, sysman did not find it on this computer.</li>
-      <li>Choose <b>Connect</b>, run the command it shows in a terminal, and wait until the command is done.</li>
+      <li>Open Settings, <b>Assistants</b>. If it is not under <b>On this computer</b>, sysman did not find it.</li>
+      <li>Choose <b>Connect</b> and read what it says. It names what is missing, such as Node.js or a newer version.</li>
+      <li>Run the command in a terminal and wait until it is done. If nothing changes, choose <b>Check again</b>.</li>
     </ol>
   </Topic>
 

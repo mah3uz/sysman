@@ -52,10 +52,10 @@ const commands = [
   ],
   [
     'assistants',
-    'The assistants that Ask can use, as in Settings, Assistants.',
+    'The assistants that Ask can use, as in Settings, Assistants. It installs nothing.',
     'sysmanctl assistants first claude',
     [
-      ['list', 'Which there are'],
+      ['list', 'Each one, with the command that connects it or where to get it'],
       ['first NAME', 'The one that Ask uses first'],
     ],
   ],
@@ -83,7 +83,8 @@ sysman mark the screen flickered`
   <Topic id="sysmanctl">
     <p>
       <code>sysmanctl</code> gives the answers of sysman in a terminal, also on a server without a display. It only reads.
-      <code>case</code> keeps notes of its own, and <code>agent</code> writes its files after you agree.
+      <code>case</code> keeps notes of its own, <code>agent</code> writes its files after you agree, and
+      <code>assistants first</code> keeps your choice.
     </p>
     <dl class="screens">
       <div v-for="[name, text, example, options] in commands" :key="name">

@@ -50,6 +50,10 @@
   transform: rotate(-135deg);
 }
 .fold nav {
+  position: absolute;
+  inset: 100% 0 auto;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--canvas);
   max-height: calc(100dvh - 8rem);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -467,6 +471,7 @@
 @media print {
   :root,
   :root[data-theme] {
+    color-scheme: light !important;
     --canvas: #fff;
     --canvas-2: #f3f4f7;
     --surface: #fff;

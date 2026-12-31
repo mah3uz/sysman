@@ -12,11 +12,21 @@ import Topic from '../Topic.vue'
   <Topic id="connect">
     <p>sysman installs nothing. It shows you the one command that is needed, and you run it.</p>
     <ol class="do">
-      <li>Open Settings with <kbd>Ctrl ,</kbd> and choose <b>Assistants</b>. It lists those on this computer.</li>
-      <li>Choose <b>Connect</b> beside the one you want.</li>
+      <li>
+        Open Settings with <kbd>Ctrl ,</kbd> and choose <b>Assistants</b>. Look under <b>On this computer</b>. If it says
+        <b>Connected</b> beside yours, there is nothing to do.
+      </li>
+      <li>If it says <b>Not connected</b>, choose <b>Connect</b>. sysman shows the command.</li>
       <li>Copy the command, and run it in a terminal.</li>
-      <li>Go back to sysman. It notices by itself when the command is done.</li>
+      <li>Wait until it is done. sysman connects by itself then. <b>Cancel</b> stops waiting.</li>
     </ol>
+    <p>
+      Connecting Claude or Codex needs Node.js 22 or newer with npm. Install them with the package manager of your system.
+    </p>
+    <p>
+      The one you want is under <b>Not on this computer</b>? <b>How to install</b> opens the page of its maker. If more than
+      one is connected, <b>Use first</b> sets which one Ask takes.
+    </p>
   </Topic>
 
   <Topic id="send">
@@ -26,6 +36,10 @@ import Topic from '../Topic.vue'
       <li>Read what you share. You see the whole message, and you can change it or take anything out.</li>
       <li>Choose <b>Send to</b> and its name. With <b>Not now</b>, nothing is sent.</li>
     </ol>
+    <p>
+      If the assistant wants you to sign in first, Ask shows the command for that. Run it in a terminal, then choose
+      <b>Try again</b>.
+    </p>
     <p class="note">
       From then on the assistant can read every file that you can read, also private ones, and it can use the internet. What it
       reads can go to its maker. sysman takes passwords out of what it sends itself, but not out of what the assistant reads.

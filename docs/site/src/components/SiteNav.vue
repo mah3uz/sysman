@@ -33,7 +33,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
     <nav class="wrap flex h-16 items-center gap-3 sm:gap-6" aria-label="Main">
       <a href="/#top" class="flex shrink-0 items-center gap-2.5 font-semibold tracking-tight" aria-label="sysman, start page">
         <img :src="logo" alt="" width="30" height="30" class="h-[30px] w-[30px]" />
-        <span class="text-[1.05rem]">sysman</span>
+        <span class="text-[1.05rem] max-[379px]:hidden">sysman</span>
       </a>
       <ul class="hidden items-center text-sm text-muted lg:flex xl:gap-1">
         <li v-for="l in links" :key="l.href">
