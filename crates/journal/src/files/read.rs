@@ -327,7 +327,7 @@ impl Packed {
     }
 }
 
-fn unpack(path: &Path, packing: Packing) -> io::Result<Box<dyn Read>> {
+pub fn unpack(path: &Path, packing: Packing) -> io::Result<Box<dyn Read>> {
     let file = open_to_read(path)?;
     let unsupported = |why| Err(io::Error::new(ErrorKind::Unsupported, why));
     Ok(match packing {

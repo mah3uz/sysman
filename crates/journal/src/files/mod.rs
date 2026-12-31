@@ -12,7 +12,7 @@ mod text;
 
 pub use find::{Found, Listing, Options, Part, Places, Source, Why, one, sources};
 pub use log::{FileLog, Newer, Page};
-pub use read::{Chunk, Follow, Line, News, Reader, Restart};
+pub use read::{Chunk, Follow, Line, News, Reader, Restart, unpack};
 pub use records::{Clock, Record};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
