@@ -8,7 +8,6 @@ use crate::ui::widgets::Block;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::{body, footnote};
 
-/// One of the ways to begin that an empty page offers.
 pub fn start_card<I: Into<ElementId>>(
     id: I,
     icon: IconName,

@@ -54,7 +54,6 @@ pub struct Outcome {
     pub report: Report,
     /// `None` when not one run was counted.
     pub kept: Option<Kept>,
-    /// Whether what is left was asked to end.
     pub ending: bool,
 }
 
@@ -97,7 +96,6 @@ impl Printed {
     }
 }
 
-/// What a screen reader is told.
 pub struct Said(pub String);
 
 /// The command that runs and what is known of others. It belongs to the program, so leaving the page stops nothing.
@@ -114,7 +112,6 @@ pub struct Desk {
     /// The newest first.
     pub earlier: Rc<Vec<Kept>>,
     pub trouble: Option<SharedString>,
-    /// The two to compare, by their ids.
     pub chosen: Vec<u64>,
     pub deleted: Option<(usize, Kept)>,
     _pump: Option<Task<()>>,
@@ -139,7 +136,6 @@ pub fn desk(cx: &mut App) -> Entity<Desk> {
     new
 }
 
-/// What closing the window would end.
 pub fn loss(cx: &mut App) -> Option<Loss> {
     let desk = desk(cx);
     let going = desk.read(cx).going.as_ref()?;
@@ -395,7 +391,6 @@ impl Desk {
         cx.notify();
     }
 
-    /// The result that is shown and an earlier run.
     pub fn beside_result(&mut self, id: u64, cx: &mut Context<Self>) {
         let result = self
             .earlier
@@ -420,7 +415,6 @@ impl Desk {
         now.is_some_and(|now| kept.same_command(now) && kept.time == now.time && kept.id >= now.id)
     }
 
-    /// The last earlier run of the command that was just measured.
     pub fn before(&self) -> Option<&Kept> {
         let now = self.outcome.as_ref()?.kept.as_ref()?;
         let mut all = self.earlier.iter();

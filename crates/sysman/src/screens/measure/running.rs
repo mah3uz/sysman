@@ -26,7 +26,6 @@ const COMMAND: f32 = 66.;
 /// Keeps the place of a line that comes with the first reading.
 const BLANK: &str = "\u{a0}";
 
-/// The command and its folder, with all of a long one to scroll to.
 pub(super) fn what(id: &'static str, command: &str, folder: &std::path::Path, cx: &gpui::App) -> Div {
     let t = theme(cx);
     div()
@@ -189,7 +188,6 @@ impl Measure {
             }))
     }
 
-    /// What the command prints, newest at the end.
     pub(super) fn output(&self, live: bool, cx: &Context<Self>) -> Div {
         let t = theme(cx);
         let printed = &self.desk.read(cx).printed;

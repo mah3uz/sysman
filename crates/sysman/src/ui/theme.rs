@@ -164,7 +164,6 @@ pub struct Theme {
     pub mono: SharedString,
     /// Tabular digits, for every number so columns and live values do not jitter.
     pub numbers: FontFeatures,
-    /// The one number a page is about.
     pub figure: Pixels,
     pub panel_title: Pixels,
     pub card_label: Pixels,

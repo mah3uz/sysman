@@ -38,7 +38,6 @@ fn line() -> Div {
         .gap_y(rem_px(8.))
 }
 
-/// What the user should know of every command that is run here.
 fn as_you(form: &Form) -> String {
     let times = form.how_often().unwrap_or(1) + u32::from(form.warm_up);
     let often = match times {

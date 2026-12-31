@@ -250,7 +250,6 @@ fn fact_card(fact: Fact, cx: &gpui::App) -> Div {
     div().min_w_0().child(card)
 }
 
-/// The fastest, the middle and the slowest, over one dot for each run.
 fn runs(outcome: &Outcome, kept: &Kept, cx: &gpui::App) -> Div {
     let t = theme(cx);
     let all: Vec<u64> = outcome
@@ -344,7 +343,6 @@ fn runs(outcome: &Outcome, kept: &Kept, cx: &gpui::App) -> Div {
         })
 }
 
-/// What a person has to know to read the numbers right.
 fn remarks(outcome: &Outcome, kept: &Kept) -> Vec<String> {
     let report = &outcome.report;
     let slept: std::time::Duration = report.runs.iter().map(|run| run.slept).sum();

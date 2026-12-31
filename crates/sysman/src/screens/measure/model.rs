@@ -112,7 +112,6 @@ pub const EXAMPLES: [Example; 3] = [
     },
 ];
 
-/// The first line, short enough to stand in a sentence.
 pub fn short(command: &str) -> String {
     let command = command.trim();
     let line = command.lines().next().unwrap_or_default();
@@ -201,7 +200,6 @@ pub fn why_words(why: Missing) -> String {
     }
 }
 
-/// One measured thing with what it means, or why there is no number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fact {
     pub label: &'static str,
@@ -275,7 +273,6 @@ pub fn time_label(runs: u32) -> String {
     }
 }
 
-/// The result to paste into a message.
 pub fn as_text(kept: &Kept, now: &Zoned) -> String {
     let mut lines = vec![
         kept.command.clone(),
@@ -308,7 +305,8 @@ pub struct Beside {
 
 pub fn beside(before: &Kept, after: &Kept, differences: &[Difference]) -> Vec<Beside> {
     type Get = fn(&Kept) -> Result<Spread, Missing>;
-    let rows: [(Get, fn(u64) -> String); 5] = [
+    type Show = fn(u64) -> String;
+    let rows: [(Get, Show); 5] = [
         (|k| Ok(k.time), time),
         (|k| k.processor, time),
         (|k| k.memory, size),
@@ -345,7 +343,6 @@ pub fn beside(before: &Kept, after: &Kept, differences: &[Difference]) -> Vec<Be
     .collect()
 }
 
-/// Where each run stands on an axis, and the times at its two ends.
 pub fn axis(all: &[u64], middle: u64) -> (Vec<f32>, [u64; 2]) {
     // runs that hardly differ must not look far apart
     let room = middle / 10;
@@ -388,7 +385,6 @@ pub fn printed(shown: &Shown) -> Vec<Line> {
     out
 }
 
-/// What was printed as one text, with the gap named.
 pub fn printed_text(shown: &Shown) -> String {
     if shown.skipped_bytes == 0 {
         return shown.first.clone();
