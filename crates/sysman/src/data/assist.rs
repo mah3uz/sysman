@@ -62,7 +62,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn of(found: agent::Agent) -> Self {
+    pub(crate) fn of(found: agent::Agent) -> Self {
         let name = found.name;
         let maker = match name {
             "Claude" => Some("Anthropic"),
@@ -90,6 +90,10 @@ impl Choice {
             Missing::NotTried => Notice::new(
                 format!("{name} does not work inside sysman yet"),
                 "You can copy the first message and use it in a terminal.",
+            ),
+            Missing::Unasked => Notice::new(
+                format!("{name} was not asked for its version yet"),
+                format!("Only some versions of {name} work with sysman. Ask finds out once you use it."),
             ),
         });
         Self { name, maker, launch }

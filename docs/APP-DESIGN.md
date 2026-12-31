@@ -53,6 +53,14 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
+- Settings, Access is the page "What sysman can see" (`settings/can_see`): a row
+  for each thing sysman needs a right, a service or a program for, with its
+  state, what is missing without it and how to change that, then what is kept
+  and for how long. It only asks how things are: nothing is started, no command
+  is run for the person and no password is asked for. What isn't known is "Not
+  known", never "On" or "Off", and an optional part that is absent is grey.
+- A new installation is offered that page once, in a strip under the title bar
+  (`data/first_start.rs`). It takes no focus and goes with either answer.
 - Settings, Storage shows what the history takes and how far back it goes (one
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,

@@ -478,6 +478,8 @@ pub(crate) fn worked_by_mouse<K: PartialEq + std::fmt::Debug>(
 ) {
     use gpui::{Modifiers, MouseButton, VisualTestContext, point};
 
+    use gpui_base::test_support::ElementSnapshot;
+
     use crate::ui::shell::settle;
 
     let press = |at, button, modifiers, cx: &mut VisualTestContext| {
@@ -487,13 +489,11 @@ pub(crate) fn worked_by_mouse<K: PartialEq + std::fmt::Debug>(
     };
     cx.update(|window, _| window.activate_window());
     settle(cx);
-    let first = (0..80)
-        .map(|i| point(px(420.), px(140. + 7. * i as f32)))
-        .find(|&at| {
-            press(at, MouseButton::Left, Modifiers::default(), cx);
-            selected(cx).is_some()
-        })
-        .expect("a row was clicked");
+    let row = |e: &ElementSnapshot| e.path().last().is_some_and(|last| last.to_string() == "row-0");
+    let first = super::met(cx).into_iter().find(row).expect("a row").bounds();
+    let first = point(px(420.), first.center().y);
+    press(first, MouseButton::Left, Modifiers::default(), cx);
+    assert!(selected(cx).is_some(), "a row was clicked");
     let walks = |after: &str, cx: &mut VisualTestContext| {
         let focused = cx.update(|window, cx| window.focused(cx));
         assert!(focused.as_ref() == Some(&keys), "after {after} the list has the keys");

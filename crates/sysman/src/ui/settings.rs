@@ -30,10 +30,12 @@ use crate::ui::widgets::sheet::sheet;
 use crate::ui::widgets::state;
 use crate::ui::windows;
 
+mod can_see;
 mod collector;
 mod owners;
 mod storage;
 
+use can_see::CanSee;
 use collector::CollectorForm;
 pub use owners::NetworkOwners;
 use storage::{Eraser, Storage};
@@ -55,6 +57,7 @@ const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU packag
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
+    CanSee,
     Collector,
     Storage,
     Modules,
@@ -63,8 +66,9 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [
+    const ALL: [Tab; 7] = [
         Self::General,
+        Self::CanSee,
         Self::Collector,
         Self::Storage,
         Self::Modules,
@@ -75,6 +79,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::CanSee => "Access",
             Self::Collector => "Collector",
             Self::Storage => "Storage",
             Self::Modules => "Modules",
@@ -86,6 +91,7 @@ impl Tab {
     fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings,
+            Self::CanSee => IconName::Eye,
             Self::Collector => IconName::Database,
             Self::Storage => IconName::HardDrive,
             Self::Modules => IconName::Blocks,
@@ -96,7 +102,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 19] = [
+const PLACES: [(&str, &str, Tab); 20] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -105,6 +111,11 @@ const PLACES: [(&str, &str, Tab); 19] = [
     ("Drag window from title bar", "move tiled", Tab::General),
     ("Reset layout", "sidebar widths columns defaults", Tab::General),
     ("Ask from anywhere", "keyboard shortcut hotkey sysman ask", Tab::General),
+    (
+        "What sysman can see",
+        "access permission rights privacy recorded kept helper journal missing",
+        Tab::CanSee,
+    ),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
     ("Sampling", "collector interval seconds", Tab::Collector),
     (
@@ -181,6 +192,11 @@ pub fn open(cx: &mut App) {
 /// Opens Settings at the privileged helper's switch.
 pub fn open_helper(cx: &mut App) {
     open_at(Some(Target::Helper), cx);
+}
+
+/// Opens Settings at what sysman can read here and what it keeps.
+pub fn open_can_see(cx: &mut App) {
+    open_at(Some(Target::Page(Tab::CanSee)), cx);
 }
 
 /// Opens Settings at what is recorded of connections and the names of their networks.
@@ -291,6 +307,7 @@ pub struct Settings {
     form: Entity<CollectorForm>,
     storage: Entity<Storage>,
     owners: owners::OwnerTable,
+    can_see: CanSee,
     /// Of the Collector page, whose last groups are about connections.
     scroll: ScrollHandle,
     /// "Reset layout" was pressed and waits for its confirmation.
@@ -355,6 +372,7 @@ impl Settings {
             form,
             storage,
             owners: Default::default(),
+            can_see: Default::default(),
             scroll: ScrollHandle::new(),
             confirm_reset: false,
         };
@@ -471,7 +489,7 @@ impl Settings {
                     .aria_selected(selected)
                     .tab_index(0)
                     .focus_visible(|d| d.bg(t_focus))
-                    .w(rem_px(76.))
+                    .w(rem_px(66.))
                     .py(rem_px(5.))
                     .flex()
                     .flex_col()
@@ -965,6 +983,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.tab {
             Tab::General => self.general(cx),
+            Tab::CanSee => self.can_see_page(cx),
             Tab::Collector => self.collector(window, cx),
             Tab::Storage => {
                 let keeping = self.form.update(cx, |form, cx| form.keeping(window, cx));

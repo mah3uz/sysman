@@ -378,6 +378,7 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_HELP=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `warnings`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
 | `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
 | `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
+| `SYSMAN_DEV_SEES=<scene>` | show made-up states in Settings, Access: `all`, `missing`, `off` (no collector) or `nolog` |
 | `SYSMAN_DEV_APP_ID=<id>` | use another Wayland app id |
 
 Design: [DESIGN.md](DESIGN.md) (collector) and

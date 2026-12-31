@@ -19,6 +19,7 @@ pub mod draft;
 pub mod events;
 pub mod find_files;
 pub mod find_text;
+pub mod first_start;
 pub mod free_space;
 pub mod groups;
 pub mod hardware;
