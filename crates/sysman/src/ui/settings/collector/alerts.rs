@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -17,7 +17,8 @@ use sysman_config::Rule;
 use sysman_config::edit::Draft;
 use toml_edit::{Item, TableLike, Value};
 
-use super::super::{footnote, group, group_title, note_row};
+use super::super::{footnote, group, group_title, note_row, revealed};
+use super::quiet::QuietList;
 use super::{Chips, CollectorForm, text_field, with_error};
 use crate::charts::format::bytes;
 use crate::data::hardware::module;
@@ -25,14 +26,18 @@ use crate::data::helper;
 use crate::data::live::{self, Conn, Live};
 use crate::data::test_alert::{TIMEOUT, test_alert};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::text::said;
 
 const CUSTOM: [&str; 2] = ["alerts", "custom"];
 
 const DRIVE_HEALTH: &str = "drive_health";
 /// Each built-in rule's key, what it says, and when.
-const BUILT_IN: [(&str, &str, &str); 5] = [
+const NEW_PORT: &str = "new_port";
+const APP_CRASH: &str = "app_crash";
+const BUILT_IN: [(&str, &str, &str); 8] = [
     (
         "disk_space",
         "A disk is almost full",
@@ -57,6 +62,21 @@ const BUILT_IN: [(&str, &str, &str); 5] = [
         "drive_temp",
         "A drive is too hot",
         "At or above the drive's own temperature limit for 60 s.",
+    ),
+    (
+        NEW_PORT,
+        "A program opens a port to the network",
+        "Once for each program and port: others can then reach that program, unless a firewall stops them.",
+    ),
+    (
+        APP_CRASH,
+        "An app crashed",
+        "A program of yours stopped working and the system recorded it.",
+    ),
+    (
+        "power_loss",
+        "The computer went off without shutting down",
+        "Told after the next start, whether it was a power cut, a freeze or a held power button.",
     ),
 ];
 
@@ -175,6 +195,12 @@ impl RuleText {
     }
 }
 
+pub(super) fn switched_on(draft: Option<&Draft>, key: &str) -> bool {
+    let item = draft.and_then(|d| d.get(&["alerts", key]));
+    // the one rule that is off until asked for
+    item.and_then(Item::as_bool).unwrap_or(key != NEW_PORT)
+}
+
 fn rules(draft: &Draft) -> Vec<RuleText> {
     let table = draft.get(&CUSTOM).and_then(Item::as_table_like);
     table
@@ -217,8 +243,7 @@ impl CollectorForm {
     }
 
     fn alert_switch(&self, key: &str) -> bool {
-        let item = self.draft().and_then(|d| d.get(&["alerts", key]));
-        item.and_then(Item::as_bool).unwrap_or(true)
+        switched_on(self.draft(), key)
     }
 
     pub fn alerts_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -242,8 +267,11 @@ impl CollectorForm {
         ];
         let sample = self.live.read(cx).latest.clone();
         let no_helper = sample.is_some() && !helper::running(sample.as_deref());
+        let live = self.live.clone();
+        let quiet = window.use_keyed_state("alerts-quiet", cx, |_, cx| QuietList::new(&live, cx));
         let built_in = BUILT_IN
             .map(|(key, title, when)| {
+                let state = (key == APP_CRASH).then(|| self.crash_state(&quiet, off, cx)).flatten();
                 let hint = (key == DRIVE_HEALTH && no_helper && !off).then(|| {
                     helper_hint(
                         "alerts-helper",
@@ -252,7 +280,7 @@ impl CollectorForm {
                     )
                     .into_any_element()
                 });
-                self.alert_row(key, title, when, off, hint, cx)
+                self.alert_row(key, title, when, off, hint.or(state), cx)
             })
             .into();
         let mute = self.chips(
@@ -263,6 +291,7 @@ impl CollectorForm {
             window,
             cx,
         );
+        let silenced = self.quiet_rows(&quiet, cx);
         let custom = self.rule_rows(off, cx);
         let dim = |d: gpui::Div| d.when(off, |d| d.opacity(0.5)).into_any_element();
         vec![
@@ -276,6 +305,8 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
+            group_title("What you don't want to be told of", cx).into_any_element(),
+            group(silenced, cx).into_any_element(),
             group_title("Custom rules", cx).into_any_element(),
             dim(group(custom, cx)),
             footnote(
@@ -297,6 +328,7 @@ impl CollectorForm {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let control = Switch::new(key)
+            .accessibility_label(title)
             .color(theme(cx).blue)
             .checked(self.alert_switch(key))
             .disabled(off)
@@ -309,12 +341,19 @@ impl CollectorForm {
     fn test_row(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let status = match &self.test {
-            Test::Asking => Some(Spinner::new().small().into_any_element()),
+            Test::Asking => Some(
+                div()
+                    .id("alerts-sending")
+                    .role(Role::Status)
+                    .aria_label("Sending…")
+                    .child(Spinner::new().small())
+                    .into_any_element(),
+            ),
             Test::Sent => Some(
                 div()
                     .text_size(t.caption)
-                    .text_color(t.green)
-                    .child("Sent")
+                    .text_color(t.ink(t.green))
+                    .child(said("Sent"))
                     .into_any_element(),
             ),
             Test::Idle | Test::Failed(_) => None,
@@ -484,7 +523,7 @@ impl CollectorForm {
             rows.push(if edited == Some(Some(rule.name.as_str())) {
                 self.rule_editor(off, cx)
             } else {
-                self.rule_row(i, rule, off || edited.is_some(), cx)
+                revealed(format!("rule-{i}"), self.rule_row(i, rule, off || edited.is_some(), cx))
             });
         }
         if edited.is_some() && !listed {
@@ -496,22 +535,18 @@ impl CollectorForm {
                     cx,
                 ));
             }
-            rows.push(
-                div()
-                    .px(rem_px(6.))
-                    .py(rem_px(5.))
-                    .flex()
-                    .child(
-                        Button::new("rule-add")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Plus))
-                            .label("Add a rule")
-                            .disabled(off)
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, "", window, cx))),
-                    )
-                    .into_any_element(),
-            );
+            rows.push(revealed(
+                "rule-add",
+                div().px(rem_px(6.)).py(rem_px(5.)).flex().child(
+                    Button::new("rule-add")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Plus))
+                        .label("Add a rule")
+                        .disabled(off)
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, "", window, cx))),
+                ),
+            ));
         }
         rows
     }
@@ -521,6 +556,9 @@ impl CollectorForm {
         let (edit, remove, path) = (rule.name.clone(), rule.name.clone(), SharedString::from(&rule.series));
         let t = theme(cx);
         div()
+            .id(("rule", i))
+            .role(Role::Group)
+            .aria_label(SharedString::from(&rule.name))
             .pl(rem_px(12.))
             .pr(rem_px(6.))
             .py(rem_px(7.))
@@ -539,7 +577,7 @@ impl CollectorForm {
                         div()
                             .truncate()
                             .text_size(t.panel_title)
-                            .child(SharedString::from(&rule.name)),
+                            .child(said(SharedString::from(&rule.name))),
                     )
                     .child(
                         div()
@@ -548,7 +586,7 @@ impl CollectorForm {
                             .text_ellipsis_middle()
                             .text_size(t.caption)
                             .text_color(t.text_secondary)
-                            .child(path.clone())
+                            .child(said(path.clone()))
                             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
                     ),
             )
@@ -560,12 +598,12 @@ impl CollectorForm {
                     .items_end()
                     .gap(px(2.))
                     .font_features(t.numbers.clone())
-                    .child(div().text_size(t.panel_title).child(rule.condition()))
+                    .child(div().text_size(t.panel_title).child(said(rule.condition())))
                     .child(
                         div()
                             .text_size(t.caption)
                             .text_color(if present { t.text_secondary } else { t.text_tertiary })
-                            .child(now),
+                            .child(said(now)),
                     ),
             )
             .child(
@@ -574,22 +612,20 @@ impl CollectorForm {
                     .flex()
                     .flex_row()
                     .child(
-                        Button::new(("rule-edit", i))
+                        named(Button::new(("rule-edit", i)), "Edit")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip("Edit")
                             .disabled(busy)
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.edit_rule(Some(&edit), "", window, cx)),
                             ),
                     )
                     .child(
-                        Button::new(("rule-remove", i))
+                        named(Button::new(("rule-remove", i)), "Remove")
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("Remove")
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edit(&[CUSTOM[0].into(), CUSTOM[1].into(), remove.clone()], None, cx);
@@ -631,7 +667,7 @@ impl CollectorForm {
                 .items_center()
                 .gap(rem_px(8.))
         };
-        let field = |state, width| text_field(state, width, off, cx);
+        let field = |state, width, name| text_field(state, width, off, name, cx);
         let side = segmented(
             "rule-side",
             [(false, "Above"), (true, "Below")],
@@ -650,13 +686,15 @@ impl CollectorForm {
         let condition = line()
             .child(label("Alert when"))
             .child(side)
-            .child(field(&editor.limit, 110.))
+            .child(field(&editor.limit, 110., "Limit"))
             .child(div().text_size(t.panel_title).child("for"))
-            .child(field(&editor.hold, 64.))
+            .child(field(&editor.hold, 64., "Seconds"))
             .child(div().text_size(t.panel_title).child("seconds"))
             .into_any_element();
-        let name = line().child(label("Name")).child(field(&editor.name, 404.));
-        let path = line().child(label("Series")).child(field(&editor.series, 404.));
+        let name = line().child(label("Name")).child(field(&editor.name, 404., "Name"));
+        let path = line()
+            .child(label("Series"))
+            .child(field(&editor.series, 404., "Series"));
         let buttons = line()
             .child(
                 div()
@@ -692,10 +730,19 @@ impl CollectorForm {
             .py(rem_px(4.))
             .flex()
             .flex_col()
-            .child(with_error(name.into_any_element(), error(&[Field::Name]), cx))
-            .child(with_error(path.into_any_element(), error(&[Field::Series]), cx))
-            .child(with_error(condition, error(&[Field::Limit, Field::Hold]), cx))
-            .child(buttons)
+            .child(revealed(
+                "rule-name",
+                with_error(name.into_any_element(), error(&[Field::Name]), cx),
+            ))
+            .child(revealed(
+                "rule-path",
+                with_error(path.into_any_element(), error(&[Field::Series]), cx),
+            ))
+            .child(revealed(
+                "rule-when",
+                with_error(condition, error(&[Field::Limit, Field::Hold]), cx),
+            ))
+            .child(revealed("rule-done", buttons))
             .into_any_element()
     }
 }
@@ -708,7 +755,7 @@ fn detail_row(
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    div()
+    let block = div()
         .px(rem_px(12.))
         .py(rem_px(7.))
         .flex()
@@ -722,12 +769,17 @@ fn detail_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(t.panel_title).child(title))
-                .child(div().text_size(t.caption).text_color(t.text_secondary).child(detail))
+                .child(div().text_size(t.panel_title).child(said(title)))
+                .child(
+                    div()
+                        .text_size(t.caption)
+                        .text_color(t.text_secondary)
+                        .child(said(detail)),
+                )
                 .children(extra),
         )
-        .child(control)
-        .into_any_element()
+        .child(control);
+    revealed(title, block)
 }
 
 /// The path to mute and its label: every mount point, then every drive.
@@ -829,6 +881,16 @@ mod tests {
             draft.set(&["alerts", key], false);
             draft.check().unwrap_or_else(|e| panic!("{key}: {e:#}"));
         }
+    }
+
+    #[test]
+    fn a_file_that_says_nothing_shows_the_port_rule_off_and_the_others_on() {
+        // a switch shown on while the daemon has the rule off would promise notifications that never come
+        let draft = Draft::parse("[alerts]\n").unwrap();
+        let defaults = sysman_config::Config::parse("").unwrap().alerts;
+        assert_eq!(switched_on(Some(&draft), NEW_PORT), defaults.new_port);
+        assert!(!switched_on(Some(&draft), NEW_PORT));
+        assert!(switched_on(Some(&draft), "oom"));
     }
 
     #[test]

@@ -1,9 +1,10 @@
-//! The events thread: crashes, OOM kills, failed units, restart loops, boots, sleep and package transactions, read
-//! from the journal and the package logs into `history.db`.
+//! The events thread: what the journal, package logs and account files tell, written to `history.db`.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,8 +21,13 @@ use journal::reader::{self, Access, Boot, Change, Fields, Filter, Journal, Seek}
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::daemon::unix_now;
-use crate::notify::Handle;
+use crate::accounts::{self, Watch};
+use crate::crashes::{self, App, Crashes};
+use crate::daemon::{unix_now, until_tick};
+use crate::db::Forget;
+use crate::notify::{Handle, POWER_LOSS};
+use crate::ports;
+use crate::sys::Sys;
 
 const STREAM_IDS: &[&str] = &[
     ids::COREDUMP,
@@ -43,11 +49,18 @@ const DAY_US: u64 = 86_400_000_000;
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
 const ROTATED_MARGIN: Duration = Duration::from_secs(600);
 const FILES_EVERY: Duration = Duration::from_secs(60);
+const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
+// two readings this far apart, so a port open for less than about a minute says nothing
+const PORTS_EVERY: Duration = Duration::from_secs(60);
+const AROUND_US: u64 = 60_000_000;
+const AROUND_MOST: usize = 2000;
 const KERNEL_HEAD: usize = 8;
 const JOURNALD_WARNINGS: usize = 200;
 const KERNEL_BOOT_LINES: usize = 5000;
 // The AMD reset reason is printed during CPU setup, in the boot's first seconds.
 const RESET_REASON_US: u64 = 120_000_000;
+/// The journal reaches the disk every five minutes, so its last entry can be this much older than the last sample.
+const JOURNAL_LAG_S: i64 = 600;
 
 /// One row of `events`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +84,9 @@ pub struct State {
     boot_us: Option<u64>,
     /// The start of the newest package transaction recorded.
     packages_us: Option<u64>,
+    /// The accounts and keys last seen.
+    accounts: Option<String>,
+    ports: Option<String>,
 }
 
 impl State {
@@ -81,18 +97,50 @@ impl State {
             since_us: us("since_us"),
             boot_us: us("boot_us"),
             packages_us: us("packages_us"),
+            accounts: rows.get("accounts").cloned(),
+            ports: rows.get("ports").cloned(),
         }
+    }
+
+    /// Up to when the journal has been read; `None` before the first run.
+    fn read_to_us(&self) -> Option<u64> {
+        self.since_us.or_else(|| cursor_us(self.cursor.as_deref()?))
+    }
+
+    /// The time from which the journal is needed again: also how the newest boot recorded went on and ended.
+    fn needed_from_us(&self) -> Option<u64> {
+        Some(self.read_to_us()?.min(self.boot_us?))
+    }
+
+    /// Goes on as if nothing from before `to` had been read, so that what a deleted event began is not taken up again.
+    fn forget(&mut self, to: i64) {
+        let us = to.max(0) as u64 * 1_000_000;
+        self.since_us = self.since_us.map(|since| since.max(us));
+        self.packages_us = self.packages_us.map(|newest| newest.max(us));
     }
 
     fn rows(&self) -> Value {
         let us = |v: Option<u64>| v.map(|v| v.to_string());
-        json!({
+        let mut rows = json!({
             "cursor": self.cursor,
             "since_us": us(self.since_us),
             "boot_us": us(self.boot_us),
             "packages_us": us(self.packages_us),
-        })
+        });
+        // a null would delete the row
+        for (name, kept) in [("accounts", &self.accounts), ("ports", &self.ports)] {
+            if let Some(kept) = kept {
+                rows[name] = kept.as_str().into();
+            }
+        }
+        rows
     }
+}
+
+/// The time of the entry a cursor stands for.
+fn cursor_us(cursor: &str) -> Option<u64> {
+    let t = cursor.split(';').find_map(|field| field.strip_prefix("t="))?;
+    u64::from_str_radix(t, 16).ok()
 }
 
 /// The record the database writer turns into `events` rows and the resume point; the JSONL log never sees it.
@@ -146,6 +194,7 @@ impl Live {
         j.set_filter(&stream_filter())?;
         let mut fields = INDEX_FIELDS.to_vec();
         fields.push("__CURSOR");
+        fields.extend(crashes::FIELDS);
         Ok(Live { j, fields, files })
     }
 }
@@ -284,6 +333,33 @@ fn read_boot_end(src: &mut impl Source, boot: &Boot, next: &Boot) -> Result<Boot
     Ok(f)
 }
 
+/// The sign-in and account lines within a minute of `t_us`.
+fn lines_around(src: &mut impl Source, t_us: u64) -> Result<Vec<Entry>> {
+    src.set_filter(&Filter::default().any(["4", "10"].map(|f| ("SYSLOG_FACILITY", f))))?;
+    src.seek(Seek::Realtime(t_us.saturating_sub(AROUND_US)))?;
+    let mut out = Vec::new();
+    while out.len() < AROUND_MOST
+        && let Some(e) = src.next()?
+        && e.t_us <= t_us + AROUND_US
+    {
+        out.push(e);
+    }
+    Ok(out)
+}
+
+fn say_who(events: &mut [Event], saved: Option<&str>) {
+    for e in events {
+        let t_us = e.t.max(0) as u64 * 1_000_000;
+        // who did it is extra: without it the change is still recorded
+        let Ok(lines) =
+            Live::open_growing(t_us.saturating_sub(AROUND_US)).and_then(|mut src| lines_around(&mut src, t_us))
+        else {
+            continue;
+        };
+        accounts::say_who(e, &lines, |uid| accounts::name_of(saved, uid));
+    }
+}
+
 /// Gives up to `max` entries passing `filter`, oldest first, to `each` until it returns false.
 fn feed(src: &mut impl Source, filter: &Filter, max: usize, mut each: impl FnMut(&Entry) -> bool) -> Result<()> {
     src.set_filter(filter)?;
@@ -305,6 +381,10 @@ struct Recorder {
     read_us: u64,
     /// The cursor seeked to; its entry was read before the restart.
     skip: Option<String>,
+    kernel_error: Arc<AtomicBool>,
+    /// Knows the user's apps, when their crashes are told.
+    crashes: Option<Crashes>,
+    apps: HashMap<String, App>,
 }
 
 impl Recorder {
@@ -316,6 +396,9 @@ impl Recorder {
             index: 0,
             read_us: 0,
             skip: None,
+            kernel_error: Arc::default(),
+            crashes: None,
+            apps: HashMap::new(),
         }
     }
 
@@ -357,6 +440,12 @@ impl Recorder {
                 continue;
             }
             out.extend(sleep_event(&e));
+            if e.get("_TRANSPORT") == Some("kernel") && e.priority() <= 3 {
+                self.kernel_error.store(true, Ordering::Relaxed);
+            }
+            if let (Some(crashes), Some(cursor)) = (&self.crashes, &cursor) {
+                self.apps.extend(crashes.app(&e).map(|app| (cursor.clone(), app)));
+            }
             self.detector.push(self.index, &e);
             self.index += 1;
             last_us = Some(e.t_us);
@@ -370,7 +459,18 @@ impl Recorder {
     }
 
     fn drain(&mut self, now_us: u64, out: &mut Vec<Event>) {
-        out.extend(self.detector.drain(now_us).iter().filter_map(finding_event));
+        for found in self.detector.drain(now_us) {
+            let app = found.cursor.as_ref().and_then(|c| self.apps.remove(c));
+            let mut event = finding_event(&found);
+            if let (Some(event), Some(app)) = (&mut event, app) {
+                event.data["app"] = app.name.into();
+                event.data["program"] = app.program.into();
+                event.data["exe"] = app.exe.into();
+                event.data["died"] = app.died.into();
+            }
+            out.extend(event);
+        }
+        self.apps.clear();
         self.state.since_us = self.detector.open_since();
     }
 }
@@ -411,6 +511,7 @@ fn finding_event(f: &Finding) -> Option<Event> {
         })
         .collect();
     let mut key = f.cursor.clone().unwrap_or_else(|| f.first_us.to_string());
+    data.insert("last_us".into(), f.last_us.into());
     match f.kind {
         FindingKind::FailedUnit => data.insert("count".into(), f.count.into()),
         FindingKind::RestartLoop => data.insert("n_restarts".into(), f.count.into()),
@@ -589,46 +690,138 @@ fn package_event(tx: &Transaction) -> Event {
     }
 }
 
+pub struct WentOff {
+    pub handle: Handle,
+    pub boot: String,
+    /// The last sample from before this start of the collector.
+    pub newest: Option<i64>,
+}
+
+impl WentOff {
+    /// Notes in the end before this boot when the computer was last on, if it is one to be told of.
+    fn note(&self, events: &mut [Event]) {
+        let Some(at) = events.iter().position(|e| e.kind == "boot" && e.key == self.boot) else {
+            return;
+        };
+        let started = events[at].t;
+        // without a sample this is the collector's first run, and what was before it is no news
+        let (Some(end), Some(newest)) = (events.get_mut(at + 1), self.newest) else {
+            return;
+        };
+        // one that ended asleep is left out, as an empty battery cannot be told from a power cut
+        if end.kind != "boot_end" || end.data["certainty"] != "confirmed" || end.data["suspended"] == true {
+            return;
+        }
+        let sampled = Some(newest).filter(|t| *t < started).unwrap_or(end.t);
+        // the computer ran after the journal ends, so how it went off then is not known
+        if sampled - end.t > JOURNAL_LAG_S {
+            return;
+        }
+        end.data["last_on"] = sampled.max(end.t).into();
+    }
+}
+
+/// Where new events are announced; none where the user does not want to be told.
+#[derive(Default)]
+pub struct Tell {
+    pub kills: Option<Handle>,
+    pub opened: Option<Handle>,
+    pub crashes: Option<Handle>,
+    pub went_off: Option<WentOff>,
+}
+
 struct Out {
     tx: SyncSender<Value>,
     /// What the database was last sent; a retry resumes from it.
     saved: State,
     said_own_only: bool,
-    /// Where new OOM kills are announced.
-    kills: Option<Handle>,
+    tell: Tell,
+    kernel_error: Arc<AtomicBool>,
+    forget: Forget,
 }
 
 impl Out {
     /// Waits for room in the writer's queue: this thread can fall behind, the scheduler cannot.
-    fn send(&mut self, events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
+    fn send(&mut self, mut events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
         if events.is_empty() && *state == self.saved && error.is_none() {
             return Ok(());
         }
+        for e in &mut events {
+            let told = match e.kind.as_str() {
+                "oom" => self.tell.kills.as_ref(),
+                "port" => self.tell.opened.as_ref(),
+                "crash" => self.tell.crashes.as_ref(),
+                "boot_end" => self.tell.went_off.as_ref().map(|w| &w.handle),
+                _ => None,
+            };
+            told.iter().for_each(|h| h.mark(e));
+        }
+        let mut r = record(&events, state, error);
+        // far larger than the rest, so written only when they changed
+        if let Some(rows) = r["state"].as_object_mut() {
+            if state.accounts == self.saved.accounts {
+                rows.remove("accounts");
+            }
+            if state.ports == self.saved.ports {
+                rows.remove("ports");
+            }
+        }
+        let went_off = self.tell.went_off.as_ref().zip(
+            events
+                .iter()
+                .find(|e| e.kind == "boot_end" && e.data["last_on"].is_i64() && e.data["quiet"] != true),
+        );
+        if let Some((w, end)) = &went_off {
+            // with the event, so that a restart before it is told still tells it
+            r["state"][POWER_LOSS] = json!([end.key, w.boot]).to_string().into();
+        }
         self.tx
-            .send(record(&events, state, error))
+            .send(r)
             .map_err(|_| anyhow!("the database writer has stopped"))?;
         for kill in events.iter().filter(|e| e.kind == "oom") {
-            self.kills.iter().for_each(|h| h.kill(kill));
+            self.tell.kills.iter().for_each(|h| h.kill(kill));
+            self.tell.crashes.iter().for_each(|h| h.short_of_memory(kill.t));
+        }
+        for port in events.iter().filter(|e| e.kind == "port") {
+            self.tell.opened.iter().for_each(|h| h.port(port));
+        }
+        for crash in events
+            .iter()
+            .filter(|e| e.kind == "crash" && e.data["program"].is_string())
+        {
+            self.tell.crashes.iter().for_each(|h| h.crash(crash));
+        }
+        if let Some((w, end)) = went_off {
+            w.handle.went_off(end);
         }
         self.saved = state.clone();
         Ok(())
     }
 }
 
-pub fn spawn(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
-    thread::Builder::new()
-        .name("events".into())
-        .spawn(move || serve(tx, state, events_days, kills))
-        .expect("spawning the events thread");
-}
-
-fn serve(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Handle>) {
-    let mut out = Out {
+pub fn spawn(
+    tx: SyncSender<Value>,
+    state: State,
+    events_days: u32,
+    tell: Tell,
+    kernel_error: Arc<AtomicBool>,
+    forget: Forget,
+) {
+    let out = Out {
         tx,
         saved: state,
         said_own_only: false,
-        kills,
+        tell,
+        kernel_error,
+        forget,
     };
+    thread::Builder::new()
+        .name("events".into())
+        .spawn(move || serve(out, events_days))
+        .expect("spawning the events thread");
+}
+
+fn serve(mut out: Out, events_days: u32) {
     let mut backoff = Duration::from_secs(1);
     let mut last_error = None;
     loop {
@@ -653,6 +846,20 @@ fn serve(tx: SyncSender<Value>, state: State, events_days: u32, kills: Option<Ha
 }
 
 fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible> {
+    let mut ports = ports::Watch::new(Sys::host());
+    if let Some((from, to)) = out.forget.asked() {
+        let mut state = out.saved.clone();
+        state.forget(to);
+        let accounts = state.accounts.as_deref();
+        let opened = ports::Watch::forget(&mut state.ports, (from, to), |saved| {
+            ports.read(saved, unix_now() as i64, |uid| accounts::name_of(accounts, uid))
+        });
+        out.send(opened, &state, None)?;
+        out.forget.done((from, to));
+        out.tx
+            .send(json!({"type": "events", "t": unix_now(), "forgot": [from, to]}))
+            .map_err(|_| anyhow!("the database writer has stopped"))?;
+    }
     let access = reader::access();
     if access == Access::OwnOnly && !out.said_own_only {
         let saved = out.saved.clone();
@@ -663,14 +870,22 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
         )?;
         out.said_own_only = true;
     }
-    let mut src = Live::open()?;
+    // looking for boots reads from every file there is, which can be gigabytes at each login
+    let mut src = match out.saved.needed_from_us() {
+        Some(us) => Live::open_growing(us)?,
+        None => Live::open()?,
+    };
     let from_us = now_us().saturating_sub(u64::from(events_days) * DAY_US);
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut rec = Recorder::new(out.saved.clone(), unsafe { libc::geteuid() });
+    rec.read_us = out.saved.read_to_us().unwrap_or_default();
+    rec.kernel_error = out.kernel_error.clone();
+    rec.crashes = out.tell.crashes.as_ref().map(|_| Crashes::of_user(Sys::host()));
     // without boot records the other events still matter; a later start tries the boots again
     let mut state = rec.state.clone();
     match boot_events(&mut src, &mut state, from_us, access == Access::Full) {
-        Ok(boots) => {
+        Ok(mut boots) => {
+            out.tell.went_off.iter().for_each(|w| w.note(&mut boots));
             rec.state = state;
             out.send(boots, &rec.state, None)?;
         }
@@ -684,12 +899,20 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     rec.start(&mut src, from_us)?;
     let mut packages = Packages::new(log_dir);
     let mut packages_due = Instant::now();
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let mut watch = Watch::new(Path::new("/"), &home, unsafe { libc::geteuid() });
+    let mut accounts_due = Instant::now();
+    let mut ports_due = Instant::now();
     // Set once caught up and following on a handle restricted to the files that can still grow.
     let mut following: Option<Vec<(PathBuf, u64)>> = None;
     let dirs = journal_dirs();
     let mut files_checked = Instant::now();
     let mut change = Change::Nothing;
     loop {
+        if out.forget.asked().is_some() {
+            return follow(out, events_days, log_dir);
+        }
         if let Some(active) = &following {
             // a rotated file leaves the handle, so reopen before reading on, or its unread tail would be skipped; an
             // archive read to its end is let go
@@ -708,9 +931,25 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
             }
         }
         let (mut events, end) = rec.read(&mut src, now_us().saturating_sub(LATE_US))?;
+        if out.kernel_error.load(Ordering::Relaxed) {
+            crate::pace::wake();
+        }
         if Instant::now() >= packages_due {
             events.extend(packages.poll(&mut rec.state, from_us));
             packages_due = Instant::now() + PACKAGES_EVERY;
+        }
+        if Instant::now() >= accounts_due {
+            let mut found = watch.poll(&mut rec.state.accounts, SystemTime::now());
+            say_who(&mut found, rec.state.accounts.as_deref());
+            events.extend(found);
+            accounts_due = Instant::now() + ACCOUNTS_EVERY;
+        }
+        if Instant::now() >= ports_due {
+            let accounts = rec.state.accounts.as_deref();
+            events.extend(ports.read(&mut rec.state.ports, unix_now() as i64, |uid| {
+                accounts::name_of(accounts, uid)
+            }));
+            ports_due = Instant::now() + PORTS_EVERY;
         }
         out.send(events, &rec.state, None)?;
         change = Change::Nothing;
@@ -726,7 +965,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
                     libc::malloc_trim(0);
                 }
             }
-            change = src.j.wait(POLL)?;
+            change = src.j.wait(until_tick(POLL))?;
         }
     }
 }
@@ -908,6 +1147,65 @@ mod tests {
             .unwrap();
         run(&mut db, &mut src, 10_000);
         assert_eq!(rows(&db), first);
+    }
+
+    #[test]
+    fn what_was_last_seen_survives_a_restart_and_is_written_only_when_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            tell: Tell::default(),
+            kernel_error: Arc::default(),
+            forget: Forget::default(),
+        };
+        let state = State {
+            accounts: Some("{}".into()),
+            ports: Some("[]".into()),
+            ..State::default()
+        };
+        let change = Event {
+            t: 100,
+            kind: "account".into(),
+            key: "added:bo:".into(),
+            boot_id: None,
+            summary: "New account bo".into(),
+            data: json!({}),
+        };
+        out.send(vec![change], &state, None).unwrap();
+        let first = rx.recv().unwrap();
+        db.write(&first).unwrap();
+        let later = State {
+            cursor: Some("c1".into()),
+            ..state.clone()
+        };
+        out.send(Vec::new(), &later, None).unwrap();
+        let second = rx.recv().unwrap();
+        assert_eq!(second["state"].get("accounts"), None, "not written again");
+        assert_eq!(second["state"].get("ports"), None);
+        db.write(&second).unwrap();
+        db.write(&first).unwrap();
+        assert_eq!(
+            State::from_rows(&db.events_state().unwrap()).accounts,
+            state.accounts,
+            "and not deleted"
+        );
+        assert_eq!(State::from_rows(&db.events_state().unwrap()).ports, state.ports);
+        assert_eq!(db.events("account", 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn who_did_it_is_looked_for_within_a_minute_of_the_change() {
+        let mut src = Fake::default();
+        for t in [30, 150, 300] {
+            src.add(t, &[("SYSLOG_FACILITY", "10")]);
+        }
+        src.add(150, &[("SYSLOG_FACILITY", "3")]);
+        let lines = lines_around(&mut src, 200 * S).unwrap();
+        assert_eq!(lines.iter().map(|e| e.t_us / S).collect::<Vec<_>>(), [150]);
     }
 
     #[test]
@@ -1120,6 +1418,223 @@ mod tests {
     }
 
     #[test]
+    fn only_an_abrupt_end_right_before_this_start_is_told() {
+        let went_off = |boot: &str, newest: Option<i64>| WentOff {
+            handle: crate::notify::spawn(
+                std::sync::mpsc::sync_channel(4).0,
+                crate::notify::Before::default(),
+                Arc::default(),
+                crate::notify::Options::no_bus(),
+            ),
+            boot: boot.into(),
+            newest,
+        };
+        let noted = |running: usize, newest: Option<i64>, change: &dyn Fn(&mut Fake), full: bool| {
+            let mut src = ended_boots();
+            change(&mut src);
+            let boot = src.boots[running].clone();
+            src.boots.truncate(running + 1);
+            let mut events = boot_events(&mut src, &mut State::default(), 0, full).unwrap();
+            went_off(&boot.id, newest).note(&mut events);
+            let mut told = events.iter().filter(|e| e.data["last_on"].is_i64());
+            let first = told
+                .next()
+                .map(|e| (e.key.clone(), e.data["last_on"].as_i64().unwrap()));
+            assert!(told.next().is_none(), "only the last end is news");
+            first
+        };
+        let as_it_is = |_: &mut Fake| {};
+        let ended = |key: &str, t: i64| Some((key.to_string(), t));
+        let some = |t: i64| Some(t);
+        assert_eq!(noted(1, some(850), &as_it_is, true), None, "a was shut down");
+        assert_eq!(
+            noted(2, some(1850), &as_it_is, true),
+            ended("b", 1900),
+            "the journal's last entry"
+        );
+        assert_eq!(
+            noted(2, some(1960), &as_it_is, true),
+            ended("b", 1960),
+            "the last sample is newer"
+        );
+        assert_eq!(
+            noted(2, some(2200), &as_it_is, true),
+            ended("b", 1900),
+            "a sample from after the start"
+        );
+        assert_eq!(
+            noted(3, some(2850), &as_it_is, true),
+            ended("c", 2900),
+            "c, and b not again"
+        );
+        assert_eq!(
+            noted(4, some(3850), &as_it_is, true),
+            None,
+            "asleep: an empty battery looks the same"
+        );
+        assert_eq!(
+            noted(5, some(4850), &as_it_is, true),
+            None,
+            "e's start is not in the journal"
+        );
+        assert_eq!(noted(2, None, &as_it_is, true), None, "the first run of the collector");
+        assert_eq!(
+            noted(2, some(1850), &as_it_is, false),
+            None,
+            "without the system's journal"
+        );
+        assert_eq!(noted(0, some(50), &as_it_is, true), None, "a journal that is not kept");
+
+        let cut_asleep = |src: &mut Fake| {
+            src.add_in(
+                "e",
+                4110,
+                &[
+                    ("SYSLOG_IDENTIFIER", "systemd-journald"),
+                    ("PRIORITY", "4"),
+                    ("_UID", "0"),
+                    (
+                        "MESSAGE",
+                        "File x corrupted or uncleanly shut down, renaming and replacing.",
+                    ),
+                ],
+            );
+        };
+        assert_eq!(
+            noted(4, some(3850), &cut_asleep, true),
+            None,
+            "asleep, and surely abrupt"
+        );
+        let lost = |src: &mut Fake| src.boots[1].last_us = 1200 * S;
+        assert_eq!(
+            noted(2, some(1950), &lost, true),
+            None,
+            "samples long after the journal ends: another start may lie between"
+        );
+        let panic = |src: &mut Fake| src.kernel("b", 1899, "0", "Kernel panic - not syncing: Fatal exception");
+        assert!(
+            noted(2, some(1850), &panic, true).is_some(),
+            "nothing else tells of a panic"
+        );
+        let mut state = State::default();
+        let mut src = ended_boots();
+        src.boots.truncate(3);
+        let boot = src.boots[2].id.clone();
+        let mut runs = || {
+            let mut events = boot_events(&mut src, &mut state, 0, true).unwrap();
+            went_off(&boot, some(1850)).note(&mut events);
+            events.iter().filter(|e| e.data["last_on"].is_i64()).count()
+        };
+        assert_eq!([runs(), runs()], [1, 0], "a restart of the collector finds it once");
+        let no_proof = |src: &mut Fake| {
+            src.entries
+                .retain(|e| e.get("SYSLOG_IDENTIFIER") != Some("systemd-journald"))
+        };
+        assert_eq!(
+            noted(2, some(1850), &no_proof, true),
+            None,
+            "nothing in the next start confirms it"
+        );
+    }
+
+    #[test]
+    fn what_is_to_be_told_is_saved_with_its_event_and_not_when_it_is_quiet() {
+        let handle = || {
+            crate::notify::spawn(
+                std::sync::mpsc::sync_channel(4).0,
+                crate::notify::Before::default(),
+                Arc::default(),
+                crate::notify::Options::no_bus(),
+            )
+        };
+        let sent = |handle: Handle| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            let mut out = Out {
+                tx,
+                saved: State::default(),
+                said_own_only: false,
+                tell: Tell {
+                    went_off: Some(WentOff {
+                        handle,
+                        boot: "now".into(),
+                        newest: None,
+                    }),
+                    ..Tell::default()
+                },
+                kernel_error: Arc::default(),
+                forget: Forget::default(),
+            };
+            let end = Event {
+                t: unix_now() as i64,
+                kind: "boot_end".into(),
+                key: "before".into(),
+                boot_id: None,
+                summary: "Ended without shutdown".into(),
+                data: json!({"last_on": 100}),
+            };
+            out.send(vec![end], &State::default(), None).unwrap();
+            let first = rx.recv().unwrap();
+            out.send(
+                Vec::new(),
+                &State {
+                    cursor: Some("c".into()),
+                    ..State::default()
+                },
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                rx.recv().unwrap()["state"].get(POWER_LOSS),
+                None,
+                "nor taken back by what comes after"
+            );
+            first
+        };
+        assert_eq!(sent(handle())["state"][POWER_LOSS], r#"["before","now"]"#);
+        let quiet = handle();
+        let good = schema::quiet::Span::Good;
+        quiet.quiet(crate::quiet::tests::ask("power_loss", None, good)).unwrap();
+        let row = sent(quiet);
+        assert_eq!(row["state"].get(POWER_LOSS), None);
+        assert_eq!(row["events"][0]["data"]["quiet"], true);
+    }
+
+    #[test]
+    fn an_apps_crash_says_so_in_its_row_and_a_test_program_s_does_not() {
+        use crate::crashes::tests::crash;
+        let now = unix_now() as i64;
+        let root = crate::testutil::Fixture::new()
+            .file(
+                "usr/share/applications/web.desktop",
+                "[Desktop Entry]\nType=Application\nName=Web\nExec=/usr/bin/web\n",
+            )
+            .file("usr/bin/web", "ELF");
+        let mut src = Fake {
+            entries: vec![
+                crash(now - 3, "/usr/bin/web", "web", &[]),
+                crash(now - 2, "/home/ana/src/web/target/debug/web", "web", &[]),
+                crash(now - 1, "/usr/bin/web", "web", &[]),
+            ],
+            ..Fake::default()
+        };
+        let mut rec = Recorder::new(State::default(), OWNER);
+        rec.crashes = Some(Crashes::at(root.sys(), OWNER));
+        rec.start(&mut src, 0).unwrap();
+        let (events, _) = rec.read(&mut src, (now as u64 + 60) * S).unwrap();
+        let programs: Vec<_> = events.iter().map(|e| e.data["program"].as_str()).collect();
+        assert_eq!(programs, [Some("/usr/bin/web"), None, Some("/usr/bin/web")]);
+        assert_eq!(events[0].data["app"], "Web");
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&record(&events, &rec.state, None)).unwrap();
+        let row = &db.events("crash", 0).unwrap()[0];
+        assert_eq!(
+            (&row.data["count"], &row.data["program"]),
+            (&json!(3), &json!("/usr/bin/web"))
+        );
+    }
+
+    #[test]
     fn a_unit_failure_forged_by_another_user_writes_no_event() {
         let mut src = Fake::default();
         let failure = |uid| {
@@ -1143,6 +1658,24 @@ mod tests {
         run(&mut db, &mut src, 10_000);
         let kinds: Vec<_> = rows(&db).into_iter().map(|r| r.1).collect();
         assert_eq!(kinds, ["unit_failed"], "the owner's own user manager is believed");
+    }
+
+    #[test]
+    fn a_kernel_error_is_passed_on_to_the_crash_log_and_a_program_s_is_not() {
+        let flag_after = |fields: &[(&str, &str)]| {
+            let mut fake = Fake::default();
+            fake.add(100, fields);
+            let mut rec = Recorder::new(State::default(), OWNER);
+            rec.read(&mut fake, 200 * S).unwrap();
+            rec.kernel_error.load(Ordering::Relaxed)
+        };
+        let kernel = [("_TRANSPORT", "kernel"), ("MESSAGE", "nvme nvme0: controller is down")];
+        assert!(flag_after(&[kernel.as_slice(), &[("PRIORITY", "3")]].concat()));
+        assert!(!flag_after(&[kernel.as_slice(), &[("PRIORITY", "4")]].concat()));
+        assert!(
+            !flag_after(&[("_TRANSPORT", "syslog"), ("PRIORITY", "2")]),
+            "any user can log one"
+        );
     }
 
     #[test]
@@ -1203,6 +1736,33 @@ mod tests {
         run(&mut db, &mut src, 10_000);
         let data: Value = serde_json::from_str(&rows(&db)[0].4).unwrap();
         assert_eq!(data["count"], 11);
+    }
+
+    #[test]
+    fn a_restart_needs_the_journal_from_the_newest_boot_or_what_was_not_read_yet() {
+        let needed = |rows: &[(&str, &str)]| {
+            let rows = rows.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            State::from_rows(&rows).needed_from_us()
+        };
+        // t= is 1798732180693690 in hexadecimal
+        let cursor = ("cursor", "s=3b7c;i=709d99;b=9ccb;m=54d4c90d2;t=663eff8ad22ba;x=737a");
+        let boot = ("boot_us", "1798709419210225");
+        assert_eq!(
+            needed(&[cursor, boot]),
+            Some(1_798_709_419_210_225),
+            "how this boot ends"
+        );
+        let later = ("boot_us", "1798732200000000");
+        assert_eq!(needed(&[cursor, later]), Some(1_798_732_180_693_690), "the unread rest");
+        let open = ("since_us", "1798709400000000");
+        assert_eq!(
+            needed(&[cursor, boot, open]),
+            Some(1_798_709_400_000_000),
+            "an open rule"
+        );
+        assert_eq!(needed(&[]), None, "a first run needs all of it");
+        assert_eq!(needed(&[cursor]), None, "no boot was recorded yet");
+        assert_eq!(needed(&[("cursor", "of another form"), boot]), None);
     }
 
     #[test]
@@ -1288,5 +1848,47 @@ mod tests {
         let events = packages.poll(&mut state, 0);
         db.write(&record(&events, &state, None)).unwrap();
         assert_eq!(rows(&db).len(), 3, "the newest is read again, never written twice");
+    }
+
+    #[test]
+    fn the_row_of_a_kill_nobody_is_told_of_says_so() {
+        let (alerts, _changes) = std::sync::mpsc::sync_channel(4);
+        let handle = crate::notify::spawn(
+            alerts,
+            crate::notify::Before::default(),
+            Arc::default(),
+            crate::notify::Options::no_bus(),
+        );
+        let good = schema::quiet::Span::Good;
+        handle
+            .quiet(crate::quiet::tests::ask("oom", Some("chrome"), good))
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            tell: Tell {
+                kills: Some(handle),
+                ..Tell::default()
+            },
+            kernel_error: Arc::default(),
+            forget: Forget::default(),
+        };
+        let kill = |comm: &str| Event {
+            t: unix_now() as i64,
+            kind: "oom".into(),
+            key: comm.into(),
+            boot_id: None,
+            summary: comm.into(),
+            data: json!({"comm": comm}),
+        };
+        out.send(vec![kill("chrome"), kill("firefox")], &State::default(), None)
+            .unwrap();
+        let rows = rx.recv().unwrap()["events"].clone();
+        assert_eq!(
+            (&rows[0]["data"]["quiet"], &rows[1]["data"]["quiet"]),
+            (&json!(true), &Value::Null)
+        );
     }
 }

@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext, Context, CursorStyle, Entity, EntityId, EventEmitter, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px,
+    MouseButton, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    deferred, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
@@ -13,12 +13,15 @@ use serde::{Deserialize, Serialize};
 use crate::data::prefs::{Prefs, prefs};
 use crate::ui::shell::paused;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::layout::{Pane, Place};
 
 const ANIMATION: Duration = Duration::from_millis(150);
 /// What a collapsed sidebar leaves behind: a strip that brings it back.
 const STRIP: f32 = 14.;
 const SASH: f32 = 6.;
 const GUTTER: f32 = 22.;
+const OUTSIDE: f32 = 14.;
+const UNDER_SHARE: f32 = 0.45;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -68,6 +71,16 @@ pub struct Sidebar {
     dragging: bool,
     /// Collapses to nothing rather than to a strip, as the caller shows it only when it has content.
     on_demand: bool,
+    /// Lies under the list in a narrow window rather than beside it.
+    under: bool,
+    /// Where the window has room for it, once it was placed.
+    place: Option<Place>,
+    /// The width it is laid out at: the stored one, or less in a narrow window.
+    laid: f32,
+    /// The widest a drag may make it without another part giving way.
+    limit: f32,
+    /// Since when it lies over the main column because it was asked for where it has no room.
+    lifted: Option<Instant>,
 }
 
 impl EventEmitter<Toggled> for Sidebar {}
@@ -93,17 +106,28 @@ impl Sidebar {
         }
     }
 
+    pub fn or_under(mut self) -> Self {
+        self.under = true;
+        self
+    }
+
     fn load(key: &'static str, side: Side, widths: Widths, prefs: &Prefs) -> Self {
         let stored = prefs.get::<Stored>(key);
+        let width = stored.as_ref().map_or(widths.default, |s| widths.clamp(s.width));
         Self {
             key,
             side,
             widths,
-            width: stored.as_ref().map_or(widths.default, |s| widths.clamp(s.width)),
+            width,
             collapsed: stored.is_some_and(|s| s.collapsed),
             from: None,
             dragging: false,
             on_demand: false,
+            under: false,
+            place: None,
+            laid: width,
+            limit: f32::INFINITY,
+            lifted: None,
         }
     }
 
@@ -139,21 +163,99 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Whether it is on screen, which it may not be for lack of room.
+    pub fn open(&self) -> bool {
+        !self.collapsed && (self.place != Some(Place::Folded) || self.lifted.is_some())
+    }
+
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.set_collapsed(!self.collapsed, cx);
+        if self.open() { self.hide(cx) } else { self.show(cx) }
+    }
+
+    /// Asked for where there is no room, it lies over the main column until it is hidden.
+    fn show(&mut self, cx: &mut Context<Self>) {
+        self.lift(true, cx);
+        self.set_collapsed(false, cx);
+    }
+
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        if self.lifted.is_some() {
+            self.lift(false, cx);
+        } else {
+            self.set_collapsed(true, cx);
+        }
+    }
+
+    fn lift(&mut self, up: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.from = Some((self.shown(now), now));
+        self.lifted = up.then_some(now);
+        cx.emit(Toggled);
+        cx.notify();
+    }
+
+    pub fn lifted(&self) -> Option<Instant> {
+        self.lifted
+    }
+
+    pub fn lower(&mut self) {
+        self.lifted = None;
+    }
+
+    pub fn is_under(&self) -> bool {
+        !self.collapsed && self.place == Some(Place::Under)
+    }
+
+    pub fn pane(&self) -> Pane {
+        Pane {
+            width: self.width,
+            min: self.widths.min,
+            folded: self.folded(),
+            open: !self.collapsed,
+            on_demand: self.on_demand,
+            under: self.under,
+        }
+    }
+
+    pub fn put(&mut self, place: Place, limit: f32, window: f32) {
+        if self.collapsed {
+            return;
+        }
+        let now = Instant::now();
+        let before = self.shown(now);
+        let was = self.place.replace(place);
+        match place {
+            Place::Beside(width) | Place::Over(width) => {
+                (self.laid, self.lifted) = (width, None);
+                self.limit = if matches!(place, Place::Over(_)) { window } else { limit };
+            }
+            Place::Folded => {
+                self.laid = self.width.min(window - STRIP).max(0.);
+                self.limit = window - STRIP;
+            }
+            Place::Under => {}
+        }
+        let folds = |p: Place| p == Place::Folded;
+        if self.lifted.is_none() && was.is_some_and(|was| folds(was) != folds(place)) {
+            self.from = Some((before, now));
+        }
     }
 
     /// The room it takes in the layout now, mid-animation included.
     pub fn width(&self) -> Pixels {
-        px(self.shown(Instant::now()))
+        px(match self.place {
+            Some(Place::Over(_) | Place::Under) => 0.,
+            Some(Place::Folded) if self.lifted.is_some() => self.folded(),
+            _ => self.shown(Instant::now()),
+        })
+    }
+
+    fn folded(&self) -> f32 {
+        if self.on_demand { 0. } else { STRIP }
     }
 
     fn target(&self) -> f32 {
-        match (self.collapsed, self.on_demand) {
-            (false, _) => self.width,
-            (true, false) => STRIP,
-            (true, true) => 0.,
-        }
+        if self.open() { self.laid } else { self.folded() }
     }
 
     fn shown(&self, now: Instant) -> f32 {
@@ -173,9 +275,9 @@ impl Sidebar {
     }
 
     fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
-        let width = self.widths.clamp(width);
+        let width = self.widths.clamp(self.widths.clamp(width).min(self.limit));
         if width != self.width {
-            self.width = width;
+            (self.width, self.laid) = (width, width);
             self.from = None;
             cx.notify();
         }
@@ -208,14 +310,25 @@ pub fn sidebar(state: &Entity<Sidebar>, content: Option<AnyElement>, window: &mu
         window.request_animation_frame();
     }
     let (key, side) = (s.key, s.side);
-    if s.collapsed && !animating {
+    if s.is_under() {
+        return div()
+            .id(key)
+            .w_full()
+            .h(relative(UNDER_SHARE))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .children(content)
+            .into_any_element();
+    }
+    if !s.open() && !animating {
         if s.on_demand {
             return div().into_any_element();
         }
         return strip(state, key, side, t);
     }
     let id = state.entity_id();
-    let width = s.width;
+    let width = s.laid;
+    let over = matches!(s.place, Some(Place::Over(_))) || s.lifted.is_some();
     let resizing = state.downgrade();
     let frame = div()
         .id(key)
@@ -253,20 +366,38 @@ pub fn sidebar(state: &Entity<Sidebar>, content: Option<AnyElement>, window: &mu
                 .absolute(),
             )
         });
-    if s.collapsed {
+    let frame = frame.when(s.open(), |d| d.child(gutter(state, key, side, over, t)));
+    if !over {
         return frame.into_any_element();
     }
-    frame.child(gutter(state, key, side, t)).into_any_element()
+    let lifted = frame
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .map(|d| match side {
+            Side::Left => d.left_0(),
+            Side::Right => d.right_0(),
+        })
+        .bg(t.window)
+        .shadow_lg()
+        .occlude();
+    div()
+        .relative()
+        .flex_shrink_0()
+        .h_full()
+        .w(s.width())
+        .child(deferred(lifted))
+        .into_any_element()
 }
 
 /// Whether the content is on screen, so a caller can skip building it while collapsed.
 pub fn showing(state: &Entity<Sidebar>, cx: &App) -> bool {
     let s = state.read(cx);
-    !s.collapsed || s.animating(Instant::now())
+    s.open() || s.animating(Instant::now())
 }
 
 /// The inner edge: a resize handle, and a hide button that shows on hover.
-fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> impl IntoElement + use<> {
+fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, over: bool, t: &Theme) -> impl IntoElement + use<> {
     let (start, release, release_out, toggle) = (
         state.downgrade(),
         state.downgrade(),
@@ -309,17 +440,26 @@ fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> 
         });
     let toggle = div()
         .id("sidebar-hide")
+        .role(Role::Button)
+        .aria_label("Hide sidebar")
+        .tab_index(0)
+        .focus_visible(|d| d.opacity(1.).border_color(t.blue))
         .w(rem_px(12.))
         .h(rem_px(36.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(rem_px(6.))
-        .bg(t.control)
+        .bg(if over { t.window.blend(t.control) } else { t.control })
         .border_1()
         .border_color(t.control_border)
         .text_color(t.text_secondary)
-        .opacity(0.)
+        .opacity(if over { 1. } else { 0. })
+        // always seen there, so it stands outside the edge and not on the words
+        .when(over, |d| match side {
+            Side::Left => d.ml(rem_px(OUTSIDE)).occlude(),
+            Side::Right => d.mr(rem_px(OUTSIDE)).occlude(),
+        })
         .group_hover(SharedString::from(key), |d| d.opacity(1.))
         .hover(|d| d.text_color(t.text))
         .cursor_pointer()
@@ -332,7 +472,7 @@ fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> 
         )
         .tooltip(|window, cx| Tooltip::new("Hide sidebar").build(window, cx))
         .on_click(move |_, _, cx| {
-            toggle.update(cx, |s, cx| s.set_collapsed(true, cx)).ok();
+            toggle.update(cx, |s, cx| s.hide(cx)).ok();
         });
     // Half the sash overhangs the edge, so it is as easy to grab from either side.
     let overhang = px(-SASH / 2.);
@@ -357,6 +497,10 @@ fn strip(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> A
     let expand = state.downgrade();
     let mut d = div()
         .id(key)
+        .role(Role::Button)
+        .aria_label("Show sidebar")
+        .tab_index(0)
+        .focus_visible(|d| d.border_1().border_color(t.blue))
         .flex_shrink_0()
         .h_full()
         .w(px(STRIP))
@@ -378,7 +522,7 @@ fn strip(state: &Entity<Sidebar>, key: &'static str, side: Side, t: &Theme) -> A
         )
         .tooltip(|window, cx| Tooltip::new("Show sidebar").build(window, cx))
         .on_click(move |_, _, cx| {
-            expand.update(cx, |s, cx| s.set_collapsed(false, cx)).ok();
+            expand.update(cx, |s, cx| s.show(cx)).ok();
         });
     let edges = &mut d.style().border_widths;
     let hairline = Some(t.hairline_width.into());
@@ -462,7 +606,7 @@ mod tests {
         // it is hidden whenever there is nothing to show, so a strip would only waste room
         let mut s = Sidebar::load("t.right", Side::Right, W, &Prefs::load(Default::default()));
         s.on_demand = true;
-        s.width = 350.;
+        (s.width, s.laid) = (350., 350.);
         let start = Instant::now();
         s.from = Some((350., start));
         s.collapsed = true;

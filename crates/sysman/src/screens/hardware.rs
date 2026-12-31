@@ -2,18 +2,17 @@ mod item;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, prelude::FluentBuilder, px,
+    ParentElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
@@ -31,12 +30,17 @@ use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
-use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
-use crate::ui::widgets::range::{Range, remembered};
+use crate::ui::widgets::layout;
+use crate::ui::widgets::mark::count;
+use crate::ui::widgets::range::{Period, Ranges, Scope, period};
+use crate::ui::widgets::ring::{field_ring, press, stop};
+use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
+/// Narrower than this, a card beside another breaks its values into single words.
+const TWO_CARDS: f32 = 42.;
 const OUTLINE: Widths = Widths::new(300., 240., 440.);
 const CHART_SPAN_S: f64 = 300.;
 const CHART_BUCKETS: u32 = 120;
@@ -121,10 +125,6 @@ fn node_text(category: Category, node: &Node) -> String {
     out
 }
 
-fn downloads_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads")
-}
-
 pub struct Hardware {
     live: Entity<Live>,
     outline: Entity<Sidebar>,
@@ -146,7 +146,7 @@ pub struct Hardware {
     seeding: bool,
     charts: RefCell<HashMap<Domain, Rc<RefCell<ChartState>>>>,
     version: u64,
-    range: Range,
+    period: Period,
     view: item::ItemView,
     /// hwmon chips and file systems in the sample the outline was built from.
     chips: usize,
@@ -172,6 +172,11 @@ impl Hardware {
             this.request_seed(cx);
             #[cfg(debug_assertions)]
             this.dev_select_node();
+            this.refresh_item(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<Ranges>(|this, cx| {
             this.refresh_item(cx);
             cx.notify();
         })
@@ -214,15 +219,12 @@ impl Hardware {
             seeding: false,
             charts: RefCell::default(),
             version: 0,
-            range: remembered(Tab::Hardware, cx),
+            period: period(Scope::Hardware, cx),
             view: item::ItemView::default(),
             chips: 0,
             #[cfg(debug_assertions)]
             dev_node: dev_select.and_then(|(c, n)| Some((c, n?))),
         };
-        if !item::RANGES.contains(&this.range) {
-            this.range = Range::M30;
-        }
         if let Selection::Category(c) = selected {
             this.expanded.insert(c);
         }
@@ -329,7 +331,7 @@ impl Hardware {
                 .push(s.path);
         }
         let task = cx.background_executor().spawn(async move {
-            let history = History::open(&db_path())?;
+            let history = History::joined(&db_path())?;
             let mut out = HashMap::new();
             for (domain, source) in sources {
                 out.insert(domain, source.query(&history, from, to, CHART_BUCKETS)?);
@@ -388,26 +390,7 @@ impl Hardware {
             (hardware::markdown(&title, &self.sections, inv.at), "md")
         };
         let name = format!("hardware-{}.{ext}", clock_time(inv.at as u64, "%Y%m%d-%H%M%S"));
-        let dir = downloads_dir();
-        let prompt = cx.prompt_for_new_path(&dir, Some(&name));
-        cx.spawn_in(window, async move |_, cx| {
-            let path = match prompt.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => return,
-                // No file chooser (no portal): save beside the user's other downloads instead.
-                _ => dir.join(&name),
-            };
-            let result = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&path, text));
-            let note = match result {
-                Ok(()) => Notification::success(format!("Saved {}", path.display())),
-                Err(e) => Notification::error(format!("Could not save {}: {e}", path.display())),
-            };
-            cx.update(|window, cx| window.push_notification(note, cx)).ok();
-        })
-        .detach();
+        save_as(name, text, window, cx);
     }
 
     fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -507,8 +490,10 @@ impl Hardware {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(rem_px(14.))
+            .gap_x(rem_px(14.))
+            .gap_y(rem_px(8.))
             .px(t.page_padding)
             .py(rem_px(12.))
             .bg(t.card.opacity(0.6))
@@ -520,7 +505,7 @@ impl Hardware {
                     .flex_col()
                     .gap(px(3.))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(180.))
                     .child(
                         div()
                             .text_size(rem_px(17.))
@@ -546,13 +531,19 @@ impl Hardware {
                     .w(rem_px(260.))
                     .flex_shrink_0()
                     .children(self.search.as_ref().map(|search| {
-                        div().rounded(rem_px(7.)).bg(t.card_hover).px(px(4.)).child(
-                            Input::new(search)
-                                .appearance(false)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
-                        )
+                        div()
+                            .relative()
+                            .rounded(rem_px(7.))
+                            .bg(t.card_hover)
+                            .px(px(4.))
+                            .child(
+                                Input::new(search)
+                                    .appearance(false)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(IconName::Search).small().text_color(t.text_secondary)),
+                            )
+                            .child(field_ring(search, rem_px(7.)))
                     })),
             )
             .child(
@@ -613,11 +604,17 @@ impl Hardware {
                 .when(!selected, |d| d.hover(|d| d.bg(t.card)))
         };
         let mut list = div().flex().flex_col().gap(px(1.)).child(
-            row("hw-overview".into(), self.selected == Selection::Overview)
-                .child(div().w(rem_px(14.)))
-                .child(Icon::new(IconName::LayoutDashboard).small().text_color(t.text))
-                .child(div().text_size(rem_px(13.)).child("Overview"))
-                .on_click(cx.listener(|this, _, _, cx| this.select(Selection::Overview, cx))),
+            press(
+                row("hw-overview".into(), self.selected == Selection::Overview),
+                "Overview",
+                t.blue,
+            )
+            .aria_selected(self.selected == Selection::Overview)
+            .child(div().w(rem_px(14.)))
+            .child(Icon::new(IconName::LayoutDashboard).small().text_color(t.text))
+            .child(div().text_size(t.panel_title).child("Overview"))
+            .on_click(cx.listener(|this, _, _, cx| this.select(Selection::Overview, cx)))
+            .test_support(),
         );
         let visible = filter(&self.sections, &self.query);
         if searching && visible.is_empty() {
@@ -635,8 +632,10 @@ impl Hardware {
             let c = section.category;
             let open = searching || self.expanded.contains(&c);
             let has_nodes = !section.nodes.is_empty();
+            let chosen = self.selected == Selection::Category(c);
             list = list.child(
-                row(format!("hw-cat-{si}").into(), self.selected == Selection::Category(c))
+                press(row(format!("hw-cat-{si}").into(), chosen), c.title(), t.blue)
+                    .aria_selected(chosen)
                     .child(
                         div()
                             .id(("hw-chevron", si))
@@ -644,84 +643,81 @@ impl Hardware {
                             .flex()
                             .justify_center()
                             .when(has_nodes, |d| {
-                                d.child(
-                                    Icon::new(if open {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .xsmall()
-                                    .text_color(t.text_tertiary),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle(c, cx);
-                                }))
-                            }),
+                                let what = if open { "Close" } else { "Open" };
+                                stop(d, format!("{what} {}", c.title()), t.blue)
+                                    .child(
+                                        Icon::new(if open {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .xsmall()
+                                        .text_color(t.text_tertiary),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle(c, cx);
+                                    }))
+                            })
+                            .test_support(),
                     )
                     .child(Icon::new(category_icon(c)).small().text_color(t.text))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(rem_px(13.))
+                            .text_size(t.panel_title)
                             .font_weight(t.weight_semibold)
                             .child(c.title()),
                     )
-                    .when(has_nodes, |d| d.child(badge(section.nodes.len(), t)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(c), cx))),
+                    .when(has_nodes, |d| d.child(count(section.nodes.len().to_string(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(c), cx)))
+                    .test_support(),
             );
             if open {
                 for n in nodes {
                     let node = &section.nodes[n];
+                    let chosen = self.selected == Selection::Node(c, n);
+                    let name = match &node.subtitle {
+                        Some(s) => format!("{}, {s}", node.title),
+                        None => node.title.clone(),
+                    };
                     list = list.child(
-                        row(
-                            format!("hw-node-{si}-{n}").into(),
-                            self.selected == Selection::Node(c, n),
-                        )
-                        .h(rem_px(if node.subtitle.is_some() { 38. } else { 26. }))
-                        .pl(rem_px(52.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_size(rem_px(12.))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(node.title.clone()),
-                                )
-                                .children(node.subtitle.clone().map(|s| {
-                                    div()
-                                        .text_size(t.small_caption)
-                                        .text_color(t.text_secondary)
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(s)
-                                })),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Node(c, n), cx))),
+                        press(row(format!("hw-node-{si}-{n}").into(), chosen), name, t.blue)
+                            .aria_selected(chosen)
+                            .h(rem_px(if node.subtitle.is_some() { 38. } else { 26. }))
+                            .pl(rem_px(52.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .text_size(rem_px(12.))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(node.title.clone()),
+                                    )
+                                    .children(node.subtitle.clone().map(|s| {
+                                        div()
+                                            .text_size(t.small_caption)
+                                            .text_color(t.text_secondary)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(s)
+                                    })),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Node(c, n), cx)))
+                            .test_support(),
                     );
                 }
             }
         }
         list
     }
-}
-
-fn badge(n: usize, t: &Theme) -> impl IntoElement + use<> {
-    div()
-        .px(rem_px(6.))
-        .rounded_full()
-        .bg(t.card_hover)
-        .text_size(t.small_caption)
-        .text_color(t.text_secondary)
-        .font_features(t.numbers.clone())
-        .child(n.to_string())
 }
 
 // ---------- detail ----------
@@ -739,11 +735,12 @@ impl Hardware {
         };
         let needle = self.query.trim().to_lowercase();
         let crumb = |label: String, sel: Selection, last: bool| {
-            div()
-                .id(SharedString::from(format!("crumb-{label}")))
+            let id = SharedString::from(format!("crumb-{label}"));
+            press(div().id(id), label.clone(), t.blue)
                 .text_color(if last { t.text } else { t.text_secondary })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.select(sel, cx)))
+                .test_support()
         };
         let mut crumbs = div()
             .flex()
@@ -868,9 +865,12 @@ impl Hardware {
                 let props = props_table(&node.props, &needle, t);
                 let mut panel = card_frame(t).gap(rem_px(10.));
                 if only.is_none() {
+                    let name = match &node.subtitle {
+                        Some(s) => format!("{}, {s}", node.title),
+                        None => node.title.clone(),
+                    };
                     panel = panel.child(
-                        div()
-                            .id(("hw-node-title", i))
+                        press(div().id(("hw-node-title", i)), name, t.blue)
                             .flex()
                             .flex_row()
                             .items_baseline()
@@ -886,7 +886,8 @@ impl Hardware {
                                     .clone()
                                     .map(|s| div().text_size(t.caption).text_color(t.text_secondary).child(s)),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Node(c, i), cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Node(c, i), cx)))
+                            .test_support(),
                     );
                 }
                 panel.child(props)
@@ -1018,26 +1019,31 @@ impl Hardware {
                 )
                 .child(div().flex_1())
                 .child(
-                    div()
-                        .id(SharedString::from(format!("details-{title}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(3.))
-                        .text_size(t.small_caption)
-                        .text_color(t.blue)
-                        .hover(|d| d.opacity(0.75))
-                        .child(Icon::new(IconName::ChevronRight).xsmall())
-                        .child("Details")
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(target), cx))),
+                    press(
+                        div().id(SharedString::from(format!("details-{title}"))),
+                        format!("Details of {title}"),
+                        t.blue,
+                    )
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_size(t.small_caption)
+                    .text_color(t.ink(t.blue))
+                    .hover(|d| d.opacity(0.75))
+                    .child(Icon::new(IconName::ChevronRight).xsmall())
+                    .child("Details")
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Selection::Category(target), cx)))
+                    .test_support(),
                 ),
         )
     }
 
-    fn overview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(&self, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let gap = t.gap;
-        let pair = |a: Div, b: Div| div().flex().flex_row().gap(gap).child(a).child(b);
+        let columns = if room < window.rem_size() * TWO_CARDS { 1 } else { 2 };
+        let pair = |a: Div, b: Div| div().grid().grid_cols(columns).gap(gap).child(a).child(b);
         let live = self.live.read(cx);
         let meta = live.meta.clone();
         let sample = live.latest.clone();
@@ -1257,7 +1263,7 @@ impl Hardware {
                         .border_1()
                         .border_color(t.blue.opacity(0.35))
                         .text_size(rem_px(12.))
-                        .child(Icon::new(IconName::Zap).small().text_color(t.blue))
+                        .child(Icon::new(IconName::Zap).small().text_color(t.ink(t.blue)))
                         .child(
                             div()
                                 .font_weight(t.weight_medium)
@@ -1718,8 +1724,7 @@ impl Hardware {
         let to = now as i64;
         let from = to - CHART_SPAN_S as i64;
         let width = bucket_width(from, to, CHART_BUCKETS);
-        let interval = meta.and_then(|m| m.modules.get("hwmon")).map_or(2, |m| m.interval_s) as f64;
-        let gap = (width as f64 * 1.5).max(interval * 2.5);
+        let gap = live.gap_s("hwmon", width as f64);
         let mut domains: Vec<(Domain, Vec<&Sensor>)> = Vec::new();
         for s in &sensors {
             match domains.last_mut() {
@@ -1732,7 +1737,7 @@ impl Hardware {
             .map(|(domain, list)| {
                 let source = Source::new(list.iter().map(|s| s.path.clone()).collect(), Combine::Max);
                 let seed = self.seed.get(&domain).map_or(&[][..], Vec::as_slice);
-                let data: Rc<[Bucket]> = source.top_up(seed, live, from, width).into();
+                let data: Rc<[Bucket]> = source.top_up(seed, live, (from, to), width).into();
                 let peak = data.iter().map(|b| b.max).fold(list[0].value, f64::max);
                 let state = self.charts.borrow_mut().entry(domain).or_default().clone();
                 let hottest = list[0];
@@ -1767,36 +1772,46 @@ impl Hardware {
                             format!("{:.0}°", TempUnit::current().convert(v))
                         })
                 };
-                div()
-                    .id(SharedString::from(format!("sensor-{}", domain.title())))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .min_w_0()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(rem_px(6.))
-                            .text_size(t.small_caption)
-                            .font_weight(t.weight_semibold)
-                            .child(Icon::new(domain_icon(domain)).xsmall().text_color(t.text_secondary))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(domain.title()),
-                            )
-                            .child(div().font_features(t.numbers.clone()).text_color(colour).child(value)),
-                    )
-                    .child(chart)
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_sensors(domain, window, cx)))
-                    .into_any_element()
+                let name = format!("{} sensors: {value}", domain.title());
+                stop(
+                    div().id(SharedString::from(format!("sensor-{}", domain.title()))),
+                    name,
+                    t.blue,
+                )
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .min_w_0()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem_px(6.))
+                        .text_size(t.small_caption)
+                        .font_weight(t.weight_semibold)
+                        .child(Icon::new(domain_icon(domain)).xsmall().text_color(t.text_secondary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(domain.title()),
+                        )
+                        .child(
+                            div()
+                                .font_features(t.numbers.clone())
+                                .text_color(t.ink(colour))
+                                .child(value),
+                        ),
+                )
+                .child(chart)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_sensors(domain, window, cx)))
+                .test_support()
+                .into_any_element()
             })
             .collect();
         let mut grid = div().flex().flex_col().gap(rem_px(14.));
@@ -1900,9 +1915,10 @@ impl Render for Hardware {
             }
         }
         let header = self.header(cx).into_any_element();
+        let room = layout::place(Some(&self.outline), None, window, cx);
         let sidebar = sidebar::showing(&self.outline, cx).then(|| self.sidebar(cx).into_any_element());
         let detail = match self.selected {
-            Selection::Overview => self.overview(window, cx),
+            Selection::Overview => self.overview(room, window, cx),
             Selection::Category(c) => self.detail(c, None, cx),
             Selection::Node(c, i) => self.detail(c, Some(i), cx),
         };
@@ -2027,7 +2043,7 @@ impl Render for SensorSheet {
                                     .flex()
                                     .justify_end()
                                     .font_features(t.numbers.clone())
-                                    .text_color(colour)
+                                    .text_color(t.ink(colour))
                                     .child(value),
                             )
                     })),
@@ -2084,5 +2100,46 @@ mod tests {
     fn heat_colour_runs_green_to_red() {
         assert!((heat_colour(0.).h * 360. - 135.).abs() < 0.5);
         assert!(heat_colour(1.).h.abs() < 0.001);
+    }
+
+    #[gpui::test]
+    fn every_block_of_hardware_is_named_and_opened_by_keys(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::{Tab, navigate, settle, test_window};
+        use crate::ui::widgets::{met, nameless, press};
+
+        let (shell, cx) = test_window(cx);
+        cx.update(|_, cx| navigate(Tab::Hardware, crate::ui::views::View::Main, Default::default(), cx));
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        settle(cx);
+        let screen = cx.read(|cx| shell.read(cx).screen::<Hardware>().expect("Hardware is open"));
+        screen.update(cx, |this, cx| {
+            this.sections = Rc::new(vec![section(Category::Usb, &["Headset", "Receiver"])]);
+            cx.notify();
+        });
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let named =
+            |all: &[gpui_base::test_support::ElementSnapshot], name: &str| all.iter().any(|e| e.label() == Some(name));
+        for name in ["Overview", "USB", "Open USB", "Details of This computer"] {
+            assert!(named(&all, name), "no {name}");
+        }
+        let chosen = |cx: &gpui::VisualTestContext| screen.read_with(cx, |this, _| this.selected);
+        let open = |cx: &gpui::VisualTestContext| screen.read_with(cx, |this, _| this.expanded.len());
+        let overview = all.iter().find(|e| e.label() == Some("Overview")).expect("listed");
+        cx.simulate_click(overview.bounds().center(), gpui::Modifiers::default());
+        // the category's row, then its chevron
+        cx.simulate_keystrokes("tab tab");
+        press("enter", cx);
+        assert_eq!(open(cx), 1, "the chevron opens by keys");
+        assert_eq!(chosen(cx), Selection::Overview, "and chooses nothing");
+        cx.simulate_keystrokes("tab tab");
+        press("enter", cx);
+        assert_eq!(
+            chosen(cx),
+            Selection::Node(Category::Usb, 1),
+            "a device is chosen by keys"
+        );
+        assert_eq!(nameless(&met(cx)), Vec::<String>::new(), "with a device's page open");
     }
 }

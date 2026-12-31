@@ -2,38 +2,43 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, IntoElement, Modifiers, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::Button;
-use gpui_component::scroll::ScrollableElement;
-use gpui_component::spinner::Spinner;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use super::bookmarks::mark_key;
+use super::menu::choice_menu;
 use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::shell::paused;
-use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::mark::{Tone, count, row_mark};
+use crate::ui::widgets::rows::{ROW, cell, row, rows};
+use crate::ui::widgets::state::{State, reading, state};
+use crate::ui::widgets::text::mono;
 
-const ROW: f32 = 22.;
 /// What is on screen while a newer scan reads, see [`Logs::stale`].
 pub(super) const STALE: f32 = 0.6;
 const FADE: Duration = Duration::from_millis(160);
 
-type Action = Box<dyn Fn(&mut Logs, &mut Context<Logs>)>;
-const TIME_WIDTH: f32 = 56.;
-const DATED_TIME_WIDTH: f32 = 96.;
-const SOURCE_WIDTH: f32 = 120.;
+pub(super) const TIME_WIDTH: f32 = 56.;
+pub(super) const DATED_TIME_WIDTH: f32 = 96.;
+pub(super) const SOURCE_WIDTH: f32 = 120.;
+const GAP_WIDTH: f32 = 82.;
 
-/// Errors and worse red, warnings orange, notices blue; info and debug unmarked so the eye goes to what matters.
-pub(super) fn priority_colour(p: u8, t: &Theme) -> Option<Hsla> {
+/// Info and debug stay unmarked so the eye goes to what matters.
+pub(super) fn priority_tone(p: u8) -> Tone {
     match p {
-        0..=3 => Some(t.red),
-        4 => Some(t.orange),
-        5 => Some(t.blue),
-        _ => None,
+        0..=3 => Tone::Bad,
+        4 => Tone::Warning,
+        5 => Tone::Notice,
+        _ => Tone::Quiet,
     }
 }
 
@@ -50,34 +55,6 @@ pub(super) fn priority_label(p: u8) -> &'static str {
     }
 }
 
-pub(super) fn priority_mark(p: u8, t: &Theme) -> Div {
-    let bar = div().flex_shrink_0().w(px(3.)).h(rem_px(12.)).rounded(px(1.5));
-    match priority_colour(p, t) {
-        Some(c) => bar.bg(c),
-        None => bar,
-    }
-}
-
-pub(super) fn mono(text: impl Into<SharedString>, t: &Theme) -> Div {
-    div()
-        .font_family(t.mono.clone())
-        .text_size(rem_px(11.))
-        .child(text.into())
-}
-
-/// Turning, unless live work is paused.
-pub(super) fn spinner(cx: &App) -> AnyElement {
-    let t = theme(cx);
-    if paused(cx) {
-        Icon::new(gpui_component::IconName::Loader)
-            .small()
-            .text_color(t.text_tertiary)
-            .into_any_element()
-    } else {
-        Spinner::new().small().color(t.text_tertiary).into_any_element()
-    }
-}
-
 /// What one list row needs from the index, read while its lock is held only briefly.
 struct Line {
     item: Item,
@@ -85,65 +62,41 @@ struct Line {
     t_us: u64,
     priority: u8,
     source: SharedString,
+    marked: bool,
 }
 
 impl Logs {
     pub(super) fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let state = self.scan.state();
-        if let Some(e) = scan_failed(&state) {
-            return self.empty(
-                IconName::TriangleAlert,
-                "The journal could not be read".into(),
-                e.to_string(),
-                Some((
-                    "Try again",
-                    Box::new(|this: &mut Self, cx: &mut Context<Self>| this.retry(cx)),
-                )),
-                cx,
-            );
+        let help = |label| Button::new("logs-empty-action").small().outline().label(label);
+        if let Some(e) = scan_failed(&self.scan.state()) {
+            return state(State::Failed, "The journal could not be read", e.to_string(), cx)
+                .child(help("Try again").on_click(cx.listener(|this, _, _, cx| this.retry(cx))))
+                .into_any_element();
         }
         let items = self.view.items.clone();
         if items.is_empty() || self.first {
             if !self.view.key.settled || self.first {
-                return div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(rem_px(8.))
-                    .text_size(t.caption)
-                    .text_color(t.text_secondary)
-                    .child(spinner(cx))
-                    .child("Reading the journal…")
-                    .into_any_element();
+                return reading(format!("Reading {}…", self.sources_name()), cx).into_any_element();
             }
-            let filtered = !self.query.is_empty();
-            let no_journal = self.status.is_some_and(|s| s.no_journal);
-            return self.empty(
-                IconName::Inbox,
-                if filtered {
-                    "No entries match".into()
-                } else if no_journal {
-                    "No systemd journal found on this system".into()
-                } else {
-                    format!("Nothing was logged in {}", self.scope_name())
-                },
-                if filtered {
-                    "Try a wider range, a lower priority or fewer filters.".into()
-                } else {
-                    String::new()
-                },
-                filtered.then(|| {
-                    (
-                        "Clear filters",
-                        Box::new(|this: &mut Self, cx: &mut Context<Self>| this.clear_filters(cx)) as Action,
-                    )
-                }),
-                cx,
-            );
+            if let Some(why) = self.empty_files(cx) {
+                return why;
+            }
+            if !self.query.is_empty() {
+                return state(
+                    State::Nothing,
+                    "No entries match",
+                    "Try a wider range, a lower priority or fewer filters.",
+                    cx,
+                )
+                .child(help("Clear filters").on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))))
+                .into_any_element();
+            }
+            let title = if self.status.is_some_and(|s| s.no_journal) {
+                "No systemd journal found on this system".to_string()
+            } else {
+                format!("Nothing was logged in {}", self.scope_name())
+            };
+            return state(State::Nothing, title, "", cx).into_any_element();
         }
         // the list is laid out only after its first frame, so keep asking until it is at the end
         if self.stick {
@@ -153,32 +106,20 @@ impl Logs {
             }
         }
         let dated = !model::same_day(self.view.range.0, self.view.range.1, &self.tz);
-        let list = uniform_list(
+        rows(
             "logs-list",
             items.len(),
+            &self.list,
             cx.processor(move |this, range: Range<usize>, window, cx| this.rows(&items, range, dated, window, cx)),
+            cx,
         )
-        .track_scroll(&self.list)
-        .size_full()
-        .pt(rem_px(2.))
-        .pb(rem_px(8.));
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .text_size(t.caption)
-            .font_features(t.numbers.clone())
-            .when(self.stale(), |d| d.opacity(STALE))
-            .child(list)
-            .vertical_scrollbar(&self.list)
-            .into_any_element()
+        .when(self.stale(), |d| d.opacity(STALE))
+        .into_any_element()
     }
 
-    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.controls = Default::default();
-        self.parsed = Default::default();
-        self.text.clear();
-        self.clear_input = true;
+        self.edit(String::new(), cx);
         self.refilter(cx);
     }
 
@@ -199,8 +140,16 @@ impl Logs {
                         Item::Entry(v) => index.row(v.row).copied(),
                         Item::BootEnd(_) => None,
                     };
+                    let last = match item {
+                        Item::Entry(v) if v.count > 1 => index.row(v.last),
+                        _ => row.as_ref(),
+                    };
+                    let marked = row
+                        .zip(last)
+                        .and_then(|(r, last)| self.marks.of(mark_key(&r), last.t_us));
                     Line {
                         item,
+                        marked: marked.is_some(),
                         key: row.as_ref().map_or((0, 0), line_key),
                         t_us: row.map_or(0, |r| r.t_us),
                         priority: row.map_or(6, |r| r.priority),
@@ -209,17 +158,27 @@ impl Logs {
                 })
                 .collect()
         };
-        let wanted = lines
+        let mut wanted: Vec<(u32, (u64, u64))> = lines
             .iter()
             .filter_map(|l| match l.item {
                 Item::Entry(v) => Some((v.row, l.key)),
                 Item::BootEnd(_) => None,
             })
             .collect();
+        if self.gaps {
+            let index = self.scan.index();
+            let above = Self::above(items, range.start.min(items.len()));
+            let last = lines.iter().filter_map(|l| match l.item {
+                Item::Entry(v) if v.count > 1 => Some(v.last),
+                _ => None,
+            });
+            let more = above.into_iter().chain(last);
+            wanted.extend(more.filter_map(|row| Some((row, line_key(index.row(row)?)))));
+        }
         self.want_lines(wanted, cx);
         let fading = lines
             .iter()
-            .any(|l| self.lines.get(&l.key).is_some_and(|(_, at)| at.elapsed() < FADE));
+            .any(|l| self.lines.get(&l.key).is_some_and(|text| text.at.elapsed() < FADE));
         if fading && !paused(cx) {
             window.request_animation_frame();
         }
@@ -227,60 +186,47 @@ impl Logs {
             .into_iter()
             .enumerate()
             .map(|(i, line)| match line.item {
-                Item::Entry(_) => self.entry_row(range.start + i, line, dated, cx),
+                Item::Entry(_) => self.entry_row(items, range.start + i, line, dated, cx),
                 Item::BootEnd(b) => self.boot_divider(b, cx),
             })
             .collect()
     }
 
-    fn entry_row(&self, ix: usize, line: Line, dated: bool, cx: &Context<Self>) -> AnyElement {
+    fn entry_row(&self, items: &[Item], ix: usize, line: Line, dated: bool, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let Item::Entry(v) = line.item else {
             unreachable!("called for entries")
         };
-        let selected = self.selected == Some(v.row);
-        let message = self.lines.get(&line.key).map(|(m, at)| {
+        let cursor = self.selected == Some(v.row);
+        let selected = self.several.contains(v.row) || (cursor && !self.several.many());
+        let gap = self.gaps.then(|| self.gap(items, ix, v.row).unwrap_or_default());
+        let message = self.lines.get(&line.key).map(|text| {
             let shown = if paused(cx) {
                 1.
             } else {
-                (at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
+                (text.at.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
             };
-            (m.clone(), shown)
+            (text.line.clone(), shown)
         });
-        let row = v.row;
+        let entry = v.row;
         let time = model::clock(line.t_us, if dated { "%b %-d %H:%M:%S" } else { "%H:%M:%S" }, &self.tz);
-        div()
-            .id(("logs-row", ix))
-            .w_full()
-            .h(rem_px(ROW))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(10.))
-            .px(rem_px(14.))
-            .cursor_pointer()
-            .when(selected, |d| d.bg(t.row_selected))
-            .when(!selected, |d| d.hover(|d| d.bg(t.card)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(row), cx)))
-            .child(priority_mark(line.priority, t))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(rem_px(if dated { DATED_TIME_WIDTH } else { TIME_WIDTH }))
-                    .text_color(t.text_secondary)
-                    .child(time),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w(rem_px(SOURCE_WIDTH))
-                    .truncate()
-                    .text_color(t.text_secondary)
-                    .child(line.source),
-            )
+        let severity = match line.priority {
+            0..=3 => ", error",
+            4 => ", warning",
+            _ => "",
+        };
+        let said = message.as_ref().map_or_else(String::new, |(m, _)| format!(": {m}"));
+        row(("logs-row", ix), selected, cx)
+            .aria_label(format!("{time}, {}{severity}{said}", line.source))
+            .when(cursor && !selected, |d| d.bg(t.card_hover))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| this.click_row(entry, e.modifiers(), cx)))
+            .child(row_mark(priority_tone(line.priority), t))
+            .child(cell(time, if dated { DATED_TIME_WIDTH } else { TIME_WIDTH }, cx))
+            .children(gap.map(|gap| cell(gap, GAP_WIDTH, cx).text_right().whitespace_nowrap()))
+            .child(cell(line.source, SOURCE_WIDTH, cx).truncate())
             .child(match message {
                 Some((m, shown)) => {
-                    mono(m, t)
+                    mono(m, cx)
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -293,25 +239,46 @@ impl Logs {
                 }
                 None => div().flex_1().min_w_0(),
             })
+            .when(line.marked, |d| {
+                d.child(Icon::new(IconName::Bookmark).xsmall().text_color(t.ink(t.blue)))
+            })
             .when(v.count > 1, |d| {
                 d.child(
-                    div()
-                        .flex_shrink_0()
+                    count(format!("×{}", v.count), cx)
                         .px(rem_px(5.))
-                        .rounded_full()
-                        .bg(t.card_hover)
-                        .text_size(t.small_caption)
-                        .font_weight(t.weight_medium)
-                        .text_color(t.text_secondary)
-                        .child(format!("×{}", v.count)),
+                        .font_weight(t.weight_medium),
                 )
+            })
+            .test_support()
+            .context_menu({
+                let logs = cx.entity().downgrade();
+                move |menu, window, cx| {
+                    let picked = |l: &Logs| l.several.many() && l.several.contains(entry);
+                    if logs.upgrade().is_some_and(|l| picked(l.read(cx))) {
+                        return Self::several_menu(menu, &logs, cx);
+                    }
+                    let menu = choice_menu(menu, &logs, |l| l.row_choices(entry), window, cx);
+                    let menu = Self::entry_items(menu.separator(), &logs, entry);
+                    let menu = match logs.upgrade() {
+                        Some(l) => menu.item(l.read(cx).mark_item(entry, logs.clone())),
+                        None => menu,
+                    };
+                    Self::measure_item(menu, logs.clone(), entry)
+                }
             })
             .into_any_element()
     }
 
+    pub(super) fn click_row(&mut self, row: u32, keys: Modifiers, cx: &mut Context<Self>) {
+        match (keys.shift, keys.secondary()) {
+            (true, _) => self.extend_to(row, cx),
+            (_, true) => self.toggle_row(row, cx),
+            _ => self.select(Some(row), cx),
+        }
+    }
+
     /// The end of a finished boot: how it ended, in red when it never shut down.
     fn boot_divider(&self, b: usize, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
         let boots: &[BootSummary] = &self.view.boots;
         let Some(boot) = boots.get(b) else {
             return div().h(rem_px(ROW)).into_any_element();
@@ -334,67 +301,26 @@ impl Logs {
             text.push_str(&format!(" · {gap}"));
         }
         let abrupt = boot.end == BootEnd::Abrupt;
-        let colour = if abrupt { t.red } else { t.text_tertiary };
-        let rule = || div().flex_1().h(px(1.)).bg(colour.opacity(0.35));
-        div()
-            .w_full()
-            .h(rem_px(ROW))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(10.))
-            .px(rem_px(14.))
-            .text_size(t.small_caption)
-            .text_color(if abrupt { t.red } else { t.text_secondary })
-            .child(rule())
-            .when(abrupt, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
-            .child(text)
-            .child(rule())
-            .into_any_element()
+        divider(text, abrupt, cx).into_any_element()
     }
+}
 
-    fn empty(
-        &self,
-        icon: IconName,
-        title: String,
-        detail: String,
-        action: Option<(&'static str, Action)>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(rem_px(8.))
-            .px(rem_px(24.))
-            .child(Icon::new(icon).size_6().text_color(t.text_tertiary))
-            .child(
-                div()
-                    .text_size(t.panel_title)
-                    .font_weight(t.weight_semibold)
-                    .child(title),
-            )
-            .when(!detail.is_empty(), |d| {
-                d.child(
-                    div()
-                        .max_w(rem_px(520.))
-                        .text_center()
-                        .text_size(t.caption)
-                        .text_color(t.text_secondary)
-                        .child(detail),
-                )
-            })
-            .children(action.map(|(label, f)| {
-                Button::new("logs-empty-action")
-                    .small()
-                    .outline()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
-            }))
-            .into_any_element()
-    }
+pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
+    let t = theme(cx);
+    let colour = if bad { t.red } else { t.text_tertiary };
+    let rule = || div().flex_1().min_w(rem_px(10.)).h(px(1.)).bg(colour.opacity(0.35));
+    div()
+        .w_full()
+        .h(rem_px(ROW))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(10.))
+        .px(rem_px(14.))
+        .text_size(t.small_caption)
+        .text_color(if bad { t.ink(t.red) } else { t.text_secondary })
+        .child(rule())
+        .when(bad, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
+        .child(div().min_w_0().truncate().child(text))
+        .child(rule())
 }

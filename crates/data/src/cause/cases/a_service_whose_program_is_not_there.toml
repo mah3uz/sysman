@@ -1,0 +1,22 @@
+machine = "server"
+thing = "system:shop-agent.service"
+unit = [{ name = "shop-agent.service", description = "shop-agent.service", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 203, since_ago = "9m", program = "/opt/shop/agent" }]
+path = [{ path = "/opt/shop/agent", there = false }]
+[[run]]
+of = "system:shop-agent.service"
+[run.ended]
+start_ago = "9m"
+end_ago = "9m"
+first_ago = "10m"
+result = "exit-code"
+status = 203
+step = "ExecStart"
+too_often = true
+in_a_row = 5
+[expect]
+thing = "system:shop-agent.service"
+sure = "likely"
+says = ["/opt/shop/agent was not there"]
+why = ["no installed package", "no longer tries"]
+first_try = "Put it back"
+at_most = 1

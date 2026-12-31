@@ -14,7 +14,7 @@ pub const HEIGHT: Pixels = px(57.);
 const TOP: Pixels = px(15.);
 
 /// Everything the built strokes depend on besides the data, which is compared by identity.
-type Key = ((f64, f64), f64, f64, Option<f64>, bool, Bounds<Pixels>);
+type Key = ((f64, f64), f64, f64, Option<f64>, bool, Option<f64>, Bounds<Pixels>);
 
 /// Strokes and end dot kept between frames while the data and size stay the same.
 struct Built {
@@ -35,6 +35,7 @@ pub struct Sparkline {
     fixed: Option<(f64, SharedString)>,
     caption: Option<SharedString>,
     fit: bool,
+    dot_at: Option<f64>,
     /// Height, and the room above the line for the caption.
     size: (Pixels, Pixels),
 }
@@ -59,8 +60,20 @@ impl Sparkline {
             fixed: None,
             caption: None,
             fit: false,
+            dot_at: None,
             size: (HEIGHT, TOP),
         }
+    }
+
+    /// The lowest and highest reading of the time shown.
+    pub fn range(&self) -> Option<(f64, f64)> {
+        let (from, to) = self.span;
+        let seen = self
+            .data
+            .iter()
+            .filter(|b| b.t as f64 + self.width_s >= from && b.t as f64 <= to);
+        seen.map(|b| (b.min, b.max))
+            .reduce(|(low, high), (min, max)| (low.min(min), high.max(max)))
     }
 
     /// A strip `height` tall with no caption room, for a table row.
@@ -81,6 +94,12 @@ impl Sparkline {
         self
     }
 
+    /// The dot marks this moment on the line instead of its end; none where the line has a hole.
+    pub fn dot_at(mut self, t: f64) -> Self {
+        self.dot_at = Some(t);
+        self
+    }
+
     /// Top-right caption in place of the fixed axis note, such as "peak 97%".
     pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
         self.caption = Some(caption.into());
@@ -89,7 +108,7 @@ impl Sparkline {
 
     fn key(&self, bounds: Bounds<Pixels>) -> Key {
         let max = self.fixed.as_ref().map(|(max, _)| *max);
-        (self.span, self.width_s, self.gap_s, max, self.fit, bounds)
+        (self.span, self.width_s, self.gap_s, max, self.fit, self.dot_at, bounds)
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, cache: &Entity<Option<Built>>, window: &mut Window, cx: &mut App) {
@@ -146,9 +165,15 @@ impl Sparkline {
             paths: Vec::new(),
             end: None,
         };
+        let mark = self
+            .dot_at
+            .map(|t| left + width * ((t - from) / (to - from).max(1.)) as f32);
         for run in runs(&ts, self.gap_s) {
             let p: Vec<(f32, f32)> = run.map(|i| at(visible[i])).collect();
-            built.end = p.last().map(|&(x, y)| point(px(x), px(y)));
+            match mark {
+                None => built.end = p.last().map(|&(x, y)| point(px(x), px(y))),
+                Some(x) => built.end = built.end.or(height_at(&p, x).map(|y| point(px(x), px(y)))),
+            }
             let mut path = PathBuilder::stroke(px(1.5));
             path.move_to(point(px(p[0].0), px(p[0].1)));
             for [c1, c2, e] in monotone(&p) {
@@ -164,6 +189,24 @@ impl Sparkline {
         }
         built
     }
+}
+
+/// Where a line crosses `x`; a point is wide enough to stand for the time just before and after it.
+fn height_at(line: &[(f32, f32)], x: f32) -> Option<f32> {
+    const NEAR: f32 = 3.;
+    let (first, last) = (line.first()?, line.last()?);
+    if x < first.0 - NEAR || x > last.0 + NEAR {
+        return None;
+    }
+    let after = line.iter().position(|p| p.0 >= x);
+    Some(match after {
+        None => last.1,
+        Some(0) => first.1,
+        Some(i) => {
+            let ((x0, y0), (x1, y1)) = (line[i - 1], line[i]);
+            y0 + (y1 - y0) * (x - x0) / (x1 - x0).max(f32::EPSILON)
+        }
+    })
 }
 
 impl RenderOnce for Sparkline {
@@ -198,5 +241,18 @@ impl RenderOnce for Sparkline {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marked_moment_is_on_the_line_and_never_across_a_hole_in_what_was_recorded() {
+        let line = [(10., 0.), (20., 10.), (30., 10.)];
+        assert_eq!(height_at(&line, 15.), Some(5.));
+        assert_eq!(height_at(&line, 31.), Some(10.), "the last reading still holds");
+        assert_eq!(height_at(&line, 60.), None, "nothing was recorded then");
     }
 }

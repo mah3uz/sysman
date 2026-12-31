@@ -1,3 +1,8 @@
+mod health;
+
+use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -6,9 +11,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollAnchor,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+    px,
 };
+use gpui_base::TestSupportExt as _;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -19,22 +27,31 @@ use schema::system::SystemMeta;
 use crate::charts::format::{Unit, bytes};
 use crate::charts::trend::{ChartState, TrendChart, YScale};
 use crate::data::desktop::IconIndex;
+use crate::data::events::{self, Event};
 use crate::data::helper;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
+use crate::data::link_drops::LinkDrop;
 use crate::data::live::Live;
 use crate::data::net::{self, Kind, counted, primary_route, retransmits_high, signal_quality, split_addresses};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
+use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
-use crate::ui::shell::Tab;
+use crate::ui::ask;
+use crate::ui::context::Link;
+use crate::ui::context::{self, Subject};
+use crate::ui::shell::{Paused, Tab, navigate, paused};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
-use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::mark::{Tone, badge};
+use crate::ui::widgets::panel::{caption_label, expand, panel, section};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::{caption, key_value};
 
 const BUCKETS: u32 = 120;
@@ -44,7 +61,6 @@ const CHART_HEIGHT: f32 = 170.;
 const RAIL_CHART_HEIGHT: f32 = 100.;
 const ADAPTER_CHART_HEIGHT: f32 = 120.;
 const HEADER_VALUE: Rems = rem_px(17.);
-const NET_INTERVAL_S: u64 = 2;
 const PREFIX: &str = "/net/interfaces/";
 const TOP_APPS: usize = 8;
 const PER_APP_HINT: &str = "The kernel counts traffic per process only for an eBPF program, which needs the \
@@ -60,12 +76,17 @@ enum Key {
     Retrans,
     TcpSockets,
     UdpSockets,
+    Failed,
+    CutOff,
+    TurnedAway,
     Rx(String),
     Tx(String),
+    RxErrors(String),
+    TxErrors(String),
 }
 
 impl Key {
-    const FIXED: [Key; 7] = [
+    const FIXED: [Key; 10] = [
         Self::Down,
         Self::Up,
         Self::SegIn,
@@ -73,6 +94,9 @@ impl Key {
         Self::Retrans,
         Self::TcpSockets,
         Self::UdpSockets,
+        Self::Failed,
+        Self::CutOff,
+        Self::TurnedAway,
     ];
 
     fn source<'a>(&self, known: impl IntoIterator<Item = &'a str>) -> Source {
@@ -85,29 +109,39 @@ impl Key {
             Self::Retrans => one("/net/tcp/tcp_retransmits_ps"),
             Self::TcpSockets => one("/net/sockets/tcp_in_use"),
             Self::UdpSockets => one("/net/sockets/udp_in_use"),
+            Self::Failed => one("/net/tcp/tcp_failed_connects_ps"),
+            Self::CutOff => one("/net/tcp/tcp_resets_ps"),
+            Self::TurnedAway => one("/net/tcp/tcp_listen_drops_ps"),
             Self::Rx(seg) => one(&format!("{PREFIX}{seg}/rx_bps")),
             Self::Tx(seg) => one(&format!("{PREFIX}{seg}/tx_bps")),
+            Self::RxErrors(seg) => one(&format!("{PREFIX}{seg}/rx_errors")),
+            Self::TxErrors(seg) => one(&format!("{PREFIX}{seg}/tx_errors")),
         }
     }
 }
 
 /// History read for one range, and the newest configuration snapshot; live data tops both up.
 struct Stored {
-    range: Range,
+    period: Period,
     known: Vec<String>,
     buckets: HashMap<Key, Vec<Bucket>>,
     netinfo: Option<Netinfo>,
+    drops: Vec<LinkDrop>,
+    sleeps: Vec<Event>,
 }
 
-fn load(range: Range, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+fn load(period: Period, now: f64) -> Result<Stored> {
+    let history = History::joined(&db_path())?;
     let known = history.paths("/net/")?;
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let interfaces = matching(known.iter().map(String::as_str), PREFIX, "/rx_bps", |_| true);
     let mut keys = Key::FIXED.to_vec();
     for path in &interfaces {
         let seg = &path[PREFIX.len()..path.len() - "/rx_bps".len()];
         keys.extend([Key::Rx(seg.to_owned()), Key::Tx(seg.to_owned())]);
+    }
+    for seg in health::physical(known.iter().map(String::as_str)) {
+        keys.extend([Key::RxErrors(seg.clone()), Key::TxErrors(seg)]);
     }
     let mut buckets = HashMap::new();
     for key in keys {
@@ -117,11 +151,18 @@ fn load(range: Range, to: i64) -> Result<Stored> {
     let netinfo = history
         .snapshot("netinfo")?
         .and_then(|(_, data)| serde_json::from_str(&data).ok());
+    let drops = health::stored_drops(&history, &known, from, to)?;
+    let sleeps = events::between(&history, from, to)?.unwrap_or_default();
     Ok(Stored {
-        range,
+        period,
         known,
         buckets,
         netinfo,
+        drops,
+        sleeps: sleeps
+            .into_iter()
+            .filter(|e| matches!(e.kind, events::Kind::Suspend | events::Kind::Resume))
+            .collect(),
     })
 }
 
@@ -138,18 +179,24 @@ pub struct Network {
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
     icons_requested: bool,
-    range: Range,
+    period: Period,
     stored: Option<Stored>,
     loading: bool,
     /// Range and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, f64)>,
+    attempt: Option<(Period, f64)>,
     error: Option<SharedString>,
     merged: HashMap<Key, Rc<[Bucket]>>,
     span: (f64, f64),
     width_s: i64,
+    gap_s: f64,
     version: u64,
     charts: Charts,
     expanded: Option<String>,
+    health: Health,
+    scroll: ScrollHandle,
+    anchor: ScrollAnchor,
+    /// The adapter a link asked for has yet to be scrolled to.
+    reveal: bool,
 }
 
 fn wall_clock() -> f64 {
@@ -159,15 +206,27 @@ fn wall_clock() -> f64 {
 }
 
 impl Network {
-    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, link: &Link, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Paused>(|this, cx| {
+            if paused(cx) {
+                this.health.stop_ping();
+            }
+        })
+        .detach();
+        let asked = match &link.subject {
+            Some(Subject::Device(name)) => Some(name.strip_prefix("net:").unwrap_or(name).to_owned()),
+            _ => None,
+        };
+        let scroll = ScrollHandle::new();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
             feed,
             icons_requested: false,
-            range: remembered(Tab::Network, cx),
+            period: period(Scope::Network, cx),
             stored: None,
             loading: false,
             attempt: None,
@@ -175,13 +234,28 @@ impl Network {
             merged: HashMap::new(),
             span: (0., 0.),
             width_s: 1,
+            gap_s: 0.,
             version: 0,
             charts: Charts::default(),
             #[cfg(debug_assertions)]
             expanded: std::env::var("SYSMAN_DEV_EXPAND").ok(),
             #[cfg(not(debug_assertions))]
             expanded: None,
+            health: Health::new(cx),
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            reveal: asked.is_some(),
         };
+        if asked.is_some() {
+            this.expanded = asked;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(y) = std::env::var("SYSMAN_DEV_SCROLL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            this.scroll.set_offset(gpui::point(px(0.), px(-y)));
+        }
         this.refresh(cx);
         this
     }
@@ -192,7 +266,7 @@ impl Network {
         self.live.read(cx).latest.as_ref().is_some_and(|s| s.net.is_some())
             && self.netinfo(cx).is_some()
             && !self.loading
-            && self.attempt.is_some_and(|(range, _)| range == self.range)
+            && self.attempt.is_some_and(|(period, _)| period == self.period)
     }
 
     /// The live module once it has reported; until then the stored snapshot, so the screen is whole at once.
@@ -209,14 +283,6 @@ impl Network {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Network, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn toggle(&mut self, name: String, cx: &mut Context<Self>) {
         self.expanded = if self.expanded.as_ref() == Some(&name) {
             None
@@ -228,26 +294,24 @@ impl Network {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Network, cx);
         let now = self.now(cx);
-        let stale = self.attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let stale = self
+            .attempt
+            .is_none_or(|(period, at)| period != self.period || period.due(self.live.read(cx), at, now, RELOAD_S));
         if stale && !self.loading {
             self.load(now, cx);
         }
+        self.scan_journal(now, cx);
         self.merge(now, cx);
         cx.notify();
     }
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, now));
-        let range = self.range;
-        let task = cx.background_executor().spawn(async move { load(range, now as i64) });
+        self.attempt = Some((self.period, now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -268,10 +332,10 @@ impl Network {
 
     fn merge(&mut self, now: f64, cx: &App) {
         let live = self.live.read(cx);
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        self.gap_s = live.gap_s("net", self.width_s as f64);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let known: Vec<&str> = stored
             .map(|s| s.known.iter().map(String::as_str).collect::<Vec<_>>())
             .unwrap_or_default()
@@ -283,15 +347,21 @@ impl Network {
         if let Some(name) = &self.expanded {
             keys.extend([Key::Rx(escape(name)), Key::Tx(escape(name))]);
         }
+        let physical = health::physical(known.iter().copied());
+        for seg in &physical {
+            keys.extend([Key::RxErrors(seg.clone()), Key::TxErrors(seg.clone())]);
+        }
         self.merged.clear();
         for key in keys {
             let source = key.source(known.iter().copied());
             let history = stored.and_then(|s| s.buckets.get(&key)).map_or(&[][..], Vec::as_slice);
-            let merged = source.top_up(history, live, from, self.width_s);
+            let merged = source.top_up(history, live, (from, to), self.width_s);
             self.merged.insert(key, merged.into());
         }
-        self.span = (from as f64, now);
+        let drops = health::live_drops(live, &physical);
+        self.span = self.period.span(now);
         self.version += 1;
+        self.merge_health(&physical, drops);
     }
 
     fn data(&self, key: &Key) -> Rc<[Bucket]> {
@@ -299,8 +369,9 @@ impl Network {
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>) -> TrendChart {
-        let gap = (self.width_s as f64 * 1.5).max(NET_INTERVAL_S as f64 * 2.5);
-        TrendChart::new(state.clone(), self.version, self.span, self.width_s as f64, gap)
+        TrendChart::new(state.clone(), self.version, self.span, self.width_s as f64, self.gap_s)
+            .picks(Scope::Network)
+            .reading(self.loading)
     }
 }
 
@@ -326,18 +397,6 @@ fn per_sec(v: Option<f64>) -> String {
     v.map_or("–".into(), |v| format!("{v:.0}/s"))
 }
 
-fn badge(text: &'static str, color: Hsla, cx: &App) -> impl IntoElement {
-    let t = theme(cx);
-    div()
-        .px(rem_px(6.))
-        .rounded_full()
-        .bg(color.opacity(0.16))
-        .text_color(color)
-        .text_size(t.small_caption)
-        .font_weight(t.weight_medium)
-        .child(text)
-}
-
 /// Arrow, value and uppercase caption, as in the header.
 fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
@@ -352,7 +411,7 @@ fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) 
                 .flex_row()
                 .items_center()
                 .gap(rem_px(5.))
-                .child(Icon::new(arrow).small().text_color(color))
+                .child(Icon::new(arrow).small().text_color(t.ink(color)))
                 .child(
                     div()
                         .text_size(HEADER_VALUE)
@@ -377,7 +436,7 @@ fn stat(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElement +
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -428,7 +487,7 @@ fn adapters<'a>(
 }
 
 impl Network {
-    fn header(&self, sample: Option<&Sample>, this: WeakEntity<Self>, cx: &App) -> impl IntoElement {
+    fn header(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let route = self.netinfo(cx).and_then(|n| primary_route(&n.default_routes));
         let summary = match route {
@@ -437,6 +496,9 @@ impl Network {
                 r.interface.as_deref().unwrap_or("–"),
                 r.gateway.as_deref().unwrap_or("–")
             ),
+            None if self.health.router().is_some() => self.health.router().map_or_else(String::new, |r| {
+                format!("Primary: {} · Router {}", r.interface, r.address)
+            }),
             None if self.netinfo(cx).is_some() => "No default route".into(),
             None => "Primary: –".into(),
         };
@@ -452,18 +514,22 @@ impl Network {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_end()
-            .gap(rem_px(28.))
+            .gap_x(rem_px(28.))
+            .gap_y(rem_px(12.))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(240.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .items_start()
+                    .gap(rem_px(6.))
+                    .children(views::switch(Tab::Network, cx))
                     .child(div().text_size(t.caption).text_color(t.text_secondary).child(summary))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.small_caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.small_caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(big_rate(
@@ -482,18 +548,14 @@ impl Network {
             ))
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |n: &mut Network, cx| n.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Network))
+                    .children(not_kept(Scope::Network, cx)),
             )
     }
 
@@ -543,12 +605,14 @@ impl Network {
 
     fn per_app_panel(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
         let t = theme(cx);
-        let body: Vec<AnyElement> = if !helper::running(sample) {
+        let body: Vec<AnyElement> = if helper::missing(self.live.read(cx)) {
             vec![helper_hint("per-app-enable", PER_APP_HINT, cx).into_any_element()]
+        } else if !helper::running(sample) {
+            vec![caption("Reading…", cx).into_any_element()]
         } else {
             let rows = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
             let top = helper::top_traffic(rows, TOP_APPS);
-            let icons = cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default();
+            let icons = Icons::index(cx);
             let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
                 div()
                     .w(rem_px(96.))
@@ -557,7 +621,7 @@ impl Network {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .child(Icon::new(arrow).xsmall().text_color(color))
+                    .child(Icon::new(arrow).xsmall().text_color(t.ink(color)))
                     .child(
                         div()
                             .font_features(t.numbers.clone())
@@ -579,13 +643,33 @@ impl Network {
                 .gap(rem_px(6.))
                 .text_size(t.caption)
                 .children(first)
-                .children(top.into_iter().map(|p| {
+                .children(top.into_iter().enumerate().map(|(i, p)| {
+                    let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
                     row()
+                        .id(("app-traffic", i))
+                        .map(|d| {
+                            crate::ui::widgets::ring::stop(
+                                d,
+                                format!(
+                                    "{}, {} down, {} up",
+                                    p.comm,
+                                    Unit::BytesPerSec.format(p.net_rx_bps.unwrap_or(0) as f64),
+                                    Unit::BytesPerSec.format(p.net_tx_bps.unwrap_or(0) as f64)
+                                ),
+                                t.blue,
+                            )
+                        })
+                        .rounded(rem_px(4.))
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .hover(|d| d.bg(t.card_hover))
+                        .focus_visible(|d| d.bg(t.card_hover))
+                        .on_click(move |_, _, cx| navigate(tab, View::Connections, link.clone(), cx))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(rem_px(8.))
-                        .child(app_icon(&p.comm, &p.cmdline, &icons, 16., cx))
+                        .child(app_icon(p.into(), &icons, 16.))
                         .child(
                             div()
                                 .flex_1()
@@ -597,6 +681,7 @@ impl Network {
                         )
                         .child(rate_cell(IconName::ArrowDown, t.green, p.net_rx_bps))
                         .child(rate_cell(IconName::ArrowUp, t.red, p.net_tx_bps))
+                        .test_support()
                 }))
                 .children((0..empty).map(|_| row()))
                 .into_any_element();
@@ -690,7 +775,7 @@ impl Network {
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .child(Icon::new(arrow).xsmall().text_color(colour))
+                .child(Icon::new(arrow).xsmall().text_color(t.ink(colour)))
                 .child(value)
         };
         let right = div()
@@ -728,10 +813,10 @@ impl Network {
 
         let mut badges: Vec<AnyElement> = Vec::new();
         if a.primary {
-            badges.push(badge("Primary", t.blue, cx).into_any_element());
+            badges.push(badge("Primary", Tone::Notice.colour(t), cx).into_any_element());
         }
         badges.push(if a.connected {
-            badge("Connected", t.green, cx).into_any_element()
+            badge("Connected", Tone::Good.colour(t), cx).into_any_element()
         } else {
             badge("Down", t.text_secondary, cx).into_any_element()
         });
@@ -742,20 +827,25 @@ impl Network {
         let name = a.name.to_owned();
         let summary = div()
             .id(("adapter", i))
+            .map(|d| {
+                let state = if a.connected { "connected" } else { "down" };
+                let name = format!("{}, {}, {state}", a.name, a.kind.label());
+                menu_by_key(stop(d, name, t.blue)).aria_expanded(expanded)
+            })
             .flex()
             .flex_row()
             .items_start()
             .gap(rem_px(12.))
             .py(rem_px(9.))
             .cursor_pointer()
-            .when(!a.connected, |d| d.opacity(0.55))
+            .when(!a.connected, |d| d.text_color(t.text_secondary))
             .child(
                 div()
                     .w(rem_px(22.))
                     .pt(rem_px(2.))
                     .flex()
                     .justify_center()
-                    .child(Icon::new(glyph).small().text_color(glyph_colour)),
+                    .child(Icon::new(glyph).small().text_color(t.ink(glyph_colour))),
             )
             .child(
                 div()
@@ -800,7 +890,12 @@ impl Network {
             )
             .on_click(move |_, _, cx| {
                 this.update(cx, |n: &mut Network, cx| n.toggle(name.clone(), cx)).ok();
-            });
+            })
+            .test_support();
+
+        let asked = Subject::Device(format!("net:{}", a.name));
+        let summary = summary.anchor_scroll(expanded.then(|| self.anchor.clone()));
+        let summary = summary.context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)));
 
         div()
             .flex()
@@ -859,7 +954,22 @@ impl Network {
                  mean a program is leaking connections.",
                 "The inuse counts of the TCP and UDP lines in /proc/net/sockstat, read at each sample.",
             ),
-            Key::Rx(seg) | Key::Tx(seg) => (
+            Key::Failed | Key::CutOff | Key::TurnedAway => (
+                "Failed connections".to_owned(),
+                IconName::Unplug,
+                Unit::Count,
+                vec![
+                    line(Key::Failed, "Not opened", t.orange),
+                    line(Key::CutOff, "Cut off", t.red),
+                    line(Key::TurnedAway, "Turned away", t.purple),
+                ],
+                "TCP connections per second that never opened, that ended with a reset instead of a goodbye, and \
+                 that a service on this machine was too busy to take. Connections within the machine count too, so \
+                 a local program that asks for a service that is not running shows up here.",
+                "The change in AttemptFails and EstabResets in /proc/net/snmp and in ListenDrops in \
+                 /proc/net/netstat between two samples, divided by the time between them.",
+            ),
+            Key::Rx(seg) | Key::Tx(seg) | Key::RxErrors(seg) | Key::TxErrors(seg) => (
                 format!("Adapter {}", seg.replace("%2F", "/")),
                 IconName::Network,
                 Unit::BytesPerSec,
@@ -894,7 +1004,7 @@ impl Network {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Network,
             live: self.live.clone(),
         }
     }
@@ -961,16 +1071,7 @@ impl Network {
                 .items_center()
                 .child(caption_label("Throughput", cx))
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .id("adapter-expand")
-                        .p(rem_px(3.))
-                        .rounded(px(4.))
-                        .text_color(t.text_tertiary)
-                        .hover(|d| d.bg(t.card_hover).text_color(t.text))
-                        .child(Icon::new(IconName::Maximize2).xsmall())
-                        .on_click(self.expand(Key::Rx(seg.clone()))),
-                ),
+                .child(expand("adapter-expand", self.expand(Key::Rx(seg.clone())), cx)),
         )
         .child(
             self.chart(&self.charts.adapter)
@@ -1124,55 +1225,69 @@ impl Network {
 }
 
 impl Render for Network {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
         let sample = sample.as_deref();
         if helper::running(sample) {
             self.ensure_icons(cx);
         }
         let this = cx.entity().downgrade();
+        let there = self
+            .expanded
+            .as_ref()
+            .is_some_and(|name| self.netinfo(cx).is_some_and(|n| n.interfaces.contains_key(name)));
+        if self.reveal && there {
+            self.anchor.scroll_to(window, cx);
+            self.reveal = false;
+        }
         let cx: &App = cx;
         let t = theme(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
+        layout::railed(
+            div().id("network-main").track_scroll(&self.scroll).child(
                 div()
-                    .id("network-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.header(sample, this.clone(), cx))
-                            .child(self.throughput(cx))
-                            .child(self.per_app_panel(sample, cx))
-                            .child(self.adapters_panel(sample, &this, cx))
-                            .child(self.configuration(cx)),
-                    ),
-            )
-            .child(
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.header(sample, cx))
+                    .child(self.throughput(cx))
+                    .child(self.health_panel(sample, cx))
+                    .child(self.per_app_panel(sample, cx))
+                    .child(self.adapters_panel(sample, &this, cx))
+                    .child(self.configuration(cx)),
+            ),
+            div().id("network-rail").child(
                 div()
-                    .id("network-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .pl(t.gap)
-                            .pr(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.rail(sample, cx)),
-                    ),
-            )
+                    .pl(t.gap)
+                    .pr(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.rail(sample, cx)),
+            ),
+            window,
+            cx,
+        )
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::ui::shell::{Tab, navigate, settle, test_window};
+    use crate::ui::views::View;
+
+    #[gpui::test]
+    fn a_link_to_an_adapter_opens_it(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        for asked in ["wlan0", "net:wlan0"] {
+            let link = Subject::Device(asked.into()).into();
+            cx.update(|_, cx| navigate(Tab::Network, View::Main, link, cx));
+            settle(cx);
+            let network = shell.read_with(cx, |shell, _| shell.screen::<Network>().unwrap());
+            network.read_with(cx, |n, _| assert_eq!(n.expanded.as_deref(), Some("wlan0")));
+        }
     }
 }
 

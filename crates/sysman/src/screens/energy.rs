@@ -4,10 +4,12 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -20,19 +22,19 @@ use schema::series::escape;
 use crate::charts::flow::{End, EnergyFlow, Hub, Link, Sink, Source as FlowSource};
 use crate::charts::format::{self, Unit};
 use crate::charts::sparkline::Sparkline;
-use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
+use crate::charts::trend::{ChartState, TrendChart, YScale, clock, nothing};
 use crate::data::hardware::{Domain, domain_of};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
-use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::{caption, facts, footnote, proportion};
 
 const BUCKETS: u32 = 120;
@@ -586,16 +588,19 @@ impl Snapshot {
 struct Query {
     key: String,
     source: Source,
-    span_s: i64,
+    from: i64,
+    to: i64,
 }
 
-fn queries(layout: &Layout, snap: &Snapshot, range: Range) -> Vec<Query> {
-    let q = |key: &str, paths: Vec<String>, combine, span_s| Query {
+fn queries(layout: &Layout, snap: &Snapshot, period: Period, now: f64) -> Vec<Query> {
+    let q = |key: &str, paths: Vec<String>, combine, (from, to)| Query {
         key: key.into(),
         source: Source::new(paths, combine),
-        span_s,
+        from,
+        to,
     };
-    let span = range.span_s();
+    let span = period.bounds(now);
+    let last = |span_s: i64| (now as i64 - span_s, now as i64);
     match layout {
         Layout::Battery(name) => {
             let mut out = vec![
@@ -607,19 +612,19 @@ fn queries(layout: &Layout, snap: &Snapshot, range: Range) -> Vec<Query> {
                     "full",
                     vec![power_path(name, "energy_full_wh")],
                     Combine::Max,
-                    HEALTH_SPAN_S,
+                    last(HEALTH_SPAN_S),
                 ),
                 q(
                     "design",
                     vec![power_path(name, "energy_full_design_wh")],
                     Combine::Max,
-                    HEALTH_SPAN_S,
+                    last(HEALTH_SPAN_S),
                 ),
                 q(
                     "cycles",
                     vec![power_path(name, "cycle_count")],
                     Combine::Max,
-                    CYCLES_SPAN_S,
+                    last(CYCLES_SPAN_S),
                 ),
             ];
             if let Some((path, _)) = &snap.temp {
@@ -649,11 +654,11 @@ fn queries(layout: &Layout, snap: &Snapshot, range: Range) -> Vec<Query> {
     }
 }
 
-fn load(queries: Vec<Query>, to: i64) -> Result<HashMap<String, Vec<Bucket>>> {
-    let history = History::open(&db_path())?;
+fn load(queries: Vec<Query>) -> Result<HashMap<String, Vec<Bucket>>> {
+    let history = History::joined(&db_path())?;
     queries
         .into_iter()
-        .map(|q| Ok((q.key, q.source.query(&history, to - q.span_s, to, BUCKETS)?)))
+        .map(|q| Ok((q.key, q.source.query(&history, q.from, q.to, BUCKETS)?)))
         .collect()
 }
 
@@ -728,11 +733,11 @@ struct Charts {
 
 pub struct Energy {
     live: Entity<Live>,
-    range: Range,
+    period: Period,
     fake: bool,
-    stored: Option<(Range, Layout, HashMap<String, Vec<Bucket>>)>,
+    stored: Option<(Period, Layout, HashMap<String, Vec<Bucket>>)>,
     loading: bool,
-    attempt: Option<(Range, Layout, f64)>,
+    attempt: Option<(Period, Layout, f64)>,
     error: Option<SharedString>,
     merged: HashMap<String, Plotted>,
     version: u64,
@@ -751,13 +756,14 @@ pub struct Energy {
 impl Energy {
     pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         #[cfg(debug_assertions)]
         let fake = std::env::var_os("SYSMAN_DEV_FAKE_BATTERY").is_some();
         #[cfg(not(debug_assertions))]
         let fake = false;
         let mut this = Self {
             live,
-            range: remembered(Tab::Energy, cx),
+            period: period(Scope::Energy, cx),
             fake,
             stored: None,
             loading: false,
@@ -821,51 +827,40 @@ impl Energy {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Energy, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Energy, cx);
+        cx.notify();
         if self.live.read(cx).latest.is_none() {
             return;
         }
         let snap = self.snapshot(cx);
         let layout = layout(&snap.power);
         let now = self.now(cx);
-        let stale = self.attempt.as_ref().is_none_or(|(r, l, at)| {
-            *r != self.range
-                || *l != layout
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(*at, now, self.range.span_s() as f64, RELOAD_S)
+        let stale = self.attempt.as_ref().is_none_or(|(p, l, at)| {
+            *p != self.period || *l != layout || p.due(self.live.read(cx), *at, now, RELOAD_S)
         });
-        let qs = queries(&layout, &snap, self.range);
+        let qs = queries(&layout, &snap, self.period, now);
         // a sensor read less often than each sample appears after the first load
         let unread = self
             .stored
             .as_ref()
-            .filter(|(r, l, _)| *r == self.range && *l == layout)
+            .filter(|(r, l, _)| *r == self.period && *l == layout)
             .is_some_and(|(_, _, s)| qs.iter().any(|q| !s.contains_key(&q.key)));
         if (stale || unread) && !self.loading {
-            self.attempt = Some((self.range, layout.clone(), now));
+            self.attempt = Some((self.period, layout.clone(), now));
             if self.fake {
-                self.stored = Some((self.range, layout.clone(), fixture::history(&qs, now)));
+                self.stored = Some((self.period, layout.clone(), fixture::history(&qs)));
             } else {
-                self.load(qs, layout.clone(), now, cx);
+                self.load(qs, layout.clone(), cx);
             }
         }
         self.merge(&layout, &snap, now, cx);
     }
 
-    fn load(&mut self, qs: Vec<Query>, layout: Layout, now: f64, cx: &mut Context<Self>) {
+    fn load(&mut self, qs: Vec<Query>, layout: Layout, cx: &mut Context<Self>) {
         self.loading = true;
-        let range = self.range;
-        let task = cx.background_executor().spawn(async move { load(qs, now as i64) });
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(qs) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -873,7 +868,7 @@ impl Energy {
                 match result {
                     Ok(stored) => {
                         this.error = None;
-                        this.stored = Some((range, layout, stored));
+                        this.stored = Some((period, layout, stored));
                     }
                     Err(e) => this.error = Some(format!("History unavailable: {e}").into()),
                 }
@@ -889,20 +884,19 @@ impl Energy {
         let stored = self
             .stored
             .as_ref()
-            .filter(|(r, l, _)| *r == self.range && l == layout)
+            .filter(|(r, l, _)| *r == self.period && l == layout)
             .map(|s| &s.2);
         self.merged.clear();
-        for q in queries(layout, snap, self.range) {
-            let to = now as i64;
-            let from = to - q.span_s;
-            let width = bucket_width(from, to, BUCKETS);
+        for q in queries(layout, snap, self.period, now) {
+            let width = bucket_width(q.from, q.to, BUCKETS);
+            let end = if q.to == now as i64 { now } else { q.to as f64 };
             let history = stored.and_then(|s| s.get(&q.key)).map_or(&[][..], Vec::as_slice);
             let data = if self.fake {
                 history.to_vec()
             } else {
-                q.source.top_up(history, live, from, width)
+                q.source.top_up(history, live, (q.from, q.to), width)
             };
-            self.merged.insert(q.key, (data.into(), (from as f64, now), width));
+            self.merged.insert(q.key, (data.into(), (q.from as f64, end), width));
         }
         let derived = |merged: &HashMap<String, Plotted>, a: &str| {
             merged
@@ -966,7 +960,15 @@ impl Energy {
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>, key: &str) -> TrendChart {
         let (_, span, w) = self.series(key);
-        TrendChart::new(state.clone(), self.version, span, w as f64, Self::gap_s(w)).height(px(CHART_HEIGHT))
+        let chart = TrendChart::new(state.clone(), self.version, span, w as f64, Self::gap_s(w))
+            .reading(self.loading)
+            .height(px(CHART_HEIGHT));
+        // those two always show the last months
+        if matches!(key, "health" | "cycles") {
+            chart
+        } else {
+            chart.picks(Scope::Energy)
+        }
     }
 
     fn open_sheet(&mut self, kind: CardKind, cx: &mut Context<Self>) {
@@ -1012,7 +1014,7 @@ fn reading_row(
                 .flex()
                 .justify_end()
                 .font_features(t.numbers.clone())
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .child(value.into()),
         )
 }
@@ -1040,7 +1042,10 @@ impl Energy {
         range: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let said = format!("{label}: {value}, {}, {range}", detail.as_deref().unwrap_or_default());
         card(id, label, colour, cx)
+            .role(Role::Button)
+            .aria_label(said)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.open_sheet(kind, cx)))
             .child(big_value(value, cx))
@@ -1057,7 +1062,6 @@ impl Energy {
     }
 
     fn header(&self, subtitle: String, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
         let t = theme(cx);
         div()
             .flex()
@@ -1079,7 +1083,7 @@ impl Energy {
                     )
                     .child(caption(subtitle, cx))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -1089,20 +1093,15 @@ impl Energy {
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |e, cx| e.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Energy))
+                    .children(not_kept(Scope::Energy, cx)),
             )
     }
 
-    fn battery_cards(&self, s: &Supply, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn battery_cards(&self, s: &Supply, snap: &Snapshot, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (green, blue, orange, teal, indigo) = (t.green, t.blue, t.orange, t.teal, t.indigo);
-        let range = self.range.label();
+        let range = self.period.label();
         let mains = on_mains(&snap.power);
         let mut cards = Vec::new();
         let state = s.status.clone().unwrap_or_else(|| "–".into());
@@ -1120,7 +1119,7 @@ impl Energy {
             s.capacity.map_or("–".into(), |c| format!("{c}%")),
             Some(charge_detail),
             self.spark("charge", green).fixed(100., "100%").into_any_element(),
-            range,
+            &range,
             cx,
         ));
         let rt = runtime(s);
@@ -1138,7 +1137,7 @@ impl Energy {
             rt_value,
             matches!(rt, Some(Runtime::ToEmpty(_))).then(|| "at the present draw".to_owned()),
             self.spark("runtime", blue).into_any_element(),
-            range,
+            &range,
             cx,
         ));
         let flow = match s.status.as_deref() {
@@ -1154,7 +1153,7 @@ impl Energy {
             s.power_w.map_or("–".into(), |w| format!("{w:.2} W")),
             s.power_w.map(|_| flow.to_owned()),
             self.spark("draw", orange).into_any_element(),
-            range,
+            &range,
             cx,
         ));
         if let Some((_, c)) = &snap.temp {
@@ -1166,7 +1165,7 @@ impl Energy {
                 format::temperature(*c, 1),
                 None,
                 self.spark("temp", teal).into_any_element(),
-                range,
+                &range,
                 cx,
             ));
         }
@@ -1193,13 +1192,13 @@ impl Energy {
             "1 year",
             cx,
         ));
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
-    fn desktop_cards(&self, snap: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn desktop_cards(&self, snap: &Snapshot, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (green, blue, orange, purple) = (t.green, t.blue, t.orange, t.purple);
-        let range = self.range.label();
+        let range = self.period.label();
         let watts = |w: Option<f64>| w.map_or("–".into(), |w| format!("{w:.1} W"));
         let mut cards = Vec::new();
         let cpu = snap.cpu_power();
@@ -1226,7 +1225,7 @@ impl Energy {
             watts(snap.cpu_w),
             Some("package".into()),
             cpu_body,
-            range,
+            &range,
             cx,
         ));
         const GPU_IDS: [&str; 4] = ["card-gpu-0", "card-gpu-1", "card-gpu-2", "card-gpu-3"];
@@ -1240,7 +1239,7 @@ impl Energy {
                 watts(g.watts),
                 Some(g.name.clone()),
                 self.spark(&format!("gpu:{}", g.pci), colour).into_any_element(),
-                range,
+                &range,
                 cx,
             ));
         }
@@ -1253,10 +1252,10 @@ impl Energy {
             watts(total.map(|t| t.0)),
             Some(measured_parts(snap)),
             self.spark("total", blue).into_any_element(),
-            range,
+            &range,
             cx,
         ));
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
     fn battery_flow(&self, s: &Supply, snap: &Snapshot, cx: &App) -> impl IntoElement {
@@ -1385,9 +1384,7 @@ impl Energy {
         let sinks = self.sinks(snap, snap.cpu_w.unwrap_or(NOMINAL_W), End::HubOut(0), &mut links, cx);
         let flow = EnergyFlow {
             sources: vec![FlowSource::Plug {
-                caption: total.map_or("AC power".into(), |(w, _)| {
-                    format!("AC power · {w:.0} W measured").into()
-                }),
+                caption: total.map_or("AC power".into(), |(w, _)| format!("AC power · {w:.0} W").into()),
                 color: t.blue,
             }],
             hubs,
@@ -1434,9 +1431,12 @@ impl Energy {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
+                    .gap_x(rem_px(16.))
+                    .gap_y(rem_px(4.))
                     .child(
                         div()
-                            .flex_1()
+                            .flex_grow_1()
                             .text_size(t.caption)
                             .font_weight(t.weight_medium)
                             .child(status),
@@ -1453,7 +1453,7 @@ impl Energy {
         let (data, span, w) = self.series("charge");
         let mut chart_span = span;
         let mut forecast_data = None;
-        if let (Some(rate), Some(charge)) = (charge_rate(s), s.capacity) {
+        if let (true, Some(rate), Some(charge)) = (self.period.live(), charge_rate(s), s.capacity) {
             let horizon = (span.1 - span.0) / 3.;
             let f = forecast(span.1, charge as f64, rate, horizon, (w as f64).max(1.));
             chart_span.1 = span.1 + horizon;
@@ -1466,6 +1466,8 @@ impl Energy {
             w as f64,
             Self::gap_s(w),
         )
+        .picks(Scope::Energy)
+        .reading(self.loading)
         .height(px(CHART_HEIGHT))
         .line(data, t.green, "Charge")
         .unit(Unit::Percent)
@@ -1586,7 +1588,7 @@ impl Energy {
                             .child(div().text_color(t.text_secondary).child("Charge"))
                             .child(div().flex_1())
                             .when(a.charging, |d| {
-                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.green))
+                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.ink(t.green)))
                             })
                             .child(
                                 Icon::new(if a.charging {
@@ -1595,7 +1597,7 @@ impl Energy {
                                     a.level.map_or(IconName::Battery, Level::icon)
                                 })
                                 .small()
-                                .text_color(colour),
+                                .text_color(t.ink(colour)),
                             )
                             .child(
                                 div()
@@ -1648,7 +1650,7 @@ impl Energy {
                             .text_size(rem_px(22.))
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(colour)
+                            .text_color(t.ink(colour))
                             .child(health.map_or("–".into(), |h| format!("{h:.0}%"))),
                     )
                     .child(caption("max capacity", cx)),
@@ -1794,6 +1796,8 @@ impl Energy {
             let mut block = rows(5.).child(
                 div()
                     .id("energy-board-toggle")
+                    .map(|d| crate::ui::widgets::ring::stop(d, "Board voltage pins", t.blue))
+                    .aria_expanded(open)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1814,7 +1818,8 @@ impl Energy {
                         })
                         .xsmall()
                         .text_color(t.text_secondary),
-                    ),
+                    )
+                    .test_support(),
             );
             if open {
                 block = block
@@ -1863,28 +1868,28 @@ impl Energy {
                 "charge".into(),
                 Unit::Percent,
                 t.green,
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Runtime => (
                 "Estimated runtime, minutes".into(),
                 "runtime".into(),
                 Unit::Count,
                 t.blue,
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Draw => (
                 "Power draw".into(),
                 "draw".into(),
                 Unit::Watts,
                 t.orange,
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Temp => (
                 "Battery temperature".into(),
                 "temp".into(),
                 Unit::Celsius,
                 t.teal,
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Health => (
                 "Health".into(),
@@ -1899,7 +1904,7 @@ impl Energy {
                 "cpu".into(),
                 Unit::Watts,
                 t.green,
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Gpu(i) => (
                 snap.gpus
@@ -1908,14 +1913,14 @@ impl Energy {
                 snap.gpus.get(i).map_or(String::new(), |g| format!("gpu:{}", g.pci)),
                 Unit::Watts,
                 if i == 0 { t.orange } else { t.purple },
-                self.range.label().into(),
+                self.period.label(),
             ),
             CardKind::Total => (
                 "Total measured".into(),
                 "total".into(),
                 Unit::Watts,
                 t.blue,
-                self.range.label().into(),
+                self.period.label(),
             ),
         };
         let (meaning, method) = kind.explanation();
@@ -2000,7 +2005,7 @@ impl Energy {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(caption("No recorded history for this range yet.", cx))
+                        .child(caption(nothing(self.loading), cx))
                         .into_any_element()
                 } else {
                     chart.into_any_element()
@@ -2056,7 +2061,7 @@ fn short_gpu(name: &str) -> String {
 }
 
 impl Render for Energy {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = if self.dev_rail { &self.rail_scroll } else { &self.scroll };
         if let Some(y) = self.dev_scroll
             && handle.max_offset().y > px(0.)
@@ -2093,8 +2098,8 @@ impl Render for Energy {
         };
         let header = self.header(subtitle, cx).into_any_element();
         let cards = match &battery {
-            Some(s) => self.battery_cards(s, &snap, cx).into_any_element(),
-            None => self.desktop_cards(&snap, cx).into_any_element(),
+            Some(s) => self.battery_cards(s, &snap, window, cx).into_any_element(),
+            None => self.desktop_cards(&snap, window, cx).into_any_element(),
         };
         let sheet = self.sheet.map(|k| self.sheet(k, &snap, cx).into_any_element());
         let desktop_electrical = (battery.is_none() && self.live.read(cx).latest.is_some())
@@ -2133,31 +2138,16 @@ impl Render for Energy {
                     .child(self.electrical_panel(s, &snap, cx))
             })
             .children(desktop_electrical);
+        let rail = div().pl(t.gap).pr(t.page_padding).py(t.page_padding).child(rail);
         div()
             .relative()
             .size_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .id("energy-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(main),
-            )
-            .child(
-                div()
-                    .id("energy-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.rail_scroll)
-                    .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).child(rail)),
-            )
+            .child(layout::railed(
+                div().id("energy-main").track_scroll(&self.scroll).child(main),
+                div().id("energy-rail").track_scroll(&self.rail_scroll).child(rail),
+                window,
+                cx,
+            ))
             .children(sheet)
     }
 }
@@ -2242,17 +2232,16 @@ mod fixture {
     }
 
     /// Plausible recorded history: an unplugged afternoon's drain, a wobbling draw, slow wear and a steady cycle count.
-    pub fn history(queries: &[Query], now: f64) -> HashMap<String, Vec<Bucket>> {
-        let to = now as i64;
+    pub fn history(queries: &[Query]) -> HashMap<String, Vec<Bucket>> {
         queries
             .iter()
             .map(|q| {
-                let from = to - q.span_s;
+                let (from, to) = (q.from, q.to);
                 let w = bucket_width(from, to, 120);
                 let mut out = Vec::new();
                 let mut t = from - from.rem_euclid(w);
                 while t < to {
-                    let age = (to - t) as f64 / q.span_s as f64;
+                    let age = (to - t) as f64 / (to - from) as f64;
                     let wave = ((t / w) as f64 * 0.7).sin();
                     // Unplugged at full, then draining at the 9.6 W the pack reports now.
                     let charge = (62. + 18.5 * (to - t) as f64 / 3600.).min(100.);
@@ -2286,6 +2275,7 @@ mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::range::Range;
 
     fn bucket(t: i64, v: f64) -> Bucket {
         Bucket {
@@ -2465,15 +2455,17 @@ mod tests {
             ],
             ..Snapshot::default()
         };
-        let qs = queries(&Layout::Battery("BAT0".into()), &snap, Range::M30);
+        let qs = queries(&Layout::Battery("BAT0".into()), &snap, Period::Last(Range::M30), 1e9);
         let cycles = qs.iter().find(|q| q.key == "cycles").unwrap();
         assert_eq!(
-            cycles.span_s, CYCLES_SPAN_S,
+            (cycles.from, cycles.to),
+            (1_000_000_000 - CYCLES_SPAN_S, 1_000_000_000),
             "cycles read a year whatever the page range"
         );
         assert_eq!(cycles.source.paths, ["/power/BAT0/cycle_count"]);
-        let qs = queries(&Layout::Desktop, &snap, Range::H1);
+        let qs = queries(&Layout::Desktop, &snap, Period::Exact(100, 200), 1e9);
         let total = qs.iter().find(|q| q.key == "total").unwrap();
+        assert_eq!((total.from, total.to), (100, 200), "an exact range is read as it is");
         assert_eq!(total.source.combine, Combine::Sum);
         assert_eq!(total.source.paths.len(), 3);
         assert_eq!(short_gpu("NVIDIA GeForce RTX 4090"), "RTX 4090");
@@ -2564,7 +2556,7 @@ mod tests {
             electrical: electrical(vec![reading("/hwmon/nct6799~1nct6775.656/in/in2", 3.392)], &[]),
             ..Snapshot::default()
         };
-        let qs = queries(&Layout::Desktop, &snap, Range::M30);
+        let qs = queries(&Layout::Desktop, &snap, Period::Last(Range::M30), 1e9);
         let pin = qs
             .iter()
             .find(|q| q.key == "/hwmon/nct6799~1nct6775.656/in/in2")

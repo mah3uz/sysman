@@ -9,20 +9,30 @@ use journal::packages::{Action, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::charts::format;
-use crate::data::logs::{BootEnd, BootSummary, Query, Scope, Visible};
+pub use crate::data::logs::plain;
+use crate::data::logs::similar::READS;
+use crate::data::logs::{BootEnd, BootSummary, Moment, Query, Scope, Visible};
+use crate::data::why::unescape;
 use crate::ui::widgets::range::Range;
 
 pub const SAVED_KEY: &str = "logs.saved";
 pub const FINDINGS_KEY: &str = "logs.findings";
 pub const LANES_KEY: &str = "logs.lanes";
+pub const FACETS_KEY: &str = "logs.facets";
+pub const GAPS_KEY: &str = "logs.gaps";
 
-/// What the scan covers, as the range control and the boot list pick it.
+/// What the scan covers, as the range control, the boot list or the query's times pick it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span {
     Last(Range),
     ThisBoot,
     /// A finished boot by its id; the running one is [`Span::ThisBoot`].
     Boot(String),
+    /// What `since:`, `until:` and `around:` ask for; `from_us` of 0 is the journal's start.
+    Exact {
+        from_us: u64,
+        to_us: Option<u64>,
+    },
 }
 
 impl Span {
@@ -31,13 +41,38 @@ impl Span {
             Span::Last(r) => Scope::since(now.saturating_sub(r.span_s() as u64 * 1_000_000)),
             Span::ThisBoot => Scope::this_boot(),
             Span::Boot(id) => Scope::boot(id),
+            Span::Exact { from_us, to_us: None } => Scope::since(*from_us),
+            Span::Exact {
+                from_us,
+                to_us: Some(to),
+            } => Scope::range(*from_us, *to),
         }
     }
 
     /// Following only means something for a scope that runs to the present.
     pub fn reaches_now(&self) -> bool {
-        !matches!(self, Span::Boot(_))
+        !matches!(self, Span::Boot(_) | Span::Exact { to_us: Some(_), .. })
     }
+}
+
+/// The span a query's times ask for, else the one picked, which `before` holds while times override it.
+pub fn span_for(q: &Query, picked: &Span, before: &Span, now: u64) -> Span {
+    match q.window() {
+        Some((from_us, to)) => Span::Exact {
+            from_us,
+            // a range ending later than now is still being written to
+            to_us: to.filter(|t| *t < now),
+        },
+        None if matches!(picked, Span::Exact { .. }) => before.clone(),
+        None => picked.clone(),
+    }
+}
+
+/// How far the row a jump landed on is from the time asked for, when that is worth saying.
+pub fn nearest_note(asked_us: u64, got_us: u64) -> Option<String> {
+    let off = got_us.abs_diff(asked_us);
+    let side = if got_us < asked_us { "earlier" } else { "later" };
+    (off > 2_000_000).then(|| format!("Nearest entry: {} {side}", span(off)))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +82,8 @@ pub enum Level {
     Notice,
     Warning,
     Errors,
+    /// A level only the text can ask for, such as `prio:crit`.
+    Typed,
 }
 
 impl Level {
@@ -57,21 +94,29 @@ impl Level {
         (Level::Errors, "Errors"),
     ];
 
-    fn max_priority(self) -> Option<u8> {
+    pub fn of(max_priority: Option<u8>) -> Level {
+        match max_priority {
+            None | Some(7..) => Level::All,
+            Some(5) => Level::Notice,
+            Some(4) => Level::Warning,
+            Some(3) => Level::Errors,
+            Some(_) => Level::Typed,
+        }
+    }
+
+    pub fn key(self) -> Option<&'static str> {
         match self {
-            Level::All => None,
-            Level::Notice => Some(5),
-            Level::Warning => Some(4),
-            Level::Errors => Some(3),
+            Level::All | Level::Typed => None,
+            Level::Notice => Some("notice"),
+            Level::Warning => Some("warning"),
+            Level::Errors => Some("err"),
         }
     }
 }
 
-/// The controls around the search field, layered over what the field's text parsed to.
+/// What narrows the list beside the field's text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Controls {
-    pub level: Level,
-    pub category: Option<Category>,
     /// The findings of the card the list is narrowed to.
     pub finding: Option<Vec<usize>>,
     /// The strip's dragged-out slice.
@@ -81,16 +126,10 @@ pub struct Controls {
 impl Controls {
     /// Each control narrows what the text asked for and never widens it.
     pub fn apply(&self, mut q: Query) -> Query {
-        if let Some(p) = self.level.max_priority() {
-            q.max_priority = Some(q.max_priority.map_or(p, |m| m.min(p)));
-        }
-        if let Some(c) = self.category {
-            q.categories = vec![c];
-        }
         q.findings = self.finding.clone();
         if let Some((from, to)) = self.window {
-            q.since_us = Some(q.since_us.map_or(from, |s| s.max(from)));
-            q.until_us = Some(q.until_us.map_or(to, |u| u.min(to)));
+            q.since = q.since.filter(|m| m.us > from).or(Some(Moment::at(from)));
+            q.until = q.until.filter(|m| m.us < to).or(Some(Moment::at(to)));
         }
         q
     }
@@ -163,9 +202,10 @@ fn rank(kind: FindingKind) -> u8 {
         FindingKind::Crash => 3,
         FindingKind::RestartLoop => 4,
         FindingKind::FailedUnit => 5,
-        FindingKind::FailedSignIns => 6,
-        FindingKind::ThermalThrottle => 7,
-        FindingKind::PackageChange => 8,
+        FindingKind::SignInAfterFailures => 6,
+        FindingKind::FailedSignIns => 7,
+        FindingKind::ThermalThrottle => 8,
+        FindingKind::PackageChange => 9,
     }
 }
 
@@ -186,6 +226,8 @@ fn subject(f: &Finding) -> Option<String> {
         FindingKind::Crash => Some(format!("{}\0{}", get("comm")?, get("signal").unwrap_or_default())),
         FindingKind::FailedUnit | FindingKind::RestartLoop => get("unit"),
         FindingKind::OomKill => get("comm"),
+        // every machine reachable from the internet has these, from many addresses
+        FindingKind::FailedSignIns => get("from").map(|_| String::new()),
         _ => None,
     }
 }
@@ -249,6 +291,7 @@ pub fn folded_title(f: &Finding, members: usize, events: usize) -> String {
         FindingKind::OomKill => format!("{} was killed by the OOM killer {events} times", get("comm")),
         FindingKind::FailedUnit => format!("{} failed {events} times ({})", get("unit"), get("result")),
         FindingKind::RestartLoop => format!("{} kept restarting, {members} times ({events} restarts)", get("unit")),
+        FindingKind::FailedSignIns => format!("{events} failed sign-ins over the network, in {members} bursts"),
         _ => f.title.clone(),
     }
 }
@@ -296,6 +339,7 @@ pub fn tally_label(kind: FindingKind, n: usize, units: usize) -> String {
         FindingKind::ThermalThrottle => ("throttling report", "throttling reports"),
         FindingKind::HardwareError => ("hardware error report", "hardware error reports"),
         FindingKind::FailedSignIns => ("failed sign-in report", "failed sign-in reports"),
+        FindingKind::SignInAfterFailures => ("sign-in after failures", "sign-ins after failures"),
         FindingKind::PackageChange => ("package change", "package changes"),
     };
     format!("{n} {}", if n == 1 { one } else { many })
@@ -342,27 +386,48 @@ pub fn transaction_line(t: &Transaction) -> String {
     line
 }
 
-/// The message without terminal colour codes, which some programs write into the journal.
-pub fn plain(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                while chars.next().is_some_and(|c| !c.is_ascii_alphabetic()) {}
-            }
-            continue;
-        }
-        out.push(c);
+const ALIKE_WORDS: usize = 14;
+const ANY_WORD: &str = r"\S+";
+
+/// A pattern for messages like this one, open where the numbers, paths and ids stand that make each copy differ.
+pub fn alike(line: &str) -> Option<String> {
+    let varies = |w: &&str| w.contains(|c: char| c.is_ascii_digit() || matches!(c, '/' | '…'));
+    let words: Vec<&str> = line.split_whitespace().take(ALIKE_WORDS).collect();
+    let fixed = words.iter().filter(|w| !varies(w)).flat_map(|w| w.chars());
+    if fixed.filter(|c| c.is_alphabetic()).count() < 4 {
+        return None;
     }
-    out
+    let word = |w: &&str| {
+        if varies(w) {
+            ANY_WORD.to_string()
+        } else {
+            regex::escape(w)
+        }
+    };
+    Some(format!("/{}/", words.iter().map(word).collect::<Vec<_>>().join(r"\s+")))
+}
+
+/// How a pattern from [`alike`] or of a group of messages reads; any other is left as it was typed.
+pub fn pattern_words(pattern: &str) -> String {
+    let inner = pattern.strip_prefix('/').and_then(|p| p.strip_suffix('/'));
+    let made = |p: &&str| p.contains(r"\s+") || p.contains(ANY_WORD) || p.starts_with(r"^\s*");
+    let Some(inner) = inner.filter(made) else {
+        return pattern.to_string();
+    };
+    let words = READS
+        .iter()
+        .fold(inner.to_string(), |s, (part, reads)| s.replace(part, reads));
+    format!("“{}”", words.replace('\\', "").trim())
 }
 
 pub fn clock(us: u64, pattern: &str, tz: &TimeZone) -> String {
     Timestamp::from_microsecond(us as i64)
         .map(|t| t.to_zoned(tz.clone()).strftime(pattern).to_string())
         .unwrap_or_default()
+}
+
+pub fn short_unit(unit: &str) -> String {
+    unescape(unit.strip_suffix(".service").unwrap_or(unit))
 }
 
 /// Whether two instants fall on the same local day.
@@ -372,8 +437,22 @@ pub fn same_day(a: u64, b: u64, tz: &TimeZone) -> bool {
 
 /// Axis labels for `from..to`: about six, on round times, as fractions of the span.
 pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
-    const MIN: u64 = 60_000_000;
-    const STEPS: [u64; 12] = [
+    const MS: u64 = 1000;
+    const S: u64 = 1000 * MS;
+    const MIN: u64 = 60 * S;
+    const STEPS: [u64; 24] = [
+        MS,
+        2 * MS,
+        10 * MS,
+        20 * MS,
+        50 * MS,
+        200 * MS,
+        S,
+        2 * S,
+        5 * S,
+        10 * S,
+        15 * S,
+        30 * S,
         MIN,
         5 * MIN,
         10 * MIN,
@@ -391,7 +470,10 @@ pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
         return vec![];
     }
     let len = to - from;
-    let step = STEPS.into_iter().find(|s| len / s <= 7).unwrap_or(STEPS[11]);
+    let step = STEPS
+        .into_iter()
+        .find(|s| len / s <= 7)
+        .unwrap_or_else(|| (len / 7).div_ceil(1440 * MIN) * 1440 * MIN);
     let days = step >= 1440 * MIN;
     // round times are counted in local time, so a day tick sits on midnight rather than on UTC's
     let offset = Timestamp::from_microsecond(from as i64)
@@ -399,12 +481,42 @@ pub fn ticks(from: u64, to: u64, tz: &TimeZone) -> Vec<(f32, String)> {
         .unwrap_or(0);
     let local = from as i64 + offset;
     let first = (local.div_euclid(step as i64) + 1) * step as i64 - offset;
-    let pattern = if days { "%b %-d" } else { "%H:%M" };
+    let pattern = match step {
+        _ if days => "%b %-d",
+        MIN.. => "%H:%M",
+        S.. => "%H:%M:%S",
+        _ => "%H:%M:%S.%3f",
+    };
+    // the longer ones would be cut off at the ends
+    let room = if step < MIN { 0.04..=0.96 } else { 0. ..=1. };
     (0..)
         .map(|i| first as u64 + i * step)
         .take_while(|&t| t < to)
         .map(|t| ((t - from) as f32 / len as f32, clock(t, pattern, tz)))
+        .filter(|(f, _)| room.contains(f))
         .collect()
+}
+
+/// Two ends of a span, only as fine as its length is worth.
+pub fn between(from: u64, to: u64, tz: &TimeZone) -> String {
+    const SECOND: u64 = 1_000_000;
+    let time = match to.saturating_sub(from) {
+        ..10_000_000 => "%H:%M:%S.%3f",
+        len if len < 3600 * SECOND => "%H:%M:%S",
+        _ => "%H:%M",
+    };
+    let dated = format!("%b %-d {time}");
+    let end = if same_day(from, to, tz) { time } else { &dated };
+    format!("{} – {}", clock(from, &dated, tz), clock(to, end, tz))
+}
+
+/// For the end of an axis, where the last digits say nothing.
+pub fn rough(n: u64) -> String {
+    match n {
+        ..10_000 => thousands(n),
+        10_000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
 }
 
 pub fn thousands(n: u64) -> String {
@@ -424,6 +536,36 @@ pub fn thousands(n: u64) -> String {
 pub struct SavedFilter {
     pub name: String,
     pub query: String,
+    /// Not there when the query's own times are the range, and in filters saved before ranges were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<SavedRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedRange {
+    LastSecs(u64),
+    ThisBoot,
+    Boot(String),
+}
+
+impl SavedRange {
+    pub fn of(span: &Span) -> Option<SavedRange> {
+        match span {
+            Span::Last(r) => Some(SavedRange::LastSecs(r.span_s() as u64)),
+            Span::ThisBoot => Some(SavedRange::ThisBoot),
+            Span::Boot(id) => Some(SavedRange::Boot(id.clone())),
+            Span::Exact { .. } => None,
+        }
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            SavedRange::LastSecs(s) => Range::ALL.into_iter().find(|r| r.span_s() as u64 == *s).map(Span::Last),
+            SavedRange::ThisBoot => Some(Span::ThisBoot),
+            SavedRange::Boot(id) => Some(Span::Boot(id.clone())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,9 +578,57 @@ pub struct FindingsPref {
     pub collapsed: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The groups of values left open in the sidebar, by their filter key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FacetsPref {
+    pub open: Vec<String>,
+}
+
+impl Default for FacetsPref {
+    fn default() -> Self {
+        Self {
+            open: ["unit", "user"].map(String::from).to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanesPref {
     pub open: bool,
+    /// The filter key of what the strip is split by; by level where there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
+    #[serde(default)]
+    pub panel: Panel,
+    /// The filter key of what the largest writers are counted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+}
+
+/// What opens with the strip, one at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    #[default]
+    Lanes,
+    Who,
+    Repeats,
+    Compared,
+}
+
+impl Panel {
+    pub const ALL: [(Panel, &'static str); 4] = [
+        (Panel::Lanes, "Lanes"),
+        (Panel::Who, "Who"),
+        (Panel::Repeats, "When it repeats"),
+        (Panel::Compared, "Compared with before"),
+    ];
+}
+
+/// The column of times between rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapsPref {
+    pub shown: bool,
 }
 
 #[cfg(test)]
@@ -470,29 +660,18 @@ mod tests {
 
     #[test]
     fn the_controls_only_ever_narrow_the_typed_query() {
-        let typed = Query {
-            max_priority: Some(3),
-            since_us: Some(100),
-            ..Query::default()
-        };
+        let mut typed = Query::default();
+        typed.since = Some(Moment::at(100));
         let controls = Controls {
-            level: Level::Warning,
             window: Some((50, 200)),
             ..Controls::default()
         };
         let q = controls.apply(typed);
-        assert_eq!(q.max_priority, Some(3), "prio:err stays stricter than Warning+");
         assert_eq!(
-            (q.since_us, q.until_us),
-            (Some(100), Some(200)),
+            (q.since, q.until),
+            (Some(Moment::at(100)), Some(Moment::at(200))),
             "the slice intersects since:"
         );
-        let q = Controls {
-            level: Level::Notice,
-            ..Controls::default()
-        }
-        .apply(Query::default());
-        assert_eq!(q.max_priority, Some(5));
     }
 
     #[test]
@@ -517,6 +696,45 @@ mod tests {
             past.last(),
             Some(&Item::BootEnd(0)),
             "a past boot read alone still says how it ended"
+        );
+    }
+
+    #[test]
+    fn similar_text_is_open_only_where_copies_differ() {
+        for (line, other, reads) in [
+            (
+                "Supervising 8 threads of 5 processes of 1 users.",
+                "Supervising 12 threads of 7 processes of 2 users.",
+                "“Supervising … threads of … processes of … users.”",
+            ),
+            (
+                "usb 1-2:  device descriptor read/64, error -71",
+                "usb 3-1: device descriptor read/8, error -110",
+                "“usb … device descriptor … error …”",
+            ),
+            (
+                "Failed (a+b) [x] for 10.0.0.7",
+                "Failed (a+b) [x] for ::1",
+                "“Failed (a+b) [x] for …”",
+            ),
+        ] {
+            let pattern = alike(line).unwrap();
+            let q = Query::parse(&pattern, 0, &TimeZone::UTC);
+            assert_eq!(q.problems, [], "{pattern}");
+            assert!(
+                q.only.patterns[0].matches(line) && q.only.patterns[0].matches(other),
+                "{pattern}"
+            );
+            assert!(!q.only.patterns[0].matches("Failed for another reason"), "{pattern}");
+            assert_eq!(pattern_words(&pattern), reads);
+        }
+        assert_eq!(alike("12:30 0x7f"), None, "it would match every message");
+        assert_eq!(pattern_words("/a b|c/"), "/a b|c/");
+        let grouped = r"/^\s*usb\s+\S+(\s+\S*\d\S*)*:\s+read\/\S+\s*(\n|$)/";
+        assert_eq!(
+            pattern_words(grouped),
+            "“usb …: read/…”",
+            "no chip is to be read as a regex"
         );
     }
 
@@ -644,6 +862,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_sign_ins_over_the_network_are_one_card_apart_from_this_machines_own() {
+        let failed = |last_us, data: &[(&str, &str)]| about(FindingKind::FailedSignIns, last_us, data);
+        let f = [
+            failed(100, &[("user", "root"), ("from", "203.0.113.5")]),
+            failed(200, &[("user", "alice")]),
+            failed(300, &[("user", "root"), ("from", "198.51.100.4")]),
+            about(FindingKind::SignInAfterFailures, 50, &[("from", "203.0.113.5")]),
+        ];
+        assert_eq!(grouped(&f), vec![vec![3], vec![2, 0], vec![1]]);
+        assert_eq!(
+            folded_title(&f[2], 2, 40),
+            "40 failed sign-ins over the network, in 2 bursts"
+        );
+    }
+
+    #[test]
     fn boot_ends_are_never_folded() {
         let f = [
             about(FindingKind::BootWithoutShutdown, 100, &[("boot_started_us", "1")]),
@@ -746,6 +980,11 @@ mod tests {
             ["15:00", "16:00", "17:00", "18:00", "19:00", "20:00"]
         );
         assert!(ticks.iter().all(|(f, _)| (0. ..1.).contains(f)));
+        let months = super::ticks(from, from + 90 * 86_400_000_000, &tz);
+        assert!(
+            months.len() <= 8,
+            "a chosen range of months must not print labels over each other: {months:?}"
+        );
     }
 
     #[test]
@@ -788,12 +1027,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ui.toml");
         let saved = Saved {
-            filters: vec![SavedFilter {
-                name: "Errors this boot".into(),
-                query: "prio:err boot:0".into(),
-            }],
+            filters: [
+                Some(Span::Last(Range::H6)),
+                Some(Span::ThisBoot),
+                Some(Span::Boot("a1".into())),
+                None,
+            ]
+            .map(|span| SavedFilter {
+                name: "Errors".into(),
+                query: "prio:err -\"two words\"".into(),
+                range: span.as_ref().and_then(SavedRange::of),
+            })
+            .to_vec(),
         };
         Prefs::load(path.clone()).set(SAVED_KEY, &saved);
-        assert_eq!(Prefs::load(path).get::<Saved>(SAVED_KEY), Some(saved));
+        assert_eq!(Prefs::load(path.clone()).get::<Saved>(SAVED_KEY), Some(saved));
+
+        let old = "[[filters]]\nname = \"Errors\"\nquery = \"prio:err\"\n";
+        let old: Saved = toml::from_str(old).unwrap();
+        assert_eq!(
+            old.filters[0].range, None,
+            "a filter saved before ranges were kept still loads"
+        );
     }
 }

@@ -1,0 +1,7 @@
+moment_ago = "2h"
+change = [{ at_ago = "2h", kind = "began_failing", name = "bluetooth.service", unit = "bluetooth.service" }]
+[expect]
+thing = "system:bluetooth.service"
+sure = "likely"
+says = ["bluetooth.service", "failed"]
+at_most = 1

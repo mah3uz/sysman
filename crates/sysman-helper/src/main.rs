@@ -1,8 +1,11 @@
+mod flows;
 mod net;
+mod on_demand;
 mod procs;
 mod rapl;
 mod server;
 mod smart;
+mod startup;
 
 use std::ffi::CString;
 use std::os::unix::fs::PermissionsExt;
@@ -12,6 +15,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::on_demand::OnDemand;
 use crate::server::Sources;
 
 const USAGE: &str = "usage: sysman-helper [--socket PATH] [--group NAME]
@@ -27,7 +31,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let mut socket = PathBuf::from("/run/sysman-helper/helper.sock");
+    let mut socket = PathBuf::from(schema::helper::SOCKET);
     let mut group = "wheel".to_string();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -62,7 +66,10 @@ fn run() -> Result<()> {
     let root = PathBuf::from("/");
     let sources = Sources {
         net: net::Net::load().map_err(|e| format!("{e:#}")),
+        flows: OnDemand::new(server::FLOWS_IDLE),
         smart: Arc::default(),
+        open_files: Default::default(),
+        startup: Default::default(),
         root: root.clone(),
     };
     smart::spawn(root, sources.smart.clone()).context("starting the SMART thread")?;

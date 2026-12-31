@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px, relative,
@@ -16,17 +17,20 @@ use schema::series::escape;
 use crate::charts::format::{self, Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale};
+use crate::data::desktop::Program;
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::cpu_colour;
-use crate::ui::shell::Tab;
+use crate::screens::processes::Icons;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, facts, proportion};
 
@@ -116,7 +120,7 @@ impl Category {
             Self::Ai => t.purple,
             Self::Display => t.blue,
             Self::Media => t.teal,
-            Self::Other => t.text_tertiary,
+            Self::Other => t.faint,
         }
     }
 }
@@ -240,23 +244,23 @@ fn vendor_label(vendor: &str) -> &str {
 
 /// History read for one range and device; the newest end is replaced by live rings on every tick.
 struct Stored {
-    range: Range,
+    period: Period,
     pci: String,
     known: Vec<String>,
     buckets: HashMap<Field, Vec<Bucket>>,
 }
 
-fn load(range: Range, pci: String, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+fn load(period: Period, pci: String, now: f64) -> Result<Stored> {
+    let history = History::joined(&db_path())?;
     let known = history.paths(&device_prefix(&pci))?;
     let set: HashSet<String> = known.iter().cloned().collect();
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut buckets = HashMap::new();
     for field in Field::ALL {
         buckets.insert(field, field.source(&pci, &set).query(&history, from, to, BUCKETS)?);
     }
     Ok(Stored {
-        range,
+        period,
         pci,
         known,
         buckets,
@@ -273,12 +277,12 @@ struct Charts {
 pub struct Gpu {
     me: WeakEntity<Self>,
     live: Entity<Live>,
-    range: Range,
+    period: Period,
     pci: Option<String>,
     stored: Option<Stored>,
     loading: bool,
     /// Range, device and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, String, f64)>,
+    attempt: Option<(Period, String, f64)>,
     error: Option<SharedString>,
     known: HashSet<String>,
     merged: HashMap<Field, Rc<[Bucket]>>,
@@ -335,11 +339,13 @@ fn wall_clock() -> f64 {
 
 impl Gpu {
     pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
-            range: remembered(Tab::Gpu, cx),
+            period: period(Scope::Gpu, cx),
             pci: None,
             stored: None,
             loading: false,
@@ -367,19 +373,11 @@ impl Gpu {
             && self
                 .attempt
                 .as_ref()
-                .is_some_and(|(range, pci, _)| *range == self.range && Some(pci) == self.pci.as_ref())
+                .is_some_and(|(period, pci, _)| *period == self.period && Some(pci) == self.pci.as_ref())
     }
 
     fn now(&self, cx: &App) -> f64 {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Gpu, range, cx);
-            self.refresh(cx);
-        }
     }
 
     fn select(&mut self, pci: String, cx: &mut Context<Self>) {
@@ -390,6 +388,7 @@ impl Gpu {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Gpu, cx);
         if self.pci.is_none() {
             self.pci = self
                 .live
@@ -404,13 +403,8 @@ impl Gpu {
             return;
         };
         let now = self.now(cx);
-        let stale = self.attempt.as_ref().is_none_or(|(range, p, at)| {
-            *range != self.range
-                || *p != pci
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(*at, now, self.range.span_s() as f64, RELOAD_S)
+        let stale = self.attempt.as_ref().is_none_or(|(period, p, at)| {
+            *period != self.period || *p != pci || period.due(self.live.read(cx), *at, now, RELOAD_S)
         });
         if stale && !self.loading {
             self.load(now, pci.clone(), cx);
@@ -426,11 +420,9 @@ impl Gpu {
 
     fn load(&mut self, now: f64, pci: String, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, pci.clone(), now));
-        let range = self.range;
-        let task = cx
-            .background_executor()
-            .spawn(async move { load(range, pci, now as i64) });
+        self.attempt = Some((self.period, pci.clone(), now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, pci, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -458,11 +450,10 @@ impl Gpu {
                 .and_then(|m| m.modules.get("gpu")?.info.clone())
                 .and_then(|info| serde_json::from_value(info).ok());
         }
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
         let prefix = device_prefix(pci);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range && s.pci == pci);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period && s.pci == pci);
         self.known = stored
             .map(|s| s.known.clone())
             .unwrap_or_default()
@@ -475,9 +466,9 @@ impl Gpu {
                 .and_then(|s| s.buckets.get(&field))
                 .map_or(&[][..], Vec::as_slice);
             self.merged
-                .insert(field, source.top_up(history, live, from, self.width_s).into());
+                .insert(field, source.top_up(history, live, (from, to), self.width_s).into());
         }
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
     }
 
@@ -491,16 +482,8 @@ impl Gpu {
             .is_some_and(|pci| !field.source(pci, &self.known).paths.is_empty())
     }
 
-    /// Missing buckets wider than this are gaps: a bucket and a half, or a few collector intervals.
     fn gap_s(&self, cx: &App) -> f64 {
-        let interval = self
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get("gpu"))
-            .map_or(2, |m| m.interval_s);
-        (self.width_s as f64 * 1.5).max(interval as f64 * 2.5)
+        self.live.read(cx).gap_s("gpu", self.width_s as f64)
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>, cx: &App) -> TrendChart {
@@ -511,6 +494,8 @@ impl Gpu {
             self.width_s as f64,
             self.gap_s(cx),
         )
+        .picks(Scope::Gpu)
+        .reading(self.loading)
         .height(px(CHART_HEIGHT))
     }
 
@@ -571,7 +556,7 @@ fn readout(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElemen
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -615,12 +600,15 @@ impl Gpu {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .justify_end()
             .items_end()
-            .gap(t.gap)
+            .gap_x(t.gap)
+            .gap_y(rem_px(12.))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rem_px(240.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -632,8 +620,9 @@ impl Gpu {
                     )
                     .child(caption(facts.join(" · "), cx))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
-                    }),
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
+                    })
+                    .children(not_kept(Scope::Gpu, cx)),
             )
             .when(items.len() > 1, |d| {
                 d.child(control(
@@ -650,17 +639,7 @@ impl Gpu {
                     .into_any_element(),
                 ))
             })
-            .child(control(
-                "History",
-                range_picker(
-                    self.range,
-                    move |range, _, cx| {
-                        this.update(cx, |g, cx| g.set_range(range, cx)).ok();
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ))
+            .child(control("History", range_picker(Scope::Gpu).into_any_element()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -676,6 +655,11 @@ impl Gpu {
         cx: &App,
     ) -> AnyElement {
         card(id, label, color, cx)
+            .role(Role::Button)
+            .aria_label(match &detail {
+                Some(detail) => format!("{label}: {value}, {detail}"),
+                None => format!("{label}: {value}"),
+            })
             .child(value_row(value, detail, cx))
             .child(spark)
             .on_click(self.expand(field))
@@ -795,12 +779,12 @@ impl Gpu {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Gpu,
             live: self.live.clone(),
         })
     }
 
-    fn cards(&self, d: &Device, cx: &App) -> impl IntoElement {
+    fn cards(&self, d: &Device, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let pct = |v: Option<f64>| v.map_or("–".into(), |v| format!("{v:.0}%"));
         let mut cards = Vec::new();
@@ -899,7 +883,7 @@ impl Gpu {
                 cx,
             ));
         }
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
     fn util_panel(&self, d: &Device, info: Option<&DeviceInfo>, cx: &App) -> impl IntoElement {
@@ -1086,7 +1070,7 @@ impl Gpu {
                                 .py(rem_px(2.))
                                 .rounded_full()
                                 .bg(t.orange.opacity(0.16))
-                                .text_color(t.orange)
+                                .text_color(t.ink(t.orange))
                                 .text_size(t.small_caption)
                                 .font_weight(t.weight_medium)
                                 .child(label)
@@ -1160,8 +1144,14 @@ impl Gpu {
             .child(caption(explain, cx))
     }
 
+    fn program<'a>(&'a self, p: &'a Process) -> Program<'a> {
+        let cmdline = self.cmdlines.get(&p.pid).and_then(Option::as_deref);
+        Program::new(&p.comm, cmdline.unwrap_or_default())
+    }
+
     fn process_panel(&self, procs: &[(&Process, Category)], cx: &App) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let body = if procs.is_empty() {
             caption("No processes on this GPU", cx).into_any_element()
         } else {
@@ -1173,9 +1163,10 @@ impl Gpu {
                     div()
                         .flex()
                         .flex_row()
-                        .items_start()
+                        .items_center()
                         .gap(rem_px(8.))
-                        .child(div().mt(rem_px(5.)).size(rem_px(6.)).rounded_full().bg(c.colour(t)))
+                        .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(c.colour(t)))
+                        .child(app_icon(self.program(p), &icons, 22.))
                         .child(
                             div()
                                 .flex_1()
@@ -1219,7 +1210,7 @@ impl Gpu {
 }
 
 impl Render for Gpu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let gpu = self
             .live
             .read(cx)
@@ -1258,11 +1249,17 @@ impl Render for Gpu {
             .py(t.page_padding)
             .child(header);
         let main = match device {
-            None => main
-                .child(section(IconName::Monitor, "GPU", cx).child(caption("No GPU reported by the collector.", cx))),
+            None => main.child(section(IconName::Monitor, "GPU", cx).child(caption(
+                if self.live.read(cx).awaits("gpu", |s| s.gpu.is_some()) {
+                    "Reading…"
+                } else {
+                    "No GPU reported by the collector."
+                },
+                cx,
+            ))),
             Some(d) if suspended(d) => main.child(self.suspended_panel(d, cx)),
             Some(d) => main
-                .child(self.cards(d, cx))
+                .child(self.cards(d, window, cx))
                 .when(self.reported(Field::Util), |m| {
                     m.child(self.util_panel(d, info.as_ref(), cx))
                 })
@@ -1278,28 +1275,14 @@ impl Render for Gpu {
                 .child(self.category_panel(&split, cx))
                 .child(self.process_panel(&procs, cx))
         });
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .id("gpu-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(main),
-            )
-            .child(
-                div()
-                    .id("gpu-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).children(rail)),
-            )
+        layout::railed(
+            div().id("gpu-main").child(main),
+            div()
+                .id("gpu-rail")
+                .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).children(rail)),
+            window,
+            cx,
+        )
     }
 }
 

@@ -54,6 +54,12 @@ impl Sys {
             .map(|s| s.trim().to_string())
     }
 
+    /// The same for what a program can set itself, such as its name: bytes that are not text must not hide it.
+    pub fn read_lossy(&self, path: impl AsRef<Path>) -> Option<String> {
+        let bytes = std::fs::read(self.path(path)).ok()?;
+        Some(String::from_utf8_lossy(&bytes).trim().to_string())
+    }
+
     pub fn int_opt(&self, path: impl AsRef<Path>) -> Option<i64> {
         self.read_opt(path)?.parse().ok()
     }

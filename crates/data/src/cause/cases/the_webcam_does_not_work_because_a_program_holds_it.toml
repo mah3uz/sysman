@@ -1,0 +1,12 @@
+words = "webcam"
+device = [{ id = "video:video0", label = "Acme Webcam", kind = "camera", names = ["video0"], driver = "uvcvideo", node = "/dev/video0" }]
+process = [{ pid = 5100, name = "meetings", command = "/opt/meetings/meetings", state = "S", cpu_pct = 2, memory = 300000000, mine = true, start_time = 1759999000 }]
+[[holder]]
+node = "/dev/video0"
+pid = 5100
+name = "meetings"
+[expect]
+thing = "program:meetings"
+sure = "possible"
+says = ["meetings", "Acme Webcam"]
+at_most = 1

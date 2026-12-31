@@ -1,3 +1,5 @@
+mod now;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -8,6 +10,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -25,13 +28,24 @@ use crate::data::live::{Conn, Live};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
-use crate::ui::shell::{Tab, navigate};
+use crate::screens::processes::Icons;
+use crate::ui::ask;
+use crate::ui::context::{self, Subject};
+use crate::ui::events::EventLook as _;
+use crate::ui::events::EventPlace as _;
+use crate::ui::now::{Watch, follow};
+use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::View;
+use crate::ui::widgets::app_icon::{app_icon, known_icon};
 use crate::ui::widgets::card::metric_card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
+use crate::ui::widgets::rows;
 use crate::ui::widgets::text::caption;
 
 const BUCKETS: u32 = 120;
@@ -44,6 +58,7 @@ const CPU_TICKS: [f64; 4] = [0., BUSY, HEAVY, 100.];
 const CHART_HEIGHT: f32 = 150.;
 const RAIL_CHART_HEIGHT: f32 = 120.;
 const TOP_ROWS: usize = 5;
+const ROW_ICON: f32 = 16.;
 const EVENT_ROWS: usize = 5;
 const CPU_CAPTION: &str = "Live values are the latest sample, not selected-range means. Total CPU is the share of all \
                            cores in use, 0-100%. Per-process CPU uses one core as 100%, so multi-threaded work can exceed 100%.";
@@ -234,7 +249,7 @@ pub(crate) fn whole_disk(name: &str) -> bool {
 
 /// History read for one range; the newest end is replaced by live rings on every tick.
 struct Stored {
-    range: Range,
+    period: Period,
     known: Vec<String>,
     buckets: HashMap<Metric, Vec<Bucket>>,
     /// `None` when the collector has not made the `events` table.
@@ -242,22 +257,25 @@ struct Stored {
     active_alerts: Vec<Event>,
 }
 
-fn load(range: Range, to: i64) -> Result<Stored> {
-    let history = History::open(&db_path())?;
+fn load(period: Period, now: f64) -> Result<Stored> {
+    let history = History::joined(&db_path())?;
     let mut known = Vec::new();
     for prefix in Metric::PREFIXES {
         known.extend(history.paths(prefix)?);
     }
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let mut buckets = HashMap::new();
     for metric in Metric::ALL {
         let source = metric.source(known.iter().map(String::as_str));
         buckets.insert(metric, source.query(&history, from, to, BUCKETS)?);
     }
-    let events = events::between(&history, from, to + 1)?;
+    let mut events = events::between(&history, from, to + 1)?;
+    if let Some(events) = &mut events {
+        events::with_marks(events, from, to + 1);
+    }
     let active_alerts = events::active_alerts(&history)?;
     Ok(Stored {
-        range,
+        period,
         known,
         buckets,
         events,
@@ -279,13 +297,14 @@ pub struct Dashboard {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
-    range: Range,
+    watch: Entity<Watch>,
+    period: Period,
     stored: Option<Stored>,
     /// The stored read's events, shared with every chart.
     events: Option<Rc<[Event]>>,
     loading: bool,
     /// Range and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, f64)>,
+    attempt: Option<(Period, f64)>,
     error: Option<SharedString>,
     merged: HashMap<Metric, Rc<[Bucket]>>,
     span: (f64, f64),
@@ -309,17 +328,14 @@ impl Dashboard {
     pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
+        Icons::want(cx);
         let mut this = Self {
             me: cx.weak_entity(),
             live,
             feed,
-            #[cfg(not(debug_assertions))]
-            range: remembered(Tab::Dashboard, cx),
-            #[cfg(debug_assertions)]
-            range: std::env::var("SYSMAN_DEV_RANGE")
-                .ok()
-                .and_then(|r| Range::ALL.into_iter().find(|x| x.label() == r))
-                .unwrap_or_else(|| remembered(Tab::Dashboard, cx)),
+            watch: follow(cx),
+            period: period(Scope::Dashboard, cx),
             stored: None,
             events: None,
             loading: false,
@@ -349,30 +365,19 @@ impl Dashboard {
         self.live.read(cx).latest.is_some()
             && self.feed.read(cx).latest.is_some()
             && !self.loading
-            && self.attempt.is_some_and(|(range, _)| range == self.range)
+            && self.attempt.is_some_and(|(period, _)| period == self.period)
     }
 
     fn now(&self, cx: &App) -> f64 {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Dashboard, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Dashboard, cx);
         let now = self.now(cx);
-        let stale = self.attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let stale = self
+            .attempt
+            .is_none_or(|(period, at)| period != self.period || period.due(self.live.read(cx), at, now, RELOAD_S));
         if stale && !self.loading {
             self.load(now, cx);
         }
@@ -382,9 +387,9 @@ impl Dashboard {
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, now));
-        let range = self.range;
-        let task = cx.background_executor().spawn(async move { load(range, now as i64) });
+        self.attempt = Some((self.period, now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -392,6 +397,8 @@ impl Dashboard {
                 match result {
                     Ok(mut stored) => {
                         this.error = None;
+                        this.watch
+                            .update(cx, |watch, cx| watch.alerts_are(&stored.active_alerts, cx));
                         this.events = stored.events.take().map(Rc::from);
                         this.stored = Some(stored);
                     }
@@ -413,10 +420,9 @@ impl Dashboard {
                 .and_then(|m| m.modules.get("cpu")?.info.clone())
                 .and_then(|info| serde_json::from_value(info).ok());
         }
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let known: Vec<&str> = stored
             .map(|s| s.known.iter().map(String::as_str).collect::<Vec<_>>())
             .unwrap_or_default()
@@ -428,10 +434,10 @@ impl Dashboard {
             let history = stored
                 .and_then(|s| s.buckets.get(&metric))
                 .map_or(&[][..], Vec::as_slice);
-            let merged = source.top_up(history, live, from, self.width_s);
+            let merged = source.top_up(history, live, (from, to), self.width_s);
             self.merged.insert(metric, merged.into());
         }
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
     }
 
@@ -442,16 +448,8 @@ impl Dashboard {
             .unwrap_or_else(|| Rc::from(Vec::new()))
     }
 
-    /// Missing buckets wider than this are gaps: a bucket and a half, or a few collector intervals.
     fn gap_s(&self, metric: Metric, cx: &App) -> f64 {
-        let interval = self
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get(metric.module()))
-            .map_or(2, |m| m.interval_s);
-        (self.width_s as f64 * 1.5).max(interval as f64 * 2.5)
+        self.live.read(cx).gap_s(metric.module(), self.width_s as f64)
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>, metric: Metric, cx: &App) -> TrendChart {
@@ -463,13 +461,15 @@ impl Dashboard {
             self.gap_s(metric, cx),
         )
         .events(self.events().unwrap_or_default())
+        .picks(Scope::Dashboard)
+        .reading(self.loading)
     }
 
     /// Only those read for the current range, so a range change never shows the last range's events.
     fn events(&self) -> Option<Rc<[Event]>> {
         self.stored
             .as_ref()
-            .filter(|s| s.range == self.range)
+            .filter(|s| s.period == self.period)
             .and(self.events.clone())
     }
 
@@ -564,7 +564,9 @@ pub(crate) fn readout(
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(color)))
+                .when_some(icon, |d, icon| {
+                    d.child(Icon::new(icon).xsmall().text_color(t.ink(color)))
+                })
                 .child(caption_label(label, cx)),
         )
         .child(
@@ -572,33 +574,50 @@ pub(crate) fn readout(
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
 
-pub(crate) fn top_list(rows: Vec<(String, String)>, empty: &'static str, cx: &App) -> AnyElement {
+/// Each row, a process and its value, opens that process.
+pub(crate) fn top_list(id: &'static str, rows: Vec<(&Process, String)>, empty: &'static str, cx: &App) -> AnyElement {
     let t = theme(cx);
     if rows.is_empty() {
         return caption(empty, cx).into_any_element();
     }
+    let icons = Icons::index(cx);
     div()
         .flex()
         .flex_col()
         .gap(rem_px(6.))
         .text_size(t.caption)
-        .children(rows.into_iter().map(|(name, value)| {
+        .children(rows.into_iter().enumerate().map(|(i, (process, value))| {
+            let (comm, instance) = (process.comm.clone(), (process.pid, process.start_time));
             div()
+                .id((id, i))
                 .flex()
                 .flex_row()
+                .items_center()
                 .gap(rem_px(8.))
+                .mx(rem_px(-4.))
+                .px(rem_px(4.))
+                .rounded(rem_px(4.))
+                .cursor_pointer()
+                .tab_index(0)
+                .hover(|d| d.bg(t.card_hover))
+                .focus_visible(|d| d.bg(t.card_hover))
+                .on_click(move |_, _, cx| {
+                    let (tab, link) = context::process(&comm, Some(instance), context::still_running(instance));
+                    navigate(tab, View::Main, link, cx)
+                })
+                .child(app_icon(process.into(), &icons, ROW_ICON))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(name),
+                        .child(process.comm.clone()),
                 )
                 .child(
                     div()
@@ -630,7 +649,6 @@ impl Dashboard {
             facts.push(bytes(memory.total_bytes as f64));
         }
         let system = sample.and_then(|s| s.system.as_ref());
-        let this = cx.entity().downgrade();
         div()
             .flex()
             .flex_row()
@@ -671,7 +689,9 @@ impl Dashboard {
                                         .child(format!("booted {}", clock(s.boot_time as f64, "%b %-d %H:%M"))),
                                 )
                             })
-                            .when_some(self.error.clone(), |d, e| d.child(div().text_color(t.orange).child(e))),
+                            .when_some(self.error.clone(), |d, e| {
+                                d.child(div().text_color(t.ink(t.orange)).child(e))
+                            }),
                     ),
             )
             .child(
@@ -681,17 +701,12 @@ impl Dashboard {
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |d, cx| d.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Dashboard))
+                    .children(not_kept(Scope::Dashboard, cx)),
             )
     }
 
-    fn cards(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
+    fn cards(&self, sample: Option<&Sample>, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let memory = sample.and_then(|s| s.memory.as_ref());
         let total = memory.map_or(1., |m| m.total_bytes as f64);
@@ -718,10 +733,7 @@ impl Dashboard {
         let swap_total = memory.map_or(0., |m| m.swap_total_bytes as f64);
         let fixed = |spark: Sparkline, max: f64, label: &str| spark.fixed(max, label.to_owned());
         let pressure_colour = pressure_colour(index.unwrap_or(0.), t);
-        div()
-            .flex()
-            .flex_row()
-            .gap(rem_px(10.))
+        layout::cards(6, layout::page_room(window, cx), window)
             .child(
                 metric_card(
                     "card-pressure",
@@ -729,6 +741,7 @@ impl Dashboard {
                     pressure_colour,
                     index.map_or("–".into(), |i| format!("{i:.0}%")),
                     fixed(self.spark(Metric::Pressure, pressure_colour, cx), 100., "100%"),
+                    Unit::Percent,
                     cx,
                 )
                 .on_click(self.expand(Metric::Pressure)),
@@ -740,6 +753,7 @@ impl Dashboard {
                     t.green,
                     value(memory.map(|m| m.available_bytes)),
                     fixed(self.spark(Metric::Available, t.green, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Available)),
@@ -751,6 +765,7 @@ impl Dashboard {
                     t.blue,
                     value(memory.and_then(|m| m.anon_bytes)),
                     fixed(self.spark(Metric::App, t.blue, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::App)),
@@ -762,6 +777,7 @@ impl Dashboard {
                     t.teal,
                     value(memory.and_then(|m| m.cache_bytes)),
                     fixed(self.spark(Metric::Cached, t.teal, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Cached)),
@@ -773,6 +789,7 @@ impl Dashboard {
                     fourth_colour,
                     value(fourth_value),
                     fixed(self.spark(fourth_metric, fourth_colour, cx), total, &total_label),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(fourth_metric)),
@@ -788,6 +805,7 @@ impl Dashboard {
                         swap_total.max(1.),
                         &bytes(swap_total),
                     ),
+                    Unit::Bytes,
                     cx,
                 )
                 .on_click(self.expand(Metric::Swap)),
@@ -942,7 +960,7 @@ impl Dashboard {
             ticks,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Dashboard,
             live: self.live.clone(),
         }
     }
@@ -1129,12 +1147,12 @@ impl Dashboard {
                 Segment {
                     name: "Other".into(),
                     bytes: other,
-                    color: t.text_tertiary,
+                    color: t.faint,
                 },
                 Segment {
                     name: "Free".into(),
                     bytes: free,
-                    color: t.text_tertiary.opacity(0.4),
+                    color: t.faint.opacity(0.4),
                 },
             ]);
             stacked_bar(segments, total, cx)
@@ -1147,7 +1165,7 @@ impl Dashboard {
         let top_cpu = by_cpu
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), format!("{:.1}%", r.cpu_pct)))
+            .map(|r| (r, format!("{:.1}%", r.cpu_pct)))
             .collect();
         let io = |r: &Process| (r.read_bps.unwrap_or(0) + r.write_bps.unwrap_or(0)) as f64;
         let mut by_io: Vec<&Process> = rows.iter().filter(|r| io(r) > 0.).collect();
@@ -1155,7 +1173,7 @@ impl Dashboard {
         let top_disk = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|r| (r.comm.clone(), Unit::BytesPerSec.format(io(r))))
+            .map(|r| (r, Unit::BytesPerSec.format(io(r))))
             .collect();
 
         div()
@@ -1212,8 +1230,18 @@ impl Dashboard {
                     )
                     .child(legend(self.width_s, cx)),
             )
-            .child(section(IconName::Activity, "Top CPU", cx).child(top_list(top_cpu, "No processes reported", cx)))
-            .child(section(IconName::HardDrive, "Top disk", cx).child(top_list(top_disk, "No disk activity", cx)))
+            .child(section(IconName::Activity, "Top CPU", cx).child(top_list(
+                "top-cpu",
+                top_cpu,
+                "No processes reported",
+                cx,
+            )))
+            .child(section(IconName::HardDrive, "Top disk", cx).child(top_list(
+                "top-disk",
+                top_disk,
+                "No disk activity",
+                cx,
+            )))
             .child(section(IconName::Zap, "Recent events", cx).child(self.recent_events(cx)))
     }
 
@@ -1233,11 +1261,7 @@ impl Dashboard {
         let collecting = matches!(self.live.read(cx).conn, Conn::Connected);
         if worst.is_empty() {
             let line = if events.is_some() && collecting {
-                let span = match self.range {
-                    Range::D7 => "7 days",
-                    r => r.label(),
-                };
-                format!("Nothing notable in the last {span}")
+                format!("Nothing notable {}", self.period.within())
             } else {
                 "Events appear here once the collector records them.".into()
             };
@@ -1245,12 +1269,12 @@ impl Dashboard {
         }
         let now = self.now(cx);
         let today = clock(now, "%F");
+        let icons = Icons::index(cx);
         div()
             .flex()
             .flex_col()
             .gap(rem_px(2.))
             .mx(rem_px(-6.))
-            .text_size(t.caption)
             .children(worst.into_iter().enumerate().map(|(i, e)| {
                 let at = e.t as f64;
                 let pattern = if clock(at, "%F") == today {
@@ -1260,32 +1284,14 @@ impl Dashboard {
                 } else {
                     "%-d %b"
                 };
-                let (tab, focus) = e.screen();
-                div()
-                    .id(("recent-event", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(8.))
-                    .px(rem_px(6.))
-                    .py(rem_px(3.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.card_hover))
-                    .child(
-                        Icon::new(e.kind.icon())
-                            .size_3p5()
-                            .flex_shrink_0()
-                            .text_color(if e.over() { t.text_secondary } else { e.kind.color(t) }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(e.over(), |d| d.text_color(t.text_secondary))
-                            .child(e.summary.clone()),
-                    )
+                let (tab, link) = e.screen();
+                let (asked, at_us) = (Subject::Event(e.summary.to_string().into()), e.t_us());
+                let tint = if e.over() { t.text_secondary } else { e.kind.color(t) };
+                let card = e.behind.as_ref().and_then(|b| known_icon(b.who(), &icons, ROW_ICON));
+                let front = [glyph(e.kind.icon(), tint, cx)].into_iter().chain(card);
+                rows::menu_by_key(link_line_of(("recent-event", i), front, e.summary.clone(), cx))
+                    .truncate()
+                    .when(e.over(), |d| d.text_color(t.text_secondary))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1293,7 +1299,9 @@ impl Dashboard {
                             .font_features(t.numbers.clone())
                             .child(clock(at, pattern)),
                     )
-                    .on_click(move |_, _, cx| navigate(tab, focus.clone(), cx))
+                    .aria_label(format!("{}, {}", e.summary, clock(at, pattern)))
+                    .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
             }))
             .into_any_element()
     }
@@ -1314,8 +1322,6 @@ impl Render for Dashboard {
         if std::env::var_os("SYSMAN_DEV_RAIL_END").is_some() {
             self.rail_scroll.scroll_to_bottom();
         }
-        #[cfg(not(debug_assertions))]
-        let _ = window;
         let sample = self.live.read(cx).latest.clone();
         let sample = sample.as_deref();
         let (net_down, net_up) = sample.and_then(|s| s.net.as_ref()).map_or((0., 0.), |net| {
@@ -1336,66 +1342,50 @@ impl Render for Dashboard {
         let header = self.header(sample, cx).into_any_element();
         let cx: &App = cx;
         let t = theme(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
+        layout::railed(
+            div().id("dashboard-main").child(
                 div()
-                    .id("dashboard-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.page_padding)
-                            .py(t.page_padding)
-                            .child(header)
-                            .child(self.cards(sample, cx))
-                            .child(self.pressure_panel(cx))
-                            .child(self.cpu_panel(sample, cx))
-                            .child(self.io_panel(
-                                IconName::Globe,
-                                "Network",
-                                &self.charts.net,
-                                [
-                                    (Metric::NetDown, "Download", t.green, IconName::ArrowDown, net_down),
-                                    (Metric::NetUp, "Upload", t.red, IconName::ArrowUp, net_up),
-                                ],
-                                cx,
-                            ))
-                            .child(self.io_panel(
-                                IconName::HardDrive,
-                                "Disk",
-                                &self.charts.disk,
-                                [
-                                    (Metric::DiskRead, "Read", t.blue, IconName::ArrowDown, disk_read),
-                                    (Metric::DiskWrite, "Write", t.orange, IconName::ArrowUp, disk_write),
-                                ],
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.page_padding)
+                    .py(t.page_padding)
+                    .child(header)
+                    .child(now::strip(self.watch.read(cx).now(), cx))
+                    .child(self.cards(sample, window, cx))
+                    .child(self.pressure_panel(cx))
+                    .child(self.cpu_panel(sample, cx))
+                    .child(self.io_panel(
+                        IconName::Globe,
+                        "Network",
+                        &self.charts.net,
+                        [
+                            (Metric::NetDown, "Download", t.green, IconName::ArrowDown, net_down),
+                            (Metric::NetUp, "Upload", t.red, IconName::ArrowUp, net_up),
+                        ],
+                        cx,
+                    ))
+                    .child(self.io_panel(
+                        IconName::HardDrive,
+                        "Disk",
+                        &self.charts.disk,
+                        [
+                            (Metric::DiskRead, "Read", t.blue, IconName::ArrowDown, disk_read),
+                            (Metric::DiskWrite, "Write", t.orange, IconName::ArrowUp, disk_write),
+                        ],
+                        cx,
+                    )),
+            ),
+            div().id("dashboard-rail").track_scroll(&self.rail_scroll).child(
                 div()
-                    .id("dashboard-rail")
-                    .track_scroll(&self.rail_scroll)
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .pl(t.gap)
-                            .pr(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.rail(sample, cx)),
-                    ),
-            )
+                    .pl(t.gap)
+                    .pr(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.rail(sample, cx)),
+            ),
+            window,
+            cx,
+        )
     }
 }
 
@@ -1442,5 +1432,21 @@ mod tests {
             (2, Combine::Max),
             "the hottest device wins"
         );
+    }
+
+    #[gpui::test]
+    fn the_dashboard_says_what_each_thing_to_press_is(cx: &mut gpui::TestAppContext) {
+        use crate::ui::shell::{settle, test_window};
+        use crate::ui::widgets::{met, nameless};
+
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let named: Vec<&str> = all.iter().filter_map(|e| e.label()).collect();
+        // a card that said only its title would leave the reading to the eyes
+        assert!(named.iter().any(|n| n.starts_with("Pressure: ")), "{named:?}");
+        assert!(named.contains(&"Larger view of Processor"), "{named:?}");
     }
 }

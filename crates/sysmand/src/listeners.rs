@@ -3,20 +3,40 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use schema::listeners::{Holder, Listener, Listeners};
+use schema::listeners::{Holder, Listeners};
 
+use crate::helper::{HelperClient, SocketsAnswer};
 use crate::sys::Sys;
 
-type ByInode = HashMap<u64, Vec<Holder>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instance {
+    pub pid: u32,
+    pub start_ticks: u64,
+    pub comm: String,
+}
+
+pub type ByInode = HashMap<u64, Vec<Instance>>;
 
 /// Every listening TCP and bound, unconnected UDP socket in the daemon's network namespace, each with the process
 /// instances holding it where they can be found.
 pub fn scan(sys: &Sys) -> Result<Listeners> {
     let mut found = schema::listeners::read_net(&sys.path("/proc/net"))?;
-    let (holders, holders_error) = holders(sys, &found)?;
-    for l in &mut found {
-        if let Some(h) = holders.get(&l.inode) {
-            l.holders = h.clone();
+    // inode 0 is a socket the kernel opened for itself, which no fd links to
+    let wanted: HashSet<u64> = found.iter().map(|l| l.inode).filter(|&n| n != 0).collect();
+    let (holders, holders_error) = holders(sys, &wanted, HelperClient::sockets);
+    if !holders.is_empty() {
+        let (btime, clk_tck) = clock(sys)?;
+        for l in &mut found {
+            l.holders = holders
+                .get(&l.inode)
+                .into_iter()
+                .flatten()
+                .map(|h| Holder {
+                    pid: h.pid,
+                    start_time: btime + h.start_ticks / clk_tck,
+                    comm: h.comm.clone(),
+                })
+                .collect();
         }
     }
     found.sort_by_key(|l| (l.port, l.protocol, l.address));
@@ -26,19 +46,18 @@ pub fn scan(sys: &Sys) -> Result<Listeners> {
     })
 }
 
-/// Socket inode → the process instances holding it, from the fd links this user can read and from the helper,
-/// and why the helper's part is missing when it is.
-fn holders(sys: &Sys, listeners: &[Listener]) -> Result<(ByInode, Option<String>)> {
-    // inode 0 is a socket the kernel opened for itself, which no fd links to
-    let wanted: HashSet<u64> = listeners.iter().map(|l| l.inode).filter(|&n| n != 0).collect();
+pub fn holders(
+    sys: &Sys,
+    wanted: &HashSet<u64>,
+    ask: impl FnOnce(&HelperClient) -> SocketsAnswer,
+) -> (ByInode, Option<String>) {
     let mut found = ByInode::new();
     if wanted.is_empty() {
-        return Ok((found, None));
+        return (found, None);
     }
-    let (btime, clk_tck) = clock(sys)?;
-    let holder = |pid, start_ticks: u64, comm: &str| Holder {
+    let holder = |pid, start_ticks, comm: &str| Instance {
         pid,
-        start_time: btime + start_ticks / clk_tck,
+        start_ticks,
         comm: comm.to_string(),
     };
 
@@ -46,29 +65,16 @@ fn holders(sys: &Sys, listeners: &[Listener]) -> Result<(ByInode, Option<String>
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        // other users' fd directories are refused here; those are what the helper is asked for
-        let Ok(fds) = std::fs::read_dir(sys.path(format!("/proc/{pid}/fd"))) else {
+        let Some((instance, hits)) = held(sys, pid, wanted) else {
             continue;
         };
-        let Some((comm, start)) = identity(sys, pid) else {
-            continue;
-        };
-        let hits: Vec<u64> = fds
-            .flatten()
-            .filter_map(|e| socket_inode(&std::fs::read_link(e.path()).ok()?))
-            .filter(|n| wanted.contains(n))
-            .collect();
-        // links are read by path, so a pid reused during the read would lend its sockets to the old instance
-        if hits.is_empty() || identity(sys, pid).map(|i| i.1) != Some(start) {
-            continue;
-        }
         for n in hits {
-            found.entry(n).or_default().push(holder(pid, start, &comm));
+            found.entry(n).or_default().push(instance.clone());
         }
     }
 
     // matched against every inode, not only the unmatched: a socket shared with another user's process has both
-    let holders_error = match sys.helper().sockets() {
+    let holders_error = match ask(sys.helper()) {
         Ok(answer) => {
             for p in &answer.processes {
                 let hits: Vec<u64> = p.inodes.iter().copied().filter(|n| wanted.contains(n)).collect();
@@ -91,12 +97,29 @@ fn holders(sys: &Sys, listeners: &[Listener]) -> Result<(ByInode, Option<String>
         h.sort_by_key(|h| h.pid);
         h.dedup_by_key(|h| h.pid);
     }
-    Ok((found, holders_error))
+    (found, holders_error)
+}
+
+pub fn held(sys: &Sys, pid: u32, wanted: &HashSet<u64>) -> Option<(Instance, Vec<u64>)> {
+    // other users' fd directories are refused here; those are what the helper is asked for
+    let fds = std::fs::read_dir(sys.path(format!("/proc/{pid}/fd"))).ok()?;
+    let (comm, start_ticks) = identity(sys, pid)?;
+    let hits: Vec<u64> = fds
+        .flatten()
+        .filter_map(|e| socket_inode(&std::fs::read_link(e.path()).ok()?))
+        .filter(|n| wanted.contains(n))
+        .collect();
+    // links are read by path, so a pid reused during the read would lend its sockets to the old instance
+    if hits.is_empty() || identity(sys, pid).map(|i| i.1) != Some(start_ticks) {
+        return None;
+    }
+    let instance = Instance { pid, start_ticks, comm };
+    Some((instance, hits))
 }
 
 /// Boot time in Unix seconds and clock ticks per second, to turn `start_ticks` into `start_time` as the process
 /// table does.
-fn clock(sys: &Sys) -> Result<(u64, u64)> {
+pub fn clock(sys: &Sys) -> Result<(u64, u64)> {
     // SAFETY: sysconf has no preconditions.
     let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if clk_tck <= 0 {
@@ -110,7 +133,7 @@ fn clock(sys: &Sys) -> Result<(u64, u64)> {
 }
 
 /// `comm` and `start_ticks` (field 22) from `/proc/<pid>/stat`; `None` once the process is gone.
-fn identity(sys: &Sys, pid: u32) -> Option<(String, u64)> {
+pub fn identity(sys: &Sys, pid: u32) -> Option<(String, u64)> {
     let stat = sys.read_opt(format!("/proc/{pid}/stat"))?;
     // comm may contain spaces and parentheses, so split on the last ")"
     let (head, tail) = stat.rsplit_once(')')?;
@@ -136,7 +159,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::os::unix::fs::symlink;
 
-    use schema::listeners::Protocol;
+    use schema::listeners::{Listener, Protocol};
     use serde_json::json;
 
     use super::*;

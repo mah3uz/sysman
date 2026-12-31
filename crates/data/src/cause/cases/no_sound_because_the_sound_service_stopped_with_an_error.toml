@@ -1,0 +1,17 @@
+words = "there is no sound"
+unit = [
+  { name = "pipewire.service", user = true, description = "PipeWire Multimedia Service", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "12m" },
+  { name = "wireplumber.service", user = true, description = "Multimedia Service Session Manager", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "11m", needs = ["pipewire.service"] },
+]
+log = [{ t_ago = "12m", unit = "pipewire.service", user = true, program = "pipewire", priority = 3, text = "could not load the settings file" }]
+[unread]
+sound = "The sound server did not answer."
+[expect]
+thing = "user:pipewire.service"
+sure = "likely"
+says = ["pipewire.service", "failed"]
+results = ["wireplumber.service"]
+evidence = ["could not load the settings file"]
+tries = ["restart:pipewire.service"]
+unread = ["sound"]
+at_most = 1

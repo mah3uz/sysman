@@ -1,3 +1,6 @@
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
+use gpui_base::TestSupportExt as _;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -6,11 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -33,10 +36,14 @@ use crate::data::source::top_up;
 use crate::screens::processes::Icons;
 use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::layout;
+use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::text::{caption, proportion};
@@ -45,8 +52,6 @@ const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const LIST: Widths = Widths::new(340., 280., 480.);
 const CHART_HEIGHT: f32 = 190.;
-/// The daemon records processes every 10 s.
-const RECORD_INTERVAL_S: f64 = 10.;
 const SUGGESTED_UNITS: usize = 5;
 /// Command names a unit preset lists, so a busy session unit does not make a rule of fifty rows.
 const PRESET_NAMES: usize = 8;
@@ -124,14 +129,14 @@ struct Series {
 
 /// History read for one range and one version of the group list.
 struct Stored {
-    range: Range,
+    period: Period,
     version: u64,
     series: Vec<Series>,
 }
 
-fn load(groups: Vec<Group>, range: Range, to: i64) -> Result<Vec<Series>> {
-    let history = History::open(&db_path())?;
-    let from = to - range.span_s();
+/// `live_from` is where the live trail takes over.
+fn load(groups: Vec<Group>, (from, to): (i64, i64), live_from: i64) -> Result<Vec<Series>> {
+    let history = History::complete_to(&db_path(), live_from)?;
     let procs = history.procs_between(from, to)?;
     groups
         .iter()
@@ -217,12 +222,12 @@ pub struct Groups {
     /// Bumped on every change to the list; history and the live trail follow it.
     version: u64,
     selected: Option<usize>,
-    range: Range,
+    period: Period,
     metric: Metric,
     lens: Lens,
     stored: Option<Stored>,
     loading: bool,
-    attempt: Option<(Range, u64, f64)>,
+    attempt: Option<(Period, u64, f64)>,
     history_error: Option<SharedString>,
     /// Live totals per group at each scan since the list last changed, to reach past the last recorded point.
     trail: Vec<(f64, Vec<Totals>)>,
@@ -268,6 +273,7 @@ impl Groups {
                 Some(format!("{e:#}. Fix or move the file; changes are not saved until then.").into()),
             ),
         };
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
             live,
             list: cx.new(|_| Sidebar::new("groups.left", Side::Left, LIST)),
@@ -278,7 +284,7 @@ impl Groups {
             file_error,
             save_error: None,
             version: 0,
-            range: remembered(Tab::Groups, cx),
+            period: period(Scope::Groups, cx),
             metric: Metric::Memory,
             lens: Lens::Average,
             stored: None,
@@ -324,7 +330,7 @@ impl Groups {
         };
         let t = *t;
         let row = self.groups.iter().map(|g| totals(g, &table.rows)).collect();
-        self.trail.retain(|(at, _)| *at >= t - self.range.span_s() as f64);
+        self.trail.retain(|(at, _)| *at >= self.period.bounds(t).0 as f64);
         self.trail.push((t, row));
         let units = self.live.read(cx).latest.as_ref().and_then(|s| s.cgroups.as_ref());
         self.suggestions = suggest(&self.groups, &table.rows, units);
@@ -332,10 +338,11 @@ impl Groups {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Groups, cx);
         let now = self.now(cx);
-        let stale = self
-            .attempt
-            .is_none_or(|(range, version, at)| range != self.range || version != self.version || now - at > RELOAD_S);
+        let stale = self.attempt.is_none_or(|(period, version, at)| {
+            period != self.period || version != self.version || period.due_unaided(at, now, RELOAD_S)
+        });
         if stale && !self.loading {
             self.load(now, cx);
         }
@@ -345,11 +352,12 @@ impl Groups {
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        let (range, version, groups) = (self.range, self.version, self.groups.clone());
-        self.attempt = Some((range, version, now));
+        let (period, version, groups) = (self.period, self.version, self.groups.clone());
+        self.attempt = Some((period, version, now));
+        let live_from = self.trail.first().map_or(now, |(t, _)| *t) as i64;
         let task = cx
             .background_executor()
-            .spawn(async move { load(groups, range, now as i64) });
+            .spawn(async move { load(groups, period.bounds(now), live_from) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -357,7 +365,11 @@ impl Groups {
                 match result {
                     Ok(series) => {
                         this.history_error = None;
-                        this.stored = Some(Stored { range, version, series });
+                        this.stored = Some(Stored {
+                            period,
+                            version,
+                            series,
+                        });
                     }
                     Err(e) => this.history_error = Some(format!("History unavailable: {e}").into()),
                 }
@@ -369,13 +381,12 @@ impl Groups {
     }
 
     fn merge(&mut self, now: f64) {
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
         let stored = self
             .stored
             .as_ref()
-            .filter(|s| s.range == self.range && s.version == self.version);
+            .filter(|s| s.period == self.period && s.version == self.version);
         let start = self.trail.first().map_or(f64::INFINITY, |(t, _)| *t);
         self.merged = (0..self.groups.len())
             .map(|i| {
@@ -389,29 +400,21 @@ impl Groups {
                     series.map_or(&[][..], |s| &s.rss),
                     start,
                     points(|t| t.rss as f64),
-                    from,
+                    (from, to),
                     self.width_s,
                 );
                 let cpu = top_up(
                     series.map_or(&[][..], |s| &s.cpu),
                     start,
                     points(|t| t.cpu),
-                    from,
+                    (from, to),
                     self.width_s,
                 );
                 (rss.into(), cpu.into())
             })
             .collect();
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.chart_version += 1;
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Groups, range, cx);
-            self.refresh(cx);
-        }
     }
 
     /// Applies a change to the list, saves the file and starts the history and live trail afresh.
@@ -527,19 +530,19 @@ impl Groups {
             return;
         };
         let screen = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let screen = screen.clone();
-            alert
-                .title(SharedString::from(format!("Delete “{name}”?")))
-                .description("The group and its rules are removed from groups.toml. Recorded history is kept.")
-                .ok_text("Delete")
-                .ok_variant(ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    screen.update(cx, |this, cx| this.delete(i, cx)).ok();
-                    true
-                })
-        });
+        Confirm {
+            title: format!("Delete “{name}”?").into(),
+            explain: "The group and its rules are removed from groups.toml. Recorded history is kept.".into(),
+            action: "Delete",
+            danger: true,
+        }
+        .ask(
+            move |_, cx| {
+                screen.update(cx, |this, cx| this.delete(i, cx)).ok();
+            },
+            window,
+            cx,
+        );
     }
 
     fn total_ram(&self, cx: &App) -> Option<u64> {
@@ -571,15 +574,6 @@ fn total_ram(live: &Entity<Live>, cx: &App) -> Option<u64> {
         .filter(|&b| b > 0)
 }
 
-/// The desktop icon index once it has loaded, else an empty one.
-fn icon_index(cx: &App) -> Arc<IconIndex> {
-    cx.try_global::<Icons>().map(|i| i.0.clone()).unwrap_or_default()
-}
-
-fn dot(color: Hsla, size: f32) -> Div {
-    div().flex_shrink_0().size(rem_px(size)).rounded_full().bg(color)
-}
-
 fn share(part: f64, whole: Option<u64>) -> String {
     match whole {
         Some(whole) => format!("{:.1}%", part / whole as f64 * 100.),
@@ -589,7 +583,6 @@ fn share(part: f64, whole: Option<u64>) -> String {
 
 impl Groups {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
         let t = theme(cx);
         div()
             .flex()
@@ -601,16 +594,18 @@ impl Groups {
             .pb(rem_px(12.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(rem_px(4.))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .child(div().text_size(rem_px(17.)).font_weight(t.weight_semibold).child("Groups"))
+                            .children(views::switch(Tab::Processes, cx))
                             .child(
                                 div()
                                     .id("groups-info")
@@ -630,15 +625,16 @@ impl Groups {
                         cx,
                     )),
             )
-            .child(div().flex_1())
             .when(self.loading, |d| d.child(caption("Loading…", cx)))
-            .child(range_picker(
-                self.range,
-                move |range, _, cx| {
-                    this.update(cx, |g, cx| g.set_range(range, cx)).ok();
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(rem_px(4.))
+                    .child(range_picker(Scope::Groups))
+                    .children(not_kept(Scope::Groups, cx)),
+            )
             .child(
                 Button::new("new-group")
                     .small()
@@ -673,7 +669,7 @@ impl Groups {
             .get(i)
             .map(|m| m.0.clone())
             .unwrap_or_else(|| Rc::from(Vec::new()));
-        let gap = (self.width_s as f64 * 1.5).max(RECORD_INTERVAL_S * 2.5);
+        let gap = self.live.read(cx).gap_s("processes", self.width_s as f64);
         let peak = reduce(&rss, self.span, self.width_s as f64, Lens::Peak);
         let mut spark = Sparkline::new(("group-spark", i), rss, tint, self.span, self.width_s as f64, gap);
         if let Some(peak) = peak {
@@ -682,6 +678,14 @@ impl Groups {
         hairline(
             div()
                 .id(("group", i))
+                .map(|d| {
+                    menu_by_key(crate::ui::widgets::ring::stop(
+                        d,
+                        format!("{}, {detail}", group.name),
+                        t.blue,
+                    ))
+                })
+                .aria_selected(selected)
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -689,7 +693,8 @@ impl Groups {
                 .px(t.card_padding_x)
                 .rounded(t.card_radius)
                 .bg(if selected { t.card_hover } else { t.card })
-                .border_color(if selected { tint.opacity(0.55) } else { t.hairline }),
+                .border_color(if selected { tint.opacity(0.55) } else { t.hairline })
+                .test_support(),
             t.hairline_width,
         )
         .hover(move |s| s.bg(t.card_hover))
@@ -869,6 +874,7 @@ impl Groups {
                 .xsmall()
                 .icon(Icon::new(IconName::Plus))
                 .label("Add")
+                .accessibility_label(format!("Add group {}", s.group.name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = this.suggestions.get(k) {
                         let group = s.group.clone();
@@ -912,7 +918,7 @@ impl Groups {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Trash))
-                    .tooltip("Delete")
+                    .map(|b| crate::ui::widgets::button::named(b, "Delete"))
                     .on_click(cx.listener(move |this, _, window, cx| this.confirm_delete(i, window, cx))),
             )
     }
@@ -939,7 +945,7 @@ impl Groups {
             Lens::Average => "average",
             Lens::Peak => "peak",
         };
-        let over = format!("{lens_word} over {}", self.range.label());
+        let over = format!("{lens_word} over {}", self.period.label());
         let (headline_label, headline, under) = match self.metric {
             Metric::Memory => (
                 "Share of RAM",
@@ -995,7 +1001,7 @@ impl Groups {
                     )
                     .child(
                         div()
-                            .text_size(rem_px(34.))
+                            .text_size(t.figure)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
                             .child(headline),
@@ -1021,12 +1027,14 @@ impl Groups {
                         "Processes running now",
                     )),
             );
-        let gap = (width * 1.5).max(RECORD_INTERVAL_S * 2.5);
+        let gap = self.live.read(cx).gap_s("processes", width);
         let (data, unit, label) = match self.metric {
             Metric::Memory => (rss, Unit::Bytes, "Memory"),
             Metric::Cpu => (cpu, Unit::Percent, "CPU"),
         };
         let chart = TrendChart::new(self.chart.clone(), self.chart_version, self.span, width, gap)
+            .picks(Scope::Groups)
+            .reading(self.loading)
             .line(data, tint, label)
             .unit(unit)
             .y(YScale::Zero)
@@ -1213,7 +1221,7 @@ impl Groups {
                         .flex_row()
                         .items_center()
                         .gap(rem_px(6.))
-                        .child(app_icon(&p.comm, &p.cmdline, &self.icons, 16., cx))
+                        .child(app_icon((*p).into(), &self.icons, 18.))
                         .child(
                             div()
                                 .min_w_0()
@@ -1282,6 +1290,7 @@ impl Render for Groups {
             cx.defer_in(window, move |this, window, cx| this.open_editor(target, window, cx));
         }
         let header = self.header(cx).into_any_element();
+        layout::place(Some(&self.list), None, window, cx);
         let sidebar = sidebar::showing(&self.list, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.list, sidebar, window, cx);
         let detail = match self.selected {
@@ -1292,7 +1301,7 @@ impl Render for Groups {
                 .flex_col()
                 .items_center()
                 .gap(rem_px(6.))
-                .child(Icon::new(IconName::Layers).size(rem_px(28.)).text_color(theme(cx).text_tertiary))
+                .child(Icon::new(IconName::Layers).size(rem_px(28.)).text_color(theme(cx).faint))
                 .child(
                     div()
                         .text_size(theme(cx).panel_title)
@@ -1325,7 +1334,7 @@ impl Render for Groups {
                     .px(t.page_padding)
                     .pb(rem_px(6.))
                     .text_size(t.caption)
-                    .text_color(t.orange)
+                    .text_color(t.ink(t.orange))
                     .child(n)
             }))
             .child(
@@ -1511,6 +1520,7 @@ impl Editor {
                             d.bg(t.card_hover).text_color(t.text_secondary)
                         }
                     })
+                    .map(|d| stop(d, "Negate this condition", t.blue).aria_selected(row.not))
                     .child("NOT")
                     .tooltip(|window, cx| Tooltip::new("Negate this condition").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1518,7 +1528,8 @@ impl Editor {
                             r.not = !r.not;
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .test_support(),
             )
             .child(
                 Button::new(("field", id))
@@ -1576,7 +1587,7 @@ impl Editor {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Remove condition")
+                    .map(|b| crate::ui::widgets::button::named(b, "Remove condition"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.rows.retain(|r| r.id != id);
                         cx.notify();
@@ -1588,7 +1599,7 @@ impl Editor {
         let t = theme(cx);
         let tint = colour(self.colour, t);
         let table = self.feed.read(cx).table().map_or(&[][..], |t| t.rows.as_slice());
-        let icons = icon_index(cx);
+        let icons = Icons::index(cx);
         let mut caught: Vec<&Process> = table.iter().filter(|p| draft.matches_process(p)).collect();
         caught.sort_by(|a, b| b.rss_bytes.cmp(&a.rss_bytes).then(a.pid.cmp(&b.pid)));
         let rss: u64 = caught.iter().map(|p| p.rss_bytes).sum();
@@ -1598,7 +1609,7 @@ impl Editor {
                 .flex()
                 .flex_row()
                 .gap(rem_px(6.))
-                .text_color(t.orange)
+                .text_color(t.ink(t.orange))
                 .child("No conditions yet: this group matches nothing.")
         } else {
             div().flex().flex_row().gap(rem_px(6.)).child(format!(
@@ -1647,7 +1658,7 @@ impl Editor {
                             .text_size(rem_px(12.))
                             .font_features(t.numbers.clone())
                             .when(k % 2 == 1, |d| d.bg(t.wash.opacity(0.03)))
-                            .child(app_icon(&p.comm, &p.cmdline, &icons, 14., cx))
+                            .child(app_icon((*p).into(), &icons, 16.))
                             .child(
                                 div()
                                     .w(rem_px(130.))
@@ -1720,11 +1731,13 @@ impl Render for Editor {
                     .items_center()
                     .justify_center()
                     .when(selected, |d| d.border_2().border_color(t.text))
+                    .map(|d| stop(d, format!("{c:?}"), t.blue).aria_selected(selected))
                     .child(dot(colour(c, t), 14.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.colour = c;
                         cx.notify();
                     }))
+                    .test_support()
             }));
         div()
             .flex()
@@ -1740,7 +1753,7 @@ impl Render for Editor {
                     .child(div().flex_1().child(Input::new(&self.name)))
                     .child(swatches),
             )
-            .children(problem.map(|p| caption(p, cx).text_color(t.orange)))
+            .children(problem.map(|p| caption(p, cx).text_color(t.ink(t.orange))))
             .child(caption_label("Membership", cx))
             .child(
                 div()
@@ -1864,7 +1877,7 @@ impl Render for Renamer {
             .flex_col()
             .gap(rem_px(10.))
             .child(Input::new(&self.name))
-            .children(problem.map(|p| caption(p, cx).text_color(t.orange)))
+            .children(problem.map(|p| caption(p, cx).text_color(t.ink(t.orange))))
             .child(
                 div()
                     .flex()

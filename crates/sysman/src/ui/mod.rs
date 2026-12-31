@@ -2,10 +2,29 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
+pub mod actions;
+pub mod ask;
+pub mod ask_window;
+pub mod closing;
+pub mod context;
+pub mod did;
+pub mod events;
+pub mod keys_sheet;
+pub mod looks;
+pub mod lookup;
+#[cfg(test)]
+mod named;
+pub mod now;
+pub mod palette;
+pub mod places;
+pub mod raise;
+pub mod requests;
 pub mod settings;
 pub mod shell;
 pub mod theme;
+pub mod views;
 pub mod widgets;
+pub mod windows;
 
 gpui_kit_assets::icon_assets!(
     AppIcons,
@@ -37,6 +56,9 @@ gpui_kit_assets::icon_assets!(
         ChevronDown,
         MemoryStick,
         FileText,
+        ClipboardList,
+        Bookmark,
+        Folder,
         AppWindow,
         SquareTerminal,
         Wifi,
@@ -98,11 +120,44 @@ gpui_kit_assets::icon_assets!(
         Copy,
         Radio,
         Sparkles,
+        Building2,
+        CircleX,
         TrendingUp,
         ChartColumn,
         Skull,
         Columns3,
         CircleStop,
+        Paperclip,
+        Camera,
+        Image,
+        CircleSlash,
+        LifeBuoy,
+        Hand,
+        Router,
+        User,
+        KeyRound,
+        Hourglass,
+        Unplug,
+        Link,
+        Unlink,
+        Film,
+        Image,
+        Music,
+        Archive,
+        ListChecks,
+        FileCode,
+        ScrollText,
+        MessageCircleQuestionMark,
+        ChartGantt,
+        PictureInPicture2,
+        RotateCcw,
+        Eye,
+        Map,
+        FolderOpen,
+        ExternalLink,
+        ArrowRight,
+        Check,
+        TriangleAlert,
     ]
 );
 

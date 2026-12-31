@@ -1,22 +1,27 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
 
-use super::inspector::heading;
 use super::{Logs, model};
 use crate::charts::format::{bytes, temperature};
 use crate::charts::sparkline::Sparkline;
 use crate::data::history::{Bucket, History, ProcField, bucket_width, db_path};
 use crate::data::why;
-use crate::ui::shell::{Focus, Tab, navigate};
-use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::context::Link;
+use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View;
+use crate::ui::widgets::inspector::{actions, section};
+use crate::ui::widgets::text::caption;
+use crate::ui::widgets::timeline::ends;
 
 /// How far either side of an entry the inspector's charts reach.
 pub(super) const AROUND_S: i64 = 600;
@@ -73,7 +78,7 @@ pub(super) struct Read {
 }
 
 pub(super) fn read(ask: &Ask) -> Read {
-    let Ok(history) = History::open(&db_path()) else {
+    let Ok(history) = History::complete_to(&db_path(), ask.span.1) else {
         return Read::default();
     };
     let (from, to) = ask.span;
@@ -102,6 +107,37 @@ pub(super) fn read(ask: &Ask) -> Read {
         temp: series("/cpu/temp_c"),
         process,
         why,
+    }
+}
+
+impl Read {
+    /// What the charts show, in words: each value at the last mark, and its highest.
+    pub fn lines(&self, ask: &Ask, tz: &TimeZone) -> Vec<String> {
+        let us = |s: i64| s.max(0) as u64 * 1_000_000;
+        let clock = |s: i64| model::clock(us(s), "%H:%M", tz);
+        let width_s = step(&self.cpu).or_else(|| step(&self.temp)).unwrap_or(60.);
+        let line = |name: &str, data: &[Bucket], show: &dyn Fn(f64) -> String| {
+            let top = data.iter().max_by(|a, b| a.max.total_cmp(&b.max))?;
+            let highest = format!("highest {} at {}", show(top.max), clock(top.t));
+            Some(match value_at(data, ask.at(), width_s) {
+                Some(v) => format!("{name}: {} at {}, {highest}", show(v), clock(ask.at())),
+                None => format!("{name}: {highest}"),
+            })
+        };
+        let percent = |v: f64| format!("{v:.0}%");
+        let process = self.process.as_ref();
+        let values = [
+            line("CPU use", &self.cpu, &percent),
+            line("Memory in use", &self.mem, &percent),
+            line("CPU temperature", &self.temp, &|v| temperature(v, 0)),
+            process.and_then(|(name, data)| line(name, data, &bytes)),
+        ];
+        let mut out: Vec<String> = values.into_iter().flatten().collect();
+        if !out.is_empty() {
+            out.insert(0, format!("From {} to {}", clock(ask.span.0), clock(ask.span.1)));
+        }
+        out.extend(self.why.clone());
+        out
     }
 }
 
@@ -240,9 +276,18 @@ fn chart(
     recorded: &Recorded,
     width_s: f64,
     height: f32,
-    t: &Theme,
+    tz: &TimeZone,
+    cx: &App,
 ) -> Div {
+    let t = theme(cx);
     let (from, to) = recorded.ask.span;
+    let us = |s: i64| s.max(0) as u64 * 1_000_000;
+    let pattern = if model::same_day(us(from), us(to), tz) {
+        "%H:%M"
+    } else {
+        "%b %-d %H:%M"
+    };
+    let time = |s: i64| model::clock(us(s), pattern, tz);
     let empty = data.is_empty();
     let rules = recorded.ask.marks.iter().map(|&m| {
         let f = ((m - from) as f32 / (to - from).max(1) as f32).clamp(0., 1.);
@@ -297,7 +342,8 @@ fn chart(
                     d.child(
                         Sparkline::new(id, data, colour, (from as f64, to as f64), width_s, width_s * 3.)
                             .compact(px(height))
-                            .fit(),
+                            .fit()
+                            .dot_at(recorded.ask.at() as f64),
                     )
                 })
                 // the sparkline leaves 4 px at its right edge, so the rules share its scale
@@ -311,12 +357,21 @@ fn chart(
                         .children(rules),
                 ),
         )
+        .child(ends(time(from), time(to), cx).mr(px(4.)))
 }
 
 /// CPU, memory and CPU temperature (and the process's own memory, if any): in one row when `wide`, else two columns.
-pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: f32, t: &Theme) -> AnyElement {
+pub(super) fn charts(
+    id: &'static str,
+    recorded: &Recorded,
+    wide: bool,
+    height: f32,
+    tz: &TimeZone,
+    cx: &App,
+) -> AnyElement {
+    let t = theme(cx);
     let Some(data) = recorded.data() else {
-        return div().h(px(height + 18.)).into_any_element();
+        return caption("Reading…", cx).h(px(height + 18.)).into_any_element();
     };
     if data.is_empty() {
         return div()
@@ -338,7 +393,8 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
             recorded,
             w,
             height,
-            t,
+            tz,
+            cx,
         ),
         chart(
             (id, 1usize).into(),
@@ -349,7 +405,8 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
             recorded,
             w,
             height,
-            t,
+            tz,
+            cx,
         ),
         chart(
             (id, 2usize).into(),
@@ -360,7 +417,8 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
             recorded,
             w,
             height,
-            t,
+            tz,
+            cx,
         ),
     ];
     if let Some((label, rss)) = &data.process {
@@ -373,7 +431,8 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
             recorded,
             w,
             height,
-            t,
+            tz,
+            cx,
         ));
     }
     let grid = div()
@@ -405,16 +464,14 @@ pub(super) fn charts(id: &'static str, recorded: &Recorded, wide: bool, height: 
 
 /// "Open in Explorer at 20:31", which opens Explorer's window around that moment.
 pub(super) fn open_in_explorer(id: &'static str, t_s: i64, logs: &Logs) -> Button {
-    let label = format!(
-        "Open in Explorer at {}",
-        model::clock(t_s.max(0) as u64 * 1_000_000, "%H:%M", &logs.tz)
-    );
+    let at_us = t_s.max(0) as u64 * 1_000_000;
+    let label = format!("Open in Explorer at {}", model::clock(at_us, "%H:%M", &logs.tz));
     Button::new(id)
         .ghost()
         .xsmall()
         .icon(Icon::new(IconName::Activity))
         .label(label)
-        .on_click(move |_, _, cx| navigate(Tab::Explorer, Some(Focus::Time { t: t_s }), cx))
+        .on_click(move |_, _, cx| navigate(Tab::Explorer, View::Main, Link::at(at_us), cx))
 }
 
 impl Logs {
@@ -441,26 +498,12 @@ impl Logs {
 
     /// The inspector's section: the charts, or why there are none, with the link to Explorer.
     pub(super) fn recorded_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = theme(cx);
         let recorded = self.entry_rec.as_ref()?;
         let at = recorded.ask.at();
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem_px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_y(rem_px(4.))
-                        .child(heading("What sysman recorded", t))
-                        .child(div().flex_1().min_w(rem_px(8.)))
-                        .child(open_in_explorer("logs-entry-explorer", at, self)),
-                )
-                .child(charts("logs-entry-chart", recorded, false, 26., t))
+            section(IconName::ChartLine, "What sysman recorded", cx)
+                .child(charts("logs-entry-chart", recorded, false, 26., &self.tz, cx))
+                .child(actions().child(open_in_explorer("logs-entry-explorer", at, self)))
                 .into_any_element(),
         )
     }

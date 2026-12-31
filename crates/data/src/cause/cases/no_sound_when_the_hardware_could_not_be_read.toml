@@ -1,0 +1,10 @@
+words = "no sound"
+sound_output = { id = "sound:output", label = "x", kind = "x" }
+without = ["user:pipewire.service", "user:wireplumber.service"]
+[unread]
+hardware = "This system shows no hardware, as in a container"
+sound = "No sound server is running"
+[expect]
+outcome = "not_read"
+present = ["sound"]
+unread = ["hardware", "sound"]

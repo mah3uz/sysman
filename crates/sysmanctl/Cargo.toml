@@ -1,0 +1,24 @@
+[package]
+name = "sysmanctl"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+sysman-config.workspace = true
+sysman-data.workspace = true
+redact.workspace = true
+journal.workspace = true
+anyhow.workspace = true
+jiff.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "param", "process", "stdio"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+schema.workspace = true
+
+[dev-dependencies]
+sysman-data = { workspace = true, features = ["test-support"] }
+tempfile = "3"

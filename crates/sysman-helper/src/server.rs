@@ -1,28 +1,42 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use schema::helper::{Reading, Request, Sockets, Status};
-use serde_json::json;
+use schema::helper::{self, Reading, Request, Sockets, Status};
+use schema::open_files::{self, Answer, Deleted, Query};
+use serde::Serialize;
+use serde_json::{Value, json};
 
+use crate::flows::Flows;
 use crate::net::Net;
-use crate::{procs, rapl, smart};
+use crate::on_demand::OnDemand;
+use crate::{procs, rapl, smart, startup};
 
 const MIN_GAP: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 8;
-const MAX_LINE: u64 = 256;
+// the longest path as JSON, every byte of it escaped
+const MAX_LINE: u64 = 32 << 10;
+const MAX_NUMBERS: usize = 256;
+const WALK_LIMIT: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
+pub const FLOWS_IDLE: Duration = Duration::from_secs(120);
 
 /// Every data source; each one that fails is reported in `status` and leaves the others working.
 pub struct Sources {
     pub root: PathBuf,
     pub net: Result<Net, String>,
+    pub flows: OnDemand<Result<Flows, String>>,
     pub smart: Arc<Mutex<smart::Latest>>,
+    /// Held while walking every process, so that a walk stuck in the kernel stops only later ones of its kind.
+    pub open_files: Mutex<()>,
+    /// As `open_files`, for walking every home folder.
+    pub startup: Mutex<()>,
 }
 
 impl Sources {
@@ -58,12 +72,20 @@ impl Sources {
             },
         );
         set("net", self.net.as_ref().map(drop).map_err(Clone::clone));
+        let flows = self.flows.running();
+        let flows = flows.as_ref().and_then(|f| f.get());
+        if let Some(flows) = flows {
+            set("flows", flows.as_ref().map(drop).map_err(Clone::clone));
+        }
         // some drives read and others not: the feature works, and the reason for the rest is kept
         if let (true, Some(e)) = (smart_ok, smart_error) {
             errors.insert("smart".into(), e);
         }
         if let Ok(Net { missing: Some(e), .. }) = &self.net {
             errors.insert("net".into(), e.clone());
+        }
+        if let Some(Ok(Flows { missing: Some(e), .. })) = flows {
+            errors.insert("flows".into(), e.clone());
         }
         Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -84,7 +106,77 @@ impl Sources {
     pub fn sockets(&self) -> Result<Sockets, String> {
         Ok(Sockets {
             processes: procs::sockets(&self.root)?,
+            total: None,
         })
+    }
+
+    pub fn connections(&self) -> Result<Sockets, String> {
+        procs::connections(&self.root)
+    }
+
+    pub fn open(&self, pid: u32, start_ticks: u64) -> Result<Answer, String> {
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
+            open_files::open_of(&self.root, pid, start_ticks, stop).map_err(|e| e.to_string())
+        })?
+    }
+
+    pub fn users(&self, of: &Query) -> Result<Answer, String> {
+        check(of)?;
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
+            open_files::users_of(&self.root, of, stop)
+        })?
+    }
+
+    pub fn deleted(&self) -> Result<Deleted, String> {
+        one_at_a_time(&self.open_files, WALK_LIMIT, |stop| {
+            open_files::deleted_held(&self.root, stop)
+        })
+    }
+
+    pub fn startup(&self) -> Result<schema::startup::Answer, String> {
+        one_at_a_time(&self.startup, WALK_LIMIT, |stop| startup::read(&self.root, stop))?
+    }
+
+    pub fn flows(&self) -> Result<helper::Flows, String> {
+        self.flows
+            .ask()
+            .map_err(|e| format!("starting the idle thread: {e}"))?
+            .get_or_init(|| Flows::load().map_err(|e| format!("{e:#}")))
+            .as_ref()?
+            .read()
+            .map_err(|e| format!("{e:#}"))
+    }
+}
+
+fn one_at_a_time<T>(
+    walking: &Mutex<()>,
+    limit: Duration,
+    walk: impl FnOnce(&dyn Fn() -> bool) -> T,
+) -> Result<T, String> {
+    let asked = Instant::now();
+    let _walking = loop {
+        match walking.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(TryLockError::WouldBlock) if asked.elapsed() < limit => thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => {
+                return Err("an earlier request of this kind is still waiting for a process or a disk".into());
+            }
+        }
+    };
+    let deadline = Instant::now() + limit;
+    Ok(walk(&|| Instant::now() >= deadline))
+}
+
+fn check(of: &Query) -> Result<(), String> {
+    match of {
+        Query::Below(place) if !place.path.is_absolute() => Err("the folder's path must be absolute".into()),
+        Query::Device {
+            numbers, filesystems, ..
+        } if numbers.len() + filesystems.len() > MAX_NUMBERS => {
+            Err(format!("at most {MAX_NUMBERS} device numbers at once"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -114,7 +206,8 @@ pub fn serve(listener: UnixListener, sources: Arc<Sources>) {
         }
         let (sources, counter) = (sources.clone(), active.clone());
         let spawned = thread::Builder::new().name("client".into()).spawn(move || {
-            let _ = client(stream, &sources);
+            // a panic must not use up one of the few places for good
+            let _ = catch_unwind(AssertUnwindSafe(|| client(stream, &sources)));
             counter.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -144,29 +237,41 @@ fn client(stream: UnixStream, sources: &Sources) -> std::io::Result<()> {
 }
 
 fn answer(line: &str, sources: &Sources) -> String {
+    fn or_error<T: Serialize>(found: Result<T, String>) -> serde_json::Result<Value> {
+        match found {
+            Ok(answer) => serde_json::to_value(answer),
+            Err(e) => Ok(json!({ "error": e })),
+        }
+    }
     let reply = match serde_json::from_str::<Request>(line) {
         Ok(Request::Status) => serde_json::to_value(sources.status()),
         Ok(Request::Read) => serde_json::to_value(sources.read()),
-        Ok(Request::Sockets) => match sources.sockets() {
-            Ok(s) => serde_json::to_value(s),
-            Err(e) => Ok(json!({ "error": e })),
-        },
-        Err(_) => Ok(json!({"error": r#"expected {"cmd":"status"}, {"cmd":"read"} or {"cmd":"sockets"}"#})),
+        Ok(Request::Sockets) => or_error(sources.sockets()),
+        Ok(Request::Connections) => or_error(sources.connections()),
+        Ok(Request::Flows) => or_error(sources.flows()),
+        Ok(Request::Open { pid, start_ticks }) => or_error(sources.open(pid, start_ticks)),
+        Ok(Request::Users { of }) => or_error(sources.users(&of)),
+        Ok(Request::Deleted) => or_error(sources.deleted()),
+        Ok(Request::Startup) => or_error(sources.startup()),
+        Err(_) => Ok(json!({
+            "error": r#"expected {"cmd":"status"}, {"cmd":"read"}, {"cmd":"sockets"}, {"cmd":"connections"}, {"cmd":"flows"}, {"cmd":"open"}, {"cmd":"users"}, {"cmd":"deleted"} or {"cmd":"startup"}"#
+        })),
     };
     reply.unwrap_or_else(|e| json!({"error": e.to_string()})).to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
 
     fn sources(root: &std::path::Path) -> Sources {
         Sources {
             root: root.to_path_buf(),
             net: Err("loading: Operation not permitted".into()),
+            flows: OnDemand::new(FLOWS_IDLE),
             smart: Arc::default(),
+            open_files: Mutex::default(),
+            startup: Mutex::default(),
         }
     }
 
@@ -197,6 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn flows_start_on_request_and_say_why_they_are_off() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let status = s.status();
+        assert!(!status.features.contains_key("flows") && !status.errors.contains_key("flows"));
+        assert!(s.flows.running().is_none(), "status must not start them");
+
+        let off = || Err("loading: Operation not permitted".to_string());
+        s.flows.ask().unwrap().get_or_init(off);
+        let status = s.status();
+        assert!(!status.features["flows"]);
+        assert_eq!(status.errors["flows"], "loading: Operation not permitted");
+        assert_eq!(s.flows(), Err("loading: Operation not permitted".to_string()));
+    }
+
+    #[test]
     fn unknown_requests_get_an_error_not_a_disconnect() {
         let root = tempfile::tempdir().unwrap();
         let s = sources(root.path());
@@ -207,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn sockets_answer_carries_pid_start_and_inodes_and_nothing_else() {
+    fn socket_answers_carry_pid_start_and_inodes_and_nothing_else() {
         // the socket's group may read this; any extra field widens what the helper reveals as root
         let root = tempfile::tempdir().unwrap();
         let p = root.path().join("proc/9");
@@ -219,22 +340,171 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink("socket:[31337]", p.join("fd/3")).unwrap();
         std::os::unix::fs::symlink("/etc/shadow", p.join("fd/4")).unwrap();
-        let ask =
-            || -> Value { serde_json::from_str(&answer("{\"cmd\":\"sockets\"}\n", &sources(root.path()))).unwrap() };
-        assert!(
-            ask()["error"].as_str().unwrap().contains("proc/1/net"),
-            "without the host's tables to filter by there is no answer"
-        );
+        std::os::unix::fs::symlink("socket:[4242]", p.join("fd/5")).unwrap();
+        let ask = |cmd: &str| -> Value {
+            serde_json::from_str(&answer(&format!("{{\"cmd\":\"{cmd}\"}}\n"), &sources(root.path()))).unwrap()
+        };
+        for cmd in ["sockets", "connections"] {
+            assert!(
+                ask(cmd)["error"].as_str().unwrap().contains("proc/1/net"),
+                "without the host's tables to filter by {cmd} has no answer"
+            );
+        }
         let net = root.path().join("proc/1/net");
         std::fs::create_dir_all(&net).unwrap();
         std::fs::write(
             net.join("tcp"),
-            "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A 0:0 0:0 0 0 0 31337 1\n",
+            "  sl  local_address rem_address   st\n   0: 00000000:0016 00000000:0000 0A 0:0 0:0 0 0 0 31337 1\n   1: 0F02000A:D2F0 2A01A8C0:01BB 01 0:0 0:0 0 0 0 4242 1\n",
         )
         .unwrap();
-        assert_eq!(
-            ask(),
-            serde_json::json!({"processes": [{"pid": 9, "start_ticks": 555, "inodes": [31337]}]})
+        for (cmd, inode) in [("sockets", 31337), ("connections", 4242)] {
+            assert_eq!(
+                ask(cmd),
+                json!({"processes": [{"pid": 9, "start_ticks": 555, "inodes": [inode]}]}),
+                "{cmd}"
+            );
+        }
+    }
+
+    fn open_file_tree(root: &std::path::Path) {
+        let p = root.join("proc/9");
+        for d in ["fd", "fdinfo", "ns"] {
+            std::fs::create_dir_all(p.join(d)).unwrap();
+        }
+        let write = |name: &str, text: &str| std::fs::write(p.join(name), text).unwrap();
+        write("stat", "9 (x) S 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 1 1 0\n");
+        write("status", "Name:\tx\nUid:\t1001\t1001\t1001\t1001\n");
+        write("mountinfo", "20 1 8:1 / / rw - nfs4 server:/ rw\n");
+        write("maps", "");
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, p.join(name)).unwrap();
+        link("mnt:[1]", "ns/mnt");
+        link("/", "root");
+        for (fd, target) in [("3", "/srv/a/x"), ("4", "/home/someone/private")] {
+            link(target, &format!("fd/{fd}"));
+            write(&format!("fdinfo/{fd}"), "pos:\t0\nflags:\t0100000\nmnt_id:\t20\n");
+        }
+    }
+
+    #[test]
+    fn users_of_a_folder_names_nothing_outside_it() {
+        let root = tempfile::tempdir().unwrap();
+        open_file_tree(root.path());
+        let s = sources(root.path());
+        let ask = |line: &str| -> Value { serde_json::from_str(&answer(line, &s)).unwrap() };
+        let reply = ask(r#"{"cmd":"users","of":{"below":{"mount":20,"fs":[8,1],"path":"/srv/a"}}}"#);
+        let missed = json!({"unread": 0, "unreached": 0, "unchecked": 0, "hidden": true});
+        let mut want = json!({"processes": [{"pid": 9, "start_ticks": 555, "uid": 1001, "entries": [
+            {"use": "read", "kind": "file", "fd": 3, "path": "/srv/a/x", "dev": [8, 1], "deleted": false, "mount": 20}
+        ]}]});
+        want.as_object_mut()
+            .unwrap()
+            .extend(missed.as_object().unwrap().clone());
+        assert_eq!(reply, want);
+        let reply = ask(r#"{"cmd":"open","pid":9,"start_ticks":554}"#);
+        assert!(
+            reply["error"].as_str().unwrap().contains("ended"),
+            "a reused pid: {reply}"
         );
+        let reply = ask(r#"{"cmd":"open","pid":9,"start_ticks":555}"#);
+        assert_eq!(reply["processes"][0]["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(ask(r#"{"cmd":"deleted"}"#)["files"], json!([]));
+    }
+
+    #[test]
+    fn a_target_is_checked_before_any_process_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let of = |of: Value| s.users(&serde_json::from_value(of).unwrap()).unwrap_err();
+        assert!(of(json!({"below": {"mount": 1, "fs": [8, 1], "path": "srv"}})).contains("absolute"));
+        let many = vec![[8, 1]; MAX_NUMBERS + 1];
+        assert!(of(json!({"device": {"block": true, "numbers": many}})).contains("at most"));
+        let not_a_query: Value = serde_json::from_str(&answer(r#"{"cmd":"users","of":{"path":"/x"}}"#, &s)).unwrap();
+        assert!(not_a_query["error"].as_str().unwrap().starts_with("expected "));
+    }
+
+    #[test]
+    fn the_longest_folder_fits_a_request() {
+        let path = "\u{1}".repeat(4096);
+        let place = open_files::Place {
+            mount: u32::MAX,
+            fs: open_files::Dev(u32::MAX, u32::MAX),
+            path: path.into(),
+        };
+        let line = serde_json::to_string(&Request::Users {
+            of: Query::Below(place),
+        })
+        .unwrap();
+        assert!((line.len() as u64) < MAX_LINE, "{}", line.len());
+    }
+
+    #[test]
+    fn a_walk_stuck_in_the_kernel_blocks_only_its_own_kind_and_not_for_ever() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let stuck = s.open_files.lock().unwrap();
+        let limit = Duration::from_millis(100);
+        thread::scope(|scope| {
+            let late = scope.spawn(|| one_at_a_time(&s.open_files, limit, |_| ()));
+            assert!(late.join().unwrap().unwrap_err().contains("still waiting"));
+        });
+        s.status();
+        drop(stuck);
+        let mut walks = 0;
+        one_at_a_time(&s.open_files, limit, |stop| {
+            while !stop() {
+                walks += 1;
+            }
+        })
+        .unwrap();
+        assert!(walks > 0, "a walk that is not stuck ends by itself");
+    }
+
+    #[test]
+    fn startup_takes_nothing_from_the_client_and_says_why_it_has_no_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let s = sources(root.path());
+        let ask = |line: &str| -> Value { serde_json::from_str(&answer(line, &s)).unwrap() };
+        assert!(
+            ask(r#"{"cmd":"startup"}"#)["error"]
+                .as_str()
+                .unwrap()
+                .contains("etc/passwd")
+        );
+        std::fs::create_dir(root.path().join("etc")).unwrap();
+        std::fs::write(root.path().join("etc/passwd"), "").unwrap();
+        std::fs::write(root.path().join("secret"), "x").unwrap();
+        let nothing = json!({"items": [], "unreadable": []});
+        assert_eq!(ask(r#"{"cmd":"startup"}"#), nothing);
+        assert_eq!(ask(r#"{"cmd":"startup","path":"/secret","home":"/","uid":0}"#), nothing);
+    }
+
+    #[test]
+    fn a_panic_does_not_use_up_a_place_for_good() {
+        let root = tempfile::tempdir().unwrap();
+        let s = Arc::new(sources(root.path()));
+        let smart = s.smart.clone();
+        let _ = thread::spawn(move || {
+            let _held = smart.lock().unwrap();
+            panic!("poisons the lock, so that every status request panics");
+        })
+        .join();
+        let socket = root.path().join("helper.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || serve(listener, s));
+        let ask = |cmd: &str| {
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.write_all(format!("{{\"cmd\":\"{cmd}\"}}\n").as_bytes()).unwrap();
+            let mut reply = String::new();
+            let _ = BufReader::new(stream).read_line(&mut reply);
+            reply
+        };
+        for _ in 0..MAX_CLIENTS {
+            assert_eq!(ask("status"), "");
+        }
+        let answered = (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            !ask("startup").is_empty()
+        });
+        assert!(answered, "eight panics must not close the helper to everyone");
     }
 }

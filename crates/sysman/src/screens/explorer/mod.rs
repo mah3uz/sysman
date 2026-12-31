@@ -1,4 +1,4 @@
-mod catalog;
+pub mod catalog;
 mod goto;
 mod model;
 
@@ -9,38 +9,56 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
 
 use schema::cpu::CpuMeta;
 use schema::hwmon::HwmonMeta;
 use schema::system::SystemMeta;
 
-use crate::charts::format::bytes;
+use crate::charts::format::{bytes, thousands};
 use crate::charts::trend::{ChartState, GUTTER, TrendChart, clock};
+use crate::data::activity::Subject as Whose;
+use crate::data::desktop::{IconIndex, Program};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
+use crate::screens::processes::Icons;
+use crate::ui::actions::GoToTime;
+use crate::ui::context::{self, Link, Subject};
+use crate::ui::did;
+use crate::ui::places::Keep;
 use crate::ui::settings;
-use crate::ui::shell::{Focus, take_focus};
-use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::shell::navigate;
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View as Screen;
+use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
+use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::mark::dot;
+use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
+use crate::ui::widgets::ring::press;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
-use crate::ui::widgets::text::key_value;
+use crate::ui::widgets::text::{announced, key_value};
+use crate::ui::widgets::{hairline_bottom, hairline_left, hairline_right, hairline_top};
 use catalog::{CHARTS, ChartDef, Group, HELPER_CHART, Hue, Preset, Scope, chart};
 use model::{CsvLine, MAX_PROCESSES, SPANS, View, ZOOM_IN, ZOOM_OUT};
 
@@ -50,6 +68,8 @@ const RELOAD_S: f64 = 60.;
 /// The collector's interval for machine series and for process rows.
 const MACHINE_INTERVAL_S: f64 = 2.;
 const PROCESS_INTERVAL_S: f64 = 10.;
+/// More processes than one pid is ever given within the time history is kept.
+const SAME_PID: u32 = 200;
 const SIDEBAR: Widths = Widths::new(280., 220., 420.);
 const INSPECTOR: Widths = Widths::new(320., 260., 480.);
 const TOOLBAR_HEIGHT: Rems = rem_px(44.);
@@ -84,6 +104,8 @@ struct Request {
     to: i64,
     charts: Vec<&'static str>,
     procs: Vec<(i64, String, Hue)>,
+    /// Every line is continued by the live rings.
+    joined: bool,
 }
 
 /// A line named after an hwmon sensor's own key takes the label the user gave that sensor.
@@ -113,13 +135,13 @@ struct Read {
 }
 
 fn read(req: &Request) -> Result<Read> {
-    let history = History::open(&db_path())?;
+    let history = if req.joined {
+        History::joined(&db_path())?
+    } else {
+        History::complete_to(&db_path(), req.to)?
+    };
     let known = history.paths("/")?;
-    let oldest: Option<i64> = history.conn().query_row(
-        "SELECT min(t) FROM (SELECT min(t) AS t FROM rollup_15m UNION ALL SELECT min(t) FROM meta)",
-        [],
-        |row| row.get(0),
-    )?;
+    let oldest = history.first_recorded()?;
     let refs: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut charts = Vec::new();
     for id in &req.charts {
@@ -157,14 +179,17 @@ fn read(req: &Request) -> Result<Read> {
         }
         charts.push((*id, lines));
     }
+    let mut events = events::between(&history, req.from, req.to + 1)?.unwrap_or_default();
+    events::with_marks(&mut events, req.from, req.to + 1);
     Ok(Read {
         known,
         charts,
         oldest: oldest.map(|t| t as f64),
-        events: events::between(&history, req.from, req.to + 1)?.unwrap_or_default(),
+        events,
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
 struct Selected {
     proc: Proc,
     slot: usize,
@@ -195,9 +220,38 @@ enum InspectorTab {
     Hardware,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    view: View,
+    /// The shared range as last followed or set here.
+    seen: Option<Period>,
+    pin: Option<f64>,
+    enabled: Vec<&'static str>,
+    preset_applied: bool,
+    selected: Vec<Selected>,
+    focused: Option<&'static str>,
+    grid: bool,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            view: View::live(3600),
+            seen: None,
+            pin: None,
+            enabled: Preset::Overview.charts().to_vec(),
+            preset_applied: false,
+            selected: Vec::new(),
+            focused: None,
+            grid: true,
+        }
+    }
+}
+
 pub struct Explorer {
     live: Entity<Live>,
     view: View,
+    seen: Option<Period>,
     cursor: Rc<Cell<Option<f64>>>,
     pin: Rc<Cell<Option<f64>>>,
     enabled: Vec<&'static str>,
@@ -211,6 +265,7 @@ pub struct Explorer {
     attempt: Option<(Request, f64)>,
     loading: bool,
     error: Option<SharedString>,
+    notice: Option<SharedString>,
     states: HashMap<&'static str, Rc<RefCell<ChartState>>>,
     version: u64,
     focused: Option<&'static str>,
@@ -231,7 +286,10 @@ pub struct Explorer {
     top_at: Option<i64>,
     top_loading: bool,
     drag: Option<Drag>,
+    /// The time and values a key last moved the cursor to, for a screen reader.
+    said: Option<SharedString>,
     goto_open: bool,
+    keys: FocusHandle,
     goto: Option<goto::Goto>,
     /// The first recorded reading, the earliest time the picker offers.
     oldest: Option<f64>,
@@ -241,8 +299,34 @@ pub struct Explorer {
     dev_goto: bool,
 }
 
+impl Keep for Explorer {
+    type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
+
+    fn keep(&self, _: &App) -> Kept {
+        Kept {
+            view: self.view,
+            seen: self.seen,
+            pin: self.pin.get(),
+            enabled: self.enabled.clone(),
+            preset_applied: self.preset_applied,
+            selected: self.selected.clone(),
+            focused: self.focused,
+            grid: self.grid,
+        }
+    }
+}
+
+fn program_icon(p: &Proc, icons: &IconIndex) -> AnyElement {
+    app_icon(Program::recorded(&p.comm, p.cmdline.as_deref()), icons, 16.)
+}
+
 impl Explorer {
-    pub fn new(live: Entity<Live>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         cx.observe(&live, |this, _, cx| this.tick(cx)).detach();
         #[cfg(debug_assertions)]
         let dev = |name: &str| std::env::var(format!("SYSMAN_DEV_EXPLORER_{name}")).ok();
@@ -250,28 +334,42 @@ impl Explorer {
         let right = cx.new(|_| Sidebar::new("explorer.right", Side::Right, INSPECTOR));
         cx.subscribe(&right, |this, _, _: &Toggled, cx| this.refresh(cx))
             .detach();
+        #[cfg(debug_assertions)]
+        let fresh = kept.is_none();
+        let mut kept = kept.unwrap_or_default();
+        let shared = picked(range::Scope::Explorer, cx);
+        if shared != kept.seen {
+            kept.seen = shared;
+            // a link to a moment opens there
+            if link.at_us.is_none() {
+                (kept.view, kept.pin) = (kept.view.following(shared), None);
+            }
+        }
+        cx.observe_global::<Ranges>(Self::follow_range).detach();
         let mut this = Self {
             live,
-            view: View::live(3600),
+            view: kept.view,
+            seen: kept.seen,
             cursor: Rc::default(),
-            pin: Rc::default(),
-            enabled: Preset::Overview.charts().to_vec(),
-            preset_applied: false,
+            pin: Rc::new(Cell::new(kept.pin)),
+            enabled: kept.enabled,
+            preset_applied: kept.preset_applied,
             known: Vec::new(),
-            selected: Vec::new(),
+            selected: kept.selected,
             lines: HashMap::new(),
             events: Rc::default(),
             loaded: None,
             attempt: None,
             loading: false,
             error: None,
+            notice: None,
             states: HashMap::new(),
             version: 0,
-            focused: None,
+            focused: kept.focused,
             selected_chart: None,
             source_tab: SourceTab::Metrics,
             inspector_tab: InspectorTab::Values,
-            grid: true,
+            grid: kept.grid,
             left,
             right,
             filter: None,
@@ -284,7 +382,9 @@ impl Explorer {
             top_at: None,
             top_loading: false,
             drag: None,
+            said: None,
             goto_open: false,
+            keys: cx.focus_handle(),
             goto: None,
             oldest: None,
             #[cfg(debug_assertions)]
@@ -293,7 +393,7 @@ impl Explorer {
             dev_goto: dev("GOTO").is_some(),
         };
         #[cfg(debug_assertions)]
-        {
+        if fresh {
             if let Some(ago) = dev("PIN").and_then(|s| s.parse::<f64>().ok()) {
                 let now = this.now(cx);
                 this.view.toggle_live(now);
@@ -316,9 +416,22 @@ impl Explorer {
                 this.open_at(now - ago as f64, now);
             }
         }
-        if let Some(Focus::Time { t }) = take_focus(cx) {
+        for s in &this.selected {
+            this.load_why(&s.proc, cx);
+        }
+        if let Some(Subject::Series(id)) = &link.subject
+            && let Some(chart) = chart(id)
+        {
+            this.focused = Some(chart.id);
+        }
+        if let Some(at_us) = link.at_us {
             let now = this.now(cx);
-            this.open_at(t as f64, now);
+            this.open_at((at_us / 1_000_000) as f64, now);
+        }
+        if let Some(wanted @ (Subject::Process { .. } | Subject::Logged { .. })) = &link.subject {
+            this.selected.clear();
+            this.why.clear();
+            this.find_process(wanted.clone(), link.at_us, cx);
         }
         this.refresh(cx);
         this
@@ -350,6 +463,7 @@ impl Explorer {
             from: to - self.view.span,
             to,
             charts: self.enabled.clone(),
+            joined: self.view.live && self.selected.is_empty(),
             procs: self
                 .selected
                 .iter()
@@ -466,7 +580,7 @@ impl Explorer {
         for lines in self.lines.values_mut() {
             for line in lines {
                 line.data = match (&line.source, follow) {
-                    (Some(source), true) => source.top_up(&line.stored, live, from as i64, width).into(),
+                    (Some(source), true) => source.top_up(&line.stored, live, (from as i64, i64::MAX), width).into(),
                     _ => line.stored.clone(),
                 };
             }
@@ -491,7 +605,7 @@ impl Explorer {
     }
 
     fn refresh_top(&mut self, now: f64, cx: &mut Context<Self>) {
-        if self.inspector_tab != InspectorTab::Processes || self.right.read(cx).collapsed() || self.top_loading {
+        if self.inspector_tab != InspectorTab::Processes || !self.right.read(cx).open() || self.top_loading {
             return;
         }
         let t = self.pin.get().unwrap_or_else(|| self.view.range(now).1) as i64;
@@ -499,8 +613,23 @@ impl Explorer {
             return;
         }
         self.top_loading = true;
+        let live = self.live.read(cx);
+        let scan = (live
+            .latest
+            .as_ref()
+            .filter(|_| self.view.live && self.pin.get().is_none()))
+        .and_then(|s| {
+            Some((
+                live.series("/processes/count")?.back()?.0,
+                s.processes.as_ref()?.table.clone(),
+            ))
+        })
+        .filter(|(_, table)| !table.is_empty());
         let task = cx.background_executor().spawn(async move {
-            History::open(&db_path()).and_then(|h| h.procs_at(t, 3 * PROCESS_INTERVAL_S as i64, TOP_LIMIT))
+            match scan {
+                Some((t, table)) => History::open(&db_path())?.procs_in(&table, t.round() as i64, TOP_LIMIT as usize),
+                None => History::complete_to(&db_path(), t)?.procs_at(t, 3 * PROCESS_INTERVAL_S as i64, TOP_LIMIT),
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -543,7 +672,54 @@ impl Explorer {
         .detach();
     }
 
+    /// Opens on the recorded process a link names, or says that there is none.
+    fn find_process(&mut self, wanted: Subject, at_us: Option<u64>, cx: &mut Context<Self>) {
+        let at = at_us.map(|us| (us / 1_000_000) as i64);
+        let task = cx.background_executor().spawn(async move {
+            let history = History::open(&db_path())?;
+            let procs = match &wanted {
+                Subject::Logged { pid, .. }
+                | Subject::Process {
+                    instance: Some((pid, _)),
+                    ..
+                } => history.search_procs(&pid.to_string(), SAME_PID)?,
+                Subject::Process { comm, .. } => history.find_procs(comm)?,
+                _ => Vec::new(),
+            };
+            Ok::<_, anyhow::Error>((model::recorded(&procs, &wanted, at).cloned(), wanted))
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok((Some(proc), _)) => this.show_recorded(proc, at, cx),
+                    Ok((None, Subject::Process { comm, .. } | Subject::Logged { comm, .. })) => {
+                        let name = if comm.is_empty() { "That process" } else { &comm };
+                        this.notice = Some(format!("{name} was not recorded at this time").into());
+                    }
+                    Ok(_) => {}
+                    Err(e) => this.error = Some(format!("History unavailable: {e}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_recorded(&mut self, proc: Proc, at: Option<i64>, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        // with no time of its own, a process long ended is shown where it was last seen
+        if at.is_none() && (proc.last_t as f64) < self.view.range(now).0 {
+            self.open_at(proc.last_t as f64, now);
+        }
+        self.focused = Some("proc_cpu");
+        self.source_tab = SourceTab::Processes;
+        self.toggle_proc(proc, cx);
+    }
+
     fn toggle_proc(&mut self, proc: Proc, cx: &mut Context<Self>) {
+        self.notice = None;
         if let Some(i) = self.selected.iter().position(|s| s.proc.id == proc.id) {
             self.why.remove(&self.selected.remove(i).proc.id);
         } else {
@@ -586,7 +762,62 @@ impl Explorer {
         if self.view.live {
             self.pin.set(None);
         }
+        // a drag gives its time once, when it is over
+        if self.drag.is_none() {
+            self.share(cx);
+        }
         self.refresh(cx);
+    }
+
+    /// Gives the shared range the window picked here.
+    fn share(&mut self, cx: &mut Context<Self>) {
+        let preset = Range::ALL.into_iter().find(|r| r.span_s() == self.view.span);
+        match preset.filter(|_| self.view.live) {
+            Some(range) => pick(range::Scope::Explorer, Period::Last(range), cx),
+            None => {
+                let (from, to) = self.view.range(self.now(cx));
+                pick_between(range::Scope::Explorer, from, to, cx);
+            }
+        }
+        self.seen = picked(range::Scope::Explorer, cx);
+    }
+
+    fn follow_range(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let shared = picked(range::Scope::Explorer, cx);
+        if shared == self.seen {
+            return;
+        }
+        self.seen = shared;
+        self.view = self.view.following(shared);
+        self.pin.set(None);
+        self.refresh(cx);
+    }
+
+    /// Pausing holds this screen only; going live again leaves an exact time for the preset under it.
+    fn toggle_live(&mut self, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        let back = !self.view.live;
+        self.view.toggle_live(now);
+        if back {
+            self.pin.set(None);
+            if matches!(picked(range::Scope::Explorer, cx), Some(Period::Exact(..))) {
+                go_live(range::Scope::Explorer, cx);
+                self.seen = picked(range::Scope::Explorer, cx);
+                if let Some(Period::Last(range)) = self.seen {
+                    self.view = View::live(range.span_s());
+                }
+            }
+        }
+        self.refresh(cx);
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) -> Option<Drag> {
+        let drag = self.drag.take()?;
+        if drag.moved {
+            self.share(cx);
+        }
+        Some(drag)
     }
 
     fn zoom(&mut self, factor: f64, cx: &mut Context<Self>) {
@@ -617,6 +848,8 @@ impl Explorer {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.view = View::live(3600);
+        go_live(range::Scope::Explorer, cx);
+        self.seen = picked(range::Scope::Explorer, cx);
         self.pin.set(None);
         self.focused = None;
         self.grid = true;
@@ -646,6 +879,55 @@ impl Explorer {
         let width = self.loaded.map_or(self.width_s(), |(_, _, w)| w) as f64;
         let t = model::step(self.inspected_time(now), dir, width, from, to);
         self.pin_at(t, cx);
+    }
+
+    fn plot_key(&mut self, id: &'static str, key: &str, cx: &mut Context<Self>) {
+        if key == "escape" {
+            if self.cursor_time().is_some() {
+                self.cursor.set(None);
+                self.pin.set(None);
+                self.said = None;
+                self.top_at = None;
+                self.refresh(cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let now = self.now(cx);
+        let (from, to) = self.view.range(now);
+        let width = self.loaded.map_or(self.width_s(), |(_, _, w)| w) as f64;
+        let recorded = self.lines.get(id).into_iter().flatten().flat_map(|l| l.data.iter());
+        let recorded = recorded
+            .map(|b| b.t as f64 + width / 2.)
+            .filter(|t| (from..=to).contains(t));
+        let t = match key {
+            "left" => model::step(self.inspected_time(now), -1, width, from, to),
+            "right" => model::step(self.inspected_time(now), 1, width, from, to),
+            "home" => recorded.min_by(f64::total_cmp).unwrap_or(from),
+            "end" => recorded.max_by(f64::total_cmp).unwrap_or(to),
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.selected_chart = Some(id);
+        if self.pin.get().is_some() {
+            self.pin_at(t, cx);
+        } else {
+            self.cursor.set(Some(t));
+        }
+        self.said = Some(self.values_at(id, t, width).into());
+        cx.notify();
+    }
+
+    fn values_at(&self, id: &'static str, t: f64, width: f64) -> String {
+        let mut said = clock(t, "%-d %b %H:%M:%S");
+        let unit = chart(id).map(|def| def.unit);
+        for (line, unit) in self.lines.get(id).into_iter().flatten().zip(std::iter::repeat(unit)) {
+            let value = model::at(&line.data, t, width).zip(unit);
+            let value = value.map_or_else(|| "no data".into(), |(b, unit)| unit.format(b.avg));
+            said = format!("{said}, {} {value}", line.label);
+        }
+        said
     }
 
     fn visible_charts(&self) -> Vec<&'static ChartDef> {
@@ -737,18 +1019,6 @@ impl Explorer {
     }
 }
 
-fn thousands(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if n < 0 { format!("-{out}") } else { out }
-}
-
 /// `15 Oct 2026 at 13:45:10 to 14:45:10`, with the second date only when the day changes.
 fn range_text(from: f64, to: f64) -> String {
     let start = clock(from, "%-d %b %Y at %H:%M:%S");
@@ -757,30 +1027,6 @@ fn range_text(from: f64, to: f64) -> String {
     } else {
         format!("{start} to {}", clock(to, "%-d %b %Y at %H:%M:%S"))
     }
-}
-
-fn hairline_right<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.right = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_bottom<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.bottom = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_left<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.left = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hairline_top<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.top = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn dot(color: Hsla, size: f32) -> impl IntoElement {
-    div().size(rem_px(size)).rounded_full().bg(color).flex_shrink_0()
 }
 
 fn stat_row(label: &'static str, value: String, cx: &App) -> impl IntoElement {
@@ -801,10 +1047,13 @@ impl Explorer {
         let span = self.view.span;
         let live = self.view.live;
         let tool = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id).small().icon(Icon::new(icon)).tooltip(tip)
+            Button::new(id)
+                .small()
+                .icon(Icon::new(icon))
+                .map(|b| crate::ui::widgets::button::named(b, tip))
         };
         let me = cx.entity().downgrade();
-        let goto = Popover::new("goto-popover")
+        let goto = popover("goto-popover", t)
             .anchor(gpui::Anchor::TopLeft)
             .open(self.goto_open)
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
@@ -815,21 +1064,14 @@ impl Explorer {
                 }
             }))
             .when_some(self.goto.as_ref(), |p, g| p.track_focus(&g.input.focus_handle(cx)))
-            .bg(t.tooltip)
-            .text_color(t.text)
-            .border_1()
-            .border_color(t.control_border)
-            .rounded(t.card_radius)
-            .shadow_lg()
-            .p(rem_px(14.))
             .trigger(tool("goto", IconName::Calendar, "Go to time"))
             .content(move |_, _, cx| {
                 me.upgrade()
                     .map(|e| e.read(cx).goto_panel(me.clone(), cx))
                     .unwrap_or_else(|| div().into_any_element())
             });
-        let sources = !self.left.read(cx).collapsed();
-        let inspector = !self.right.read(cx).collapsed();
+        let sources = self.left.read(cx).open();
+        let inspector = self.right.read(cx).open();
         div()
             .flex()
             .flex_row()
@@ -888,6 +1130,7 @@ impl Explorer {
                     }),
             )
             .child(goto)
+            .child(link_mark(range::Scope::Explorer, cx))
             .child(
                 tool("zoom-in", IconName::ZoomIn, "Zoom in around the cursor")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom(ZOOM_IN, cx))),
@@ -902,13 +1145,13 @@ impl Explorer {
                     .small()
                     .icon(Icon::new(if live { IconName::Pause } else { IconName::Play }))
                     .label(if live { "Live" } else { "Resume live" })
-                    .when(live, |b| b.text_color(t.green).bg(t.green.opacity(0.12)))
+                    .when(live, |b| b.text_color(t.ink(t.green)).bg(t.green.opacity(0.12)))
                     .tooltip(if live {
                         "Pause at the current window"
                     } else {
                         "Follow new data"
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.change_view(cx, |v, now| v.toggle_live(now)))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_live(cx))),
             )
             .child(div().flex_1())
             .child(
@@ -1106,6 +1349,7 @@ impl Explorer {
 
     fn process_sources(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let now = self.now(cx);
         let full = self.selected.len() >= MAX_PROCESSES;
         div()
@@ -1150,12 +1394,16 @@ impl Explorer {
                                         .text_size(t.caption)
                                         .child(dot(Hue::PROCESSES[s.slot].color(t), 7.))
                                         .child(div().flex_1().min_w_0().truncate().child(s.label()))
+                                        .child(did_button(s))
                                         .child(
                                             Button::new(("remove", s.proc.id as u64))
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(Icon::new(IconName::X))
-                                                .tooltip("Remove from comparison")
+                                                .map(|b| {
+                                                    let name = format!("Remove {} from comparison", s.label());
+                                                    crate::ui::widgets::button::named(b, name)
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_proc(proc.clone(), cx)
                                                 })),
@@ -1190,8 +1438,9 @@ impl Explorer {
                         } else {
                             format!("Exited, last seen {}", clock(p.last_t as f64, "%-d %b %H:%M"))
                         };
-                        div()
-                            .id(("proc", p.id as u64))
+                        let compared = if chosen.is_some() { ", compared" } else { "" };
+                        let name = format!("{}, PID {}, {seen}{compared}", p.comm, thousands(p.pid));
+                        press(div().id(("proc", p.id as u64)), name, t.blue)
                             .flex()
                             .flex_row()
                             .gap(rem_px(8.))
@@ -1207,7 +1456,9 @@ impl Explorer {
                                 })
                                 .size_3p5()
                                 .mt(px(1.))
-                                .text_color(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                .text_color(
+                                    t.ink(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                ),
                             )
                             .child(
                                 div()
@@ -1215,7 +1466,16 @@ impl Explorer {
                                     .flex_col()
                                     .min_w_0()
                                     .gap(px(1.))
-                                    .child(div().text_size(rem_px(12.)).truncate().child(p.comm.clone()))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(rem_px(6.))
+                                            .text_size(rem_px(12.))
+                                            .child(program_icon(p, &icons))
+                                            .child(div().min_w_0().truncate().child(p.comm.clone())),
+                                    )
                                     .child(
                                         div()
                                             .text_size(t.small_caption)
@@ -1226,6 +1486,7 @@ impl Explorer {
                                     .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(seen)),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_proc(proc.clone(), cx)))
+                            .test_support()
                     }))
                     .when(self.results.is_empty(), |d| {
                         d.child(
@@ -1258,6 +1519,18 @@ impl Explorer {
             .when(self.loading, |d| {
                 d.child(div().text_color(t.text_secondary).child("Loading…"))
             })
+            .when(!self.view.live, |d| {
+                d.child(
+                    Button::new("delete-range")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Trash))
+                        .label("Delete this range…")
+                        .on_click(move |_, window, cx| {
+                            settings::ask_delete(from.floor() as i64, to.ceil() as i64, window, cx)
+                        }),
+                )
+            })
             .when(self.focused.is_some(), |d| {
                 d.child(
                     Button::new("all-charts")
@@ -1285,12 +1558,8 @@ impl Explorer {
         let (from, to) = self.view.range(now);
         let width = self.width_s();
         let is_process = matches!(def.scope, Scope::Processes(_));
-        let interval = if is_process {
-            PROCESS_INTERVAL_S
-        } else {
-            MACHINE_INTERVAL_S
-        };
-        let gap = (width as f64 * 1.5).max(interval * 2.5);
+        let module = if is_process { "processes" } else { "cpu" };
+        let gap = self.live.read(cx).gap_s(module, width as f64);
         let lines = self.lines.get(id);
         let empty = lines.is_none_or(|l| l.iter().all(|l| l.data.is_empty()));
         let mut chart = TrendChart::new(self.state(id), self.version, (from, to), width as f64, gap)
@@ -1330,10 +1599,15 @@ impl Explorer {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::Maximize2))
-                    .tooltip(if self.focused == Some(id) {
-                        "Back to all charts"
-                    } else {
-                        "Expand chart"
+                    .map(|b| {
+                        crate::ui::widgets::button::named(
+                            b,
+                            if self.focused == Some(id) {
+                                "Back to all charts"
+                            } else {
+                                "Expand chart"
+                            },
+                        )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.focused = if this.focused == Some(id) { None } else { Some(id) };
@@ -1341,6 +1615,7 @@ impl Explorer {
                         cx.notify();
                     })),
             );
+        let said = format!("{}. {}", def.title, chart.sentence());
         let body: AnyElement = if is_process && self.selected.is_empty() {
             div()
                 .h(height)
@@ -1364,8 +1639,21 @@ impl Explorer {
                 )
                 .into_any_element()
         } else {
-            div()
-                .id(("plot", CHARTS.iter().position(|c| c.id == id).unwrap_or(0)))
+            let plot = div().id(("plot", CHARTS.iter().position(|c| c.id == id).unwrap_or(0)));
+            press(plot, said, t.blue)
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if !e.keystroke.modifiers.modified() {
+                        this.plot_key(id, &e.keystroke.key, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    // the mouse pins where it was let go
+                    if matches!(e, ClickEvent::Keyboard(_)) {
+                        this.selected_chart = Some(id);
+                        let t = this.inspected_time(this.now(cx));
+                        this.pin_at(t, cx);
+                    }
+                }))
                 .relative()
                 .child(chart)
                 .when(empty && !self.loading, |d| {
@@ -1395,7 +1683,7 @@ impl Explorer {
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                     let Some(drag) = this.drag.as_mut() else { return };
                     if e.pressed_button != Some(MouseButton::Left) {
-                        this.drag = None;
+                        this.end_drag(cx);
                         return;
                     }
                     let dx = f32::from(e.position.x - drag.x);
@@ -1410,12 +1698,18 @@ impl Explorer {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                        let clicked = this.drag.take().is_some_and(|d| !d.moved);
+                        let clicked = this.end_drag(cx).is_some_and(|d| !d.moved);
                         this.selected_chart = Some(id);
                         if clicked && let Some(t) = this.cursor.get() {
                             this.pin_at(t, cx);
                         }
                         cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.end_drag(cx);
                     }),
                 )
                 .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
@@ -1431,6 +1725,7 @@ impl Explorer {
                     let factor = if dy > 0. { 0.8 } else { 1.25 };
                     this.change_view(cx, |v, now| v.zoom(factor, anchor, now));
                 }))
+                .test_support()
                 .into_any_element()
         };
         let legend = div()
@@ -1464,11 +1759,11 @@ impl Explorer {
             .into_any_element()
     }
 
-    fn workspace(&mut self, centre: Pixels, now: f64, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace(&mut self, centre: Pixels, now: f64, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let columns = if self.focused.is_some() {
             1
         } else {
-            model::columns(f32::from(centre), self.grid)
+            model::columns(centre / window.rem_size() * 16., self.grid)
         };
         let tile_width = f32::from(centre) / columns as f32;
         let plot_width = tile_width - f32::from(TILE_PAD_X) * 2. - f32::from(GUTTER);
@@ -1518,11 +1813,13 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(
-                self.error
-                    .clone()
-                    .map(|e| div().p(rem_px(14.)).text_size(t.caption).text_color(t.orange).child(e)),
-            )
+            .children(self.error.clone().map(|e| {
+                div()
+                    .p(rem_px(14.))
+                    .text_size(t.caption)
+                    .text_color(t.ink(t.orange))
+                    .child(e)
+            }))
             .children(rows)
             .when(count == 0, |d| {
                 d.child(
@@ -1582,6 +1879,16 @@ impl Explorer {
             )
     }
 
+    fn logs_line(&self, id: impl Into<ElementId>, text: String, pid: Option<i64>, cx: &Context<Self>) -> Stateful<Div> {
+        let line = link_line(id, IconName::FileText, theme(cx).blue, text, cx).mx(rem_px(-6.));
+        line.on_click(cx.listener(move |this, _, _, cx| {
+            let (from, to) = this.view.range(this.now(cx));
+            let pinned = this.pin.get().map(|t| t as i64);
+            let (tab, link) = context::window_logs((from as i64, to as i64), pinned, pid, &TimeZone::system());
+            navigate(tab, Screen::Main, link, cx);
+        }))
+    }
+
     fn values(&self, now: f64, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let pinned = self.pin.get().is_some();
@@ -1594,7 +1901,11 @@ impl Explorer {
             .or_else(|| self.visible_charts().first().map(|c| c.id))
             .and_then(chart);
         let icon_button = |id: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip)
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .map(|b| crate::ui::widgets::button::named(b, tip))
         };
         let mut col = div()
             .flex()
@@ -1637,7 +1948,26 @@ impl Explorer {
                     .text_size(rem_px(12.))
                     .font_features(t.numbers.clone())
                     .child(clock(at, "%-d %b %Y at %H:%M:%S")),
-            );
+            )
+            .child(self.logs_line("explorer-logs", "Logs at this time".into(), None, cx))
+            .child(
+                link_line(
+                    "explorer-processes",
+                    IconName::List,
+                    t.blue,
+                    "Processes at this time",
+                    cx,
+                )
+                .mx(rem_px(-6.))
+                .on_click(move |_, _, cx| {
+                    let (tab, link) = context::processes_at(at.max(0.) as u64 * 1_000_000);
+                    navigate(tab, Screen::Main, link, cx)
+                }),
+            )
+            .children(self.selected.iter().map(|s| {
+                let text = format!("Logs of {}", s.label());
+                self.logs_line(("explorer-proc-logs", s.proc.id as u64), text, Some(s.proc.pid), cx)
+            }));
         let Some(def) = def else {
             return col.child(
                 div()
@@ -1686,7 +2016,10 @@ impl Explorer {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Bell))
-                                    .tooltip("Alert me…")
+                                    .map(|b| {
+                                        let name = format!("Alert me about {}…", line.label);
+                                        crate::ui::widgets::button::named(b, name)
+                                    })
                                     .on_click(move |_, _, cx| settings::open_new_alert(series.clone(), cx))
                             })),
                     )
@@ -1791,6 +2124,7 @@ impl Explorer {
 
     fn top_processes(&self, now: f64, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let icons = Icons::index(cx);
         let at = self.pin.get().unwrap_or_else(|| self.view.range(now).1);
         let full = self.selected.len() >= MAX_PROCESSES;
         div()
@@ -1839,7 +2173,8 @@ impl Explorer {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(rem_px(6.))
+                            .child(program_icon(p, &icons))
                             .child(
                                 div()
                                     .flex_1()
@@ -1851,6 +2186,7 @@ impl Explorer {
                             )
                             .child(
                                 Button::new(("compare", p.id as u64))
+                                    .accessibility_label(format!("Compare {}, PID {}", p.comm, p.pid))
                                     .ghost()
                                     .xsmall()
                                     .icon(
@@ -1860,7 +2196,7 @@ impl Explorer {
                                             IconName::Plus
                                         })
                                         .text_color(
-                                            chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t)),
+                                            chosen.map_or(t.text_secondary, |s| t.ink(Hue::PROCESSES[s.slot].color(t))),
                                         ),
                                     )
                                     .disabled(chosen.is_none() && full)
@@ -2013,7 +2349,7 @@ impl Explorer {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
-                    .child(dot(if self.view.live { t.green } else { t.text_tertiary }, 6.))
+                    .child(dot(if self.view.live { t.green } else { t.faint }, 6.))
                     .child(status),
             )
             .child(match self.enabled.len() {
@@ -2029,12 +2365,17 @@ impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         let now = self.now(cx);
-        let centre = window.viewport_size().width - self.left.read(cx).width() - self.right.read(cx).width();
+        let centre = layout::place(Some(&self.left), Some(&self.right), window, cx);
         let toolbar = self.toolbar(cx).into_any_element();
         let sidebar = sidebar::showing(&self.left, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.left, sidebar, window, cx);
         let header = self.header(now, cx).into_any_element();
-        let workspace = self.workspace(centre, now, cx).into_any_element();
+        let notice = self.notice.clone().map(|notice| {
+            let t = theme(cx);
+            let line = div().flex_shrink_0().px(rem_px(14.)).py(rem_px(4.));
+            line.text_size(t.caption).text_color(t.ink(t.orange)).child(notice)
+        });
+        let workspace = self.workspace(centre, now, window, cx).into_any_element();
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(now, cx).into_any_element());
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
         let status = self.status_bar(now, cx).into_any_element();
@@ -2044,6 +2385,13 @@ impl Render for Explorer {
             .flex()
             .flex_col()
             .bg(t.window)
+            .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &GoToTime, window, cx| {
+                this.open_goto(window, cx);
+                if let Some(goto) = &this.goto {
+                    goto.input.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }))
             .child(toolbar)
             .child(
                 div()
@@ -2060,17 +2408,38 @@ impl Render for Explorer {
                             .min_w_0()
                             .h_full()
                             .child(header)
+                            .children(notice)
                             .child(workspace),
                     )
                     .child(inspector),
             )
             .child(status)
+            .children(self.said.clone().map(|said| announced("explorer-announce", said)))
     }
+}
+
+fn did_button(s: &Selected) -> Button {
+    let whose = Whose::Process {
+        pid: s.proc.pid as u32,
+        start: s.proc.start_time,
+    };
+    crate::ui::widgets::button::named(
+        Button::new(("did", s.proc.id as u64)),
+        format!("{} {}", did::LABEL, s.label()),
+    )
+    .ghost()
+    .xsmall()
+    .icon(Icon::new(did::ICON))
+    .on_click(move |_, _, cx| did::show(whose.clone(), cx))
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::ui;
+    use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
 
     #[test]
     fn a_line_named_by_a_sensor_key_takes_the_users_label_and_a_chart_named_line_keeps_its_name() {
@@ -2097,5 +2466,187 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000_000), "1,000,000");
         assert_eq!(thousands(-1234), "-1,234");
+    }
+
+    fn go(tab: Tab, link: Link, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| navigate(tab, ui::views::View::Main, link, cx));
+        settle(cx);
+    }
+
+    fn kept(shell: &Entity<Shell>, cx: &VisualTestContext) -> Kept {
+        cx.read(|cx| {
+            let screen = shell.read(cx).screen::<Explorer>().expect("Explorer is open");
+            screen.read(cx).keep(cx)
+        })
+    }
+
+    #[gpui::test]
+    fn leaving_and_coming_back_keeps_the_window_and_the_charts(cx: &mut TestAppContext) {
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        let id = CHARTS
+            .iter()
+            .map(|c| c.id)
+            .find(|id| !kept(&shell, cx).enabled.contains(id));
+        let proc = Proc {
+            id: 1,
+            pid: 4000,
+            start_time: 1,
+            comm: "x".into(),
+            cmdline: None,
+            user: None,
+            first_t: 0,
+            last_t: 1,
+        };
+        shell.update(cx, |shell, cx| {
+            shell.screen::<Explorer>().unwrap().update(cx, |this, cx| {
+                this.toggle_chart(id.unwrap(), cx);
+                this.toggle_proc(proc, cx);
+                this.change_view(cx, |v, now| {
+                    v.set_span(900, now);
+                    v.centre_on(1_000_000., now);
+                });
+                this.pin_at(1_000_100., cx);
+            })
+        });
+        let left = kept(&shell, cx);
+        assert_eq!((left.view.span, left.view.live, left.selected.len()), (900, false, 1));
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Explorer, Link::default(), cx);
+        assert_eq!(kept(&shell, cx), left);
+
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Explorer, Link::at(5_000_000_000_000), cx);
+        let linked = kept(&shell, cx);
+        assert_eq!((linked.view.end, linked.pin), (5_000_450., Some(5_000_000.)));
+        assert_eq!(
+            Kept {
+                view: left.view,
+                pin: left.pin,
+                ..linked
+            },
+            left
+        );
+    }
+
+    #[gpui::test]
+    fn a_time_from_logs_opens_in_explorer_and_live_returns_to_the_preset(cx: &mut TestAppContext) {
+        use crate::ui::widgets::range::{Period, Range, Scope, period, pick};
+
+        let (shell, cx) = test_window(cx);
+        let now = wall_clock() as i64;
+        let (from, to) = (now - 9000, now - 5400);
+        cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::H6), cx));
+        go(Tab::Logs, Link::default(), cx);
+        cx.update(|_, cx| pick(Scope::Logs, Period::Exact(from, to), cx));
+        settle(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        let view = kept(&shell, cx).view;
+        assert_eq!((view.live, view.span, view.end), (false, 3600, to as f64));
+
+        let explorer =
+            |cx: &VisualTestContext| cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let others = |cx: &mut VisualTestContext| cx.update(|_, cx| period(Scope::Dashboard, cx));
+        explorer(cx).update(cx, |this, cx| this.change_view(cx, |v, now| v.step(-1, now)));
+        assert_eq!(others(cx), Period::Exact(from - 3600, to - 3600), "Earlier is shared");
+        explorer(cx).update(cx, |this, cx| this.toggle_live(cx));
+        assert_eq!(others(cx), Period::Last(Range::H6));
+        assert_eq!(kept(&shell, cx).view, View::live(6 * 3600));
+        explorer(cx).update(cx, |this, cx| this.toggle_live(cx));
+        assert_eq!(others(cx), Period::Last(Range::H6), "pausing holds this screen only");
+    }
+
+    #[gpui::test]
+    fn the_plot_is_walked_by_keys_and_says_the_time_and_every_value(cx: &mut TestAppContext) {
+        use crate::ui::widgets::{met, nameless, press};
+
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        let explorer = cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let id = kept(&shell, cx).enabled[0];
+        explorer.update(cx, |this, cx| {
+            this.view = View {
+                span: 900,
+                end: 1_000_000.,
+                live: false,
+            };
+            let buckets: Rc<[Bucket]> = [999_200, 999_600]
+                .map(|t| Bucket {
+                    t,
+                    min: 1.,
+                    avg: (t % 1000) as f64 / 10.,
+                    max: 90.,
+                })
+                .into();
+            this.lines.insert(
+                id,
+                vec![Line {
+                    label: "Busy".into(),
+                    hue: Hue::PROCESSES[0],
+                    source: None,
+                    stored: buckets.clone(),
+                    data: buckets,
+                    samples: None,
+                }],
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let title = chart(id).unwrap().title;
+        assert!(
+            all.iter().any(|e| e.label().is_some_and(|l| l.starts_with(title)
+                && l.contains("now")
+                && l.contains("lowest")
+                && l.contains("highest"))),
+            "the plot is not told apart by its picture"
+        );
+        let cursor = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.cursor.get());
+        let said = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.said.clone());
+        for _ in 0..60 {
+            press("tab", cx);
+            cx.simulate_keystrokes("home");
+            if cursor(cx).is_some() {
+                break;
+            }
+        }
+        let first = cursor(cx).expect("Tab reaches a plot");
+        assert!(said(cx).is_some_and(|s| s.contains("Busy 20")), "{:?}", said(cx));
+        cx.simulate_keystrokes("end");
+        assert!(said(cx).is_some_and(|s| s.contains("Busy 60")), "{:?}", said(cx));
+        let last = cursor(cx).unwrap();
+        cx.simulate_keystrokes("left");
+        assert!(cursor(cx).unwrap() < last && cursor(cx).unwrap() > first);
+        cx.simulate_keystrokes("right");
+        assert_eq!(cursor(cx), Some(last), "one point there and back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!((cursor(cx), said(cx)), (None, None));
+        press("enter", cx);
+        assert!(kept(&shell, cx).pin.is_some(), "Enter pins, as a click does");
+    }
+
+    #[gpui::test]
+    fn the_days_and_chips_of_go_to_time_are_named_and_reached_by_keys(cx: &mut TestAppContext) {
+        use crate::ui::widgets::{met, nameless, press};
+
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.dispatch_action(GoToTime);
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let explorer = cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let day = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.goto.as_ref().map(|g| g.day));
+        let today = day(cx).expect("the picker is open");
+        let named = |name: &str| all.iter().any(|e| e.label() == Some(name));
+        assert!(named("1 hour ago") && named(&today.strftime("%-d %B %Y").to_string()));
+        cx.dispatch_action(GoToTime);
+        settle(cx);
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        press("enter", cx);
+        assert_eq!(day(cx), Some(today.yesterday().unwrap()));
     }
 }

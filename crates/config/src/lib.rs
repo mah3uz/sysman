@@ -17,6 +17,10 @@ struct File {
     #[serde(default)]
     alerts: Alerts,
     #[serde(default)]
+    activity: Activity,
+    #[serde(default)]
+    connections: Connections,
+    #[serde(default)]
     modules: BTreeMap<String, toml::Table>,
 }
 
@@ -24,14 +28,19 @@ struct File {
 #[serde(deny_unknown_fields, default)]
 pub struct General {
     pub interval: u64,
+    /// Seconds between samples on battery while nobody looks; no more than `interval` switches this off.
+    pub battery_interval: u64,
     pub fsync: bool,
+    pub fsync_every_sample: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
         Self {
             interval: 2,
+            battery_interval: 5,
             fsync: true,
+            fsync_every_sample: false,
         }
     }
 }
@@ -45,6 +54,24 @@ pub struct Retention {
     pub rollup_15m_days: u32,
     pub proc_rollup_days: u32,
     pub events_days: u32,
+    /// For the whole history; `None` leaves it to the size of the disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_mb: Option<u32>,
+}
+
+impl Retention {
+    /// A few hours of a large machine at full detail, and the processes and events beside them.
+    pub const LEAST_MB: u32 = 50;
+    pub const MOST_MB_UNSET: u32 = 500;
+
+    /// The most the history may take on a disk of `disk` bytes, in bytes.
+    pub fn limit(&self, disk: u64) -> u64 {
+        let mb = |n: u32| u64::from(n) << 20;
+        match self.max_mb {
+            Some(max) => mb(max),
+            None => (disk / 50).clamp(mb(Self::LEAST_MB), mb(Self::MOST_MB_UNSET)),
+        }
+    }
 }
 
 impl Default for Retention {
@@ -56,6 +83,7 @@ impl Default for Retention {
             rollup_15m_days: 730,
             proc_rollup_days: 7,
             events_days: 90,
+            max_mb: None,
         }
     }
 }
@@ -69,6 +97,9 @@ pub struct Alerts {
     pub oom: bool,
     pub drive_health: bool,
     pub drive_temp: bool,
+    pub new_port: bool,
+    pub app_crash: AppCrash,
+    pub power_loss: bool,
     /// Mount points or block devices.
     pub mute: Vec<String>,
     #[serde(deserialize_with = "rules")]
@@ -84,8 +115,90 @@ impl Default for Alerts {
             oom: true,
             drive_health: true,
             drive_temp: true,
+            new_port: false,
+            app_crash: AppCrash::On,
+            power_loss: true,
             mute: Vec::new(),
             custom: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Switch", into = "Switch")]
+pub enum AppCrash {
+    Off,
+    /// Not where another program of the desktop tells of crashes.
+    On,
+    Always,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Switch {
+    Is(bool),
+    Named(String),
+}
+
+impl TryFrom<Switch> for AppCrash {
+    type Error = &'static str;
+
+    fn try_from(switch: Switch) -> Result<Self, Self::Error> {
+        match switch {
+            Switch::Is(false) => Ok(Self::Off),
+            Switch::Is(true) => Ok(Self::On),
+            Switch::Named(name) if name == "always" => Ok(Self::Always),
+            Switch::Named(_) => Err("app_crash must be true, false or \"always\""),
+        }
+    }
+}
+
+impl From<AppCrash> for Switch {
+    fn from(crash: AppCrash) -> Self {
+        match crash {
+            AppCrash::Off => Self::Is(false),
+            AppCrash::On => Self::Is(true),
+            AppCrash::Always => Self::Named("always".into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Activity {
+    pub enabled: bool,
+    pub command_lines: bool,
+    pub raw_hours: u32,
+    pub days: u32,
+    pub max_mb: u32,
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            command_lines: true,
+            raw_hours: 24,
+            days: 7,
+            max_mb: 200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Connections {
+    pub enabled: bool,
+    pub days: u32,
+    pub max_mb: u32,
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: 7,
+            max_mb: 100,
         }
     }
 }
@@ -156,6 +269,8 @@ pub struct Config {
     pub general: General,
     pub retention: Retention,
     pub alerts: Alerts,
+    pub activity: Activity,
+    pub connections: Connections,
     pub modules: BTreeMap<String, ModuleConfig>,
 }
 
@@ -175,6 +290,9 @@ impl Config {
         if file.general.interval == 0 {
             bail!("[general] interval must be at least 1 second");
         }
+        if file.general.battery_interval == 0 {
+            bail!("[general] battery_interval must be at least 1 second");
+        }
         if file.retention.log_days == 0 {
             bail!("[retention] log_days must be at least 1 (today's file)");
         }
@@ -188,6 +306,16 @@ impl Config {
             bail!(
                 "[retention] raw_hours, rollup_1m_days, rollup_15m_days, proc_rollup_days and events_days must be at least 1"
             );
+        }
+        if r.max_mb.is_some_and(|mb| mb < Retention::LEAST_MB) {
+            bail!("[retention] max_mb must be at least {}", Retention::LEAST_MB);
+        }
+        let a = &file.activity;
+        if a.raw_hours == 0 || a.days == 0 || a.max_mb == 0 {
+            bail!("[activity] raw_hours, days and max_mb must be at least 1");
+        }
+        if file.connections.days == 0 || file.connections.max_mb == 0 {
+            bail!("[connections] days and max_mb must be at least 1");
         }
         let mut modules = BTreeMap::new();
         for (name, mut table) in file.modules {
@@ -214,6 +342,8 @@ impl Config {
             general: file.general,
             retention: file.retention,
             alerts: file.alerts,
+            activity: file.activity,
+            connections: file.connections,
             modules,
         })
     }
@@ -248,7 +378,7 @@ pub fn socket_path() -> Option<PathBuf> {
     dir.is_absolute().then(|| dir.join("sysman.sock"))
 }
 
-fn xdg(var: &str, fallback: &str) -> PathBuf {
+pub fn xdg(var: &str, fallback: &str) -> PathBuf {
     match std::env::var_os(var) {
         // the spec says relative values are invalid and must be ignored
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
@@ -263,8 +393,12 @@ mod tests {
     #[test]
     fn empty_file_gives_defaults() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.general.interval, 2);
+        assert_eq!((c.general.interval, c.general.battery_interval), (2, 5));
         assert!(c.general.fsync, "crash evidence depends on fsync being on by default");
+        assert!(
+            !c.general.fsync_every_sample,
+            "forcing calm samples wears the disk for nothing"
+        );
         assert!(c.modules.is_empty());
     }
 
@@ -292,6 +426,52 @@ mod tests {
     }
 
     #[test]
+    fn the_history_takes_a_fiftieth_of_a_small_disk_and_never_grows_with_a_large_one() {
+        let limit = |text: &str, disk: u64| Config::parse(text).unwrap().retention.limit(disk) >> 20;
+        let gb = 1 << 30;
+        assert_eq!(limit("", 2000 * gb), 500);
+        assert_eq!(limit("", 16 * gb), 327);
+        assert_eq!(limit("", gb), 50, "less would not hold a day");
+        assert_eq!(limit("[retention]\nmax_mb = 4000", gb), 4000, "what the user set wins");
+        // a limit the newest hours alone exceed would remove all the rest and still not be kept
+        assert!(Config::parse("[retention]\nmax_mb = 49").is_err());
+    }
+
+    #[test]
+    fn recording_is_on_with_bounded_keeping_unless_set() {
+        let old = Config::parse("[general]\ninterval = 5").unwrap();
+        assert_eq!(
+            (old.activity, old.connections),
+            (Activity::default(), Connections::default())
+        );
+        let written = "[activity]\nenabled = true\ncommand_lines = true\nraw_hours = 24\ndays = 7\nmax_mb = 200\n\n\
+                       [connections]\nenabled = true\ndays = 7\nmax_mb = 100\n";
+        let c = Config::parse(written).unwrap();
+        assert_eq!(
+            (c.activity, c.connections),
+            (Activity::default(), Connections::default())
+        );
+        let c = Config::parse("[activity]\ncommand_lines = false\n[connections]\nenabled = false").unwrap();
+        assert!(c.activity.enabled && !c.activity.command_lines && !c.connections.enabled);
+    }
+
+    #[test]
+    fn recording_limits_of_zero_and_typos_are_rejected() {
+        // a zero limit would delete everything recorded; a typo would leave recording on against the user's wish
+        for bad in [
+            "[activity]\nraw_hours = 0",
+            "[activity]\ndays = 0",
+            "[activity]\nmax_mb = 0",
+            "[connections]\ndays = 0",
+            "[connections]\nmax_mb = 0",
+            "[activity]\ncommandlines = false",
+            "[connections]\nenable = false",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn common_module_keys_are_split_from_options() {
         let c = Config::parse("[modules.cpu]\nenabled = false\ninterval = 10\nper_core = true").unwrap();
         let m = &c.modules["cpu"];
@@ -314,12 +494,35 @@ mod tests {
         // a user who never writes [alerts] must still hear about a full disk
         let a = Config::parse("").unwrap().alerts;
         assert!(a.enabled && a.disk_space && a.memory && a.oom && a.drive_health && a.drive_temp);
+        assert!(!a.new_port, "a file from before the rule must not start sending it");
+        assert!(a.power_loss && a.app_crash == AppCrash::On);
         let a = Config::parse("[alerts]\nmemory = false\nmute = [\"/mnt/a\"]")
             .unwrap()
             .alerts;
         assert!(!a.memory && a.disk_space);
         assert_eq!(a.mute, ["/mnt/a"]);
         assert!(Config::parse("[alerts]\ndisk = false").is_err());
+    }
+
+    #[test]
+    fn crash_notices_are_on_off_or_always_and_nothing_else() {
+        // a misspelt "always" read as on would keep someone waiting for notices that never come
+        let read = |value: &str| Config::parse(&format!("[alerts]\napp_crash = {value}")).map(|c| c.alerts);
+        for (value, means) in [
+            ("true", AppCrash::On),
+            ("false", AppCrash::Off),
+            ("\"always\"", AppCrash::Always),
+        ] {
+            let alerts = read(value).unwrap();
+            assert_eq!(alerts.app_crash, means);
+            let written = toml::to_string(&alerts).unwrap();
+            assert!(written.contains(&format!("app_crash = {value}\n")), "{written}");
+        }
+        for bad in ["\"Always\"", "\"true\"", "1"] {
+            read(bad).unwrap_err();
+        }
+        let e = format!("{:#}", read("\"allways\"").unwrap_err());
+        assert!(e.contains("true, false or \"always\""), "{e}");
     }
 
     #[test]
@@ -349,6 +552,8 @@ mod tests {
     fn fractional_or_zero_intervals_are_rejected() {
         // the database stores whole seconds
         assert!(Config::parse("[general]\ninterval = 0").is_err());
+        assert!(Config::parse("[general]\nbattery_interval = 0").is_err());
+        assert!(Config::parse("[general]\nbattery_interval = 2.5").is_err());
         assert!(Config::parse("[modules.cpu]\ninterval = 1.5").is_err());
         assert!(Config::parse("[modules.cpu]\ninterval = 0").is_err());
     }

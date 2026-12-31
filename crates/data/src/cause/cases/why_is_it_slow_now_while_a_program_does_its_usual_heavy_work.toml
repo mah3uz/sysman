@@ -1,0 +1,11 @@
+words = "slow"
+process = [{ pid = 3000, ppid = 1500, start_time = 1759999000, name = "filmcut", command = "/usr/bin/filmcut", state = "R", cpu_pct = 700, memory = 400000000, mine = true, net_bps = 0 }]
+measure = [
+  { of = "computer", what = "cpu", label = "Processor", now = 95, usual = { low = 2, typical = 8, high = 45, days = 14 } },
+  { of = "program:filmcut", what = "cpu", label = "filmcut", now = 700, usual = { low = 0, typical = 500, high = 760, days = 14 } },
+]
+[expect]
+thing = "program:filmcut"
+sure = "possible"
+says = ["filmcut", "as it often does"]
+at_most = 1

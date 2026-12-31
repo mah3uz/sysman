@@ -1,0 +1,9 @@
+words = "websites do not open"
+unit = [{ name = "systemd-resolved.service", description = "Network Name Resolution", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "8m" }]
+no_area = "lost"
+[expect]
+thing = "system:systemd-resolved.service"
+sure = "likely"
+says = ["systemd-resolved.service", "failed"]
+tries = ["sudo systemctl restart systemd-resolved.service"]
+at_most = 1

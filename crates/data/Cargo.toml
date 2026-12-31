@@ -1,0 +1,44 @@
+[package]
+name = "sysman-data"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+test-support = ["dep:tempfile", "rustix/mount", "zbus/p2p"]
+
+[dependencies]
+schema.workspace = true
+store.workspace = true
+sysman-config.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+async-io.workspace = true
+base64.workspace = true
+flate2.workspace = true
+journal.workspace = true
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+ignore.workspace = true
+image.workspace = true
+jiff.workspace = true
+libc.workspace = true
+md-5.workspace = true
+redact.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["event", "net", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+zbus.workspace = true
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["mount"] }
+tempfile = "3"
+zbus = { workspace = true, features = ["p2p"] }
+zstd.workspace = true

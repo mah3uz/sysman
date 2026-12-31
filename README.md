@@ -12,9 +12,9 @@ your machine is doing, and a native app that shows it live and as history.
   Unix socket.
 - **`sysman`** is a GPUI desktop app that reads that data.
 
-No root is needed for either. The app has eleven tabs: Dashboard, Processes,
-GPU, Energy, Network, Disk (with a Disk Map), Hardware, Explorer, Insights, Logs
-and Groups.
+No root is needed for either. The app has eleven tabs: Dashboard, Processes
+(with Groups), Services, Logs, Network, Disk (with a Disk Map), Explorer,
+Ask (with Findings and Cases), GPU, Energy and Hardware.
 
 ## Hardware support
 
@@ -42,9 +42,9 @@ systemctl --user enable --now sysmand
 ```
 
 From a checkout, `just install` builds the package from the committed state,
-installs it and starts the collector. The package installs the three binaries,
-the systemd user unit, the helper's system unit (not enabled), a desktop entry
-and hicolor icons. `sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
+installs it and starts the collector. The package installs the four binaries,
+the systemd user unit, the helper's system unit (not enabled), a desktop entry,
+hicolor icons, and the manual page and shell completion of `sysmanctl`. `sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
 
 ### Debian and Ubuntu
 
@@ -109,6 +109,9 @@ systemctl --user enable --now sysmand
 # app
 cargo build --release -p sysman
 ./target/release/sysman
+
+# terminal program
+cargo install --path crates/sysmanctl
 ```
 
 Check the collector:
@@ -119,14 +122,79 @@ journalctl --user -u sysmand -e      # startup and collector errors
 sysmand --once                       # print one meta and one sample, write nothing
 ```
 
+## Opening it from elsewhere
+
+`sysman` runs once per desktop session. Starting it again brings the open window
+to the front, and these commands reach it too. A question opens in a small window
+of its own, Ask Sysman, which is also in the menu of your desktop:
+
+```bash
+sysman --open disk                   # or processes, logs, explorer
+sysman --open logs:1799000000        # the log at a time, in Unix seconds
+sysman ask                           # Ask Sysman, ready to type
+sysman ask why is it slow            # a question in your own words
+sysman ask --unit bluetooth          # a service; add --user for one of your own
+sysman ask --pid 4242                # a process
+sysman ask --event crash KEY         # an event of the history; notifications use this
+systemctl status cups 2>&1 | sysman ask   # what a command says, up to 64 KB
+```
+
+`sysman mark` keeps the time, with up to 200 characters of your words, when
+something has just happened. It opens no window, takes no focus and works with
+the app closed. Put `sysman mark` on a keyboard shortcut in the settings of your
+desktop, press it when the computer stutters, and look later: the mark is on the
+charts and under **It just happened** in Ask. In the app it is `Ctrl+M`. The last
+50 are kept in `~/.local/share/sysman/marks.json`.
+
+The other commands only open and fill in a screen; sysman answers from this computer, and
+nothing is changed or sent anywhere. `sysman ask` can be put on a keyboard
+shortcut in the settings of your desktop. Whether the window may take the focus
+is up to the desktop; one that refuses marks it as asking for attention.
+
+A notification of sysman has the buttons **Ask**, **Show** and **Don't tell me
+again**, where your desktop offers buttons. The last one is for today only and
+can be undone.
+
+## In the terminal
+
+`sysmanctl` answers in a terminal, also on a server without a display. It reads
+only, with two exceptions: `case` keeps its own notes, and `agent` writes its own
+skill files when you agree.
+
+```bash
+sysmanctl now                        # what needs attention
+sysmanctl changes --since yesterday  # what changed
+sysmanctl logs unit:sshd since:1h    # search the system log
+sysmanctl case list                  # problems kept, and what helped
+```
+
+```
+$ sysmanctl now
+2 things need attention.
+- critical: backup.service has failed
+  ended with exit-code (status 1) at Dec 30 02:00
+  log: "rsync: write failed: No space left on device (28)"
+  see: systemctl status backup.service
+- warning: /srv: full in about 3 days at this rate
+  see: df -h /srv
+Checked: system services, your own services, alerts, disks filling up.
+```
+
+`--json` gives the same as one object; `man sysmanctl` tells the rest.
+
+`sysmanctl agent setup` writes a skill about this computer for the AI agents you
+already have, after showing each file and asking. `sysmanctl agent remove` takes
+it away again; pages you changed yourself are left alone.
+
 ## Where things live
 
 | What | Path |
 | --- | --- |
 | Config | `~/.config/sysman/config.toml` (optional; defaults apply without it) |
 | History | `~/.local/share/sysman/history.db` |
-| Crash log | `~/.local/share/sysman/log/YYYY-MM-DD.jsonl` |
-| Socket | `$XDG_RUNTIME_DIR/sysman.sock` |
+| Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
+| Marks | `~/.local/share/sysman/marks.json` (`sysman mark`) |
+| Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 
 `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honoured.
@@ -141,17 +209,37 @@ silently switch something off. Apply changes with
 ```toml
 [general]
 interval = 2            # base tick in whole seconds; no module runs more often
-fsync = true            # force each crash-log line to disk
+battery_interval = 5    # on battery, while sysman is closed and all is calm
+fsync = true            # force the crash log to disk: at once in danger, else every 30 s
+fsync_every_sample = false  # true: force every sample, to hunt a crash; more disk wear
 
 [retention]
-log_days = 2            # crash log: today and yesterday
+log_days = 2            # crash log: 32 MB for each, about a day of calm samples
 raw_hours = 48          # full-resolution history
 rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
 proc_rollup_days = 7    # per-process 1-minute history
+# max_mb = 500          # all of history.db; unset: 2% of the disk, 50 to 500 MB
+
+[connections]           # which program connected to which address, and when
+enabled = true          # false records nothing
+days = 7                # hours are kept this long, minutes for a day
+max_mb = 100            # the oldest is removed first beyond this size
+
+[activity]              # every program that starts, also very short ones
+enabled = true          # false records nothing
+command_lines = true    # with passwords removed as far as they can be recognised; false: none
+raw_hours = 24          # each program is kept this long
+days = 7                # how often each ran in an hour is kept this long
+max_mb = 200            # the oldest is removed first beyond this size
 
 [modules.processes]     # every module also accepts `enabled` and `interval`
 top_n = 20
+
+[alerts]                # desktop notifications; also in Settings, Alerts
+new_port = false        # true: a program opened a port the network can reach
+app_crash = true        # "always": also where another program already tells of crashes
+power_loss = true       # the computer went off without shutting down
 ```
 
 ### Modules
@@ -203,15 +291,25 @@ Measured cost with defaults: about 2% of one core.
 
 ## After a crash or power cut
 
-The crash log is plain JSON Lines, one record per tick, written before the next
-tick starts. Open the file for that day and read the last lines before the gap:
+The crash log holds one record per tick, about a day or two of them.
+`sysmand --log` prints it as JSON Lines, oldest first. Read the last lines
+before the gap:
 
 ```bash
-f=~/.local/share/sysman/log/$(date +%F).jsonl
-tail -1 "$f" | jq .                                          # latest sample
-jq -c 'select(.type=="sample") | [.time, .cpu.temp_c, .gpu.devices[]?.temp_c]' "$f"
-jq -c 'select(.errors) | [.time, .errors]' "$f"              # collector failures
+sysmand --log > log.jsonl
+tail -1 log.jsonl | jq .                                          # latest sample
+jq -c 'select(.type=="sample") | [.time, .cpu.temp_c, .gpu.devices[]?.temp_c]' log.jsonl
+jq -c 'select(.errors) | [.time, .errors]' log.jsonl              # collector failures
 ```
+
+For the log of another disk, set `XDG_DATA_HOME` to its `.local/share`. To
+follow new samples, use `subscribe` on the socket (below).
+
+While anything looks dangerous (heat, heavy load, little memory, a stall, a
+voltage outside its limits, a drive or kernel error, an almost empty battery)
+and for two minutes after, each sample is on disk before the next is taken.
+Otherwise a power cut can take up to 30 s of calm readings. To hunt a crash
+that comes out of nowhere, set `fsync_every_sample = true`.
 
 - Temperatures climbing, or fan/pump RPM falling: cooling.
 - Everything flat and normal to the last line: power supply or cabling.
@@ -235,21 +333,33 @@ echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq
 | `{"cmd":"subscribe"}` | meta, then every record as it is produced |
 | `{"cmd":"processes"}` | the full process table now |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now, with the processes holding it where known |
+| `{"cmd":"activity"}` | whether programs that start are recorded, since when, what was missed, and how much is stored |
+| `{"cmd":"flush"}` | an answer once `history.db` holds every sample so far |
+| `{"cmd":"delete","kinds":["connections"],"from":1767200000,"to":1767203600}` | deletes what was recorded then, for good: what will be deleted and the delete's `id`, or why not. Without `kinds`, everything; without `from` or `to`, from the start or until now |
+| `{"cmd":"delete_status","id":1}` | how far that delete is, and what it removed |
 
 History is read directly from `history.db` (SQLite, WAL mode; open it
-read-only). The record format and table layout are in [DESIGN.md](DESIGN.md)
+read-only). Samples reach it once a minute, or on `flush`. The record format and table layout are in [DESIGN.md](DESIGN.md)
 and `crates/schema`.
 
 ## Limits
 
+Programs that start are recorded from Linux 6.6 on, and not in a container.
+One that ends within an instant can be recorded without its name.
+
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'
-processes, per-process network traffic, and which of another user's processes
-holds a listening port. The app shows them as "not permitted" rather than as
+processes, per-process network traffic, which of another user's processes
+holds a listening port or a connection, which process made a connection too
+short to be seen open, and what starts by itself for other users. The app shows them as "not permitted" rather than as
 zero.
 
 The optional privileged helper, `sysman-helper`, reads exactly these and
-nothing else. It is installed as a system service but not enabled; turn it on
+nothing else. For connections that is the process, its user, the remote address,
+the port and byte counts, never what was sent; it starts counting them when first
+asked. For other users it lists their scheduled jobs, startup programs and
+services, and the fingerprints of the keys that may sign in to their accounts.
+It is installed as a system service but not enabled; turn it on
 in the app's Settings, or:
 
 ```bash
@@ -260,8 +370,8 @@ It runs as root, limited by systemd to the capabilities it needs, with a
 read-only system and no network. It answers only on
 `/run/sysman-helper/helper.sock`, which members of the helper group (`wheel` or `sudo`, see Install) can open, and
 `sysmand` picks it up on its next tick. SATA drive health needs
-`smartmontools`; NVMe health, CPU power, other users' I/O and per-process
-network traffic need nothing more. Each source works on its own, and
+`smartmontools`; NVMe health, CPU power, other users' I/O, per-process
+network traffic and connections need nothing more. Each source works on its own, and
 `{"cmd":"status"}` says which ones do on this machine:
 
 ```bash
@@ -274,8 +384,10 @@ echo '{"cmd":"status"}' | socat - UNIX-CONNECT:/run/sysman-helper/helper.sock | 
 crates/schema    record types, DB schema and series naming shared by daemon and app
 crates/sysmand   the collector daemon
 crates/sysman-helper  the optional privileged helper (builds an eBPF program; needs clang)
+crates/data      what the app reads of the system and the history, without windows
 crates/sysman    the GPUI app
-dist/            systemd units, desktop entry, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
+crates/sysmanctl the terminal program
+dist/            systemd units, desktop entry, completions, manual page, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
 docs/            app design
 ```
 
@@ -294,11 +406,16 @@ checks; release builds ignore them:
 
 | Variable | Effect |
 | --- | --- |
-| `SYSMAN_DEV_TAB=<Tab>` | open on that tab |
+| `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
+| `SYSMAN_DEV_CALM=<prefix>` | the only units a debug build may pause or slow, by the start of their name; unset, none |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
+| `SYSMAN_DEV_HELP=<scene>` | show the Ask tab with a made-up assistant once a question is answered, such as `before`, `talk`, `warnings`, `answered` or `crash` (all in `data/assist/made_up.rs`), or `cases`. No assistant is started |
+| `SYSMAN_DEV_NOW=<scene>` | show a made-up state of what needs attention: `fine`, `one`, `six`, `loading`, `unread` or `unknown` |
+| `SYSMAN_DEV_NOW_OPEN=1` | start with the Dashboard's full list of those open |
+| `SYSMAN_DEV_SEES=<scene>` | show made-up states in Settings, Access: `all`, `missing`, `off` (no collector) or `nolog` |
 | `SYSMAN_DEV_APP_ID=<id>` | use another Wayland app id |
 
 Design: [DESIGN.md](DESIGN.md) (collector) and

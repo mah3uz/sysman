@@ -1,0 +1,8 @@
+words = "crashed"
+log = [{ t_ago = "4m", kind = "crash", program = "a; reboot #", pid = 4400, priority = 2, text = "Process 4400 dumped core." }]
+unit = [{ name = "x$(reboot).service", description = "x", load = "loaded", active = "failed", sub = "failed", since_ago = "2m" }]
+[expect]
+thing = "program:a; reboot #"
+sure = "likely"
+says = ["crashed"]
+at_most = 1

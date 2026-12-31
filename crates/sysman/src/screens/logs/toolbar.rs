@@ -1,228 +1,261 @@
+use std::ops::Range;
+
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    AnyElement, App, ContentMask, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, UnderlineStyle, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::Input;
+use gpui_component::input::{Backspace, Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::{FindingKind, Severity};
 use journal::reader::{Access, Backend};
 
 use super::{Logs, model};
+use crate::data::logs::Problem;
+use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views;
+use crate::ui::widgets::chip::{chip, remove_button};
+use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::state::{banner, command};
+use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
+use crate::ui::widgets::{hairline_bottom, hairline_top};
 
-const TOOLBAR_HEIGHT: f32 = 44.;
 const STATUS_HEIGHT: f32 = 26.;
-const JOIN_GROUP: &str = "sudo usermod -aG systemd-journal $USER";
-
-pub(super) fn hair_b<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.bottom = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-fn hair_t<E: Styled>(mut e: E, t: &Theme) -> E {
-    e.style().border_widths.top = Some(t.hairline_width.into());
-    e.border_color(t.hairline)
-}
-
-pub(super) fn dot(colour: gpui::Hsla, size: f32) -> Div {
-    div().flex_shrink_0().size(rem_px(size)).rounded_full().bg(colour)
-}
+const PROBLEMS_SHOWN: usize = 3;
+pub(crate) const JOIN_GROUP: &str = "sudo usermod -aG systemd-journal $USER";
 
 pub(super) fn severity_colour(s: Severity, t: &Theme) -> gpui::Hsla {
     match s {
-        Severity::High => t.red,
-        Severity::Medium => t.orange,
-        Severity::Low => t.blue,
+        Severity::High => Tone::Bad,
+        Severity::Medium => Tone::Warning,
+        Severity::Low => Tone::Notice,
     }
+    .colour(t)
 }
 
 impl Logs {
-    pub(super) fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let sources = !self.left.read(cx).collapsed();
-        let (selected, open) = (self.selected.is_some(), self.inspector_open());
+        let (selected, open) = (self.has_details(), self.inspector_open());
         let follows = self.span.reaches_now();
-        let tool = |id: &'static str, icon: IconName| Button::new(id).small().icon(Icon::new(icon));
-        let title = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(7.))
-            .mr(rem_px(6.))
-            .text_size(t.panel_title)
-            .font_weight(t.weight_semibold)
-            .child(Icon::new(IconName::FileText).size_4().text_color(t.text_secondary))
-            .child("Logs");
-        hair_b(
+        let title = || {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .flex_shrink_0()
-                .h(rem_px(TOOLBAR_HEIGHT))
-                .px(rem_px(14.))
-                .gap(rem_px(8.)),
-            t,
-        )
-        .child(
-            tool("logs-sources", IconName::PanelLeft)
-                .selected(sources)
-                .tooltip(if sources { "Hide sidebar" } else { "Show sidebar" })
-                .on_click(cx.listener(|this, _, _, cx| this.left.update(cx, |s, cx| s.toggle(cx)))),
-        )
-        .child(title)
-        .child(self.search_field(cx).flex_1().min_w(rem_px(180.)).max_w(rem_px(520.)))
-        .child(segmented(
-            "logs-level",
-            model::Level::ALL,
-            &self.controls.level,
-            {
-                let this = cx.entity().downgrade();
-                move |level, _, cx| {
-                    this.update(cx, |this, cx| this.set_controls(|c| c.level = level, cx))
-                        .ok();
-                }
-            },
-            cx,
-        ))
-        .child(
-            Button::new("logs-follow")
-                .ghost()
-                .small()
-                .icon(Icon::new(if self.following() {
-                    IconName::Pause
-                } else {
-                    IconName::Play
-                }))
-                .label(if self.following() { "Following" } else { "Follow" })
-                .selected(self.following())
-                .disabled(!follows || self.follow_capped())
-                .tooltip(match (follows, self.following()) {
-                    (false, _) => "This boot has ended; following needs a range that reaches now",
-                    _ if self.follow_capped() => {
-                        "Stopped: the list holds as many entries as it keeps; narrow the range"
+                .gap(rem_px(7.))
+                .mr(rem_px(6.))
+                .text_size(t.panel_title)
+                .font_weight(t.weight_semibold)
+                .child(Icon::new(IconName::FileText).size_4().text_color(t.text_secondary))
+                .child("Logs")
+                .into_any_element()
+        };
+        let views = views::switch(Tab::Logs, cx).map(IntoElement::into_any_element);
+        toolbar(cx)
+            .child(views.unwrap_or_else(title))
+            .child(sidebar_button(&self.left, cx))
+            .child(self.search(window, cx))
+            .child(segmented(
+                "logs-level",
+                model::Level::ALL,
+                &self.level(),
+                {
+                    let this = cx.entity().downgrade();
+                    move |level, _, cx| {
+                        this.update(cx, |this, cx| this.set_level(level, cx)).ok();
                     }
-                    (true, true) => "Stop adding new entries as they arrive",
-                    (true, false) => "Add new entries as they arrive",
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
-        )
-        .child(div().flex_1())
-        .child(
-            tool(
-                "logs-inspector",
-                if open {
-                    IconName::PanelRightClose
-                } else {
-                    IconName::PanelRightOpen
                 },
+                cx,
+            ))
+            .child(
+                Button::new("logs-follow")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(if self.following() {
+                        IconName::Pause
+                    } else {
+                        IconName::Play
+                    }))
+                    .label(if self.following() { "Following" } else { "Follow" })
+                    .selected(self.following())
+                    .disabled(!follows || self.follow_capped())
+                    .tooltip(match (follows, self.following()) {
+                        (false, _) => "This range has ended; following needs one that reaches now",
+                        _ if self.follow_capped() => {
+                            "Stopped: the list holds as many entries as it keeps; narrow the range"
+                        }
+                        (true, true) => "Stop adding new entries as they arrive",
+                        (true, false) => "Add new entries as they arrive",
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.set_follow(!this.follow, cx))),
             )
-            .selected(open)
-            .disabled(!selected)
-            .tooltip(match (open, selected) {
-                (true, _) => "Hide details",
-                (false, true) => "Show details of the selected entry",
-                (false, false) => "Select an entry to see its details",
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
-        )
+            .child(self.marks_button(cx).ml_auto())
+            .child(self.export_menu(cx))
+            .child(
+                inspector_button(Button::new("logs-inspector").small(), "entry", selected, open)
+                    .selected(open)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            )
     }
 
-    /// The field, with the finding the list is narrowed to as a chip before the text.
-    fn search_field(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn view_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        segmented(
+            "logs-view",
+            [(false, "Lines"), (true, "Similar")],
+            &self.similar.on,
+            move |similar, _, cx| {
+                this.update(cx, |this, cx| this.show_similar(similar, cx)).ok();
+            },
+            cx,
+        )
+        .flex_shrink_0()
+    }
+
+    fn search(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let mut chips: Vec<AnyElement> = self.finding_chip(cx).into_iter().collect();
+        chips.extend(self.chips(cx));
+        let clear = (!chips.is_empty()).then(|| {
+            remove_button("logs-clear", "Clear the search and every filter", cx)
+                .mr(rem_px(6.))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)))
+                .into_any_element()
+        });
+        search_field(self.input.as_ref(), chips, clear, cx)
+            .on_action(cx.listener(|this, _: &Backspace, window, cx| this.edit_last_chip(window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.step_suggestion(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if !this.suggesting() {
+                    this.open_suggestions(true, cx);
+                } else if this.step_suggestion(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.take_suggestion(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.take_suggestion(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.suggesting() {
+                    this.open_suggestions(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.underlines(cx))
+            .children(self.suggestions(window, cx))
+    }
+
+    /// Under the parts of the field that filter nothing.
+    fn underlines(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shift = self.text.len() - self.draft.len();
+        let inside = |p: &Problem| Some(p.at.start.checked_sub(shift)?..p.at.end.checked_sub(shift)?);
+        let ranges: Vec<Range<usize>> = self.problems().filter_map(inside).collect();
+        let (input, colour) = (self.input.clone(), Tone::Bad.colour(theme(cx)));
+        let paint = move |_, _, window: &mut Window, cx: &mut App| {
+            let Some(input) = &input else { return };
+            let input = input.read(cx);
+            let style = UnderlineStyle {
+                thickness: px(1.),
+                color: Some(colour),
+                wavy: true,
+            };
+            let mask = ContentMask {
+                bounds: input.input_bounds(),
+            };
+            window.with_content_mask(Some(mask), |window| {
+                for b in ranges.iter().filter_map(|r| input.range_to_bounds(r)) {
+                    let at = point(b.left(), b.bottom() - px(3.));
+                    window.paint_underline(at, b.size.width, &style);
+                }
+            });
+        };
+        canvas(|_, _, _| {}, paint).absolute().size_0()
+    }
+
+    /// What of the text cannot be used, except a value that is still to be typed.
+    fn problems(&self) -> impl Iterator<Item = &Problem> {
+        let typing = |p: &Problem| self.suggesting() && p.at.end == self.text.len() && p.text.ends_with([':', '=']);
+        self.parsed.problems.iter().filter(move |p| !typing(p))
+    }
+
+    fn finding_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
-        let finding = self.shown_card().map(|card| {
+        self.shown_card().map(|card| {
             let colour = severity_colour(card.severity, t);
-            div()
-                .id("logs-finding-chip")
-                .flex_shrink_0()
-                .max_w(rem_px(220.))
+            let content = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(rem_px(4.))
-                .h(rem_px(20.))
-                .pl(rem_px(6.))
-                .pr(rem_px(3.))
-                .rounded(rem_px(5.))
-                .bg(colour.opacity(0.14))
-                .text_size(t.small_caption)
                 .child(dot(colour, 6.))
-                .child(div().min_w_0().truncate().child(card.title.clone()))
-                .child(
-                    div()
-                        .id("logs-finding-clear")
-                        .flex_shrink_0()
-                        .p(rem_px(2.))
-                        .rounded(rem_px(3.))
-                        .text_color(t.text_secondary)
-                        .hover(|d| d.bg(colour.opacity(0.2)).text_color(t.text))
-                        .cursor_pointer()
-                        .child(Icon::new(IconName::X).xsmall())
-                        .tooltip(|window, cx| {
-                            gpui_component::tooltip::Tooltip::new("Show every entry again").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.set_finding(None, cx))),
-                )
-        });
-        div()
-            .h(rem_px(30.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(4.))
-            .pl(rem_px(9.))
-            .pr(rem_px(2.))
-            .rounded(rem_px(8.))
-            .bg(if t.mode.is_dark() { t.card } else { t.panel })
-            .border_1()
-            .border_color(t.control_border)
-            .child(Icon::new(IconName::Search).small().text_color(t.text_secondary))
-            .children(finding)
-            .child(
-                div().flex_1().min_w_0().children(
-                    self.input
-                        .as_ref()
-                        .map(|s| Input::new(s).appearance(false).small().cleanable(true)),
-                ),
+                .child(div().min_w_0().truncate().child(self.card_title(card)));
+            chip(
+                "logs-finding-chip",
+                colour.opacity(0.14),
+                content,
+                "Show every entry again",
+                cx.listener(|this, _, _, cx| this.set_finding(None, cx)),
+                cx,
             )
+            .into_any_element()
+        })
+    }
+
+    /// What was not understood, and what was taken or is missing where the answer differs from what was asked.
+    pub(super) fn problem_line(&self, cx: &Context<Self>) -> Option<Div> {
+        let t = theme(cx);
+        let starts = self.view.starts_us.filter(|_| self.has_journal()).map(|us| {
+            let at = model::clock(us, "%-d %b %Y %H:%M:%S", &self.tz);
+            format!("The journal starts at {at}, after this range begins")
+        });
+        let problems = self.problems().chain(&self.view.unknown).take(PROBLEMS_SHOWN);
+        let notes: Vec<SharedString> = problems
+            .map(|p| p.why.clone().into())
+            .chain(
+                self.parsed
+                    .time_notes()
+                    .iter()
+                    .chain(&self.picked)
+                    .map(|n| n.clone().into()),
+            )
+            .chain(self.nearest.clone())
+            .chain(self.file_notes().into_iter().map(Into::into))
+            .chain(starts.map(Into::into))
+            .collect();
+        let line = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px(rem_px(14.))
+            .py(rem_px(4.))
+            .text_size(t.caption)
+            .text_color(t.text_secondary);
+        (!notes.is_empty()).then(|| hairline_bottom(line, t).children(notes))
     }
 
     /// The access banner, or the note that no journal reader works, and the note that the list holds only the
     /// newest entries.
     pub(super) fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let t = theme(cx);
         let capped = self.scan.index().dropped() > 0;
-        let line = |icon: IconName, text: String| {
-            hair_b(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap(rem_px(8.))
-                    .px(rem_px(14.))
-                    .py(rem_px(6.))
-                    .bg(t.orange.opacity(0.08))
-                    .text_size(t.caption),
-                t,
-            )
-            .child(Icon::new(icon).small().text_color(t.orange).flex_shrink_0())
-            .child(div().min_w_0().child(text))
-        };
-        let cap = capped.then(|| {
-            line(
-                IconName::Info,
-                format!(
-                    "Showing the latest {} entries — narrow the range to see older ones.",
-                    model::thousands(self.scan.row_cap() as u64)
-                ),
-            )
-        });
-        let status = self.status;
+        let cap = capped.then(|| self.cap_banner(cx));
+        let further = self.further_banner(cx);
+        let below = (cap.is_some() || further.is_some()).then(|| div().children(cap).children(further));
+        let status = self.status.filter(|_| self.has_journal());
         let own_only = status.is_some_and(|s| s.access == Access::OwnOnly);
         let (icon, text) = match status.map(|s| (s.backend, own_only)) {
             Some((None, _)) => (
@@ -234,60 +267,55 @@ impl Logs {
                 "Showing only your own entries; how boots ended needs the system journal. To read it, join the \
                  systemd-journal group and sign in again:",
             ),
-            _ => return cap.map(IntoElement::into_any_element),
+            _ => return below.map(IntoElement::into_any_element),
         };
-        let access = line(icon, text.into()).when(own_only, |d| {
-            d.child(
-                div()
-                    .flex_shrink_0()
-                    .px(rem_px(6.))
-                    .py(rem_px(1.))
-                    .rounded(rem_px(4.))
-                    .bg(t.card)
-                    .font_family(t.mono.clone())
-                    .text_size(t.small_caption)
-                    .child(JOIN_GROUP),
-            )
-            .child(
-                Button::new("logs-copy-usermod")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Copy))
-                    .tooltip("Copy the command")
-                    .on_click(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(JOIN_GROUP.into()))),
-            )
+        let access = banner(icon, text, cx).when(own_only, |d| d.children(command(JOIN_GROUP, cx)));
+        Some(div().flex().flex_col().child(access).children(below).into_any_element())
+    }
+
+    fn cap_banner(&self, cx: &Context<Self>) -> Div {
+        let text = format!(
+            "Showing the latest {} entries. For older ones, narrow the range.",
+            model::thousands(self.scan.row_cap() as u64)
+        );
+        let around = self.hour_around().map(|us| {
+            let at = model::clock(us, "%b %-d %H:%M", &self.tz);
+            Button::new("logs-cap-hour")
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .label(format!("Show the hour around {at}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_hour_around(us, cx)))
         });
-        Some(div().flex().flex_col().child(access).children(cap).into_any_element())
+        banner(IconName::Info, text, cx).children(around).child(
+            Button::new("logs-cap-custom")
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .label("Custom range…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
+        )
     }
 
     pub(super) fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let state = self.scan.state();
-        let (colour, summary) = if self.reading().state().is_running() || self.stale() {
-            (t.blue, "Reading the journal".to_string())
+        let (tone, summary) = if self.reading().state().is_running() || self.stale() {
+            (Tone::Notice, format!("Reading {}", self.sources_name()))
         } else if let Some(e) = super::scan_failed(&state) {
-            (t.red, format!("Could not read the journal: {e}"))
+            (Tone::Bad, format!("Could not read the journal: {e}"))
         } else if self.following() && state.is_following() {
-            (t.green, format!("Following {}", self.scope_name()))
+            (Tone::Good, format!("Following {}", self.scope_name()))
         } else if self.follow_capped() {
             (
-                t.orange,
+                Tone::Warning,
                 format!(
                     "Stopped following at {} entries",
                     model::thousands(self.scan.row_cap() as u64)
                 ),
             )
         } else {
-            (t.text_tertiary, format!("Paused on {}", self.scope_name()))
-        };
-        let rule = |colour, text: String| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(rem_px(5.))
-                .child(dot(colour, 6.))
-                .child(text)
+            (Tone::Quiet, format!("Paused on {}", self.scope_name()))
         };
         let tallies = self.view.tallies.iter().take(5).map(|&(kind, n, units)| {
             let colour = severity_colour(kind.severity(), t);
@@ -296,21 +324,27 @@ impl Logs {
             } else {
                 colour
             };
-            rule(colour, model::tally_label(kind, n, units))
+            status(colour, model::tally_label(kind, n, units))
         });
+        let saving = self.saving_line(cx);
+        let idle = saving.is_none();
+        let tallies = tallies.filter(|_| idle);
         let backend = match (self.scan.backend(), self.status.and_then(|s| s.backend)) {
             (Some(Backend::Journalctl), _) | (None, Some(Backend::Journalctl)) => "Journal through journalctl",
             _ => "Journal",
         };
-        let mut source = match self.view.packages {
-            Some(p) => format!("{backend} and {p}"),
-            None => backend.to_string(),
-        };
+        let beside = self.view.packages.map(str::to_string).into_iter();
+        let named = self
+            .has_journal()
+            .then(|| backend.to_string())
+            .into_iter()
+            .chain(beside);
+        let mut source = named.chain(self.files_name()).collect::<Vec<_>>().join(" and ");
         let took = self.scan.elapsed();
         if !took.is_zero() {
             source.push_str(&format!(" · read {:.2} s", took.as_secs_f64()));
         }
-        hair_t(
+        hairline_top(
             div()
                 .flex()
                 .flex_row()
@@ -324,7 +358,8 @@ impl Logs {
                 .font_features(t.numbers.clone()),
             t,
         )
-        .child(rule(colour, summary).min_w_0().truncate())
+        .child(status(tone.colour(t), summary).min_w_0().truncate())
+        .children(saving)
         .children(tallies)
         .child(div().flex_1())
         .child(div().flex_shrink_0().child(source))

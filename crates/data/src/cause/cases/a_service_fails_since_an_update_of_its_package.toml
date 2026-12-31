@@ -1,0 +1,29 @@
+machine = "server"
+thing = "system:photo-index.service"
+unit = [{ name = "photo-index.service", description = "Photo index", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 127, since_ago = "1h", files = ["/usr/lib/systemd/system/photo-index.service"] }]
+change = [
+  { at_ago = "2d", kind = "upgraded", name = "photo-tools", before = "3.1", after = "4.0", package = "photo-tools" },
+  { at_ago = "3d", kind = "upgraded", name = "games", before = "1", after = "2", package = "games" },
+]
+[package]
+"/usr/lib/systemd/system/photo-index.service" = "photo-tools"
+[[run]]
+of = "system:photo-index.service"
+[run.ended]
+start_ago = "1h"
+end_ago = "1h"
+first_ago = "1d"
+worked_ago = "4d"
+result = "exit-code"
+status = 127
+in_a_row = 4
+said = [{ t_ago = "1h", priority = 6, text = "/usr/bin/photo-index: error while loading shared libraries: libraw.so.23: cannot open shared object file: No such file or directory" }]
+[expect]
+thing = "system:photo-index.service"
+sure = "likely"
+says = ["the library libraw.so.23 was not there"]
+why = ["last started well 4 days ago", "photo-tools was updated from 3.1 to 4.0"]
+first_try = "Install all updates"
+tries = ["go back to the version before"]
+silent = ["games"]
+at_most = 1

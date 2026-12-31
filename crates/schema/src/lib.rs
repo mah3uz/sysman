@@ -3,22 +3,28 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod activity;
 pub mod cgroups;
+pub mod connections;
 pub mod cpu;
 pub mod db;
 pub mod disk;
 pub mod fs;
 pub mod gpu;
 pub mod helper;
+pub mod history;
 pub mod hwmon;
 pub mod listeners;
 pub mod memory;
 pub mod net;
 pub mod netinfo;
+pub mod open_files;
 pub mod power;
 pub mod pressure;
 pub mod processes;
+pub mod quiet;
 pub mod series;
+pub mod startup;
 pub mod storage;
 pub mod system;
 
@@ -39,11 +45,16 @@ pub struct Meta {
     pub config: Value,
     pub modules: BTreeMap<String, ModuleMeta>,
     pub failed_modules: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Box<history::History>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleMeta {
     pub interval_s: u64,
+    /// The longest between two readings on battery, on a machine that has one, where that is longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_interval_s: Option<u64>,
     pub info: Option<Value>,
 }
 

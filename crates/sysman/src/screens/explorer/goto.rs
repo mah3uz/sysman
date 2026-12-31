@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::{Disableable, Icon, Sizable};
@@ -13,6 +14,8 @@ use jiff::{Timestamp, ToSpan, Zoned};
 use super::Explorer;
 use crate::charts::trend::clock;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::popover::PRESSING;
+use crate::ui::widgets::ring::stop;
 
 const CELL_W: f32 = 32.;
 const CELL_H: f32 = 26.;
@@ -20,7 +23,7 @@ const CELL_H: f32 = 26.;
 /// The go-to-time picker: a day, a typed time, and the month on show.
 pub(super) struct Goto {
     pub input: Entity<InputState>,
-    day: Date,
+    pub(super) day: Date,
     month: Date,
     /// `None` while the typed text is not a time.
     time: Option<Time>,
@@ -156,6 +159,7 @@ impl Explorer {
         self.goto_open = false;
         self.view.centre_on(t, now);
         self.pin_at(t, cx);
+        self.share(cx);
     }
 
     fn goto_set(&mut self, at: DateTime, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,7 +233,7 @@ impl Explorer {
                     .text_size(t.caption)
                     .child(label)
                     .map(|d| match at {
-                        Some(at) => d
+                        Some(at) => stop(d, label, t.blue)
                             .text_color(t.text_secondary)
                             .cursor_pointer()
                             .hover(|d| d.bg(t.card_hover).text_color(t.text))
@@ -239,6 +243,7 @@ impl Explorer {
                             }),
                         None => d.text_color(t.text_tertiary).opacity(0.5),
                     })
+                    .test_support()
             }),
         );
 
@@ -250,6 +255,7 @@ impl Explorer {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
+                .accessibility_label(if months < 0 { "Previous month" } else { "Next month" })
                 .disabled(!enabled)
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| this.goto_month(months, cx)).ok();
@@ -320,20 +326,25 @@ impl Explorer {
                             })
                             .when(enabled && !chosen, |d| d.cursor_pointer().hover(|d| d.bg(t.card_hover)))
                             .when(enabled, |d| {
-                                d.on_click(move |_, window, cx| {
-                                    me.update(cx, |this, cx| this.goto_day(day, window, cx)).ok();
-                                })
+                                stop(d, day.strftime("%-d %B %Y").to_string(), t.blue)
+                                    .aria_selected(chosen)
+                                    .on_click(move |_, window, cx| {
+                                        me.update(cx, |this, cx| this.goto_day(day, window, cx)).ok();
+                                    })
                             })
+                            .test_support()
                     }))
             }));
 
         let valid = goto.time.is_some();
         let stepper = |id: &'static str, icon: IconName, minutes: i64| {
             let me = me.clone();
+            let way = if minutes < 0 { "earlier" } else { "later" };
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(icon))
+                .accessibility_label(format!("{} minutes {way}", minutes.abs()))
                 .disabled(!valid)
                 .on_click(move |_, window, cx| {
                     me.update(cx, |this, cx| this.goto_step(minutes, window, cx)).ok();
@@ -372,7 +383,12 @@ impl Explorer {
                     .child(stepper("goto-plus", IconName::ChevronUp, 1)),
             )
             .when(!valid, |d| {
-                d.child(div().text_size(t.small_caption).text_color(t.red).child("Use HH:MM"))
+                d.child(
+                    div()
+                        .text_size(t.small_caption)
+                        .text_color(t.ink(t.red))
+                        .child("Use HH:MM"),
+                )
             });
 
         let target = goto.at().and_then(|at| timestamp(at, &tz));
@@ -414,6 +430,7 @@ impl Explorer {
             .flex_col()
             .gap(rem_px(10.))
             .w(rem_px(CELL_W * 7.))
+            .key_context(PRESSING)
             .capture_action({
                 let me = me.clone();
                 move |_: &Escape, _, cx| {

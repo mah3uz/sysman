@@ -9,7 +9,7 @@ default:
 
 # Build the binaries (release)
 build:
-    cargo build --release -p sysmand -p sysman -p sysman-helper
+    cargo build --release -p sysmand -p sysman -p sysman-helper -p sysmanctl
 
 # Run the app from this checkout (release)
 run: build
@@ -39,7 +39,7 @@ lint:
 
 # Fail if two copies of gpui end up in the app's dependency graph
 gpui-guard:
-    ! cargo tree -d --depth 0 -p sysman | grep -q gpui
+    ! cargo tree -p sysman --prefix none | awk '/^gpui/ {print $1, $2}' | sort -u | cut -d' ' -f1 | uniq -d | grep .
 
 # Everything that must pass before a commit
 check: lint test gpui-guard
@@ -145,8 +145,8 @@ publish ver:
     git archive "$tag" | tar -x -C "$out/src"
     # a target dir of its own, kept between releases, so later builds are incremental
     (cd "$out/src" && CARGO_TARGET_DIR="$root/target/publish-build" \
-        cargo build --release --locked -p sysmand -p sysman -p sysman-helper --features sysman-helper/static-libbpf)
-    for b in sysmand sysman sysman-helper; do
+        cargo build --release --locked -p sysmand -p sysman -p sysman-helper -p sysmanctl --features sysman-helper/static-libbpf)
+    for b in sysmand sysman sysman-helper sysmanctl; do
         strip --strip-unneeded -o "$out/bin/$b" "$root/target/publish-build/release/$b"
     done
     "$out/src/dist/stage.sh" "$out/bin" "$out/$name" sysman wheel /usr

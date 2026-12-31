@@ -1,0 +1,26 @@
+machine = "server"
+thing = "system:dovecot.service"
+unit = [{ name = "dovecot.service", description = "Dovecot IMAP/POP3 email server", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 89, since_ago = "20m", runs_as = "dovecot" }]
+path = [{ path = "/etc/pki/dovecot/private/dovecot.pem", there = true, owner = "root", mode = 384 }]
+[[run]]
+of = "system:dovecot.service"
+[run.ended]
+start_ago = "20m"
+end_ago = "20m"
+first_ago = "4h"
+result = "exit-code"
+status = 89
+step = "ExecStart"
+in_a_row = 3
+said = [
+  { t_ago = "20m", priority = 3, text = "doveconf: Fatal: Error in configuration file: ssl_key: Can't open file /etc/pki/dovecot/private/dovecot.pem: Permission denied" },
+]
+[expect]
+thing = "system:dovecot.service"
+sure = "likely"
+says = ["no permission to use /etc/pki/dovecot/private/dovecot.pem"]
+why = ["belongs to root", "600", "runs as dovecot", "last 3 starts all failed"]
+first_try = "Give the account"
+tries = ["ls -ld /etc/pki/dovecot/private/dovecot.pem", "Then restart"]
+silent = ["chmod", "chown"]
+at_most = 1

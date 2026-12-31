@@ -40,15 +40,15 @@ pub struct ProcessScanner {
     sys: Sys,
     io: bool,
     cmdline_max: usize,
+    redact: bool,
     clk_tck: f64,
     page_size: u64,
     deltas: Deltas<String>,
     /// The privileged helper's I/O and network counters, keyed by pid and start time.
     helper_io: Deltas<(u32, u64)>,
     helper_net: Deltas<(u32, u64)>,
-    users: HashMap<u32, String>,
+    users: Users,
     identity: HashMap<(u32, u64), Identity>,
-    passwd_mtime: Option<SystemTime>,
 }
 
 impl ProcessScanner {
@@ -62,15 +62,20 @@ impl ProcessScanner {
             sys,
             io,
             cmdline_max,
+            redact: false,
             clk_tck: clk_tck as f64,
             page_size: page_size as u64,
             deltas: Deltas::default(),
             helper_io: Deltas::default(),
             helper_net: Deltas::default(),
-            users: HashMap::new(),
+            users: Users::default(),
             identity: HashMap::new(),
-            passwd_mtime: None,
         })
+    }
+
+    pub fn redacted(mut self) -> Self {
+        self.redact = true;
+        self
     }
 
     /// `None` on the first call, which only primes the counters. Rows carry no `user`, `fds`, `cmdline` or `exe`;
@@ -84,7 +89,7 @@ impl ProcessScanner {
                 continue;
             }
             // the process may exit between the listing and any of these reads
-            let Some(stat) = self.sys.read_opt(format!("/proc/{pid}/stat")) else {
+            let Some(stat) = self.sys.read_lossy(format!("/proc/{pid}/stat")) else {
                 continue;
             };
             let Ok((mut snap, start, ticks)) = self.parse_stat(&pid, &stat) else {
@@ -195,12 +200,14 @@ impl ProcessScanner {
         let uid = std::fs::metadata(self.sys.path(format!("/proc/{pid}")))
             .ok()
             .map(|m| m.uid());
-        let user = uid.map(|u| self.users.get(&u).cloned().unwrap_or_else(|| u.to_string()));
-        let cmdline = self
-            .sys
-            .read_opt(format!("/proc/{pid}/cmdline"))
-            .unwrap_or_default()
-            .replace('\0', " ");
+        let user = uid.map(|u| self.users.name(u).map_or_else(|| u.to_string(), str::to_owned));
+        let cmdline = self.sys.read_lossy(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        // on the whole text: a value cut short may no longer be recognised
+        let cmdline = if self.redact {
+            journal::redact::args(&cmdline.split('\0').collect::<Vec<_>>())
+        } else {
+            cmdline.replace('\0', " ")
+        };
         let exe = std::fs::read_link(self.sys.path(format!("/proc/{pid}/exe")))
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
@@ -230,7 +237,7 @@ impl ProcessScanner {
     /// so they are read only for processes not seen on the previous call; `fds` is read every time.
     /// Returns the indices of those first-seen rows.
     pub fn fill_table(&mut self, rows: &mut [Process]) -> Vec<usize> {
-        self.refresh_users();
+        self.users.refresh(&self.sys);
         let mut old = std::mem::take(&mut self.identity);
         let mut new = Vec::new();
         for (i, r) in rows.iter_mut().enumerate() {
@@ -289,22 +296,34 @@ impl ProcessScanner {
             }
         }
     }
+}
 
-    fn refresh_users(&mut self) {
-        let mtime = std::fs::metadata(self.sys.path("/etc/passwd"))
+#[derive(Default)]
+pub struct Users {
+    names: HashMap<u32, String>,
+    mtime: Option<SystemTime>,
+}
+
+impl Users {
+    pub fn name(&self, uid: u32) -> Option<&str> {
+        self.names.get(&uid).map(String::as_str)
+    }
+
+    pub fn refresh(&mut self, sys: &Sys) {
+        let mtime = std::fs::metadata(sys.path("/etc/passwd"))
             .and_then(|m| m.modified())
             .ok();
-        if mtime.is_some() && mtime == self.passwd_mtime {
+        if mtime.is_some() && mtime == self.mtime {
             return;
         }
-        self.passwd_mtime = mtime;
-        self.users.clear();
-        for line in self.sys.read_opt("/etc/passwd").unwrap_or_default().lines() {
+        self.mtime = mtime;
+        self.names.clear();
+        for line in sys.read_opt("/etc/passwd").unwrap_or_default().lines() {
             let mut f = line.split(':');
             if let (Some(name), Some(_), Some(uid)) = (f.next(), f.next(), f.next())
                 && let Ok(uid) = uid.parse()
             {
-                self.users.entry(uid).or_insert_with(|| name.to_string());
+                self.names.entry(uid).or_insert_with(|| name.to_string());
             }
         }
     }
@@ -348,7 +367,7 @@ pub struct Processes {
 impl Processes {
     pub fn new(opts: Options, sys: Sys) -> Result<Self> {
         Ok(Self {
-            scanner: ProcessScanner::new(sys, opts.io, opts.cmdline_max)?,
+            scanner: ProcessScanner::new(sys, opts.io, opts.cmdline_max)?.redacted(),
             opts,
         })
     }
@@ -457,6 +476,25 @@ mod tests {
         assert_eq!(row(&t, 5).comm, "Web (Content) x");
         assert_eq!(row(&t, 5).ppid, 1);
         assert_eq!(row(&t, 5).rss_bytes, 7 * s.page_size);
+    }
+
+    #[test]
+    fn a_program_cannot_hide_by_a_name_that_is_no_text() {
+        let f = Fixture::new();
+        let put = |pid: u32, line: &str| {
+            let bytes: Vec<u8> = line.bytes().map(|b| if b == b'!' { 0xff } else { b }).collect();
+            let dir = f.path().join(format!("proc/{pid}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("stat"), &bytes).unwrap();
+            std::fs::write(dir.join("cmdline"), b"\xfftool\0--fast\0").unwrap();
+        };
+        put(5, &stat(5, "!hidden", 1, 0, 1, 10, 7));
+        let mut s = scanner(&f);
+        s.scan().unwrap();
+        let mut t = s.scan().unwrap().unwrap();
+        s.fill_table(&mut t.rows);
+        assert_eq!(row(&t, 5).comm, "\u{fffd}hidden");
+        assert_eq!(row(&t, 5).cmdline, "\u{fffd}tool --fast");
     }
 
     #[test]
@@ -674,8 +712,8 @@ mod tests {
             .file("etc/passwd", "alice:x:1000:1000::/h:/bin/sh\n")
             .file("proc/5/stat", &stat(5, "a", 1, 0, 1, 10, 7));
         let mut s = scanner(&f);
-        s.refresh_users();
-        assert_eq!(s.users.get(&1000).map(String::as_str), Some("alice"));
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("alice"));
         let passwd = f.path().join("etc/passwd");
         let mtime = std::fs::metadata(&passwd).unwrap().modified().unwrap();
         std::fs::write(&passwd, "bob:x:1000:1000::/h:/bin/sh\n").unwrap();
@@ -685,20 +723,16 @@ mod tests {
             .unwrap()
             .set_modified(mtime)
             .unwrap();
-        s.refresh_users();
-        assert_eq!(
-            s.users.get(&1000).map(String::as_str),
-            Some("alice"),
-            "unchanged mtime, cached map"
-        );
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("alice"), "unchanged mtime, cached map");
         std::fs::File::options()
             .write(true)
             .open(&passwd)
             .unwrap()
             .set_modified(mtime + Duration::from_secs(5))
             .unwrap();
-        s.refresh_users();
-        assert_eq!(s.users.get(&1000).map(String::as_str), Some("bob"));
+        s.users.refresh(&s.sys);
+        assert_eq!(s.users.name(1000), Some("bob"));
     }
 
     #[test]
@@ -717,6 +751,42 @@ mod tests {
         assert_eq!(top["cmdline"], "busy --flag");
         assert_eq!(top["fds"], 1);
         assert!(top["user"].is_string());
+    }
+
+    #[test]
+    fn the_recorded_sample_has_no_passwords_but_the_live_table_shows_what_proc_does() {
+        let f = Fixture::new()
+            .file("proc/5/stat", &stat(5, "app", 1, 0, 1, 10, 7))
+            .file("proc/5/cmdline", "app\0--password\0invented words\0--port\x001\0");
+        let mut c = Processes::new(Options::default(), f.sys()).unwrap();
+        assert!(c.sample().unwrap().is_none());
+        pause();
+        std::fs::write(f.path().join("proc/5/stat"), stat(5, "app", 1, 50, 1, 10, 7)).unwrap();
+        let v = c.sample().unwrap().unwrap();
+        for list in ["table", "top_cpu", "top_memory"] {
+            assert_eq!(v[list][0]["cmdline"], "app --password *** --port 1", "{list}");
+        }
+        let mut s = scanner(&f);
+        s.scan().unwrap();
+        let mut t = s.scan().unwrap().unwrap();
+        s.fill_table(&mut t.rows);
+        assert_eq!(row(&t, 5).cmdline, "app --password invented words --port 1");
+    }
+
+    #[test]
+    fn a_password_the_length_limit_would_cut_is_removed_first() {
+        let secret = "invented".repeat(8);
+        let f = Fixture::new()
+            .file("proc/5/stat", &stat(5, "app", 1, 0, 1, 10, 7))
+            .file("proc/5/cmdline", &format!("app\0postgres://me:{secret}@db/x\0"));
+        for max in 0..60 {
+            let mut s = ProcessScanner::new(f.sys(), false, max).unwrap().redacted();
+            s.scan().unwrap();
+            let mut t = s.scan().unwrap().unwrap();
+            s.fill_table(&mut t.rows);
+            let whole = "app postgres://me:***@db/x";
+            assert_eq!(row(&t, 5).cmdline, whole[..max.min(whole.len())]);
+        }
     }
 
     #[test]

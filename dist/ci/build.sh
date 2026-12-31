@@ -34,17 +34,17 @@ rustup component add rustfmt
 cd "$src"
 ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/target}
-cargo build --release --locked -p sysmand -p sysman -p sysman-helper --features sysman-helper/static-libbpf
+cargo build --release --locked -p sysmand -p sysman -p sysman-helper -p sysmanctl --features sysman-helper/static-libbpf
 bins=$CARGO_TARGET_DIR/release
 
 work=$(mktemp -d)
 mkdir "$work/bin"
-for b in sysmand sysman sysman-helper; do
+for b in sysmand sysman sysman-helper sysmanctl; do
   strip --strip-unneeded -o "$work/bin/$b" "$bins/$b"
 done
 
 echo "== glibc symbol versions (limit $glibc_max)"
-for b in sysmand sysman sysman-helper; do
+for b in sysmand sysman sysman-helper sysmanctl; do
   max=$(objdump -T "$work/bin/$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)
   echo "$b: GLIBC_$max"
   if [ "$(printf '%s\n%s\n' "$max" "$glibc_max" | sort -V | tail -1)" != "$glibc_max" ]; then
@@ -63,10 +63,13 @@ deb=$work/deb
 "$src/dist/stage.sh" "$work/bin" "$deb" sysman sudo /usr
 install -Dm644 "$src/LICENSE" "$deb/usr/share/doc/sysman/copyright"
 rm -r "$deb/usr/share/licenses"
+gzip -9n "$deb/usr/share/man/man1/sysmanctl.1"
+# Debian's zsh does not search site-functions under /usr/share
+mv "$deb/usr/share/zsh/site-functions" "$deb/usr/share/zsh/vendor-completions"
 mkdir "$deb/DEBIAN" "$work/debian"
 install -m755 "$src"/dist/deb/{postinst,prerm,postrm} "$deb/DEBIAN/"
 touch "$work/debian/control"
-shlibs=$(cd "$work" && dpkg-shlibdeps -O -e"$work/bin/sysmand" -e"$work/bin/sysman" -e"$work/bin/sysman-helper" |
+shlibs=$(cd "$work" && dpkg-shlibdeps -O -e"$work/bin/sysmand" -e"$work/bin/sysman" -e"$work/bin/sysman-helper" -e"$work/bin/sysmanctl" |
   sed 's/^shlibs:Depends=//')
 depends=$shlibs
 for p in "${dlopen_depends[@]}"; do depends+=", $p"; done

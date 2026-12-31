@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
 use super::{Boot, Change, DEFAULT_THRESHOLD, Fields, Filter, Seek, valid_field, value, wants};
-use crate::Entry;
+use crate::{Entry, MONOTONIC};
 
 const MAX_TERMS: usize = 256;
 
@@ -372,7 +372,7 @@ fn parse_entry(line: &[u8], fields: Fields, threshold: usize) -> Result<(Entry, 
         match k.as_str() {
             "__REALTIME_TIMESTAMP" => t_us = v.as_str().and_then(|s| s.parse().ok()),
             "__CURSOR" => cursor = v.as_str().map(str::to_owned),
-            _ if k.starts_with("__") || !wants(fields, &k) => {}
+            _ if k != MONOTONIC && k.starts_with("__") || !wants(fields, &k) => {}
             _ => {
                 if let Some(bytes) = json_bytes(&v) {
                     let v = value(k.len(), &bytes, threshold);
@@ -527,9 +527,9 @@ mod tests {
         assert_eq!(e.get("BIG"), None, "journalctl prints null for data it would not show");
         assert_eq!(e.get("__CURSOR"), Some("s=1;i=2"));
         assert_eq!(
-            e.get("__MONOTONIC_TIMESTAMP"),
-            None,
-            "the libsystemd backend has no such field"
+            e.monotonic_us(),
+            Some(5),
+            "both backends give the clock that times within a boot"
         );
         assert_eq!(e.get("__SEQNUM"), None);
     }

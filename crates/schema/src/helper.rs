@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+
+use crate::connections::{Direction, Proto};
+use crate::open_files::Query;
+
+pub const SOCKET: &str = "/run/sysman-helper/helper.sock";
 
 /// Whether the privileged helper is reachable, as seen by sysmand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9,8 +15,7 @@ pub struct Helper {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// `rapl`, `proc_io`, `smart`, `net` → whether that source works on this machine. `proc_io` also covers
-    /// `sockets`, which reads the same `/proc/<pid>/fd` under the same permission.
+    /// `rapl`, `proc_io`, `smart`, `net` → whether that source works on this machine.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -18,12 +23,18 @@ pub struct Helper {
 }
 
 /// A request to `sysman-helper`, one JSON object per line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
     Status,
     Read,
     Sockets,
+    Connections,
+    Flows,
+    Startup,
+    Open { pid: u32, start_ticks: u64 },
+    Users { of: Query },
+    Deleted,
 }
 
 /// The helper's answer to `status`.
@@ -50,13 +61,12 @@ pub struct Reading {
     pub smart: BTreeMap<String, crate::storage::Smart>,
 }
 
-/// The helper's answer to `sockets`: inodes of listening sockets and nothing else, so no other open file and no
-/// connection is revealed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sockets {
-    /// Only processes holding at least one listening socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<ProcSockets>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -64,9 +74,32 @@ pub struct ProcSockets {
     pub pid: u32,
     /// As in [`ProcCounters::start_ticks`].
     pub start_ticks: u64,
-    /// The `N` of each `socket:[N]` link in `/proc/<pid>/fd` whose socket is listening TCP or bound, unconnected UDP
-    /// in PID 1's network namespace, sorted, each once.
     pub inodes: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Flows {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<Flow>,
+    pub evicted: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    pub pid: u32,
+    pub start_ticks: u64,
+    pub comm: String,
+    pub uid: u32,
+    pub proto: Proto,
+    pub direction: Direction,
+    pub remote: IpAddr,
+    pub port: u16,
+    pub connections: u64,
+    pub closed: u64,
+    pub failed: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub since_ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

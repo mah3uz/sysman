@@ -1,0 +1,5 @@
+words = "keymap does not work"
+unit = [{ name = "keymap.service", description = "Load the keymap", load = "loaded", active = "inactive", sub = "dead", one_shot = true, file_state = "enabled" }]
+[expect]
+outcome = "nothing"
+looked_at = ["system:keymap.service"]

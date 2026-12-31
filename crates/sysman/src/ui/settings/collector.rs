@@ -14,17 +14,23 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 use sysman_config::edit::{Draft, Polled, Watched};
 use sysman_config::modules::{MODULES, Module};
-use sysman_config::{General, Retention};
+use sysman_config::{Connections, General, Retention};
 use toml_edit::{Item, Value};
 
-use super::{error_row, footnote, group, group_title, row};
+use super::{ROW_LABEL, error_row, footnote, group, group_title, revealed, row};
+use crate::charts::format::bytes;
+use crate::data::history::{History, db_path};
 use crate::data::live::Live;
 use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::ring;
 
 mod alerts;
+mod programs;
+mod quiet;
 
 use alerts::{RuleEditor, Test};
+use programs::Told;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Restart {
@@ -40,6 +46,13 @@ enum Chips {
     Prefixes,
     Seconds,
     Muted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stored {
+    Reading,
+    Bytes(i64),
+    Unknown,
 }
 
 type Entries = Vec<(String, Option<i64>)>;
@@ -58,6 +71,8 @@ pub struct CollectorForm {
     /// A save happened since Settings opened, so the running collector may be out of date.
     saved: bool,
     restart: Restart,
+    connections_stored: Stored,
+    programs: Told,
     rule: Option<RuleEditor>,
     test: Test,
     /// The Alerts tab's position, so an editor opened below the fold is brought into view.
@@ -65,8 +80,8 @@ pub struct CollectorForm {
 }
 
 impl CollectorForm {
-    pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>) -> Self {
-        Self {
+    pub fn new(path: PathBuf, live: Entity<Live>, runner: Arc<dyn Runner>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
             file: Watched::open(path),
             live,
             runner,
@@ -76,10 +91,30 @@ impl CollectorForm {
             save_error: None,
             saved: false,
             restart: Restart::Idle,
+            connections_stored: Stored::Reading,
+            programs: Told::Reading,
             rule: None,
             test: Test::Idle,
             scroll: ScrollHandle::new(),
-        }
+        };
+        this.read_stored(cx);
+        this
+    }
+
+    pub fn read_stored(&mut self, cx: &mut Context<Self>) {
+        self.ask_programs(cx);
+        let stored = cx
+            .background_executor()
+            .spawn(async { History::open(&db_path())?.connections_stored() });
+        cx.spawn(async move |this, cx| {
+            let stored = stored.await;
+            this.update(cx, |this, cx| {
+                this.connections_stored = stored.map_or(Stored::Unknown, Stored::Bytes);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn poll(&mut self, cx: &mut Context<Self>) {
@@ -197,7 +232,7 @@ impl CollectorForm {
         &mut self,
         label: &'static str,
         path: Vec<String>,
-        default: u64,
+        default: impl ToString,
         min: i64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -231,13 +266,14 @@ impl CollectorForm {
                 }
             },
         );
-        let control = text_field(&state, 96., false, cx);
+        let control = text_field(&state, 96., false, label, cx);
         with_error(row(label, control, cx), self.invalid.get(&key).cloned(), cx)
     }
 
     fn toggle(&mut self, label: &'static str, path: Vec<String>, default: bool, cx: &mut Context<Self>) -> AnyElement {
         let on = self.explicit(&path).and_then(Item::as_bool).unwrap_or(default);
         let control = Switch::new(SharedString::from(path.join(".")))
+            .accessibility_label(label)
             .color(theme(cx).blue)
             .checked(on)
             .on_click(cx.listener(move |this, on: &bool, _, cx| this.edit(&path, Some((*on).into()), cx)));
@@ -358,20 +394,23 @@ impl CollectorForm {
                 .max_w_full()
                 .child(div().min_w_0().truncate().child(text))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("{key}{i}x")))
-                        .flex_shrink_0()
-                        .rounded(rem_px(3.))
-                        .text_color(t.text_secondary)
-                        .child(Icon::new(IconName::X).xsmall())
-                        .when(!off, |d| {
-                            d.hover(|d| d.text_color(t.text))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut entries = this.entries(&path, kind, &fallback);
-                                    entries.retain(|(k, _)| *k != name);
-                                    this.store(&path, kind, &entries, cx);
-                                }))
-                        }),
+                    ring::press(
+                        div().id(SharedString::from(format!("{key}{i}x"))),
+                        format!("Remove {name}"),
+                        t.blue,
+                    )
+                    .flex_shrink_0()
+                    .rounded(rem_px(3.))
+                    .text_color(t.text_secondary)
+                    .child(Icon::new(IconName::X).xsmall())
+                    .when(!off, |d| {
+                        d.hover(|d| d.text_color(t.text))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut entries = this.entries(&path, kind, &fallback);
+                                entries.retain(|(k, _)| *k != name);
+                                this.store(&path, kind, &entries, cx);
+                            }))
+                    }),
                 )
         });
         let body = div()
@@ -396,18 +435,90 @@ impl CollectorForm {
                     .items_center()
                     .gap(rem_px(4.))
                     .children(chips)
-                    .child(text_field(&state, 150., off, cx)),
+                    .child(text_field(&state, 150., off, label, cx)),
             )
             .into_any_element();
-        with_error(body, self.invalid.get(&key).cloned(), cx)
+        let body = with_error(body, self.invalid.get(&key).cloned(), cx);
+        revealed(key, body)
     }
 
-    /// The Collector tab's editable part: sampling and retention.
+    /// The Storage tab's editable part: how long each kind is kept, and the limit of them all.
+    pub fn keeping(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if let Some(broken) = self.broken(cx) {
+            return broken;
+        }
+        let (r, c) = (Retention::default(), Connections::default());
+        let rows = [
+            (
+                "Size limit (MB)",
+                "retention",
+                "max_mb",
+                "Automatic".into(),
+                Retention::LEAST_MB,
+            ),
+            (
+                "Details of the last days (hours)",
+                "retention",
+                "raw_hours",
+                r.raw_hours.to_string(),
+                1,
+            ),
+            (
+                "Minutes (days)",
+                "retention",
+                "rollup_1m_days",
+                r.rollup_1m_days.to_string(),
+                1,
+            ),
+            (
+                "Quarter hours (days)",
+                "retention",
+                "rollup_15m_days",
+                r.rollup_15m_days.to_string(),
+                1,
+            ),
+            (
+                "Processes (days)",
+                "retention",
+                "proc_rollup_days",
+                r.proc_rollup_days.to_string(),
+                1,
+            ),
+            ("Connections (days)", "connections", "days", c.days.to_string(), 1),
+            (
+                "Events (days)",
+                "retention",
+                "events_days",
+                r.events_days.to_string(),
+                1,
+            ),
+            ("Crash log (days)", "retention", "log_days", r.log_days.to_string(), 1),
+        ];
+        let rows = rows
+            .into_iter()
+            .map(|(label, table, key, default, min)| {
+                self.number(label, vec![table.into(), key.into()], default, min.into(), window, cx)
+            })
+            .collect();
+        vec![
+            group_title("How long it is kept", cx).into_any_element(),
+            group(rows, cx).into_any_element(),
+            footnote(
+                "An empty field uses the value shown. An automatic limit is a fiftieth of the disk, and at most 500 MB. \
+                 At the limit the oldest details go first, so a kind can reach less far back than set here. A crash \
+                 log of another size keeps the newest readings that fit.",
+                cx,
+            )
+            .into_any_element(),
+        ]
+    }
+
+    /// The Collector tab's editable part: sampling, and whether connections and programs are recorded.
     pub fn collector_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Some(broken) = self.broken(cx) {
             return broken;
         }
-        let (g, r) = (General::default(), Retention::default());
+        let (g, c) = (General::default(), Connections::default());
         let p = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
         let sampling = vec![
             self.number(
@@ -418,76 +529,55 @@ impl CollectorForm {
                 window,
                 cx,
             ),
-            self.toggle("Sync each write to disk", p("general", "fsync"), g.fsync, cx),
-        ];
-        let retention = vec![
-            self.number(
-                "Crash log (days)",
-                p("retention", "log_days"),
-                r.log_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Samples (hours)",
-                p("retention", "raw_hours"),
-                r.raw_hours.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "1-minute averages (days)",
-                p("retention", "rollup_1m_days"),
-                r.rollup_1m_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "15-minute averages (days)",
-                p("retention", "rollup_15m_days"),
-                r.rollup_15m_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Process averages (days)",
-                p("retention", "proc_rollup_days"),
-                r.proc_rollup_days.into(),
-                1,
-                window,
-                cx,
-            ),
-            self.number(
-                "Events (days)",
-                p("retention", "events_days"),
-                r.events_days.into(),
-                1,
-                window,
+            self.toggle("Force the crash log to disk", p("general", "fsync"), g.fsync, cx),
+            self.toggle(
+                "Force every sample (to hunt a crash)",
+                p("general", "fsync_every_sample"),
+                g.fsync_every_sample,
                 cx,
             ),
         ];
-        vec![
+        let limit = self
+            .explicit(&p("connections", "max_mb"))
+            .and_then(Item::as_integer)
+            .unwrap_or(c.max_mb.into());
+        let stored = div()
+            .text_size(rem_px(ROW_LABEL))
+            .text_color(theme(cx).text_secondary)
+            .child(stored_label(self.connections_stored, limit));
+        let connections = vec![
+            self.toggle("Record connections", p("connections", "enabled"), c.enabled, cx),
+            row("Stored", stored, cx),
+        ];
+        let on_battery = self.live.read(cx).battery_interval_s().map_or(String::new(), |n| {
+            format!(" On battery, while sysman is closed and all is calm, it is {n} seconds.")
+        });
+        let mut out = vec![
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
             footnote(
-                "Every module samples on a multiple of this interval. Syncing keeps the crash log intact through a \
-                 power loss, at the cost of a disk write each sample. An empty field uses the default shown.",
+                format!(
+                    "Every module samples on a multiple of this interval.{on_battery} The crash log is forced to disk \
+                     every 30 seconds, and at every reading while something looks risky, so a power cut loses \
+                     little. An empty field uses the default shown."
+                ),
                 cx,
             )
             .into_any_element(),
-            group_title("History", cx).into_any_element(),
-            group(retention, cx).into_any_element(),
+        ];
+        out.extend(self.programs_group(window, cx));
+        out.extend([
+            group_title("Connection history", cx).into_any_element(),
+            group(connections, cx).into_any_element(),
             footnote(
-                "How long each resolution, and the events (crashes, OOM kills, failed units, boots), is kept before it is \
-                 pruned. Longer keeps more history on disk.",
+                "Records which addresses each program on this machine connected to, when, and how much it sent and \
+                 received. It never holds what was sent, and it stays on this machine. The oldest is removed first \
+                 when the size limit is reached. Turned off, nothing new is recorded, and what is stored still expires.",
                 cx,
             )
             .into_any_element(),
-        ]
+        ]);
+        out
     }
 
     pub fn modules_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -503,7 +593,9 @@ impl CollectorForm {
         ];
         for module in MODULES {
             out.push(group_title(module_label(module.name), cx).into_any_element());
-            out.push(group(self.module_rows(module, window, cx), cx).into_any_element());
+            // every module has an "Enabled" row, and rows are told apart by their parent's id
+            let rows = group(self.module_rows(module, window, cx), cx);
+            out.push(div().id(module.name).child(rows).into_any_element());
         }
         out
     }
@@ -557,7 +649,7 @@ impl CollectorForm {
         ])
     }
 
-    /// Pinned under the Collector, Modules and Alerts tabs: the outside-change notice, the save bar and the restart offer.
+    /// Pinned under the Collector, Storage, Modules and Alerts tabs: the outside-change notice, the save bar and the restart offer.
     pub fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let dirty = self.file.dirty() || self.rule.is_some();
@@ -610,8 +702,8 @@ impl CollectorForm {
             let restart = match &self.restart {
                 Restart::Idle => None,
                 Restart::Running => Some(Spinner::new().small().into_any_element()),
-                Restart::Done => Some(div().text_color(t.green).child("Restarted").into_any_element()),
-                Restart::Failed(e) => Some(div().text_color(t.red).child(e.clone()).into_any_element()),
+                Restart::Done => Some(div().text_color(t.ink(t.green)).child("Restarted").into_any_element()),
+                Restart::Failed(e) => Some(div().text_color(t.ink(t.red)).child(e.clone()).into_any_element()),
             };
             bar = bar.child(
                 notice(t.blue, "Saved. Changes apply after the collector restarts.", cx)
@@ -676,10 +768,11 @@ fn notice(tint: gpui::Hsla, text: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// A text field drawn like the title bar's controls, so it reads as editable on the grouped rows.
-fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) -> gpui::Div {
+fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, name: &'static str, cx: &App) -> gpui::Div {
     let t = theme(cx);
     crate::ui::widgets::hairline(
         div()
+            .relative()
             .w(rem_px(width))
             .px(rem_px(4.))
             .rounded(rem_px(6.))
@@ -687,7 +780,22 @@ fn text_field(state: &Entity<InputState>, width: f32, disabled: bool, cx: &App) 
             .border_color(t.control_border),
         t.hairline_width,
     )
-    .child(Input::new(state).small().appearance(false).disabled(disabled))
+    .child(
+        Input::new(state)
+            .aria_label(name)
+            .small()
+            .appearance(false)
+            .disabled(disabled),
+    )
+    .child(crate::ui::widgets::ring::field_ring(state, rem_px(6.)))
+}
+
+fn stored_label(stored: Stored, limit_mb: i64) -> String {
+    match stored {
+        Stored::Reading => "Reading…".into(),
+        Stored::Bytes(n) => format!("{} of at most {limit_mb} MB", bytes(n as f64)),
+        Stored::Unknown => "Unknown".into(),
+    }
 }
 
 fn tilde(path: &std::path::Path) -> String {
@@ -810,6 +918,12 @@ mod tests {
         assert!(parse_number("1.5", 1).is_err());
         assert!(parse_number("-3", 0).is_err());
         assert_eq!(parse_number("0", 0), Ok(Some(0)), "a count may be zero");
+    }
+
+    #[test]
+    fn stored_size_is_never_shown_as_zero_when_it_could_not_be_read() {
+        assert_eq!(stored_label(Stored::Bytes(3 << 20), 100), "3.0 MB of at most 100 MB");
+        assert_eq!(stored_label(Stored::Unknown, 100), "Unknown");
     }
 
     #[test]

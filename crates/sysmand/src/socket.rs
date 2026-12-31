@@ -3,15 +3,22 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use rustix::net::sockopt::socket_peercred;
+use rustix::process::geteuid;
+use schema::quiet::Unquiet;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::collectors::processes::ProcessScanner;
+use crate::connections::Connections;
 use crate::daemon::unix_now;
+use crate::db::{Eraser, ProgramStatus, Shared};
 use crate::notify::Handle;
 use crate::sys::Sys;
 
@@ -30,6 +37,9 @@ struct State {
 #[derive(Default)]
 pub struct Hub {
     state: Mutex<State>,
+    pub history: OnceLock<Shared>,
+    pub eraser: OnceLock<Arc<Eraser>>,
+    pub programs: OnceLock<Arc<ProgramStatus>>,
 }
 
 impl Hub {
@@ -54,11 +64,17 @@ impl Hub {
         });
     }
 
-    fn subscribe(&self) -> (Option<Arc<String>>, Receiver<Arc<String>>) {
+    pub fn subscribe(&self) -> (Option<Arc<String>>, Receiver<Arc<String>>) {
         let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
         let mut state = self.state.lock().expect("hub lock");
         state.subscribers.push(tx);
+        crate::pace::wake();
         (state.meta.clone(), rx)
+    }
+
+    /// Whether a client follows the samples.
+    pub fn watched(&self) -> bool {
+        !self.state.lock().expect("hub lock").subscribers.is_empty()
     }
 }
 
@@ -89,13 +105,13 @@ pub fn serve(path: &Path, hub: Arc<Hub>, sys: Sys, alerts: Handle) -> Result<()>
 
 fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()> {
     let mut out = stream.try_clone()?;
+    let peer = socket_peercred(&stream).ok().map(|peer| peer.uid);
     let mut scanner: Option<ProcessScanner> = None;
+    let mut table = Connections::default();
     for line in BufReader::new(stream).lines() {
         let line = line?;
-        let cmd = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| v["cmd"].as_str().map(str::to_owned));
-        let reply = match cmd.as_deref() {
+        let request = serde_json::from_str::<Value>(&line).unwrap_or_default();
+        let reply = match request["cmd"].as_str() {
             Some("meta") => hub
                 .state
                 .lock()
@@ -114,13 +130,53 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
             }
             Some("processes") => processes(&mut scanner, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
             Some("listeners") => listeners(&sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
+            Some("connections") => connections(&mut table, &sys).unwrap_or_else(|e| error(&format!("{e:#}"))),
+            Some("activity") => match hub.programs.get() {
+                Some(status) => answer("activity", &status.get()),
+                None => error("no history yet"),
+            },
             Some("test_alert") => match alerts.test() {
                 Ok(()) => json!({"type": "test_alert", "sent": true}).to_string(),
                 Err(e) => error(&e),
             },
+            Some("flush") => match hub.history.get().map(Shared::flush) {
+                Some(Ok(())) => json!({"type": "flush"}).to_string(),
+                Some(Err(e)) => error(&format!("{e:#}")),
+                None => error("no history yet"),
+            },
+            Some("delete") if peer != Some(geteuid()) => error("only the user whose history it is can delete from it"),
+            Some("delete") => match hub.eraser.get().map(|eraser| eraser.ask(request.clone())) {
+                Some(Ok(job)) => answer("delete", &job),
+                Some(Err(e)) => error(&format!("{e:#}")),
+                None => error("no history yet"),
+            },
+            Some("delete_status") => match hub.eraser.get().and_then(|e| e.status(request["id"].as_u64())) {
+                Some(job) => answer("delete_status", &job),
+                None => error("no such delete"),
+            },
+            Some("quiet" | "unquiet") if peer != Some(geteuid()) => {
+                error("only the user who gets the notifications can change which are quiet")
+            }
+            Some("quiet") => match fields(&request).and_then(|ask| alerts.quiet(ask)) {
+                Ok(entry) => answer("quiet", &entry),
+                Err(e) => error(&format!("{e:#}")),
+            },
+            Some("unquiet") => {
+                let undone = fields(&request).and_then(|u: Unquiet| alerts.unquiet(u.id).map(|()| u));
+                match undone {
+                    Ok(undone) => answer("unquiet", &undone),
+                    Err(e) => error(&format!("{e:#}")),
+                }
+            }
+            Some("quiet_list") => json!({
+                "type": "quiet_list",
+                "quiet": alerts.quiet_list(),
+                "app_crash": alerts.crash_notices(),
+            })
+            .to_string(),
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
-                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, test_alert"
+                "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, quiet, unquiet, quiet_list, flush, delete, delete_status"
             )),
             None => error(r#"expected a JSON object like {"cmd":"latest"}"#),
         };
@@ -173,6 +229,28 @@ fn listeners(sys: &Sys) -> Result<String> {
     Ok(reply.to_string())
 }
 
+fn connections(table: &mut Connections, sys: &Sys) -> Result<String> {
+    let mut reply = serde_json::to_value(table.scan(sys)?)?;
+    reply["type"] = "connections".into();
+    Ok(reply.to_string())
+}
+
+fn fields<T: DeserializeOwned>(request: &Value) -> Result<T> {
+    let mut fields = request.clone();
+    if let Some(fields) = fields.as_object_mut() {
+        fields.remove("cmd");
+    }
+    Ok(serde_json::from_value(fields)?)
+}
+
+fn answer(kind: &str, what: &impl Serialize) -> String {
+    let mut reply = json!({ "type": kind });
+    if let (Some(reply), Value::Object(what)) = (reply.as_object_mut(), json!(what)) {
+        reply.extend(what);
+    }
+    reply.to_string()
+}
+
 fn error(msg: &str) -> String {
     json!({ "error": msg }).to_string()
 }
@@ -186,7 +264,12 @@ mod tests {
     use crate::testutil::Fixture;
 
     fn no_alerts() -> Handle {
-        notify::spawn(mpsc::sync_channel(1).0, Vec::new(), Vec::new(), Options::no_bus())
+        notify::spawn(
+            mpsc::sync_channel(1).0,
+            notify::Before::default(),
+            Arc::default(),
+            Options::no_bus(),
+        )
     }
 
     fn start(hub: &Arc<Hub>) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -202,6 +285,22 @@ mod tests {
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn latest_then_subscribe_on_one_connection_answers_both() {
+        let hub = Arc::new(Hub::default());
+        let (_dir, path) = start(&hub);
+        let mut s = UnixStream::connect(&path).unwrap();
+        writeln!(s, "{{\"cmd\":\"latest\"}}\n{{\"cmd\":\"subscribe\"}}").unwrap();
+        let mut lines = BufReader::new(s).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), r#"{"error":"no sample yet"}"#);
+        while hub.state.lock().unwrap().subscribers.is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        hub.publish(&sample(1.0, "cpu", 5));
+        let next: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(next["cpu"], 5);
     }
 
     fn sample(t: f64, module: &str, v: i64) -> Value {
@@ -241,6 +340,30 @@ mod tests {
             serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap()["cpu"],
             1
         );
+    }
+
+    #[test]
+    fn flush_answers_once_the_app_can_read_every_sample_so_far() {
+        let hub = Arc::new(Hub::default());
+        let (dir, path) = start(&hub);
+        assert_eq!(ask(&path, "flush")["error"], "no history yet");
+        let file = dir.path().join("h.db");
+        let mut db = crate::db::Db::open(&file, Default::default(), Default::default()).unwrap();
+        for t in [120., 122., 124.] {
+            db.write(&sample(t, "cpu", 5)).unwrap();
+        }
+        let writer = crate::db::Writer::spawn(db);
+        let _ = hub.history.set(writer.shared());
+        let stored = || {
+            let db = rusqlite::Connection::open(&file).unwrap();
+            let tx = db.unchecked_transaction().unwrap();
+            let reader = store::Reader::default();
+            let all = reader.read(&tx, store::Kind::Points, store::Ids::All, 0, i64::MAX);
+            all.unwrap().len()
+        };
+        assert_eq!(stored(), 1, "the rest of the minute is held");
+        assert_eq!(ask(&path, "flush"), json!({"type": "flush"}));
+        assert_eq!(stored(), 3);
     }
 
     #[test]
@@ -304,6 +427,70 @@ mod tests {
     }
 
     #[test]
+    fn connections_find_both_ends_of_a_loopback_pair_with_its_process_and_bytes() {
+        use schema::connections::{Connection, Direction, Proto, Table};
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(server) = std::net::TcpListener::bind(bind) else {
+                eprintln!("skipped {bind}: no such address here");
+                continue;
+            };
+            let mut near = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+            let (mut far, _) = server.accept().unwrap();
+            near.write_all(&[1; 3000]).unwrap();
+            far.read_exact(&mut [0; 3000]).unwrap();
+            far.write_all(&[2; 200]).unwrap();
+            near.read_exact(&mut [0; 200]).unwrap();
+            let udp_far = std::net::UdpSocket::bind(bind).unwrap();
+            let udp = std::net::UdpSocket::bind(bind).unwrap();
+            udp.connect(udp_far.local_addr().unwrap()).unwrap();
+
+            let hub = Arc::new(Hub::default());
+            let (_dir, path) = start(&hub);
+            let s = UnixStream::connect(&path).unwrap();
+            let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+            let mut ask = || {
+                writeln!(&s, r#"{{"cmd":"connections"}}"#).unwrap();
+                let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(reply["type"], "connections", "{reply}");
+                serde_json::from_value::<Table>(reply).unwrap()
+            };
+            let find = |t: &Table, proto, local: std::net::SocketAddr| -> Connection {
+                let mut rows = t
+                    .connections
+                    .iter()
+                    .filter(|c| c.proto == proto && c.local.port == local.port() && c.local.addr == local.ip());
+                let row = rows.next().unwrap_or_else(|| panic!("{proto:?} {local} not listed"));
+                assert!(rows.next().is_none(), "{local} listed once");
+                row.clone()
+            };
+            let first = ask();
+            let (out, inn) = (
+                find(&first, Proto::Tcp, near.local_addr().unwrap()),
+                find(&first, Proto::Tcp, far.local_addr().unwrap()),
+            );
+            assert_eq!((out.direction, inn.direction), (Direction::Out, Direction::In));
+            assert_eq!((out.remote, inn.remote), (inn.local, out.local));
+            for c in [&out, &inn, &find(&first, Proto::Udp, udp.local_addr().unwrap())] {
+                assert_eq!((c.pid, c.state.as_str()), (Some(std::process::id()), "established"));
+                // SAFETY: geteuid has no preconditions.
+                assert_eq!(c.uid, unsafe { libc::geteuid() });
+            }
+            assert_eq!((inn.rx_bytes, out.rx_bytes), (Some(3000), Some(200)));
+            assert!(out.rtt_us.is_some() && out.retransmits.is_some());
+
+            // what was sent counts once acknowledged, which may take a moment; opening counts as one byte
+            let sent = (0..200).any(|_| {
+                thread::sleep(Duration::from_millis(5));
+                let t = ask();
+                let c = find(&t, Proto::Tcp, near.local_addr().unwrap());
+                assert_eq!((c.cookie, c.since), (out.cookie, out.since));
+                matches!(c.tx_bytes, Some(3000 | 3001))
+            });
+            assert!(sent, "3000 bytes sent, {:?} counted", out.tx_bytes);
+        }
+    }
+
+    #[test]
     fn process_identities_are_cached_per_client_and_dropped_with_the_process() {
         // the Processes tab asks every second; re-reading every cmdline and exe each time is the cost this avoids
         let f = Fixture::new()
@@ -341,12 +528,13 @@ mod tests {
     fn bad_requests_get_an_error_line_not_a_hangup() {
         let hub = Arc::new(Hub::default());
         let (_dir, path) = start(&hub);
+        let unknown = ask(&path, "frobnicate")["error"].as_str().unwrap().to_owned();
+        assert!(unknown.contains("unknown command"));
         assert!(
-            ask(&path, "frobnicate")["error"]
-                .as_str()
-                .unwrap()
-                .contains("unknown command")
+            unknown.contains("connections") && unknown.contains("activity"),
+            "{unknown}"
         );
+        assert_eq!(ask(&path, "activity")["error"], "no history yet");
         assert!(ask(&path, "meta")["error"].is_string());
     }
 
@@ -360,5 +548,52 @@ mod tests {
         let stale = dir.path().join("s.sock");
         drop(UnixListener::bind(&stale).unwrap());
         assert!(serve(&stale, hub, Sys::host(), no_alerts()).is_ok());
+    }
+
+    #[test]
+    fn a_change_of_what_is_quiet_is_answered_with_the_entry_or_the_reason() {
+        let hub = Arc::new(Hub::default());
+        let (_dir, path) = start(&hub);
+        let ask = |request: Value| {
+            let mut s = UnixStream::connect(&path).unwrap();
+            writeln!(s, "{request}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let made = ask(json!({"cmd": "quiet", "rule": "drive_health", "entity": "WD-A", "for": "good"}));
+        let since = made["since"].as_i64().unwrap();
+        let entry = json!({"id": 1, "source": "user", "rule": "drive_health", "entity": "WD-A",
+            "title": "Drive WD-A is failing", "since": since, "until": null, "until_restart": false, "critical": true});
+        let mut want = entry.clone();
+        want["type"] = "quiet".into();
+        assert_eq!(made, want);
+        assert_eq!(
+            ask(json!({"cmd": "quiet_list"})),
+            json!({"type": "quiet_list", "quiet": [entry], "app_crash": {"state": "told", "by": null, "why": null}})
+        );
+        for (request, says) in [
+            (json!({"cmd": "quiet", "rule": "disk", "for": "good"}), "unknown rule"),
+            // a misspelt entity must not silence the whole rule
+            (
+                json!({"cmd": "quiet", "rule": "disk_space", "entty": "/", "for": "good"}),
+                "unknown field `entty`",
+            ),
+            (
+                json!({"cmd": "quiet", "rule": "disk_space", "for": "ever"}),
+                "expected `today` or `good`",
+            ),
+            (json!({"cmd": "quiet", "rule": "disk_space"}), "missing field `for`"),
+            (json!({"cmd": "unquiet"}), "missing field `id`"),
+            (json!({"cmd": "unquiet", "id": 7}), "nothing with the id 7 is quiet"),
+        ] {
+            let e = ask(request.clone());
+            assert!(e["error"].as_str().is_some_and(|e| e.contains(says)), "{request}: {e}");
+        }
+        assert_eq!(
+            ask(json!({"cmd": "unquiet", "id": 1})),
+            json!({"type": "unquiet", "id": 1})
+        );
+        assert_eq!(ask(json!({"cmd": "quiet_list"}))["quiet"], json!([]));
     }
 }

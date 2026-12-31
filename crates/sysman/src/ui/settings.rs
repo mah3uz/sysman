@@ -1,10 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::ElementId;
+use gpui::Role;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
@@ -14,17 +18,27 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::format::TempUnit;
 use crate::data::helper::{self, State};
-use crate::data::live::{Conn, Live};
+use crate::data::live::{self, Conn, Live};
 use crate::data::prefs::prefs;
 use crate::data::systemd::{self, COLLECTOR, HELPER, Runner, Service, Unit};
 use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
 use crate::ui::theme::{self, Appearance, TextSize, rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
+use crate::ui::widgets::sheet::sheet;
+use crate::ui::widgets::state;
+use crate::ui::windows;
 
+mod can_see;
 mod collector;
+mod owners;
+mod storage;
 
+use can_see::CanSee;
 use collector::CollectorForm;
+pub use owners::NetworkOwners;
+use storage::{Eraser, Storage};
 
 const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 640.;
@@ -35,23 +49,28 @@ const FILE_POLL: Duration = Duration::from_secs(2);
 const ROW_LABEL: f32 = 13.;
 const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU package power is readable only by root, \
                                other users' disk I/O and open files need root, and per-app traffic needs an eBPF \
-                               program in the kernel. The optional sysman-helper reads only these. It runs as a \
-                               confined system service, is off by default, and only administrators can read its \
-                               data. Turning it on or off asks for authentication.";
+                               program in the kernel. What starts by itself for other users is in their home \
+                               folders and crontabs. The optional sysman-helper reads only these and changes \
+                               nothing. It runs as a confined system service, is off by default, and only \
+                               administrators can read its data. Turning it on or off asks for authentication.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
+    CanSee,
     Collector,
+    Storage,
     Modules,
     Alerts,
     Advanced,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 7] = [
         Self::General,
+        Self::CanSee,
         Self::Collector,
+        Self::Storage,
         Self::Modules,
         Self::Alerts,
         Self::Advanced,
@@ -60,7 +79,9 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::CanSee => "Access",
             Self::Collector => "Collector",
+            Self::Storage => "Storage",
             Self::Modules => "Modules",
             Self::Alerts => "Alerts",
             Self::Advanced => "Advanced",
@@ -70,7 +91,9 @@ impl Tab {
     fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings,
+            Self::CanSee => IconName::Eye,
             Self::Collector => IconName::Database,
+            Self::Storage => IconName::HardDrive,
             Self::Modules => IconName::Blocks,
             Self::Alerts => IconName::Bell,
             Self::Advanced => IconName::SlidersHorizontal,
@@ -78,28 +101,91 @@ impl Tab {
     }
 }
 
+/// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
+const PLACES: [(&str, &str, Tab); 21] = [
+    ("Appearance", "dark light theme colours", Tab::General),
+    ("Text size", "font bold bigger zoom", Tab::General),
+    ("Temperature", "celsius fahrenheit units", Tab::General),
+    ("Refresh interval", "redraw speed update", Tab::General),
+    ("Pause when not focused", "idle background battery", Tab::General),
+    ("Drag window from title bar", "move tiled", Tab::General),
+    ("Reset layout", "sidebar widths columns defaults", Tab::General),
+    ("Ask from anywhere", "keyboard shortcut hotkey sysman ask", Tab::General),
+    (
+        "What sysman can see",
+        "access permission rights privacy recorded kept helper journal missing",
+        Tab::CanSee,
+    ),
+    ("Start at login", "collector sysmand autostart", Tab::Collector),
+    ("Sampling", "collector interval seconds", Tab::Collector),
+    (
+        "History",
+        "storage size limit keep days retention disk space",
+        Tab::Storage,
+    ),
+    (
+        "Delete recorded history",
+        "storage clear erase remove privacy",
+        Tab::Storage,
+    ),
+    (
+        "Delete closed cases",
+        "storage clear erase remove privacy Ask",
+        Tab::Storage,
+    ),
+    ("System log size", "storage journal journalctl vacuum", Tab::Storage),
+    (
+        "Programs that start",
+        "collector record short processes command lines passwords privacy",
+        Tab::Collector,
+    ),
+    ("Connection history", "collector network record", Tab::Collector),
+    (
+        "Network owners",
+        "connections company asn provider file",
+        Tab::Collector,
+    ),
+    ("Modules", "collector what is read", Tab::Modules),
+    ("Alerts", "rules notifications limits", Tab::Alerts),
+    ("Read privileged data", "helper root administrator", Tab::Advanced),
+];
+
+/// The label, other words for it and the page of each place `open_place` goes to.
+pub fn places() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    PLACES.iter().map(|(name, also, page)| (*name, *also, page.label()))
+}
+
+pub fn open_place(place: usize, cx: &mut App) {
+    open_at(PLACES.get(place).map(|(_, _, page)| Target::Page(*page)), cx);
+}
+
 /// What opening Settings needs from anywhere in the app, and the dialog once open.
 struct Host {
     live: Entity<Live>,
     shell: WeakEntity<Shell>,
     runner: Arc<dyn Runner>,
+    eraser: Entity<Eraser>,
     open: Option<WeakEntity<Settings>>,
 }
 
 impl Global for Host {}
 
 pub fn install(live: Entity<Live>, shell: WeakEntity<Shell>, runner: Arc<dyn Runner>, cx: &mut App) {
+    let eraser = cx.new(|cx| Eraser::new(live::socket_path(), live.clone(), shell.clone(), cx));
     cx.set_global(Host {
         live,
         shell,
         runner,
+        eraser,
         open: None,
     });
 }
 
 /// A place in Settings to go to once it is open.
 enum Target {
+    Page(Tab),
     Helper,
+    Connections,
     NewAlert(String),
 }
 
@@ -113,21 +199,39 @@ pub fn open_helper(cx: &mut App) {
     open_at(Some(Target::Helper), cx);
 }
 
+/// Opens Settings at what sysman can read here and what it keeps.
+pub fn open_can_see(cx: &mut App) {
+    open_at(Some(Target::Page(Tab::CanSee)), cx);
+}
+
+/// Opens Settings at what is recorded of connections and the names of their networks.
+pub fn open_connections(cx: &mut App) {
+    open_at(Some(Target::Connections), cx);
+}
+
+/// Asks what to delete of the recorded history, beginning with the time `from` until before `to`.
+pub fn ask_delete(from: i64, to: i64, window: &mut Window, cx: &mut App) {
+    if let Some(eraser) = cx.try_global::<Host>().map(|host| host.eraser.clone()) {
+        storage::ask(eraser, Some((from, to)), window, cx);
+    }
+}
+
 /// Opens Settings on a new alert rule for `series`, a path such as `/cpu/temp_c`.
 pub fn open_new_alert(series: impl Into<String>, cx: &mut App) {
     open_at(Some(Target::NewAlert(series.into())), cx);
 }
 
 fn open_at(target: Option<Target>, cx: &mut App) {
-    let Some(host) = cx.try_global::<Host>() else {
-        return;
-    };
-    let Some(handle) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        return;
-    };
-    let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
     // A click handler runs while its window is borrowed, so the window is updated once it returns.
     cx.defer(move |cx| {
+        let handle = windows::main_in_front(cx).or_else(|| cx.active_window());
+        let Some(handle) = handle.or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        let Some(host) = cx.try_global::<Host>() else {
+            return;
+        };
+        let (live, shell, runner) = (host.live.clone(), host.shell.clone(), host.runner.clone());
         let opened = handle.update(cx, |_, window, cx| {
             let shown = cx.global::<Host>().open.as_ref().and_then(WeakEntity::upgrade);
             let view = shown.unwrap_or_else(|| show(live, shell, runner, window, cx));
@@ -153,26 +257,7 @@ fn show(
     cx.global_mut::<Host>().open = Some(view.downgrade());
     let content = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        let t = theme(cx);
-        let view = content.clone();
-        let rem = window.rem_size();
-        let height = rem_px(HEIGHT)
-            .to_pixels(rem)
-            .min(window.viewport_size().height - px(32.));
-        let top = ((window.viewport_size().height - height) / 2.).max(px(16.));
-        dialog
-            .w(rem_px(WIDTH).to_pixels(rem))
-            .h(height)
-            .margin_top(top)
-            .close_button(false)
-            // Enter in a field adds an entry; it must not also close the dialog
-            .on_ok(|_, _, _| false)
-            .p_0()
-            .gap_0()
-            .bg(t.window)
-            .border_color(t.control_border)
-            .rounded(rem_px(12.))
-            .content(move |content, _, _| content.min_h_0().child(view.clone()))
+        sheet(dialog, content.clone(), (WIDTH, HEIGHT), window, cx)
     });
     view
 }
@@ -225,6 +310,11 @@ pub struct Settings {
     helper: Toggle,
     collector: Toggle,
     form: Entity<CollectorForm>,
+    storage: Entity<Storage>,
+    owners: owners::OwnerTable,
+    can_see: CanSee,
+    /// Of the Collector page, whose last groups are about connections.
+    scroll: ScrollHandle,
     /// "Reset layout" was pressed and waits for its confirmation.
     confirm_reset: bool,
 }
@@ -257,8 +347,24 @@ impl Settings {
             }
         })
         .detach();
-        let form = cx.new(|_| CollectorForm::new(sysman_config::config_path(), live.clone(), runner.clone()));
+        let config = if cfg!(test) {
+            "/nonexistent/config.toml".into()
+        } else {
+            sysman_config::config_path()
+        };
+        let form = cx.new(|cx| CollectorForm::new(config, live.clone(), runner.clone(), cx));
         cx.observe(&form, |_, _, cx| cx.notify()).detach();
+        let eraser = cx.global::<Host>().eraser.clone();
+        let mut done = eraser.read(cx).done();
+        cx.observe(&eraser, move |this: &mut Self, eraser, cx| {
+            let now = eraser.read(cx).done();
+            if std::mem::replace(&mut done, now) != now {
+                this.form.update(cx, |form, cx| form.read_stored(cx));
+            }
+        })
+        .detach();
+        let storage = cx.new(|cx| Storage::new(eraser, cx));
+        cx.observe(&storage, |_, _, cx| cx.notify()).detach();
         #[cfg(debug_assertions)]
         let tab = std::env::var("SYSMAN_DEV_SETTINGS")
             .ok()
@@ -266,7 +372,7 @@ impl Settings {
             .unwrap_or(Tab::General);
         #[cfg(not(debug_assertions))]
         let tab = Tab::General;
-        Self {
+        let mut this = Self {
             live,
             shell,
             runner,
@@ -274,13 +380,25 @@ impl Settings {
             helper: Toggle::new(HELPER),
             collector: Toggle::new(COLLECTOR),
             form,
+            storage,
+            owners: Default::default(),
+            can_see: Default::default(),
+            scroll: ScrollHandle::new(),
             confirm_reset: false,
-        }
+        };
+        this.check_owners(cx);
+        this
     }
 
     fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
+            Target::Page(tab) => self.tab = tab,
             Target::Helper => self.tab = Tab::Advanced,
+            Target::Connections => {
+                self.tab = Tab::Collector;
+                self.scroll.scroll_to_bottom();
+                self.owners.reveal = true;
+            }
             Target::NewAlert(series) => {
                 self.tab = Tab::Alerts;
                 self.form
@@ -373,16 +491,22 @@ impl Settings {
             .gap(rem_px(4.))
             .children(Tab::ALL.iter().map(|&tab| {
                 let selected = tab == self.tab;
+                let t_focus = t.selection;
                 div()
                     .id(tab.label())
-                    .w(rem_px(76.))
+                    .role(Role::Tab)
+                    .aria_label(tab.label())
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .focus_visible(|d| d.bg(t_focus))
+                    .w(rem_px(66.))
                     .py(rem_px(5.))
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap(rem_px(3.))
                     .rounded(rem_px(7.))
-                    .text_size(rem_px(11.))
+                    .text_size(t.caption)
                     .when(selected, |d| d.bg(t.card_hover).text_color(t.text))
                     .when(!selected, |d| {
                         d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))
@@ -393,6 +517,7 @@ impl Settings {
                         this.tab = tab;
                         cx.notify();
                     }))
+                    .test_support()
             }));
         div()
             .flex_shrink_0()
@@ -405,11 +530,10 @@ impl Settings {
             .child(tabs)
             .child(div().flex_1())
             .child(
-                Button::new("settings-close")
+                named(Button::new("settings-close"), "Close")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
     }
@@ -432,6 +556,7 @@ impl Settings {
             })
             .child(
                 Switch::new(label)
+                    .accessibility_label(label)
                     .color(t.blue)
                     .checked(toggle.checked())
                     .disabled(!toggle.usable())
@@ -613,6 +738,26 @@ impl Settings {
                 cx,
             )
             .into_any_element(),
+            group_title("Ask Sysman", cx).into_any_element(),
+            group(
+                vec![row(
+                    "Ask from anywhere",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem_px(4.))
+                        .children(state::command("sysman ask", cx)),
+                    cx,
+                )],
+                cx,
+            )
+            .into_any_element(),
+            footnote(
+                "Add this command as a shortcut in the keyboard settings of your desktop.",
+                cx,
+            )
+            .into_any_element(),
         ]
     }
 
@@ -640,6 +785,7 @@ impl Settings {
             .into_any_element(),
         ];
         out.extend(self.form.update(cx, |form, cx| form.collector_tab(window, cx)));
+        out.extend(self.owners_group(cx));
         out
     }
 
@@ -653,7 +799,7 @@ impl Settings {
             State::Error(_) => t.red,
             State::Off | State::NotInstalled => t.text_tertiary,
         };
-        let (green, dim) = (t.green, t.text_tertiary);
+        let (green, dim) = (t.ink(t.green), t.text_tertiary);
         let label = match (&state, module.as_ref().and_then(|m| m.version.as_deref())) {
             (State::Running, Some(v)) => format!("Running · {v}"),
             _ => state.label().to_owned(),
@@ -703,9 +849,61 @@ fn group(rows: Vec<AnyElement>, cx: &App) -> Div {
 }
 
 /// Label at the left, control at the right.
+/// Where the open page is scrolled to, so a row that takes the keys below the fold can be brought up.
+struct Scrolled(ScrollHandle);
+
+impl gpui::Global for Scrolled {}
+
+#[derive(IntoElement)]
+struct Revealed {
+    id: SharedString,
+    content: gpui::Div,
+}
+
+impl gpui::RenderOnce for Revealed {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(ElementId::Name(self.id), cx, |_, cx| {
+            (cx.focus_handle(), None::<gpui::FocusHandle>)
+        });
+        let handle = state.read(cx).0.clone();
+        let within = handle.clone();
+        let seen = gpui::canvas(
+            move |bounds, window, cx| {
+                let focused = window.focused(cx).filter(|_| within.contains_focused(window, cx));
+                // brought up once, so that the wheel can still move away from it
+                if state.read(cx).1 == focused {
+                    return;
+                }
+                state.update(cx, |state, _| state.1 = focused.clone());
+                let Some(Scrolled(scroll)) = cx.try_global::<Scrolled>() else {
+                    return;
+                };
+                let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                if focused.is_none() || !window.last_input_was_keyboard() {
+                    return;
+                }
+                if bounds.bottom() > view.bottom() {
+                    offset.y -= bounds.bottom() - view.bottom();
+                } else if bounds.top() < view.top() {
+                    offset.y += view.top() - bounds.top();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        );
+        self.content
+            .track_focus(&handle)
+            .child(seen.absolute().top_0().left_0().size_full())
+    }
+}
+
 fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> AnyElement {
     let t = theme(cx);
-    div()
+    let label: SharedString = label.into();
+    let content = div()
         .min_h(rem_px(38.))
         .px(rem_px(12.))
         .py(rem_px(6.))
@@ -719,10 +917,16 @@ fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> A
                 .min_w_0()
                 .text_size(rem_px(ROW_LABEL))
                 .text_color(t.text)
-                .child(label.into()),
+                .child(label.clone()),
         )
-        .child(control)
-        .into_any_element()
+        .child(control);
+    Revealed { id: label, content }.into_any_element()
+}
+
+/// For a block with controls that is not a [`row`], so it too comes into sight when one of them takes the keys.
+fn revealed(id: impl Into<SharedString>, block: impl IntoElement) -> AnyElement {
+    let content = div().child(block);
+    Revealed { id: id.into(), content }.into_any_element()
 }
 
 fn error_row(text: SharedString, cx: &App) -> AnyElement {
@@ -734,7 +938,7 @@ fn error_row(text: SharedString, cx: &App) -> AnyElement {
         .flex_row()
         .gap(rem_px(7.))
         .text_size(t.caption)
-        .text_color(t.red)
+        .text_color(t.ink(t.red))
         .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
         .child(div().min_w_0().child(text))
         .into_any_element()
@@ -775,29 +979,45 @@ fn group_title(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .child(text)
 }
 
-fn footnote(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .px(rem_px(4.))
         .text_size(t.small_caption)
         .line_height(rem_px(14.))
         .text_color(t.text_secondary)
-        .child(text)
+        .child(text.into())
 }
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.tab {
             Tab::General => self.general(cx),
+            Tab::CanSee => self.can_see_page(cx),
             Tab::Collector => self.collector(window, cx),
+            Tab::Storage => {
+                let keeping = self.form.update(cx, |form, cx| form.keeping(window, cx));
+                self.storage.update(cx, |storage, cx| storage.page(keeping, cx))
+            }
             Tab::Modules => self.form.update(cx, |form, cx| form.modules_tab(window, cx)),
             Tab::Alerts => self.form.update(cx, |form, cx| form.alerts_tab(window, cx)),
             Tab::Advanced => self.advanced(cx),
         };
-        let footer = matches!(self.tab, Tab::Collector | Tab::Modules | Tab::Alerts)
+        let footer = matches!(self.tab, Tab::Collector | Tab::Storage | Tab::Modules | Tab::Alerts)
             .then(|| self.form.update(cx, |form, cx| form.footer(cx)));
         let toolbar = self.toolbar(cx).into_any_element();
-        let scroll = (self.tab == Tab::Alerts).then(|| self.form.read(cx).scroll.clone());
+        let scroll = match self.tab {
+            Tab::Alerts => Some(self.form.read(cx).scroll.clone()),
+            Tab::Collector => Some(self.scroll.clone()),
+            tab => {
+                let id = SharedString::from(format!("settings-scroll-{}", tab.label()));
+                let held = window.use_keyed_state(ElementId::Name(id), cx, |_, _| ScrollHandle::new());
+                Some(held.read(cx).clone())
+            }
+        };
+        if let Some(scroll) = &scroll {
+            cx.set_global(Scrolled(scroll.clone()));
+        }
         let t = theme(cx);
         div()
             .size_full()
@@ -826,5 +1046,91 @@ impl Render for Settings {
                     ),
             )
             .children(footer)
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use gpui::{TestAppContext, px, size};
+
+    use super::*;
+    use crate::ui::shell::{settle, test_window};
+    use crate::ui::widgets::{met, nameless};
+
+    #[gpui::test]
+    fn a_setting_below_the_fold_comes_into_sight_when_tab_reaches_it(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        assert_eq!(nameless(&met(cx)), Vec::<String>::new());
+        let moved = (0..40).any(|_| {
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            cx.update(|_, cx| cx.global::<Scrolled>().0.offset().y < px(0.))
+        });
+        assert!(moved, "a control that has the keys out of sight helps nobody");
+    }
+
+    #[gpui::test]
+    fn what_is_not_a_plain_row_comes_into_sight_too(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        let tab = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("Alerts"))
+            .expect("the tab");
+        cx.simulate_click(tab.bounds().center(), gpui::Modifiers::default());
+        settle(cx);
+        for name in ["The computer went off without shutting down", "Add a rule"] {
+            let view = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<Scrolled>().0.bounds());
+            let seen = (0..80).find_map(|_| {
+                cx.simulate_keystrokes("tab");
+                settle(cx);
+                let all = met(cx);
+                let held = all
+                    .iter()
+                    .find(|e| e.label() == Some(name) && e.focused() == Some(true));
+                held.map(|e| e.bounds())
+            });
+            let (seen, view) = (seen.unwrap_or_else(|| panic!("Tab never reaches {name}")), view(cx));
+            assert!(
+                seen.top() >= view.top() && seen.bottom() <= view.bottom(),
+                "{name} has the keys out of sight: {seen:?} in {view:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn rows_of_the_same_name_do_not_pull_the_page_to_each_other(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        let tab = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("Modules"))
+            .expect("the tab");
+        cx.simulate_click(tab.bounds().center(), gpui::Modifiers::default());
+        settle(cx);
+        let mut met_switches = 0;
+        for _ in 0..80 {
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            let view = cx.update(|_, cx| cx.global::<Scrolled>().0.bounds());
+            let all = met(cx);
+            let mut switches = all.iter().filter(|e| e.label() == Some("Enabled"));
+            if let Some(held) = switches.find(|e| e.focused() == Some(true)) {
+                met_switches += 1;
+                let seen = held.bounds();
+                assert!(
+                    seen.top() >= view.top() && seen.bottom() <= view.bottom(),
+                    "a module's switch has the keys out of sight: {seen:?} in {view:?}"
+                );
+            }
+        }
+        assert!(met_switches > 1, "{met_switches}");
     }
 }

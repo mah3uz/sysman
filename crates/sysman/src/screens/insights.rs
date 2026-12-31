@@ -1,3 +1,7 @@
+use crate::ui::widgets::app_icon::known_icon;
+use crate::ui::widgets::mark::ToneColour as _;
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -9,41 +13,49 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
-use rusqlite::{Connection, params};
 use schema::processes::Process;
-use schema::series::escape;
+use store::proc_minute::{COUNT, CPU_AVG, READ_AVG, RSS_AVG, RSS_MAX, WRITE_AVG};
 
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
-use crate::data::history::{Bucket, History, bucket_width, db_path};
+use crate::data::history::{Bucket, History, Proc, bucket_width, db_path};
 use crate::data::insights::{
-    self, DISK_WINDOW_S, Event, GPU_WINDOW_S, Growth, Insight, Kind, Minute, OOM_WINDOW_S, PRESSURE_WINDOW_S,
-    ProcHistory, Severity, Target, band_label, short_duration,
+    self, Event, GPU_WINDOW_S, Growth, Insight, Kind, PRESSURE_BUCKETS, PRESSURE_WINDOW_S, Target, band_label,
+    short_duration,
 };
 use crate::data::live::Live;
+use crate::data::now::Now;
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
-use crate::data::source::{Combine, Source};
 use crate::screens::processes::Icons;
-use crate::ui::shell::{Focus, Tab, navigate};
+use crate::ui::ask;
+use crate::ui::context::{self, Link, Subject};
+use crate::ui::looks::Program;
+use crate::ui::now::{Watch, follow};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
+use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::hint::helper_hint;
-use crate::ui::widgets::panel::{heading, section_with};
-use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
+use crate::ui::widgets::mark::{Tone, badge};
+use crate::ui::widgets::now::{self, verdict};
+use crate::ui::widgets::panel::{frame, heading, section_with};
+use crate::ui::widgets::range::{Period, Range, Ranges, Scope, not_kept, period, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{footnote, proportion};
+use crate::ui::widgets::toolbar::toolbar;
 
 const WINDOWS: [Range; 4] = [Range::H1, Range::H6, Range::H24, Range::D7];
 /// Rules re-read stored history this often; the pressure chart is topped up from the live rings in between.
 const RELOAD_S: f64 = 30.;
 const CONSUMERS_RELOAD_S: f64 = 60.;
-const PRESSURE_BUCKETS: u32 = 360;
-const SWAP_SPAN_S: i64 = 1200;
 const CALLOUTS: usize = 2;
 const TOP_ROWS: usize = 10;
 const EVENT_ROWS: usize = 5;
@@ -105,34 +117,88 @@ struct Consumer {
     samples: u64,
 }
 
-fn consumers(conn: &Connection, from: i64, to: i64) -> Result<Vec<Consumer>> {
-    let mut stmt = conn.prepare_cached(
-        "WITH m AS (
-           SELECT p.comm AS comm, max(p.cmdline) AS cmdline, count(*) AS procs, sum(r.rss_avg) AS rss,
-                  sum(r.rss_max) AS rss_max, sum(r.cpu_avg) AS cpu, sum(r.read_bps_avg) AS rd,
-                  sum(r.write_bps_avg) AS wr, sum(r.count) AS n
-           FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1 AND r.t < ?2
-           WHERE p.last_t >= ?1
-           GROUP BY p.comm, r.t)
-         SELECT comm, max(cmdline), max(procs), avg(rss), max(rss_max), avg(cpu), max(cpu), avg(rd), avg(wr), sum(n)
-         FROM m GROUP BY comm",
-    )?;
-    let rows = stmt.query_map(params![from, to], |r| {
-        Ok(Consumer {
-            comm: r.get(0)?,
-            cmdline: r.get(1)?,
-            processes: r.get(2)?,
-            avg_rss: r.get(3)?,
-            peak_rss: r.get(4)?,
-            cpu: r.get(5)?,
-            peak_cpu: r.get(6)?,
-            read: r.get(7)?,
-            write: r.get(8)?,
-            net: None,
-            samples: r.get::<_, i64>(9)?.max(0) as u64,
-        })
+#[derive(Default)]
+struct Totals {
+    cmdline: Option<String>,
+    processes: usize,
+    rss: Mean,
+    peak_rss: Option<f64>,
+    cpu: Mean,
+    peak_cpu: Option<f64>,
+    read: Mean,
+    write: Mean,
+    samples: i64,
+}
+
+#[derive(Default)]
+struct Mean {
+    sum: f64,
+    n: u32,
+}
+
+impl Mean {
+    fn add(&mut self, v: Option<f64>) {
+        self.sum += v.unwrap_or_default();
+        self.n += u32::from(v.is_some());
+    }
+
+    fn get(&self) -> Option<f64> {
+        (self.n > 0).then(|| self.sum / f64::from(self.n))
+    }
+}
+
+type Sums = (usize, [Option<f64>; 5]);
+
+/// The instances of a command add up in each minute before the minutes are averaged.
+fn consumers(history: &History, from: i64, to: i64) -> Result<Vec<Consumer>> {
+    const SUMS: [usize; 5] = [RSS_AVG, RSS_MAX, CPU_AVG, READ_AVG, WRITE_AVG];
+    let procs: HashMap<i64, Proc> = history
+        .procs_between(from, i64::MAX)?
+        .into_iter()
+        .map(|p| (p.id, p))
+        .collect();
+    let mut all: BTreeMap<&str, Totals> = BTreeMap::new();
+    history.proc_minutes(from, to, |rows| {
+        let mut minutes: HashMap<(&str, i64), Sums> = HashMap::new();
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            let Some(p) = procs.get(id) else { continue };
+            let (processes, sums) = minutes.entry((&p.comm, *t)).or_default();
+            *processes += 1;
+            for (sum, column) in sums.iter_mut().zip(SUMS) {
+                *sum = rows.real(i, column).map(|v| sum.unwrap_or_default() + v).or(*sum);
+            }
+            let total = all.entry(&p.comm).or_default();
+            total.samples += rows.int(i, COUNT).unwrap_or_default();
+            if total.cmdline < p.cmdline {
+                total.cmdline.clone_from(&p.cmdline);
+            }
+        }
+        for ((comm, _), (processes, [rss, rss_max, cpu, read, write])) in minutes {
+            let total = all.entry(comm).or_default();
+            let peak = |a: Option<f64>, b: Option<f64>| a.map_or(b, |a| Some(b.map_or(a, |b| a.max(b))));
+            total.processes = total.processes.max(processes);
+            total.rss.add(rss);
+            total.peak_rss = peak(total.peak_rss, rss_max);
+            total.cpu.add(cpu);
+            total.peak_cpu = peak(total.peak_cpu, cpu);
+            total.read.add(read);
+            total.write.add(write);
+        }
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let consumer = |(comm, t): (&str, Totals)| Consumer {
+        comm: comm.to_owned(),
+        cmdline: t.cmdline,
+        processes: t.processes as _,
+        avg_rss: t.rss.get(),
+        peak_rss: t.peak_rss,
+        cpu: t.cpu.get(),
+        peak_cpu: t.peak_cpu,
+        read: t.read.get(),
+        write: t.write.get(),
+        net: None,
+        samples: t.samples.max(0) as u64,
+    };
+    Ok(all.into_iter().map(consumer).collect())
 }
 
 /// The live table grouped by command, for the one metric history does not keep.
@@ -231,85 +297,18 @@ fn caption_line(c: &Consumer, metric: Metric) -> String {
     parts.join(" · ")
 }
 
-/// Stored minutes of every process seen in the window, oldest first.
-fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, r.t, r.rss_avg, r.cpu_avg
-         FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1
-         WHERE p.last_t >= ?1 ORDER BY p.id, r.t",
-    )?;
-    let mut rows = stmt.query([from])?;
-    let mut out: Vec<(i64, ProcHistory)> = Vec::new();
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        if out.last().is_none_or(|(last, _)| *last != id) {
-            out.push((
-                id,
-                ProcHistory {
-                    pid: r.get(1)?,
-                    start_time: r.get::<_, i64>(2)? as u64,
-                    comm: r.get(3)?,
-                    cmdline: r.get(4)?,
-                    minutes: Vec::new(),
-                },
-            ));
-        }
-        let minute = Minute {
-            t: r.get::<_, i64>(5)? as f64,
-            rss: r.get(6)?,
-            cpu: r.get(7)?,
-        };
-        out.last_mut().expect("pushed above").1.minutes.push(minute);
+/// What the consumer list covers: the range picked, or the shortest it offers where that is shorter.
+fn window(cx: &App) -> Period {
+    match period(Scope::Findings, cx) {
+        Period::Last(range) if !WINDOWS.contains(&range) => Period::Last(WINDOWS[0]),
+        picked => picked,
     }
-    Ok(out.into_iter().map(|(_, p)| p).collect())
 }
 
-/// Recent stored history the rules read; re-read every `RELOAD_S`.
-struct Recent {
-    swap: Vec<(f64, f64)>,
-    oom: Vec<(f64, f64)>,
-    pressure: Vec<Bucket>,
-    fs: Vec<(String, Vec<(f64, f64)>)>,
-    procs: Vec<ProcHistory>,
-}
-
-fn pressure_source() -> Source {
-    Source::new(
-        vec!["/pressure/memory/some/avg10".into(), "/memory/swap_in_pages_ps".into()],
-        Combine::Pressure,
-    )
-}
-
-fn load_recent(now: f64, mounts: Vec<String>) -> Result<Recent> {
+fn load_consumers(window: Period, now: f64) -> Result<Vec<Consumer>> {
     let history = History::open(&db_path())?;
-    let to = now as i64 + 1;
-    let points = |path: &str, span: i64, buckets: u32, f: fn(&Bucket) -> f64| -> Result<Vec<(f64, f64)>> {
-        Ok(history
-            .series(path, to - span, to, buckets)?
-            .iter()
-            .map(|b| (b.t as f64, f(b)))
-            .collect())
-    };
-    let fs = mounts
-        .into_iter()
-        .map(|m| {
-            let path = format!("/fs/{}/used_pct", escape(&m));
-            Ok((m, points(&path, DISK_WINDOW_S as i64, 60, |b| b.avg)?))
-        })
-        .collect::<Result<_>>()?;
-    Ok(Recent {
-        swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
-        oom: points("/memory/oom_kills_total", OOM_WINDOW_S as i64 + 600, 140, |b| b.max)?,
-        pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
-        fs,
-        procs: proc_histories(history.conn(), to - insights::GROWTH_WINDOW_S as i64)?,
-    })
-}
-
-fn load_consumers(window: Range, now: f64) -> Result<Vec<Consumer>> {
-    let history = History::open(&db_path())?;
-    let to = now as i64 + 1;
-    consumers(history.conn(), to - window.span_s(), to)
+    let (from, to) = window.bounds(now);
+    consumers(&history, from, to + 1)
 }
 
 fn wall_clock() -> f64 {
@@ -321,16 +320,17 @@ fn wall_clock() -> f64 {
 pub struct Insights {
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
+    watch: Entity<Watch>,
     icons: Arc<IconIndex>,
-    window: Range,
+    window: Period,
     metric: Metric,
-    recent: Option<Recent>,
+    recent: Option<insights::Recent>,
     loading: bool,
     attempt: Option<f64>,
     error: Option<SharedString>,
-    consumers: Option<(Range, Vec<Consumer>)>,
+    consumers: Option<(Period, Vec<Consumer>)>,
     consumers_loading: bool,
-    consumers_attempt: Option<(Range, f64)>,
+    consumers_attempt: Option<(Period, f64)>,
     /// Per GPU slot, `(t, throttle reasons)`: only the live sample carries them.
     gpu: HashMap<String, VecDeque<(f64, Vec<String>)>>,
     gpu_names: HashMap<String, String>,
@@ -365,9 +365,7 @@ impl Insights {
                 Arc::default()
             }
         };
-        let window = Some(remembered(Tab::Insights, cx))
-            .filter(|r| WINDOWS.contains(r))
-            .unwrap_or(Range::H1);
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         #[cfg(debug_assertions)]
         let metric = std::env::var("SYSMAN_DEV_METRIC")
             .ok()
@@ -378,8 +376,9 @@ impl Insights {
         let mut this = Self {
             live,
             feed,
+            watch: follow(cx),
             icons,
-            window,
+            window: window(cx),
             metric,
             recent: None,
             loading: false,
@@ -417,14 +416,6 @@ impl Insights {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_window(&mut self, window: Range, cx: &mut Context<Self>) {
-        if window != self.window {
-            self.window = window;
-            remember(Tab::Insights, window, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn set_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
         self.metric = metric;
         cx.notify();
@@ -436,9 +427,10 @@ impl Insights {
         if self.attempt.is_none_or(|at| now - at > RELOAD_S) && !self.loading {
             self.load(now, cx);
         }
+        self.window = window(cx);
         let stale = self
             .consumers_attempt
-            .is_none_or(|(w, at)| w != self.window || now - at > CONSUMERS_RELOAD_S);
+            .is_none_or(|(w, at)| w != self.window || w.due_unaided(at, now, CONSUMERS_RELOAD_S));
         if stale && !self.consumers_loading {
             self.load_consumers(now, cx);
         }
@@ -482,15 +474,9 @@ impl Insights {
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
         self.attempt = Some(now);
-        let mounts: Vec<String> = self
-            .live
-            .read(cx)
-            .latest
-            .as_ref()
-            .and_then(|s| s.fs.as_ref())
-            .map(|fs| fs.keys().cloned().collect())
-            .unwrap_or_default();
-        let task = cx.background_executor().spawn(async move { load_recent(now, mounts) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { insights::load_recent(now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -540,7 +526,9 @@ impl Insights {
         let from = to - PRESSURE_WINDOW_S as i64;
         self.width_s = bucket_width(from, to + 1, PRESSURE_BUCKETS);
         let stored = self.recent.as_ref().map_or(&[][..], |r| r.pressure.as_slice());
-        self.pressure = pressure_source().top_up(stored, live, from, self.width_s).into();
+        self.pressure = insights::pressure_source()
+            .top_up(stored, live, (from, to), self.width_s)
+            .into();
         self.span = (from as f64, now);
         self.version += 1;
         self.events = insights::pressure_events(&self.pressure, self.width_s as f64);
@@ -565,35 +553,20 @@ impl Insights {
         let mut all = Vec::new();
         if let Some(r) = &self.recent {
             self.board = insights::growth(&r.procs, now);
-            all.extend(insights::oom(&r.oom, now));
-            all.extend(insights::swap(&r.swap, ram, now));
-            all.extend(insights::disk_full(&r.fs, now));
-            all.extend(insights::growth_insight(&self.board, ram));
             let running: Option<HashSet<(u32, u64)>> =
                 (self.feed.read(cx).table()).map(|t| t.rows.iter().map(|p| (p.pid, p.start_time)).collect());
-            all.extend(insights::busy_cpu(&r.procs, now, running.as_ref()));
+            all.extend(r.findings(&self.board, ram, now, running.as_ref()));
         }
-        all.extend(insights::pressure_insight(&self.events, now));
         all.extend(insights::gpu_throttle(&gpus, now));
         self.callouts = insights::headline(all, CALLOUTS);
     }
 }
 
-fn severity_colour(s: Severity, t: &Theme) -> Hsla {
-    match s {
-        Severity::Critical => t.red,
-        Severity::Warning => t.orange,
-        Severity::Advisory => t.blue,
-    }
-}
-
-fn kind_icon(kind: Kind) -> IconName {
+pub(super) fn kind_icon(kind: Kind) -> IconName {
     match kind {
-        Kind::Swap | Kind::DiskFull => IconName::HardDrive,
+        Kind::Swap => IconName::HardDrive,
         Kind::Cpu => IconName::Gauge,
         Kind::Growth => IconName::TrendingUp,
-        Kind::Pressure => IconName::Activity,
-        Kind::Oom => IconName::Skull,
         Kind::GpuThrottle => IconName::Thermometer,
     }
 }
@@ -606,126 +579,100 @@ fn band_colour(band: Band, t: &Theme) -> Hsla {
     }
 }
 
-/// Where a callout leads: the process or disk it names, else the tab that charts its evidence.
-fn destination(i: &Insight) -> (Tab, Option<Focus>) {
+/// Where a callout leads: the process it names, else the tab that charts its evidence.
+pub(super) fn destination(i: &Insight) -> (Tab, Link) {
     match &i.target {
         Target::Process { comm, pid, start_time } => (
             Tab::Processes,
-            Some(Focus::Process {
+            Subject::Process {
                 comm: comm.clone(),
                 instance: Some((*pid, *start_time)),
-            }),
+            }
+            .into(),
         ),
-        Target::Mount(mount) => (Tab::Disk, Some(Focus::Mount(mount.clone()))),
-        Target::Gpu => (Tab::Gpu, None),
-        Target::None => (Tab::Dashboard, None),
+        Target::Gpu => (Tab::Gpu, Link::default()),
+        Target::None => (Tab::Dashboard, Link::default()),
     }
 }
 
 impl Insights {
     fn callout(&self, i: usize, insight: &Insight, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let tint = severity_colour(insight.severity, t);
-        let (tab, focus) = destination(insight);
-        div()
-            .id(("callout", i))
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(rem_px(12.))
-            .p(rem_px(14.))
-            .rounded(t.panel_radius)
-            .bg(tint.opacity(0.08))
-            .border_1()
-            .border_color(tint.opacity(0.25))
-            .cursor_pointer()
-            .hover(|d| d.bg(tint.opacity(0.13)))
-            .on_click(move |_, _, cx| navigate(tab, focus.clone(), cx))
-            .child(icon_tile(kind_icon(insight.kind), tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child(insight.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.caption)
-                            .text_color(t.text_secondary)
-                            .child(insight.detail.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(t.card_value)
-                    .font_weight(t.weight_semibold)
-                    .font_features(t.numbers.clone())
-                    .text_color(tint)
-                    .child(insight.value.clone()),
-            )
-            .into_any_element()
+        let tint = insight.severity.tone().colour(t);
+        let (tab, link) = destination(insight);
+        let who = insight.target.who();
+        let card = who.and_then(|who| known_icon(who, &Icons::index(cx), 22.));
+        let asked = match link.subject.clone() {
+            Some(subject @ Subject::Process { .. }) => subject,
+            _ => Subject::Event(insight.title.clone().into()),
+        };
+        callout(
+            kind_icon(insight.kind),
+            tint,
+            insight.title.clone(),
+            insight.detail.clone(),
+            cx,
+        )
+        .id(("callout", i))
+        .map(|d| menu_by_key(stop(d, format!("{}: {}", insight.title, insight.detail), t.blue)))
+        .cursor_pointer()
+        .hover(|d| d.bg(tint.opacity(0.13)))
+        .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+        .children(card.map(|card| div().my_auto().child(card)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(t.card_value)
+                .font_weight(t.weight_semibold)
+                .font_features(t.numbers.clone())
+                .text_color(t.ink(tint))
+                .child(insight.value.clone()),
+        )
+        .test_support()
+        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
+        .into_any_element()
     }
 
-    fn all_clear(&self, cx: &App) -> AnyElement {
-        let t = theme(cx);
-        let tint = t.green;
-        div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(rem_px(12.))
-            .p(rem_px(14.))
-            .rounded(t.panel_radius)
-            .bg(tint.opacity(0.08))
-            .border_1()
-            .border_color(tint.opacity(0.25))
-            .child(icon_tile(IconName::CircleCheck, tint))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(t.panel_title)
-                            .font_weight(t.weight_semibold)
-                            .child("Nothing needs attention"),
-                    )
-                    .child(div().text_size(t.caption).text_color(t.text_secondary).child(
-                        "Swap, CPU, memory growth, pressure, OOM kills, GPU throttling and disk space all look \
-                             normal over recent history.",
-                    )),
+    fn all_clear(&self, now: &Now, cx: &App) -> AnyElement {
+        let (icon, tone, title) = verdict(now.verdict());
+        let (tone, detail) = if self.recent.is_some() {
+            (
+                tone,
+                "Swap, CPU, memory growth and GPU throttling look normal over recent history.",
             )
-            .into_any_element()
+        } else {
+            (
+                Tone::Quiet,
+                "Recent history could not be read, so memory, CPU and GPU were not judged.",
+            )
+        };
+        callout(icon, tone.colour(theme(cx)), title, detail, cx).into_any_element()
     }
 
     fn happening(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cards: Vec<AnyElement> = if self.callouts.is_empty() {
-            vec![self.all_clear(cx)]
-        } else {
-            let callouts = self.callouts.clone();
-            callouts
-                .iter()
-                .enumerate()
-                .map(|(i, insight)| self.callout(i, insight, cx))
-                .collect()
-        };
+        let callouts = self.callouts.clone();
+        let mut cards: Vec<AnyElement> = callouts
+            .iter()
+            .enumerate()
+            .map(|(i, insight)| self.callout(i, insight, cx))
+            .collect();
+        let now = self.watch.read(cx).now();
+        if let Some(now) = now.filter(|now| now.items.is_empty() && cards.is_empty()) {
+            cards.push(self.all_clear(now, cx));
+        }
         div()
             .flex()
             .flex_col()
             .gap(rem_px(10.))
             .child(heading(IconName::Sparkles, "What's happening", cx))
-            .child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
+            .when(now.is_none(), |d| d.child(now::reading(cx)))
+            .when_some(now.filter(|now| !now.items.is_empty()), |d, now| {
+                d.child(frame(cx).child(now::lines("insights-now", now, now::seen, cx)))
+            })
+            .when(!cards.is_empty(), |d| {
+                d.child(div().grid().grid_cols(3).gap(rem_px(10.)).children(cards))
+            })
+            .children(now.map(|now| now::checks(now, cx)))
     }
 
     fn pressure_section(&self, cx: &App) -> impl IntoElement {
@@ -764,14 +711,21 @@ impl Insights {
                     } else {
                         IconName::Activity
                     };
+                    let asked = Subject::Event(format!("Memory pressure rose to {}", band_label(e.band)).into());
+                    let at_us = (e.t.max(0.) * 1e6) as u64;
                     div()
+                        .id(("pressure-event", i))
+                        .map(|d| {
+                            let name = format!("{}, memory pressure {}", clock(e.t, "%H:%M:%S"), band_label(e.band));
+                            menu_by_key(stop(d, name, t.blue))
+                        })
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(rem_px(12.))
                         .py(rem_px(8.))
                         .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
-                        .child(Icon::new(icon).small().text_color(colour))
+                        .child(Icon::new(icon).small().text_color(t.ink(colour)))
                         .child(
                             div()
                                 .flex_1()
@@ -810,6 +764,8 @@ impl Insights {
                                         .child(format!("{} ago", short_duration((now - e.t).max(0.)))),
                                 ),
                         )
+                        .test_support()
+                        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
                 }))
                 .into_any_element()
         };
@@ -853,10 +809,10 @@ impl Insights {
             })
             .collect();
         let span = (g.points[0].0, g.points[g.points.len() - 1].0 + 60.);
-        let focus = Focus::Process {
+        let link = Link::from(Subject::Process {
             comm: g.comm.clone(),
             instance: Some((g.pid, g.start_time)),
-        };
+        });
         let stat = |value: String, label: &'static str| {
             div()
                 .flex()
@@ -878,6 +834,7 @@ impl Insights {
         };
         div()
             .id(("growth", i))
+            .map(|d| menu_by_key(stop(d, format!("{} keeps growing", g.comm), t.blue)))
             .flex()
             .flex_col()
             .gap(rem_px(8.))
@@ -888,7 +845,7 @@ impl Insights {
             .border_color(t.orange.opacity(0.2))
             .cursor_pointer()
             .hover(|d| d.bg(t.orange.opacity(0.1)))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, Some(focus.clone()), cx))
+            .on_click(move |_, _, cx| navigate(Tab::Processes, View::Main, link.clone(), cx))
             .child(
                 div()
                     .flex()
@@ -896,11 +853,9 @@ impl Insights {
                     .items_center()
                     .gap(rem_px(6.))
                     .child(app_icon(
-                        &g.comm,
-                        g.cmdline.as_deref().unwrap_or(""),
+                        Program::recorded(&g.comm, g.cmdline.as_deref()),
                         &self.icons,
                         18.,
-                        cx,
                     ))
                     .child(
                         div()
@@ -913,16 +868,13 @@ impl Insights {
                             .child(g.comm.clone()),
                     )
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .px(rem_px(6.))
-                            .py(px(1.))
-                            .rounded_full()
-                            .bg(t.orange.opacity(0.15))
-                            .text_color(t.orange)
-                            .text_size(t.small_caption)
-                            .font_weight(t.weight_medium)
-                            .child(format!("{:.0} min observed", g.observed_s / 60.)),
+                        badge(
+                            format!("{:.0} min observed", g.observed_s / 60.),
+                            Tone::Warning.colour(t),
+                            cx,
+                        )
+                        .flex_shrink_0()
+                        .py(px(1.)),
                     ),
             )
             .child(Sparkline::new(("growth-spark", i), data, t.orange, span, 60., 150.).fit())
@@ -935,12 +887,12 @@ impl Insights {
                     .child(stat(format!("~{}/min", bytes(g.slope_bps * 60.)), "Rate"))
                     .child(stat(bytes(g.now_bytes), "Now")),
             )
+            .test_support()
             .into_any_element()
     }
 
     fn consumers_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let this2 = this.clone();
         let metric = self.metric;
         let live_rows;
         let list: Vec<(&Consumer, f64)> = if metric == Metric::Network {
@@ -964,7 +916,9 @@ impl Insights {
             .map(|h| h.features.clone())
             .unwrap_or_default();
         let has = |f: &str| features.get(f).copied().unwrap_or(false);
+        let known = !self.live.read(cx).awaits("helper", |s| s.helper.is_some());
         let hint = match metric {
+            _ if !known => None,
             Metric::DiskIo if !has("proc_io") => Some("Disk I/O of other users' processes needs the privileged helper"),
             Metric::Network if !has("net") => Some("Per-process network needs the privileged helper"),
             _ => None,
@@ -978,15 +932,15 @@ impl Insights {
                 .child("Live")
                 .into_any_element()
         } else {
-            range_picker_of(
-                &WINDOWS,
-                self.window,
-                move |range, _, cx| {
-                    this.update(cx, |this, cx| this.set_window(range, cx)).ok();
-                },
-                cx,
-            )
-            .into_any_element()
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem_px(8.))
+                .child(range_picker(Scope::Findings).of(&WINDOWS))
+                .children(shortest(Scope::Findings, WINDOWS[0], cx))
+                .children(not_kept(Scope::Findings, cx))
+                .into_any_element()
         };
         let items: Vec<(Metric, &'static str)> = Metric::ALL.iter().map(|&m| (m, m.label())).collect();
         let rows: Vec<AnyElement> = list
@@ -1015,7 +969,7 @@ impl Insights {
                         items.iter().copied(),
                         &metric,
                         move |m, _, cx| {
-                            this2.update(cx, |this, cx| this.set_metric(m, cx)).ok();
+                            this.update(cx, |this, cx| this.set_metric(m, cx)).ok();
                         },
                         cx,
                     )),
@@ -1033,12 +987,10 @@ impl Insights {
     fn consumer_row(&self, i: usize, c: &Consumer, fraction: f64, metric: Metric, cx: &App) -> AnyElement {
         let t = theme(cx);
         let growing = self.board.iter().any(|g| g.comm == c.comm);
-        let focus = Focus::Process {
-            comm: c.comm.clone(),
-            instance: None,
-        };
+        let (feed, comm) = (self.feed.clone(), c.comm.clone());
         div()
             .id(("consumer", i))
+            .map(|d| stop(d, c.comm.clone(), t.blue))
             .flex()
             .flex_row()
             .items_center()
@@ -1047,7 +999,14 @@ impl Insights {
             .cursor_pointer()
             .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
             .hover(|d| d.bg(t.card))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, Some(focus.clone()), cx))
+            .on_click(move |_, _, cx| {
+                let running = feed
+                    .read(cx)
+                    .table()
+                    .is_some_and(|t| t.rows.iter().any(|p| p.comm == comm));
+                let (tab, link) = context::process(&comm, None, running);
+                navigate(tab, View::Main, link, cx)
+            })
             .child(
                 div()
                     .w(rem_px(22.))
@@ -1059,11 +1018,9 @@ impl Insights {
                     .child(format!("{}", i + 1)),
             )
             .child(app_icon(
-                &c.comm,
-                c.cmdline.as_deref().unwrap_or(""),
+                Program::recorded(&c.comm, c.cmdline.as_deref()),
                 &self.icons,
                 22.,
-                cx,
             ))
             .child(
                 div()
@@ -1088,7 +1045,7 @@ impl Insights {
                                     .child(c.comm.clone()),
                             )
                             .when(growing, |d| {
-                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.orange))
+                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.ink(t.orange)))
                             })
                             .child(div().flex_1())
                             .child(
@@ -1109,20 +1066,9 @@ impl Insights {
                             .child(caption_line(c, metric)),
                     ),
             )
+            .test_support()
             .into_any_element()
     }
-}
-
-fn icon_tile(icon: IconName, tint: Hsla) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .size(rem_px(28.))
-        .rounded(rem_px(8.))
-        .bg(tint)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).small().text_color(gpui::white()))
 }
 
 impl Render for Insights {
@@ -1148,45 +1094,51 @@ impl Render for Insights {
         let pressure = self.pressure_section(cx).into_any_element();
         let growth = (!self.board.is_empty()).then(|| self.growth_section(cx).into_any_element());
         let consumers = self.consumers_section(cx).into_any_element();
+        let switch = views::switch(Tab::Help, cx).map(|switch| toolbar(cx).child(switch));
+        let page = div().id("insights").flex_1().min_h_0().overflow_y_scroll().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(20.))
+                .p(page_padding)
+                .when_some(error, |d, error| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(rem_px(6.))
+                            .text_size(caption)
+                            .text_color(secondary)
+                            .child(Icon::new(IconName::Database).xsmall())
+                            .child(format!("{error}. Showing live data only where possible.")),
+                    )
+                })
+                .child(happening)
+                .child(pressure)
+                .children(growth)
+                .child(consumers),
+        );
         div()
-            .id("insights")
             .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem_px(20.))
-                    .p(page_padding)
-                    .when_some(error, |d, error| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(rem_px(6.))
-                                .text_size(caption)
-                                .text_color(secondary)
-                                .child(Icon::new(IconName::Database).xsmall())
-                                .child(format!("{error}. Showing live data only where possible.")),
-                        )
-                    })
-                    .child(happening)
-                    .child(pressure)
-                    .children(growth)
-                    .child(consumers),
-            )
+            .flex()
+            .flex_col()
+            .children(switch)
+            .child(page)
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
 
     fn db() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join("history.db")).unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
         conn.execute_batch(schema::db::SCHEMA).unwrap();
         (dir, conn)
     }
@@ -1209,7 +1161,7 @@ mod tests {
 
     #[test]
     fn concurrent_instances_of_a_command_add_up_per_minute() {
-        let (_dir, conn) = db();
+        let (dir, conn) = db();
         conn.execute_batch(
             "INSERT INTO procs VALUES (1, 10, 1, 'chrome', '/opt/chrome', 'me', 0, 600);
              INSERT INTO procs VALUES (2, 11, 1, 'chrome', '/opt/chrome --type=renderer', 'me', 0, 600);
@@ -1223,7 +1175,8 @@ mod tests {
                     (4, 40, 99, 99, 9999, 9999, NULL, NULL, 30);",
         )
         .unwrap();
-        let mut all = consumers(&conn, 100, 300).unwrap();
+        let history = History::open(&dir.path().join("history.db")).unwrap();
+        let mut all = consumers(&history, 100, 300).unwrap();
         all.sort_by(|a, b| a.comm.cmp(&b.comm));
         assert_eq!(
             all.len(),
@@ -1321,51 +1274,53 @@ mod tests {
     }
 
     #[test]
-    fn process_histories_group_minutes_by_instance_in_time_order() {
-        let (_dir, conn) = db();
-        conn.execute_batch(
-            "INSERT INTO procs VALUES (1, 10, 5, 'a', NULL, NULL, 0, 600);
-             INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 600);
-             INSERT INTO proc_rollup_1m (proc_id, t, cpu_avg, rss_avg, count)
-             VALUES (1, 180, 1, 100, 30), (1, 120, 2, NULL, 30), (2, 120, 3, 300, 30), (2, 0, 9, 9, 30);",
-        )
-        .unwrap();
-        let h = proc_histories(&conn, 100).unwrap();
-        assert_eq!(h.len(), 2, "a reused pid is a separate instance");
-        assert_eq!((h[0].pid, h[0].start_time), (10, 5));
-        assert_eq!(h[0].minutes.iter().map(|m| m.t).collect::<Vec<_>>(), [120., 180.]);
-        assert_eq!(h[0].minutes[0].rss, None);
-        assert_eq!(h[1].minutes.len(), 1, "minutes before the window are not read");
-        assert_eq!(h[1].cmdline.as_deref(), Some("a --x"));
-    }
-
-    #[test]
-    fn callouts_lead_to_the_process_or_disk_they_name() {
+    fn callouts_lead_to_the_process_they_name() {
         let mk = |target| Insight {
             kind: Kind::Cpu,
-            severity: Severity::Advisory,
+            severity: insights::Severity::Advisory,
             title: String::new(),
             value: String::new(),
             detail: String::new(),
             target,
         };
-        let (tab, focus) = destination(&mk(Target::Process {
+        let (tab, link) = destination(&mk(Target::Process {
             comm: "x".into(),
             pid: 4,
             start_time: 9,
         }));
         assert_eq!(tab, Tab::Processes);
         assert_eq!(
-            focus,
-            Some(Focus::Process {
+            link,
+            Link::from(Subject::Process {
                 comm: "x".into(),
                 instance: Some((4, 9))
             })
         );
-        assert_eq!(
-            destination(&mk(Target::Mount("/".into()))),
-            (Tab::Disk, Some(Focus::Mount("/".into())))
-        );
-        assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, None));
+        assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, Link::default()));
+    }
+
+    #[gpui::test]
+    fn a_shorter_range_than_findings_offers_is_shown_as_its_shortest_and_left_alone_for_the_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::shell::{navigate, settle, test_window};
+        use crate::ui::views::View;
+        use crate::ui::widgets::range::pick;
+
+        let (shell, cx) = test_window(cx);
+        cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::M5), cx));
+        cx.update(|_, cx| navigate(Tab::Help, View::Findings, Link::default(), cx));
+        settle(cx);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                shell.screen::<Insights>().expect("open").read(cx).window
+            })
+        };
+        assert_eq!(shown(cx), Period::Last(Range::H1));
+        cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+        let last_night = Period::Exact(1_798_574_400, 1_798_603_200);
+        cx.update(|_, cx| pick(Scope::Dashboard, last_night, cx));
+        settle(cx);
+        assert_eq!(shown(cx), last_night);
     }
 }

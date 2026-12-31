@@ -1,7 +1,10 @@
 use jiff::Timestamp;
 
 use crate::charts::format::Unit;
-use crate::data::history::Bucket;
+use crate::data::history::{Bucket, Proc};
+use crate::ui::context::Subject;
+use crate::ui::widgets::range::Period;
+use crate::ui::widgets::save::csv_cell;
 
 pub const SPANS: [(i64, &str); 6] = [
     (900, "15 min"),
@@ -32,6 +35,23 @@ impl View {
             span,
             end: 0.,
             live: true,
+        }
+    }
+
+    /// The window that shows the shared range, once it has changed elsewhere.
+    pub fn following(self, shared: Option<Period>) -> Self {
+        match shared {
+            Some(Period::Last(range)) => Self::live(range.span_s()),
+            Some(Period::Exact(from, to)) => {
+                let span = (to - from).clamp(MIN_SPAN, MAX_SPAN);
+                Self {
+                    span,
+                    end: to as f64 + (span - (to - from)).max(0) as f64 / 2.,
+                    live: false,
+                }
+            }
+            None if self.live => self,
+            None => Self::live(3600),
         }
     }
 
@@ -125,7 +145,8 @@ pub fn columns(width: f32, grid: bool) -> usize {
     match (grid, width) {
         (false, _) => 1,
         (true, w) if w >= 760. => 3,
-        _ => 2,
+        (true, w) if w >= 440. => 2,
+        _ => 1,
     }
 }
 
@@ -178,7 +199,7 @@ pub fn step(t: f64, dir: i32, width: f64, from: f64, to: f64) -> f64 {
 
 pub fn unit_name(unit: Unit) -> &'static str {
     match unit {
-        Unit::Percent => "percent",
+        Unit::Percent | Unit::SmallPercent => "percent",
         Unit::Index => "index",
         Unit::Bytes => "bytes",
         Unit::BytesPerSec => "bytes/s",
@@ -196,16 +217,6 @@ pub struct CsvLine<'a> {
     pub data: &'a [Bucket],
 }
 
-/// A spreadsheet must not run a cell as a formula, and quotes inside a cell are doubled.
-fn cell(text: &str) -> String {
-    let guarded = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_string()
-    };
-    format!("\"{}\"", guarded.replace('"', "\"\""))
-}
-
 /// Every plotted bucket in the window, one row each, timestamps in UTC.
 pub fn csv(lines: &[CsvLine], from: f64, to: f64, width: f64) -> String {
     let mut out = String::from("chart,series,unit,start,average,minimum,maximum,seconds\n");
@@ -214,8 +225,8 @@ pub fn csv(lines: &[CsvLine], from: f64, to: f64, width: f64) -> String {
             let start = Timestamp::from_second(b.t).map(|t| t.to_string()).unwrap_or_default();
             out.push_str(&format!(
                 "{},{},{},{start},{},{},{},{width}\n",
-                cell(line.chart),
-                cell(line.series),
+                csv_cell(line.chart),
+                csv_cell(line.series),
                 unit_name(line.unit),
                 b.avg,
                 b.min,
@@ -224,6 +235,28 @@ pub fn csv(lines: &[CsvLine], from: f64, to: f64, width: f64) -> String {
         }
     }
     out
+}
+
+/// How long after its last reading a process may still be what was asked for; readings are seconds apart.
+const UNREAD_S: i64 = 30;
+
+/// The recorded process a link names: never another that was later given its pid.
+pub fn recorded<'a>(procs: &'a [Proc], wanted: &Subject, at: Option<i64>) -> Option<&'a Proc> {
+    let seen = |p: &Proc| at.is_none_or(|at| p.first_t <= at + UNREAD_S && p.last_t >= at - UNREAD_S);
+    let fits = |p: &&Proc| match wanted {
+        Subject::Process {
+            instance: Some((pid, started)),
+            ..
+        } => p.pid == i64::from(*pid) && p.start_time.abs_diff(*started as i64) <= 1,
+        Subject::Process { comm, .. } => p.comm == *comm && seen(p),
+        Subject::Logged { comm, pid } => {
+            let named = comm.is_empty() || p.comm == *comm;
+            let had_started = at.is_none_or(|at| p.start_time <= at);
+            named && p.pid == i64::from(*pid) && had_started && at.is_none_or(|at| p.last_t >= at - UNREAD_S)
+        }
+        _ => false,
+    };
+    procs.iter().filter(fits).max_by_key(|p| (p.last_t, p.start_time))
 }
 
 #[cfg(test)]
@@ -314,6 +347,11 @@ mod tests {
     fn grid_and_colour_slots() {
         assert_eq!(columns(900., true), 3);
         assert_eq!(columns(600., true), 2);
+        assert_eq!(
+            columns(420., true),
+            1,
+            "two charts in the least the panels leave would have no room for their names"
+        );
         assert_eq!(columns(900., false), 1);
         assert_eq!(
             free_slot(&[0, 1, 3]),
@@ -372,5 +410,47 @@ mod tests {
             rows[1],
             "\"'=cmd|' /C calc'!A0\",\"Read \"\"fast\"\"\",bytes/s,1970-01-01T00:00:00Z,2,1,3,60"
         );
+    }
+
+    fn proc(pid: i64, start_time: i64, comm: &str, seen: (i64, i64)) -> Proc {
+        Proc {
+            id: start_time,
+            pid,
+            start_time,
+            comm: comm.into(),
+            cmdline: None,
+            user: None,
+            first_t: seen.0,
+            last_t: seen.1,
+        }
+    }
+
+    #[test]
+    fn a_reused_pid_never_opens_the_process_that_got_it_later() {
+        let procs = [
+            proc(7, 1000, "make", (1000, 2000)),
+            proc(7, 3000, "make", (3000, 4000)),
+            proc(7, 5000, "bash", (5000, 6000)),
+        ];
+        let found = |wanted: &Subject, at| recorded(&procs, wanted, at).map(|p| p.start_time);
+        let logged = |comm: &str| Subject::Logged {
+            comm: comm.into(),
+            pid: 7,
+        };
+        assert_eq!(found(&logged("make"), Some(1500)), Some(1000));
+        assert_eq!(found(&logged("make"), Some(3500)), Some(3000));
+        assert_eq!(found(&logged("make"), Some(5500)), None, "bash had the pid then");
+        assert_eq!(found(&logged("make"), Some(2500)), None, "nobody was recorded then");
+        let instance = |started| Subject::Process {
+            comm: "make".into(),
+            instance: Some((7, started)),
+        };
+        assert_eq!(found(&instance(1000), None), Some(1000));
+        assert_eq!(found(&instance(2000), None), None);
+        let named = Subject::Process {
+            comm: "make".into(),
+            instance: None,
+        };
+        assert_eq!(found(&named, None), Some(3000), "the newest of that name");
     }
 }

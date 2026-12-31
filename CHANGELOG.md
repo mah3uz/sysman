@@ -2,14 +2,146 @@
 
 ## Unreleased
 
+- **Help**, in place of Insights: say what is wrong in your own words, such as "no sound" or "it is slow", and sysman looks
+  for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
+  try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.
+  It restarts only your own services, and asks first. What Insights showed is under **Findings**.
+- **`sysmanctl`:** names that programs and files chose are in quotation marks, so they can't pass for its own words; a log
+  source that is only the program's own word has `"program_checked": false` in JSON, and `logs` no longer gives `cursor`.
+  `file:` reads any log sysman knows, in `/var/log`, your home folder, `/run/user` or a place you added on the Logs page,
+  and refuses files that are no logs. `sysmanctl logs --files` lists those logs, without what is in them.
+- **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
+  when the same signs come back. `case show ID --report` makes Markdown for a bug report.
+  It says who wrote each text, and closing a case again keeps how it ended before.
+  In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.
+  Settings, Storage shows their size and deletes closed ones.
+  **Watch for a week** looks for the same trouble while sysman is open, and the case and Ask's start page say if it came back.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).
+  - **Ask** opens Ask with that alert and what was logged around it, and **Don't tell me again** silences it for today, with
+    Undo. For a crash or a power loss, Show opens the log at that time.
   - **Your own rules:** a limit on any recorded series, from Settings → Alerts or the bell in Explorer's inspector.
   - **Settings → Alerts:** a switch for each rule, muted disks, and a test notification. `[alerts]` in `config.toml`.
   - Active alerts lead the Dashboard's Recent events, and alerts mark the charts.
+- **One sysman at a time:** starting it again, or **Show** on a notification, brings the open window to the front.
+- **`sysman ask`** opens the app with a question, a service (`--unit`), a process (`--pid`) or what a command says.
+- **The recorded history has a size limit:** 2% of the disk, at most 500 MB, or `[retention] max_mb`. The oldest detail goes
+  first; alerts, crashes and power cuts stay. On a nearly full disk only 15-minute averages, events and alerts are recorded.
+- **Screen readers:** buttons, tabs and switches have names and states, Help's answers can be read and are announced when ready,
+  and Settings → Alerts can be used.
+- **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
+- **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
 - **Logs:** an out-of-memory kill reported by `systemd-oomd` counts only when `systemd-oomd` logged it.
+- **Logs:** "Repeated failed sign-ins" counts only failures logged by a program that checks passwords; any program could
+  fake it before. Failures at a lock screen that runs as you no longer count towards it.
+- **Recorded processes:** passwords and access tokens in command lines are replaced with `***` before anything is stored.
+- **Logs search** also filters by user, program, process and service run, leaves matches out with a leading `-`, takes
+  times such as `since:` and `around:`, and says when a name is unknown.
+- **Logs:** a finding for a successful sign-in that follows repeated failures.
+- **Logs:** clearing a filter keeps the selected entry in view.
+- **Explorer** no longer crashes when wide side panels leave the charts almost no room.
+- Every screen shows the collector's last readings as soon as it opens, instead of saying there is no GPU, helper or
+  filesystem until the next refresh.
+- **Network traffic of each process** (helper): some received TCP was counted several times, and UDP sent over IPv4 from an
+  IPv6 socket twice. Files sent with `sendfile` were missing on kernels before 6.5 (Ubuntu 22.04, Debian 12).
+- **Connections:** in Network, which programs talk to whom right now, how much, and what listens for others to connect.
+- **Past connections:** look back over an hour, a day, a week or everything on record: which program talked to which address,
+  how much and when, with a chart you can drag across, connections that failed, and addresses a program contacted for the
+  first time. With a file you choose in Settings → Collector, each address also shows the company or network it belongs to.
+- **Who uses this?** in Disk: which programs keep a USB stick, a disk, a file or a folder busy, and what each is doing with it. Deleted files that still take space are found too, with the program that holds them. In Processes, a program's details list the files it has open.
+- **Is it slow, and where?** in Network: the delay to your router and to the internet, how much is lost and sent again, connections that failed, and cable or Wi-Fi errors with the moments the link dropped and why. Each says what is normal. Only your own router is asked, once a second, while the page is open.
+- **Collector memory:** it no longer grows with every program that asks it something. After hours of use it could hold more than 200 MB; now it stays near what it needs.
+- **Collector at start and at rest:** at each login it reads only the newest journal files, where it read through all of them
+  before, often more than a gigabyte. With an NVIDIA card it takes 20 MB less memory where there is swap, and with an AMD or Intel one less
+  processor time.
+- **Charts** of something recorded for less than their whole span are no longer drawn too coarsely.
+- **Helper:** it can now list what starts by itself for other users: their scheduled jobs, startup programs and services, and the keys that may sign in to their accounts. For this its service may read home folders, which it could not before; it never changes them. To keep them closed, set `ProtectHome=yes` for `sysman-helper.service`.
+- **Scheduled jobs:** in Services, everything that runs by itself at a set time, from systemd timers and cron: when it last ran and how that went, when it runs next, what is overdue, and which jobs run at the same time.
+- **Startup:** in Services, everything that starts by itself: services, timers, cron jobs, desktop autostart, shell start-up files, kernel modules and SSH keys, with what each is for, which package it came from, and what is new since you last looked. Services, timers and autostart entries can be turned off there.
+- **Boot Time:** in Services, how long this computer took to start and what took the time, step by step, with the services that held up the start marked, and every recorded start beside the usual one, with package changes marked.
+- **Compare two starts:** in Boot Time, this start beside a usual one or any earlier one: what was changed in between, what took longer, and which services failed, messages appeared or devices were missing at only one of them.
+- **Dashboard:** one line says what needs attention now: failed services, crashes, programs killed for lack of memory, wrong passwords, a disk that will be full within two weeks, a restart that is due, a clock that is off. Each item opens the place that explains it, and the line says when something could not be checked. Insights shows the same list.
+- **Logs:** filters are now chips you can add, change and remove. Right-click a line to show only that program, service or user, or to hide it. The search field suggests names as you type, the side list counts them, and any filter can be copied as a `journalctl` command.
+- **Ctrl+K** finds anything by typing part of its name: screens, settings, programs, services, disks, users, metrics and actions. What is not found can be searched for in the logs. An action that ends a program still asks first.
+- **Keyboard:** `?` lists every key. `/` goes to the search field, arrows, Page Up, Page Down, Home and End move in lists, Enter opens, Escape goes back, and Tab shows where it is.
+- **Security:** in Logs, who signed in to this computer, from where and how, who is signed in now, what ran with administrator rights and what was refused, and changes to accounts. Passwords are taken out of commands. The many failed tries a server on the internet gets are one line.
+- **Security, Checks:** is this computer reasonably safe? Open ports, the firewall, SSH, administrators, updates, disk encryption and more, each marked fine, look at this or can't tell, with what was found, why it matters and how to change it. A row can be ignored. Nothing is changed from there.
+- **Logs, charts:** drag across the bars to zoom in, as deep as you like, with a way back. Split them by level, service, app or user. Beside them: who writes the most, at which hours it repeats, and what changed since the time before, which it only compares when it is fair to.
+- **Log files in Logs:** programs that write their own log file, such as a compositor, a game launcher or a web server, are listed by program with their size. They open in the same list, search and chart as the journal, alone or together with it in order of time. Older, compressed parts are read too, and any file or folder can be added. Files are read where they are and never copied.
+- **Logs, details of an entry:** what everything else logged just before and after it, the other runs of the same service and how each ended, the session it belongs to, and the catalog's explanation where there is one. A failed service's card shows its own error and whether it is still broken. The list can show the time between lines.
+- **Logs, keep and share:** select several entries to copy, save (text, CSV or JSON lines) or bookmark with a note. A **report**
+  puts them in order with what the computer was doing at the time, ready for a bug report or a message; names and addresses
+  of people and computers are replaced, and recognised passwords always are. Bookmarks keep their text after the log is gone.
+- **Saved files** can be read only by you, in every screen that saves.
+- **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
+  its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
+- **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in, Escape to go back. The
+  earlier map is still there as *Blocks*.
+- **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
+  shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **Processes at a past moment:** choose a time and see what ran then, step back and forward, and sort by what changed. Also from Explorer and from a line of the log.
+- **Crashes and power loss:** sysman tells you once when an app crashed, and when the computer went off without shutting down. It stays silent where the desktop already tells of crashes. Settings, Alerts has a switch for each, and a list of all that you silenced, with Undo.
+- **Without a mouse, and with a screen reader:** rows, cards and charts are read as one sentence, more is reached with Tab, arrows walk a chart and the process tree, Shift+F10 opens the menu of a row, and "Run now" and the startup actions are in Ctrl+K.
+- **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first, and each command or file change it asks for waits for your yes.
+- **Take back** a change to files that you allowed in Ask, as long as the talk is open and nobody changed the file since. The old text is kept for 30 days in a private folder, and the card says before your yes when a change can't be taken back.
+- **Files and screenshots in Ask:** add them to a message to your assistant with the paper clip, by pasting or by dragging them in. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
+- **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
+- **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
+- **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.
+- Programs and services have their card in more places: Activity, the Dashboard, Startup, Scheduled, Boot Time, Ask, Free Up Space, Explorer, GPU, log details and the search of everything.
+- **sysmanctl**, a program for the terminal, also without a display: `about` this computer, what needs attention `now`, the `processes`, `services` and `connections` there are, who uses a file or what is open (`files`), how the last start went (`boot`, `--compare` with earlier ones), `why` a program runs or what is behind a fault, what `changes` were made, what the system log says (`logs`, searched as in Logs) and what went on at one time (`moment`), as text or `--json`. It keeps `case`s too: a problem, what was tried and what helped, and says so when the same signs come back. `sysmanctl mcp` gives what it reads as tools to AI agents that may not run programs. `agent setup` teaches the AI agents you have about this computer, after showing you each file, and `agent remove` takes it back. Apart from those two it only reads. It has a manual page and completion for bash, zsh and fish.
+- **What sysman can see**, in Settings under Access: what sysman can read on this computer, what is missing and how to change it, what it keeps and for how long. A new installation is offered it once.
+- **Activity**, in Logs under Security: what a user, program, service, process or session did, on one time axis: sign-ins, administrator rights, programs, connections, accounts, crashes and packages. With a list, what started what, and starts per hour.
+- **Run and Measure**, in Processes: run a command and see how long it took and what it and everything it started used, beside earlier runs. Two runs can be compared side by side.
+- **Programs and services have cards:** the same card for a program in every list, and a picture for what a system service does. An app without one shows its own icon on a plain card.
+- **Quiet alerts:** `sysmand` can keep one alert or a whole rule quiet, for today or for good. It is still recorded, and what becomes critical still speaks up unless you said never.
+- **More from the keyboard:** Tab leaves tables, Logs has keys for following, errors, findings and filtering by app (`x` now hides the app; `m` marks a line), Ctrl+K acts on the selected service, process or search, and `?` lists only what works on the open screen.
+- **Ctrl+K finds more:** ports and process numbers, log sources, folders, and the addresses your programs talk to.
+- **`sysman mark`** keeps the moment something happened, with your words if you like, without opening a window. Put it on a keyboard shortcut, or press Ctrl+M in sysman. The moment shows on the charts and in Ask.
+- **Why a service failed:** Help shows its own last words from the log, what they mean where sysman knows, what changed since it last worked, and what to try. Ask about a line of the log, and it explains it or says that it does not know.
+- **Storage, in Settings:** what the recorded history takes, how far back it goes and how long it is kept. Delete all of it, what is older than some days, or a time chosen there or in Explorer; nothing of it stays in the files.
+- **Narrow windows:** side panels make room for the list or chart and come back by themselves when there is space again.
+- **Blocked, in Security:** what AppArmor, SELinux and the firewall stopped, in plain words.
+- **Easier to read:** grey and coloured text is stronger in dark and light, on every surface it stands on.
+- **A program that opens a port to the network** is recorded and shown in recent events. A notification for it can be switched on
+  in Settings → Alerts.
+- **Pause a program, or give it less of the processor,** instead of ending it. sysman says what else it reaches, marks it while it
+  lasts, and leaves the desktop itself alone.
+- **Find in Disk:** files by name, size, age and owner, or text inside files with passwords hidden. Each search can be copied as
+  a command.
+- **Changes to accounts, administrator groups and SSH keys** are recorded, also those made while the collector was off, and listed
+  in Security → Accounts.
+- **Ask about this:** on log entries, services, processes, disks, network adapters, connections and alerts. It opens the question
+  with its details and its time filled in.
+- **What is this, and do I need it?** The details of a process and a service say what it is, which package it came from, what
+  needs it, and whether the computer starts with it.
+- **Links between screens** open at the right moment: from Explorer, log entries, top processes, drives, app traffic, alerts and
+  failed sign-ins.
+- **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
+  lists the kinds of warnings and errors that were not there before the previous boot, yesterday, the last update or a time
+  you choose.
+- **Exact times in Logs:** Custom… shows any span to the second, last night, yesterday, or the moments around a time, also
+  from a pasted timestamp. When there are too many entries to show, the hour that was cut off is one click away.
+- **Connection history:** the collector records which programs and services connected where, how often and how much they
+  sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
+- **History takes far less space:** recorded readings are packed without losing any of them (1.6 GB became 67 MB on one
+  computer), and the collector writes much less to the drive. An existing history is converted in the background after the
+  update; recording and charts go on meanwhile. sysman 0.3.0 cannot open a converted history, so copy
+  `~/.local/share/sysman/history.db` first if you may want to go back.
+- **Crash log:** it is forced to disk at every reading only while something looks risky (heat, heavy load, low memory, drive or
+  kernel errors, low battery) and for two minutes after; in calm times every 30 seconds. A power cut in a calm moment can
+  lose up to 30 seconds of readings. *Force every sample* in Settings, Collector brings the old behaviour back.
+- **Changed:** the crash log is now one file of fixed size, not a text file for each day. `sysmand --log` prints it as JSON
+  lines for `jq` and `tail`; text files of earlier versions are still read, and deleted after `log_days`.
+- **The collector writes about five times less to disk:** samples are saved once a minute instead of at every reading.
+  After a crash, the last minute is read back from the crash log.
+- **On battery** the collector reads every 5 seconds instead of 2 while sysman is closed and all is calm.
+  `[general] battery_interval` in `config.toml` sets it; the same number as `interval` turns it off.
+- The history database's write-ahead file is cut back to 64 MB after a large write.
+- **Processes:** a program whose name or command line is not valid text is listed too; before, it was left out.
+- **Logs:** a log file that a running program has open is listed once, not twice.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
   the crash log and history; labels show in Hardware, Energy and Explorer and leave the sensor's history where it was.

@@ -1,0 +1,58 @@
+cores = 8
+unit = [
+  { name = "NetworkManager.service", description = "Network Manager", load = "loaded", active = "active", sub = "running", main_pid = 610, since_ago = "5h" },
+  { name = "systemd-resolved.service", description = "Network Name Resolution", load = "loaded", active = "active", sub = "running", main_pid = 611, since_ago = "5h" },
+  { name = "bluetooth.service", description = "Bluetooth service", load = "loaded", active = "active", sub = "running", main_pid = 612, since_ago = "5h", file_state = "enabled" },
+  { name = "backup-mail.service", description = "Send the backup report", load = "loaded", active = "inactive", sub = "dead", one_shot = true, triggered_by = ["backup-mail.timer"], since_ago = "20h" },
+  { name = "odd-job.service", description = "Rotate old notes", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "4h50m" },
+  { name = "network.target", user = true, load = "not-found", active = "inactive", sub = "dead" },
+  { name = "bluetooth.target", user = true, load = "not-found", active = "inactive", sub = "dead" },
+  { name = "sound.target", description = "Sound Card", load = "loaded", active = "active", sub = "active" },
+  { name = "pipewire.service", user = true, description = "PipeWire Multimedia Service", load = "loaded", active = "active", sub = "running", main_pid = 900, since_ago = "5h" },
+  { name = "wireplumber.service", user = true, description = "Multimedia Service Session Manager", load = "loaded", active = "active", sub = "running", main_pid = 901, since_ago = "5h", needs = ["pipewire.service"] },
+]
+device = [
+  { id = "pci:0000:00:1f.3", label = "Acme Audio Controller", kind = "sound card", names = ["0000:00:1f.3", "snd_acme"], driver = "snd_acme", needs_driver = true },
+  { id = "net:wlan0", label = "Acme Wireless 7 (wlan0)", kind = "wireless network card", names = ["wlan0", "0000:02:00.0"], driver = "acmewifi", needs_driver = true },
+  { id = "net:enp3s0", label = "Acme Gigabit (enp3s0)", kind = "wired network card", names = ["enp3s0", "0000:03:00.0"], driver = "acmenet", needs_driver = true, down = "no cable is connected" },
+  { id = "bt:hci0", label = "Acme Bluetooth radio", kind = "bluetooth adapter", names = ["hci0", "btusb"], driver = "btusb", needs_driver = true },
+  { id = "pci:0000:01:00.0", label = "Acme Graphics 90", kind = "graphics card", names = ["0000:01:00.0", "acmegpu"], driver = "acmegpu", needs_driver = true },
+  { id = "display:card0-DP-1", label = "Acme 27 inch", kind = "display", names = ["DP-1"], parent = "pci:0000:01:00.0" },
+  { id = "pci:0000:00:14.2", label = "Acme RAM memory", kind = "RAM memory" },
+]
+sound_output = { id = "sound:output", label = "Built-in Audio Speakers", kind = "sound output" }
+process = [
+  { pid = 610, name = "NetworkManager", command = "/usr/bin/NetworkManager", state = "S", cpu_pct = 0.1, memory = 20000000, unit = "NetworkManager.service", net_bps = 0 },
+  { pid = 612, name = "bluetoothd", command = "/usr/lib/bluetooth/bluetoothd", state = "S", cpu_pct = 0.0, memory = 9000000, unit = "bluetooth.service", net_bps = 0 },
+  { pid = 900, name = "pipewire", command = "/usr/bin/pipewire", state = "S", cpu_pct = 0.4, memory = 18000000, unit = "pipewire.service", user_unit = true, mine = true, net_bps = 0 },
+  { pid = 901, name = "wireplumber", command = "/usr/bin/wireplumber", state = "S", cpu_pct = 0.1, memory = 22000000, unit = "wireplumber.service", user_unit = true, mine = true, net_bps = 0 },
+  { pid = 2100, ppid = 1500, start_time = 1759990000, name = "webfox", command = "/usr/lib/webfox/webfox", state = "S", cpu_pct = 6.0, memory = 1900000000, mine = true, net_bps = 20000 },
+  { pid = 2200, ppid = 1500, start_time = 1759991000, name = "notepad", command = "/usr/bin/notepad", state = "S", cpu_pct = 0.0, memory = 90000000, mine = true, net_bps = 0 },
+]
+volume = [
+  { mount = "/", total = 200000000000, used = 90000000000, available = 100000000000, grew_day = 300000000, usual_growth_day = 250000000 },
+  { mount = "/home", total = 800000000000, used = 400000000000, available = 380000000000, grew_day = 900000000, usual_growth_day = 700000000 },
+]
+measure = [
+  { of = "computer", what = "cpu", label = "Processor", now = 9, usual = { low = 2, typical = 8, high = 45, days = 14 } },
+  { of = "computer", what = "memory_available_pct", label = "Free memory", now = 61, usual = { low = 35, typical = 60, high = 80, days = 14 } },
+  { of = "computer", what = "memory_stall", label = "Waiting for memory", now = 0 },
+  { of = "computer", what = "disk_stall", label = "Waiting for disks", now = 0.4 },
+  { of = "computer", what = "temperature", label = "Processor temperature", now = 48, usual = { low = 38, typical = 47, high = 71, days = 14 } },
+  { of = "device:net:wlan0", what = "signal", label = "Signal", now = -52, usual = { low = -60, typical = -53, high = -48, days = 14 } },
+]
+log = [
+  { t_ago = "6d", kernel = true, priority = 4, text = "acmegpu 0000:01:00.0: optional firmware file not found" },
+  { t_ago = "3d", kernel = true, priority = 4, text = "acmegpu 0000:01:00.0: optional firmware file not found" },
+  { t_ago = "4h", kernel = true, priority = 4, text = "acmegpu 0000:01:00.0: optional firmware file not found" },
+  { t_ago = "5d", unit = "NetworkManager.service", program = "NetworkManager", priority = 4, text = "device (enp3s0): could not find a saved link" },
+  { t_ago = "4h", unit = "NetworkManager.service", program = "NetworkManager", priority = 4, text = "device (enp3s0): could not find a saved link" },
+  { t_ago = "2d", program = "notepad", priority = 4, text = "Theme parsing error: a colour was ignored" },
+  { t_ago = "3h", program = "notepad", priority = 4, text = "Theme parsing error: a colour was ignored" },
+  { t_ago = "4h50m", unit = "odd-job.service", program = "odd-job", priority = 3, text = "notes folder is missing" },
+]
+change = [
+  { at_ago = "3d", kind = "upgraded", name = "fonts-extra", before = "4.1", after = "4.2" },
+  { at_ago = "6d", kind = "upgraded", name = "webfox", before = "120.0", after = "121.0" },
+]
+start_up = { total_s = 21, usual_s = 20, longest_usual_s = 26, starts = 12, units = [{ name = "NetworkManager.service", took_s = 2, on_path = true }] }
