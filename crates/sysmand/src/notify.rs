@@ -319,7 +319,6 @@ struct Notification {
     /// What Show opens; without one there is no button.
     screen: Option<Cow<'static, str>>,
     ask: Option<(&'static str, String)>,
-    /// The quiet entry that Undo removes.
     undo: Option<u64>,
     until: Option<Instant>,
     once: Option<Once>,
@@ -1061,7 +1060,6 @@ impl Worker {
         }
     }
 
-    /// Tells what became of a click.
     fn answer(&mut self, key: String, title: String, body: String, undo: Option<u64>) {
         self.queue(Notification {
             key,

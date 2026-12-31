@@ -86,7 +86,6 @@ impl TryFrom<u64> for Moment {
     }
 }
 
-/// The kinds of the history that a notification is about.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
