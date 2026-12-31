@@ -28,7 +28,7 @@ use crate::data::now::{Now, Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::screens::processes::Icons;
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
@@ -959,10 +959,7 @@ impl Insights {
     fn consumer_row(&self, i: usize, c: &Consumer, fraction: f64, metric: Metric, cx: &App) -> AnyElement {
         let t = theme(cx);
         let growing = self.board.iter().any(|g| g.comm == c.comm);
-        let link = Link::from(Subject::Process {
-            comm: c.comm.clone(),
-            instance: None,
-        });
+        let (feed, comm) = (self.feed.clone(), c.comm.clone());
         div()
             .id(("consumer", i))
             .flex()
@@ -973,7 +970,14 @@ impl Insights {
             .cursor_pointer()
             .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
             .hover(|d| d.bg(t.card))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, View::Main, link.clone(), cx))
+            .on_click(move |_, _, cx| {
+                let running = feed
+                    .read(cx)
+                    .table()
+                    .is_some_and(|t| t.rows.iter().any(|p| p.comm == comm));
+                let (tab, link) = context::process(&comm, None, running);
+                navigate(tab, View::Main, link, cx)
+            })
             .child(
                 div()
                     .w(rem_px(22.))

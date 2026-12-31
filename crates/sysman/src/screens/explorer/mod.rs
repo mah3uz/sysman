@@ -9,9 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render, ScrollWheelEvent, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render,
+    ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -21,6 +22,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Selectable, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
+use jiff::tz::TimeZone;
 
 use schema::cpu::CpuMeta;
 use schema::hwmon::HwmonMeta;
@@ -34,11 +36,14 @@ use crate::data::live::Live;
 use crate::data::source::Source;
 use crate::data::why;
 use crate::ui::actions::GoToTime;
-use crate::ui::context::{Link, Subject};
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::Keep;
 use crate::ui::settings;
+use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View as Screen;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
@@ -55,6 +60,8 @@ const RELOAD_S: f64 = 60.;
 /// The collector's interval for machine series and for process rows.
 const MACHINE_INTERVAL_S: f64 = 2.;
 const PROCESS_INTERVAL_S: f64 = 10.;
+/// More processes than one pid is ever given within the time history is kept.
+const SAME_PID: u32 = 200;
 const SIDEBAR: Widths = Widths::new(280., 220., 420.);
 const INSPECTOR: Widths = Widths::new(320., 260., 480.);
 const TOOLBAR_HEIGHT: Rems = rem_px(44.);
@@ -248,6 +255,7 @@ pub struct Explorer {
     attempt: Option<(Request, f64)>,
     loading: bool,
     error: Option<SharedString>,
+    notice: Option<SharedString>,
     states: HashMap<&'static str, Rc<RefCell<ChartState>>>,
     version: u64,
     focused: Option<&'static str>,
@@ -337,6 +345,7 @@ impl Explorer {
             attempt: None,
             loading: false,
             error: None,
+            notice: None,
             states: HashMap::new(),
             version: 0,
             focused: kept.focused,
@@ -400,6 +409,11 @@ impl Explorer {
         if let Some(at_us) = link.at_us {
             let now = this.now(cx);
             this.open_at((at_us / 1_000_000) as f64, now);
+        }
+        if let Some(wanted @ (Subject::Process { .. } | Subject::Logged { .. })) = &link.subject {
+            this.selected.clear();
+            this.why.clear();
+            this.find_process(wanted.clone(), link.at_us, cx);
         }
         this.refresh(cx);
         this
@@ -640,7 +654,54 @@ impl Explorer {
         .detach();
     }
 
+    /// Opens on the recorded process a link names, or says that there is none.
+    fn find_process(&mut self, wanted: Subject, at_us: Option<u64>, cx: &mut Context<Self>) {
+        let at = at_us.map(|us| (us / 1_000_000) as i64);
+        let task = cx.background_executor().spawn(async move {
+            let history = History::open(&db_path())?;
+            let procs = match &wanted {
+                Subject::Logged { pid, .. }
+                | Subject::Process {
+                    instance: Some((pid, _)),
+                    ..
+                } => history.search_procs(&pid.to_string(), SAME_PID)?,
+                Subject::Process { comm, .. } => history.find_procs(comm)?,
+                _ => Vec::new(),
+            };
+            Ok::<_, anyhow::Error>((model::recorded(&procs, &wanted, at).cloned(), wanted))
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |this, cx| {
+                match found {
+                    Ok((Some(proc), _)) => this.show_recorded(proc, at, cx),
+                    Ok((None, Subject::Process { comm, .. } | Subject::Logged { comm, .. })) => {
+                        let name = if comm.is_empty() { "That process" } else { &comm };
+                        this.notice = Some(format!("{name} was not recorded at this time").into());
+                    }
+                    Ok(_) => {}
+                    Err(e) => this.error = Some(format!("History unavailable: {e}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_recorded(&mut self, proc: Proc, at: Option<i64>, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        // with no time of its own, a process long ended is shown where it was last seen
+        if at.is_none() && (proc.last_t as f64) < self.view.range(now).0 {
+            self.open_at(proc.last_t as f64, now);
+        }
+        self.focused = Some("proc_cpu");
+        self.source_tab = SourceTab::Processes;
+        self.toggle_proc(proc, cx);
+    }
+
     fn toggle_proc(&mut self, proc: Proc, cx: &mut Context<Self>) {
+        self.notice = None;
         if let Some(i) = self.selected.iter().position(|s| s.proc.id == proc.id) {
             self.why.remove(&self.selected.remove(i).proc.id);
         } else {
@@ -1367,6 +1428,11 @@ impl Explorer {
             .map(|d| hairline_bottom(d, t))
             .child(range_text(from, to))
             .child(div().flex_1())
+            .children(
+                self.notice
+                    .clone()
+                    .map(|notice| div().min_w_0().truncate().text_color(t.orange).child(notice)),
+            )
             .when(self.loading, |d| {
                 d.child(div().text_color(t.text_secondary).child("Loading…"))
             })
@@ -1700,6 +1766,15 @@ impl Explorer {
             )
     }
 
+    fn logs_line(&self, id: impl Into<ElementId>, text: String, pid: Option<i64>, cx: &Context<Self>) -> Stateful<Div> {
+        link_line(id, IconName::FileText, theme(cx).blue, text, cx).on_click(cx.listener(move |this, _, _, cx| {
+            let (from, to) = this.view.range(this.now(cx));
+            let pinned = this.pin.get().map(|t| t as i64);
+            let (tab, link) = context::window_logs((from as i64, to as i64), pinned, pid, &TimeZone::system());
+            navigate(tab, Screen::Main, link, cx);
+        }))
+    }
+
     fn values(&self, now: f64, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let pinned = self.pin.get().is_some();
@@ -1755,7 +1830,12 @@ impl Explorer {
                     .text_size(rem_px(12.))
                     .font_features(t.numbers.clone())
                     .child(clock(at, "%-d %b %Y at %H:%M:%S")),
-            );
+            )
+            .child(self.logs_line("explorer-logs", "Logs at this time".into(), None, cx))
+            .children(self.selected.iter().map(|s| {
+                let text = format!("Logs of {}", s.label());
+                self.logs_line(("explorer-proc-logs", s.proc.id as u64), text, Some(s.proc.pid), cx)
+            }));
         let Some(def) = def else {
             return col.child(
                 div()
