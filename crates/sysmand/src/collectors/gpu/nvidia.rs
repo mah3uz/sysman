@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::CStr;
 use std::io::Read;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -207,12 +209,97 @@ fn run(api: &mut dyn Api, job: Job) -> Done {
 
 pub fn real() -> Init {
     Box::new(|| {
+        let nvml = Nvml::init()?;
+        for tables in cleared_tables("libnvidia-ml.so") {
+            give_back_zeroes(tables);
+        }
         let api: Box<dyn Api> = Box::new(Real {
-            nvml: Nvml::init()?,
+            nvml,
             last_seen: HashMap::new(),
         });
         Ok(api)
     })
+}
+
+/// The whole pages of a loaded library's variables that start as zero; none if no library's name contains `library`.
+fn cleared_tables(library: &str) -> Vec<Range<usize>> {
+    struct Search<'a> {
+        library: &'a [u8],
+        found: Vec<Range<usize>>,
+    }
+    unsafe extern "C" fn look(
+        info: *mut libc::dl_phdr_info,
+        _: libc::size_t,
+        search: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: the loader passes a live entry, and `search` is the one given to dl_iterate_phdr below.
+        let (info, search) = unsafe { (&*info, &mut *search.cast::<Search>()) };
+        if info.dlpi_name.is_null() || info.dlpi_phdr.is_null() {
+            return 0;
+        }
+        // SAFETY: the loader keeps the name and the headers for as long as the callback runs.
+        let (name, headers) = unsafe {
+            (
+                CStr::from_ptr(info.dlpi_name).to_bytes(),
+                std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into()),
+            )
+        };
+        if name.windows(search.library.len()).any(|w| w == search.library) {
+            for h in headers
+                .iter()
+                .filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_W != 0)
+            {
+                let at = (info.dlpi_addr + h.p_vaddr) as usize;
+                // the page the file's own data ends in is left out, as it would be read from the file again
+                let start = (at + h.p_filesz as usize).next_multiple_of(page_size());
+                let end = (at + h.p_memsz as usize) / page_size() * page_size();
+                if start < end {
+                    search.found.push(start..end);
+                }
+            }
+        }
+        0
+    }
+    let mut search = Search {
+        library: library.as_bytes(),
+        found: Vec::new(),
+    };
+    // SAFETY: `look` matches the callback's type and only uses `search`, which outlives the call.
+    unsafe { libc::dl_iterate_phdr(Some(look), (&raw mut search).cast()) };
+    search.found
+}
+
+/// NVML clears 20 MB of tables for cards it does not have; the kernel gives such a page back, zeroed, once it is used.
+fn give_back_zeroes(tables: Range<usize>) {
+    let page = page_size();
+    let zero = |at: usize| {
+        (at..at + page)
+            .step_by(size_of::<usize>())
+            // SAFETY: the address is aligned and within a mapping that stays for as long as the library is loaded.
+            .all(|word| unsafe { std::ptr::read_volatile(word as *const usize) } == 0)
+    };
+    let advise = |r: Range<usize>, advice| {
+        // SAFETY: only given whole pages of private memory that is not from a file, and dropped only where all is zero.
+        unsafe { libc::madvise(r.start as *mut libc::c_void, r.len(), advice) == 0 }
+    };
+    // or the kernel fills the gaps again to make huge pages
+    advise(tables.clone(), libc::MADV_NOHUGEPAGE);
+    let mut at = tables.start;
+    while at < tables.end {
+        let start = at;
+        while at < tables.end && zero(at) {
+            at += page;
+        }
+        if start < at {
+            advise(start..at, libc::MADV_DONTNEED);
+        }
+        at += page;
+    }
+}
+
+fn page_size() -> usize {
+    // SAFETY: sysconf takes no pointers.
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
 }
 
 struct Real {
@@ -549,6 +636,66 @@ pub mod tests {
             thread::sleep(self.delay);
             Ok(Info::default())
         }
+    }
+
+    #[test]
+    fn only_pages_without_a_value_are_given_back() {
+        const PAGES: usize = 600;
+        let page = page_size();
+        // SAFETY: a new private mapping, checked before it is used and never unmapped.
+        let start = unsafe {
+            let (access, kind) = (
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            );
+            let at = libc::mmap(std::ptr::null_mut(), PAGES * page, access, kind, -1, 0);
+            assert_ne!(at, libc::MAP_FAILED);
+            at as usize
+        };
+        // SAFETY: within the mapping above, which nothing else knows of.
+        let memory = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, PAGES * page) };
+        memory.fill(1);
+        memory.fill(0);
+        // the last byte of a page, the first, and the last page of all
+        let kept = [3, 7, 8, PAGES - 1];
+        for (at, value) in [
+            (4 * page - 1, 1),
+            (7 * page, 2),
+            (8 * page + 100, 3),
+            (PAGES * page - 1, 4),
+        ] {
+            memory[at] = value;
+        }
+        give_back_zeroes(start..start + PAGES * page);
+
+        let mut held = vec![0u8; PAGES];
+        // SAFETY: `held` has a byte for each page of the mapping.
+        assert_eq!(
+            unsafe { libc::mincore(start as *mut _, PAGES * page, held.as_mut_ptr()) },
+            0
+        );
+        let held: Vec<usize> = (0..PAGES).filter(|p| held[*p] & 1 != 0).collect();
+        assert_eq!(held, kept, "pages still taking memory");
+        assert_eq!(memory.iter().map(|b| usize::from(*b)).sum::<usize>(), 1 + 2 + 3 + 4);
+        assert_eq!((memory[4 * page - 1], memory[PAGES * page - 1]), (1, 4));
+    }
+
+    #[test]
+    #[cfg(target_env = "gnu")]
+    fn a_librarys_tables_are_private_memory_that_is_not_from_its_file() {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let tables = cleared_tables("libc.so");
+        assert!(!tables.is_empty());
+        for t in tables {
+            let holds = |l: &&str| {
+                let (from, to) = l.split_once(' ').unwrap().0.split_once('-').unwrap();
+                let at = |hex| usize::from_str_radix(hex, 16).unwrap();
+                at(from) <= t.start && t.end <= at(to)
+            };
+            let map: Vec<&str> = maps.lines().find(holds).unwrap().split_whitespace().collect();
+            assert_eq!((map[1], map.len()), ("rw-p", 5), "{map:?}");
+        }
+        assert!(cleared_tables("no-such-library").is_empty());
     }
 
     /// A fake `nvidia-smi` that logs each start to `calls` and then runs `body`.
