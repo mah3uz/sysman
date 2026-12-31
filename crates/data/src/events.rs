@@ -143,6 +143,15 @@ pub fn one(history: &History, kind: &str, key: &str) -> Result<Option<Event>> {
     Ok(rows.and_then(|mut rows| rows.pop()))
 }
 
+/// The newest keys of this kind, each with what its event tells.
+pub fn keys(history: &History, kind: &str, most: usize) -> Result<Vec<(String, String)>> {
+    let mut stmt = history
+        .conn()
+        .prepare("SELECT key, summary FROM events WHERE kind = ?1 ORDER BY t DESC LIMIT ?2")?;
+    let rows = stmt.query_map(params![kind, most as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Alerts not yet ended, however long ago they fired.
 pub fn active_alerts(history: &History) -> Result<Vec<Event>> {
     // A scan is fine: the table holds a few thousand rows.
@@ -257,6 +266,17 @@ mod tests {
         let (_dir, h) = history("CREATE TABLE series (id INTEGER PRIMARY KEY, path TEXT);");
         assert_eq!(between(&h, 0, 100).unwrap(), None);
         assert_eq!(active_alerts(&h).unwrap(), []);
+    }
+
+    #[test]
+    fn keys_are_of_the_kind_asked_newest_first() {
+        let rows = r#"INSERT INTO events VALUES
+            (10, 'crash', 'old', 'a', 'x crashed', '{}'),
+            (20, 'oom', 'other', 'a', 'Out of memory', '{}'),
+            (30, 'crash', 'new', 'a', 'y crashed', '{}');"#;
+        let (_dir, h) = history(&format!("{}{rows}", schema::db::SCHEMA));
+        let got = keys(&h, "crash", 1).unwrap();
+        assert_eq!(got, [("new".to_string(), "y crashed".to_string())]);
     }
 
     #[test]

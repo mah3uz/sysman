@@ -46,6 +46,7 @@ import logo from '@repo/assets/logo.svg'
       <ul class="flex flex-wrap gap-x-5 gap-y-2">
         <li><a href="https://github.com/mah3uz/sysman" class="inline-flex items-center gap-1.5 hover:text-ink"><Icon name="github" :size="16" /> GitHub</a></li>
         <li><a href="https://github.com/mah3uz/sysman/releases/latest" class="hover:text-ink">Releases</a></li>
+        <li><a href="https://github.com/mah3uz/sysman/blob/main/CHANGELOG.md" class="hover:text-ink">Changelog</a></li>
         <li><a href="https://github.com/mah3uz/sysman/issues" class="hover:text-ink">Issues</a></li>
       </ul>
     </div>

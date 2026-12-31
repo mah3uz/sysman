@@ -25,15 +25,20 @@ ignore.workspace = true
 image.workspace = true
 jiff.workspace = true
 libc.workspace = true
+lzma-rust2.workspace = true
 md-5.workspace = true
 redact.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["event", "net", "process"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 toml.workspace = true
+ureq.workspace = true
 zbus.workspace = true
 tempfile = { version = "3", optional = true }
 

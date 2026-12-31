@@ -11,7 +11,7 @@ use super::time;
 const REGEX_LIMIT: usize = 1 << 20;
 const AROUND_US: u64 = 5 * 60 * 1_000_000;
 const RUN_DIGITS: usize = 8;
-const LEVELS: [&str; 8] = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"];
+pub const LEVELS: [&str; 8] = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootRef {
@@ -487,7 +487,7 @@ pub fn written(not: bool, part: &Part, value: &str) -> String {
     }
 }
 
-const KEYS: [&str; 16] = [
+pub const KEYS: [&str; 16] = [
     "file", "unit", "source", "cat", "prio", "boot", "user", "group", "exe", "app", "pid", "session", "run", "since",
     "until", "around",
 ];

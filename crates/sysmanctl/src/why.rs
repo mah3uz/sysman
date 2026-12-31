@@ -26,7 +26,7 @@ changed, crashed, turned off, internet, sound, bluetooth, wifi, screen, printer,
 computer, or the name of a program or service. Nothing is repaired; commands are only shown.
 Example: sysmanctl why slow";
 
-const UNDERSTOOD: &str = "slow, hot, fan, battery, disk full, boot, changed, crashed, turned off, internet, sound, \
+pub const UNDERSTOOD: &str = "slow, hot, fan, battery, disk full, boot, changed, crashed, turned off, internet, sound, \
                           bluetooth, wifi, screen, printer, camera, computer, a program or service name";
 const PROGRAMS: usize = 5;
 pub const CAUSES: usize = 5;

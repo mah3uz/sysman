@@ -31,8 +31,8 @@ pub use index::{
 pub use journalctl::{Command, journalctl};
 pub use newest::{boots_asked, fields, file_lines, narrowed, newest_first};
 pub use query::{
-    BootRef, Conditions, JOURNAL, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token, level_name, tokens,
-    without_times, written,
+    BootRef, Conditions, JOURNAL, KEYS, LEVELS, Moment, Near, Part, Pattern, Problem, Query, SearchSpec, Token,
+    level_name, tokens, without_times, written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use scan::fake;

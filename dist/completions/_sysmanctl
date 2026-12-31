@@ -1,47 +1,30 @@
 #compdef sysmanctl
 
-local -a table=(
-    # command  description                    options
-    about      'what this computer is'        '--json --limit --help'
-    now        'what needs attention now'     '--json --limit --help'
-    processes  'what is running and what it uses' '--by --json --limit --help'
-    services   'services, failed ones first' '--failed --all --user --json --limit --help'
-    connections 'who talks to whom, open ports' '--listening --json --limit --help'
-    files      'who uses a file, what is open' '--deleted --json --limit --help'
-    boot       'how the last start went'  '--compare --json --limit --help'
-    why        'why it runs, or what is wrong' '--json --limit --help'
-    changes    'what changed, newest first'   '--since --json --limit --help'
-    logs       'search the system log'        '--similar --files --json --limit --help'
-    moment     'what went on at one time'     '--json --limit --help'
-    case       'problems and what helped'     '--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
-    agent      'teach your AI agents this computer' '--for --replace --help'
-    mcp        'the same as tools for AI agents' '--help'
-)
-local -a global=(--json --limit --help --version)
+(( $+commands[sysmanctl] )) || return 1
 
-local -a commands
-local -A options
-local name description flags command word
-for name description flags in "${table[@]}"; do
-    commands+=("$name:$description")
-    options[$name]=$flags
+local line value about
+local -a answers keys typed=("${(@Q)words}")
+# inside an open quote the word itself still holds the quote
+typed[CURRENT]=${(Q)PREFIX}
+
+for line in ${(f)"$(command sysmanctl complete sysmanctl $((CURRENT - 1)) -- "${(@)typed}" 2>/dev/null)"}; do
+    if [[ $line == $'\t'files ]]; then
+        _files
+        return
+    fi
+    value=${line%%$'\t'*}
+    about=${line#*$'\t'}
+    value=${${value//\\/\\\\}//:/\\:}
+    [[ -n $about ]] && value+=:$about
+    # a `key:` of the log search is followed by its value, not by a space
+    if [[ ${line%%$'\t'*} == *: ]]; then
+        keys+=("$value")
+    else
+        answers+=("$value")
+    fi
 done
 
-case ${words[CURRENT-1]} in
---by) compadd cpu memory disk started && return ;;
---limit | --since | --title | --moment | --unit | --what | --command | --cause | --fix | --for) return 1 ;;
---helped) compadd yes no unknown && return ;;
-esac
-for word in "${(@)words[2,CURRENT-1]}"; do
-    [[ -n $word && -n ${options[$word]-} ]] && command=$word && break
-done
-
-if [[ $command == files && $PREFIX != -* ]]; then
-    _files
-elif [[ -n $command ]]; then
-    compadd -- "${(@s: :)options[$command]}"
-elif [[ $PREFIX == -* ]]; then
-    compadd -- "${global[@]}"
-else
-    _describe command commands
-fi
+local found=1
+(( $#answers )) && _describe -V answer answers && found=0
+(( $#keys )) && _describe -V key keys -S '' && found=0
+return found

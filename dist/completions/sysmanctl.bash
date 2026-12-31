@@ -1,39 +1,53 @@
 _sysmanctl() {
-    local -A commands=(
-        [about]='--json --limit --help'
-        [now]='--json --limit --help'
-        [processes]='--by --json --limit --help'
-        [services]='--failed --all --user --json --limit --help'
-        [connections]='--listening --json --limit --help'
-        [files]='--deleted --json --limit --help'
-        [boot]='--compare --json --limit --help'
-        [why]='--json --limit --help'
-        [changes]='--since --json --limit --help'
-        [logs]='--similar --files --json --limit --help'
-        [moment]='--json --limit --help'
-        [case]='--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
-        [agent]='--for --replace --help'
-        [mcp]='--help'
-    )
-    local global='--json --limit --help --version'
-    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} command='' word
+    command -v sysmanctl >/dev/null 2>&1 || return
+    local rest=$COMP_LINE cword=0 i word raw line value prefix='' quote=''
+    local -a words=() plain=()
     COMPREPLY=()
-    case $prev in
-    --by) mapfile -t COMPREPLY < <(compgen -W 'cpu memory disk started' -- "$cur") && return ;;
-    --limit | --since | --title | --moment | --unit | --what | --command | --cause | --fix | --for) return ;;
-    --helped) mapfile -t COMPREPLY < <(compgen -W 'yes no unknown' -- "$cur") && return ;;
-    esac
-    for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
-        [[ -n $word && -n ${commands[$word]-} ]] && command=$word && break
+    # bash splits at `:` and `=`, which are parts of a word here
+    for i in "${!COMP_WORDS[@]}"; do
+        word=${COMP_WORDS[i]}
+        if ((i)) && [[ $rest != [[:space:]]* && ($word == [:=@]* || ${words[${#words[@]} - 1]} == *[:=@]) ]]; then
+            words[${#words[@]} - 1]+=$word
+        else
+            words+=("$word")
+        fi
+        ((i == COMP_CWORD)) && cword=$((${#words[@]} - 1))
+        rest=${rest#"${rest%%[![:space:]]*}"}
+        rest=${rest#"$word"}
     done
-    if [[ $command == files && $cur != -* ]]; then
-        compopt -o default
-    elif [[ -n $command ]]; then
-        mapfile -t COMPREPLY < <(compgen -W "${commands[$command]}" -- "$cur")
-    elif [[ $cur == -* ]]; then
-        mapfile -t COMPREPLY < <(compgen -W "$global" -- "$cur")
-    else
-        mapfile -t COMPREPLY < <(compgen -W "${!commands[*]}" -- "$cur")
-    fi
+    for word in "${words[@]}"; do
+        word=${word#[\"\']}
+        word=${word%[\"\']}
+        # without -r on purpose: it takes off the backslashes that were typed
+        # shellcheck disable=SC2162
+        IFS= read word <<<"$word"
+        plain+=("$word")
+    done
+    raw=${words[cword]}
+    case $raw in
+    [\"\']*) quote=${raw:0:1} ;;
+    *[:=@]*) prefix=${raw%"${raw##*[:=@]}"} ;;
+    esac
+    compopt -o nosort 2>/dev/null
+    while IFS= read -r line; do
+        if [[ $line == $'\t'files ]]; then
+            compopt -o default
+            return
+        fi
+        value=${line%%$'\t'*}
+        value=${value#"$prefix"}
+        case $quote in
+        "'") value=${value//\'/\'\\\'\'} ;;
+        '"')
+            value=${value//\\/\\\\}
+            value=${value//\"/\\\"}
+            value=${value//\$/\\\$}
+            value=${value//\`/\\\`}
+            ;;
+        *) printf -v value %q "$value" ;;
+        esac
+        COMPREPLY+=("$value")
+    done < <(command sysmanctl complete sysmanctl "$cword" -- "${plain[@]}" 2>/dev/null)
+    ((${#COMPREPLY[@]} == 1)) && [[ ${COMPREPLY[0]} == *: ]] && compopt -o nospace
 }
 complete -F _sysmanctl sysmanctl

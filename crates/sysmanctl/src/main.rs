@@ -4,6 +4,7 @@ mod boot;
 mod case;
 mod changes;
 mod common;
+mod complete;
 mod connections;
 mod files;
 mod here;
@@ -24,6 +25,7 @@ use std::time::Duration;
 use common::{Format, NotRead, Options, Report};
 use jiff::tz::TimeZone;
 use serde::Serialize;
+use sysman_data::agent::keep;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -265,6 +267,15 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if let [first, rest @ ..] = &args[..]
+        && first == "complete"
+    {
+        complete::run(rest);
+        return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|a| a == keep::ARGUMENT) {
+        keep::run();
+    }
     let asked = match parse(&args) {
         Ok(asked) => asked,
         Err(why) => return bad(&why),

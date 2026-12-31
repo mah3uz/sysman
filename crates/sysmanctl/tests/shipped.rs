@@ -49,63 +49,40 @@ fn asked() -> Listed {
     }
 }
 
-#[test]
-fn the_bash_completion_has_what_the_help_has() {
-    let mut listed = Listed {
-        global: Words::new(),
-        commands: BTreeMap::new(),
+/// The options the completions get, from all places of the line where the command takes some.
+fn completed(command: &str) -> Words {
+    let subs: &[&str] = match command {
+        "case" => &["", "list", "show", "add", "note", "tried", "close", "remove"],
+        "agent" => &["", "setup"],
+        _ => &[""],
     };
-    for line in shipped("completions/sysmanctl.bash").lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("local global=") {
-            listed.global = options(rest);
-        } else if let Some((name, rest)) = line.strip_prefix('[').and_then(|l| l.split_once("]=")) {
-            listed.commands.insert(name.into(), options(rest));
-        }
+    let mut all = Words::new();
+    for sub in subs {
+        let mut line = vec!["sysmanctl", command, sub, "-"];
+        line.retain(|w| !w.is_empty());
+        let at = (line.len() - 1).to_string();
+        let mut args = vec!["complete", "sysmanctl", &at, "--"];
+        args.extend(line);
+        all.extend(options(&help(&args)));
     }
-    assert_eq!(listed, asked());
+    all
 }
 
 #[test]
-fn the_zsh_completion_has_what_the_help_has() {
-    let text = shipped("completions/_sysmanctl");
-    let table = text
-        .split_once("local -a table=(\n")
-        .unwrap()
-        .1
-        .split_once("\n)")
-        .unwrap()
-        .0;
-    let commands = table
-        .lines()
-        .filter(|l| !l.trim().starts_with('#'))
-        .map(|l| (l.split_whitespace().next().unwrap().to_owned(), options(l)))
-        .collect();
-    let global = text.lines().find_map(|l| l.strip_prefix("local -a global=")).unwrap();
-    let listed = Listed {
-        global: options(global),
-        commands,
-    };
-    assert_eq!(listed, asked());
+fn the_completions_are_offered_the_options_the_help_has() {
+    for (command, listed) in asked().commands {
+        assert_eq!(completed(&command), listed, "{command}");
+    }
 }
 
 #[test]
-fn the_fish_completion_has_what_the_help_has() {
-    let long = |words: &str| words.split_whitespace().map(|w| format!("--{w}")).collect();
-    let mut listed = Listed {
-        global: Words::new(),
-        commands: BTreeMap::new(),
-    };
-    for line in shipped("completions/sysmanctl.fish").lines() {
-        if let Some(rest) = line.strip_prefix("for option in ") {
-            listed.global = long(rest);
-        } else if let Some(rest) = line.strip_prefix("__sysmanctl_command ") {
-            let (name, rest) = rest.split_once(" '").unwrap();
-            let (_, own) = rest.split_once('\'').unwrap();
-            listed.commands.insert(name.into(), long(own));
+fn every_completion_asks_the_program() {
+    for program in ["sysmanctl", "sysman", "sysmand"] {
+        for file in [format!("{program}.bash"), format!("_{program}"), format!("{program}.fish")] {
+            let text = shipped(&format!("completions/{file}"));
+            assert!(text.contains(&format!("sysmanctl complete {program} ")), "{file}");
         }
     }
-    assert_eq!(listed, asked());
 }
 
 #[test]
