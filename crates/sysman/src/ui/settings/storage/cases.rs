@@ -27,7 +27,7 @@ pub struct Use {
     bytes: u64,
     count: usize,
     /// When each case that is closed was.
-    closed_us: Vec<u64>,
+    pub(super) closed_us: Vec<u64>,
     problem: Option<String>,
 }
 
@@ -94,7 +94,7 @@ struct Closed {
     refused: Option<String>,
 }
 
-fn ask(storage: WeakEntity<Storage>, closed_us: Vec<u64>, window: &mut Window, cx: &mut Context<Storage>) {
+pub(super) fn ask(storage: WeakEntity<Storage>, closed_us: Vec<u64>, window: &mut Window, cx: &mut Context<Storage>) {
     let view = cx.new(|cx| {
         let days = cx.new(|cx| InputState::new(window, cx).default_value(DAYS.to_string()));
         cx.observe(&days, |_, _, cx| cx.notify()).detach();
