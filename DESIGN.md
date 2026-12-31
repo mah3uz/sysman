@@ -1334,6 +1334,26 @@ a card.
 - **Root** is for the user in a terminal. `rights.rs` goes by the words of the
   command. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
   no socket to ask a service of root either.
+- **A file goes along as content** (`attach.rs`), never as a path or a link to
+  read, and only one that the user picked or pasted. It is read once; what the
+  screen shows is what is sent. The agent hears that names and contents are data.
+  - A **picture** (PNG, JPEG, WebP, told by its first bytes) is drawn again, at
+    most 2000 pixels long and 3.5 MB, so place, camera, comments, what follows its
+    end and colours under full transparency are gone. What can be seen on it is
+    not hidden. More than 40 megapixels or 40 MB is refused before it is unpacked.
+    One is drawn at a time, on a thread that is given up after 20 seconds.
+  - A **text** is UTF-8, or UTF-16 with its mark, masked line by line as a settings
+    file. Of more than 100 KB the end of a log is sent, else the start, in whole
+    lines, and its size says so. A value that stands on another line than its name
+    is not recognised as a password.
+  - It goes as an embedded resource with the address `attachment:<name>`. Where the
+    agent takes none, or a picture goes along (Gemini CLI then drops the picture),
+    it goes as words between two lines with its own checksum.
+  - An agent that did not say it takes pictures gets none. If it fails on a message
+    with files, `Assist::take_back` gives the message back. Files are kept in
+    memory until their message is answered, 32 MB for a talk, and not on disk.
+  - A **screenshot** comes from the desktop portal's own window. The desktop leaves
+    a file of its own, which sysman does not delete.
 - **When it ends**, the files in the agent's own folders that changed during the
   talk are listed, since nothing holds what they start later.
 
