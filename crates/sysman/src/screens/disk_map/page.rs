@@ -16,7 +16,7 @@ use gpui_kit_assets::IconName;
 use super::details::BADGES;
 use super::kinds::{icon, kind_colour, tint};
 use super::level::{Item, Level};
-use super::{DiskMap, Learned, Over, compact, modified_text, now_s, share};
+use super::{DiskMap, Learned, Over, compact, modified_text, now_s, root_name, share};
 use crate::charts::bubbles::{Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{self, DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
@@ -242,7 +242,7 @@ impl DiskMap {
         let (trail, at) = (&self.trail.0, self.trail.1);
         let name = |id: u32| {
             if id == ROOT {
-                self.root.display().to_string()
+                root_name(&self.root, 40)
             } else {
                 tree.name(id).to_string()
             }
@@ -611,7 +611,7 @@ impl DiskMap {
 
     fn name_of(&self, tree: &Tree, id: u32) -> String {
         if id == ROOT {
-            self.root.display().to_string()
+            root_name(&self.root, 40)
         } else {
             tree.name(id).to_string()
         }

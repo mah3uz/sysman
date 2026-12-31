@@ -95,6 +95,16 @@ fn now_s() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The end of a long path is what tells it from others.
+fn root_name(path: &Path, most: usize) -> String {
+    let whole = path.display().to_string();
+    if whole.chars().count() <= most {
+        return whole;
+    }
+    let last = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("…/{}", last)
+}
+
 fn ago(seconds: i64) -> String {
     let plural = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match seconds {
@@ -463,6 +473,14 @@ impl DiskMap {
         if let Ok(mut p) = prefs().lock() {
             p.set(VIEW, &mode.label().to_lowercase());
         }
+        // the other views select from all of the scan, and the list has only one folder
+        if mode == Mode::Map
+            && let (Some(tree), Some(id)) = (&self.tree, self.selected.filter(|id| *id != ROOT))
+        {
+            let folder = tree.node(id).parent;
+            self.zoom_to(folder, cx);
+            self.pick(Item::Node(id), ScrollStrategy::Center, cx);
+        }
         cx.notify();
     }
 
@@ -591,11 +609,8 @@ impl DiskMap {
 
     /// Switches to the map with `node` selected and its folder open.
     fn reveal(&mut self, node: u32, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else { return };
-        let parent = if node == ROOT { ROOT } else { tree.node(node).parent };
+        self.select(Some(node), cx);
         self.set_mode(Mode::Map, cx);
-        self.zoom_to(parent, cx);
-        self.pick(Item::Node(node), ScrollStrategy::Center, cx);
     }
 
     fn clicked(&mut self, tile: Tile, clicks: usize, cx: &mut Context<Self>) {
@@ -697,7 +712,7 @@ impl DiskMap {
                 .icon(Icon::new(IconName::HardDrive))
                 .tooltip("Choose the filesystem to map")
                 .disabled(scanning.is_some()),
-            self.root.display().to_string(),
+            root_name(&self.root, if narrow { 16 } else { 40 }),
             cx,
         )
         .dropdown_menu(move |mut menu, _, _| {
@@ -857,6 +872,12 @@ impl DiskMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_scan_root_is_known_by_its_end() {
+        assert_eq!(root_name(Path::new("/home"), 16), "/home");
+        assert_eq!(root_name(Path::new("/run/media/sam/Backup 2026"), 16), "…/Backup 2026");
+    }
 
     #[test]
     fn a_view_saved_by_another_version_still_opens_a_map() {
