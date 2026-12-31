@@ -160,6 +160,11 @@ pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared
         || format!("The company whose model you have set up in {name}, through your own account there."),
         |maker| format!("{maker}, the company behind {name}, through your own account there."),
     );
+    let before = format!(
+        "What you allowed {name} before does not count here, and its hooks and extensions are left out. Two things stay \
+         as they are: what an administrator of this computer set, and a program that you set up to sign {name} in, which \
+         runs without asking."
+    );
     let say = |title, text| Shared { title, text };
     vec![
         say("Who gets it", who),
@@ -181,12 +186,12 @@ pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared
             if held.stops(Power::WriteFiles) {
                 format!(
                     "What {name} asks to change is shown to you first, and sysman only does it if you allow it. By \
-                     itself {name} can only write in its own folders."
+                     itself {name} can only write in its own folders. {before}"
                 )
             } else {
                 format!(
                     "{name} is told to ask you before it changes anything, and sysman then does it if you allow it. \
-                     This version of Linux can't make sure that {name} asks."
+                     This version of Linux can't make sure that {name} asks. {before}"
                 )
             },
         ),
@@ -215,6 +220,10 @@ mod tests {
             );
             let sure = !said[3].text.contains("can't make sure");
             assert_eq!(sure, abi == 9, "an older kernel lets it write anywhere");
+            assert!(
+                said[3].text.contains("sign Claude in, which runs without asking"),
+                "{said:?}"
+            );
         }
     }
 

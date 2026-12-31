@@ -82,9 +82,12 @@ impl Choice {
                     "Install {program}, which lets {name} work inside other programs. sysman then finds it by itself."
                 ),
             ),
-            Missing::Newer(version) => Notice::new(
+            Missing::Newer(_) => Notice::new(
                 format!("This {name} is too old"),
-                format!("sysman works with version {version} and newer. Update {name}, then come back."),
+                format!(
+                    "sysman works with version {} and newer. Update {name}, then come back.",
+                    agent::oldest(name)
+                ),
             ),
             Missing::Hold => Notice::new(
                 format!("{name} can't be used on this version of Linux"),

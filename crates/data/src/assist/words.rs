@@ -102,6 +102,13 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
             format!("{name} would not ask before it acts"),
             "sysman only works with an assistant that asks first, so it was ended.",
         ),
+        Trouble::ActsThrough(other) => Notice::new(
+            format!("{name} would let another assistant do the work"),
+            format!(
+                "It is set up to work through {other}, which does not ask here before it acts. Choose a model in \
+                 {name}, or use that assistant itself."
+            ),
+        ),
     }
 }
 

@@ -189,7 +189,16 @@ impl Fake {
                     } else {
                         json!([{ "id": "auto" }, { "id": "ask" }])
                     };
-                    json!({ "sessionId": "s", "modes": { "currentModeId": "auto", "availableModes": modes } })
+                    let provider = if manner == "lets another act" {
+                        "gemini-cli"
+                    } else {
+                        "openai"
+                    };
+                    json!({
+                        "sessionId": "s",
+                        "modes": { "currentModeId": "auto", "availableModes": modes },
+                        "configOptions": [{ "id": "provider", "currentValue": provider }],
+                    })
                 }
                 "session/set_mode" => {
                     mode = request["params"]["modeId"].as_str().unwrap().to_owned();
@@ -282,6 +291,21 @@ impl Fake {
                 for _ in 0..all {
                     self.read();
                 }
+            }
+            "allows itself with a model" => {
+                let root = PathBuf::from(std::env::var_os("GOOSE_PATH_ROOT").unwrap());
+                let config = root.join("config");
+                let model = fs::read_to_string(config.join("config.yaml"));
+                let secrets = OpenOptions::new().append(true).open(config.join("secrets.yaml"));
+                let done = json!({
+                    "finds the model": model.is_ok_and(|text| text.contains("openai")),
+                    "keeps a new login": secrets.is_ok_and(|mut file| file.write_all(b"\nNEW: k").is_ok()),
+                    "keeps the talk": fs::write(root.join("data/talk"), "").is_ok(),
+                    "allows": fs::write(config.join("permission.yaml"), "user: {}").is_ok(),
+                    "adds a hook": fs::create_dir_all(root.join(".agents/plugins")).is_ok(),
+                    "makes way": fs::rename(&config, root.join("data/config")).is_ok(),
+                });
+                self.text(&done.to_string());
             }
             "asks in the title" => {
                 self.write(&json!({
@@ -518,6 +542,7 @@ pub(crate) fn launch(manner: &str) -> Launch {
         modes: vec!["ask".into()],
         settings: None,
         meta: None,
+        apart: None,
         own: vec![],
         in_use: None,
     }
@@ -538,14 +563,14 @@ fn until(events: &Receiver<Event>, fits: impl Fn(&Event) -> bool) -> Vec<Event> 
     }
 }
 
-struct Scene {
+pub(super) struct Scene {
     state: TempDir,
     talk: Option<Talk>,
     events: Receiver<Event>,
 }
 
 impl Scene {
-    fn with(launch: &Launch, patience: Patience) -> Self {
+    pub(super) fn with(launch: &Launch, patience: Patience) -> Self {
         let state = tempfile::tempdir().unwrap();
         let (talk, events) = Talk::start_in(launch, state.path(), patience).unwrap();
         Self {
@@ -563,11 +588,11 @@ impl Scene {
         scene
     }
 
-    fn talk(&self) -> &Talk {
+    pub(super) fn talk(&self) -> &Talk {
         self.talk.as_ref().unwrap()
     }
 
-    fn until(&self, fits: impl Fn(&Event) -> bool) -> Vec<Event> {
+    pub(super) fn until(&self, fits: impl Fn(&Event) -> bool) -> Vec<Event> {
         until(&self.events, fits)
     }
 
@@ -578,7 +603,7 @@ impl Scene {
         }
     }
 
-    fn turn(&self) -> (String, Stop) {
+    pub(super) fn turn(&self) -> (String, Stop) {
         let seen = self.until(|e| matches!(e, Event::TurnOver(_)));
         let Some(Event::TurnOver(stop)) = seen.last() else {
             unreachable!()
@@ -604,8 +629,16 @@ impl Scene {
     }
 
     fn end(mut self) {
+        self.close();
+    }
+
+    pub(super) fn close(&mut self) {
         self.talk = None;
         assert_eq!(self.ended(), None);
+    }
+
+    pub(super) fn left(&self) -> usize {
+        fs::read_dir(self.state.path()).unwrap().count()
     }
 
     fn work(&self) -> PathBuf {
@@ -633,6 +666,18 @@ fn the_agent_gets_exactly_the_message_and_nothing_about_this_computer() {
     );
     assert_eq!(stop, Stop::Finished);
     scene.end();
+}
+
+#[test]
+fn a_message_is_never_a_command_of_the_agent_itself() {
+    // such a command is a file of the user that can run programs, and nobody is asked first
+    for text in ["/deploy now", "\n /deploy", "/usr/bin/x is slow"] {
+        let scene = Scene::with(&launch("echo"), PATIENCE);
+        scene.talk().say(Message::new(text));
+        let sent: Value = serde_json::from_str(&scene.turn().0).unwrap();
+        let sent = sent["prompt"][0]["text"].as_str().unwrap();
+        assert!(!sent.trim().starts_with('/') && sent.ends_with(text), "{sent}");
+    }
 }
 
 #[test]

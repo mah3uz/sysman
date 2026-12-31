@@ -1,3 +1,4 @@
+mod apart;
 pub(super) mod find;
 mod group;
 pub mod keep;
@@ -11,6 +12,7 @@ pub(super) mod talk;
 pub mod tests;
 pub(super) mod tree;
 
+pub(super) use find::oldest;
 pub use find::{Agent, Hosting, Launch, Missing, find, present};
 pub use limit::{Held, Power, held};
 pub(super) use message::{Content, Part};
