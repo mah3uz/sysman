@@ -7287,6 +7287,7 @@ dependencies = [
  "sysman-data",
  "sysman-journal",
  "sysman-redact",
+ "sysman-schema",
  "tempfile",
 ]
 

@@ -15,6 +15,7 @@ jiff.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+schema.workspace = true
 
 [dev-dependencies]
 sysman-data = { workspace = true, features = ["test-support"] }

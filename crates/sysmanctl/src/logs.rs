@@ -56,6 +56,30 @@ pub struct Group {
     priority: u8,
 }
 
+impl Group {
+    pub fn line(&self) -> String {
+        format!(
+            "{}x{} {}, {} to {}: \"{}\"",
+            self.count,
+            told(self.priority),
+            self.program,
+            short(&self.first),
+            short(&self.last),
+            quoted(&self.quoted)
+        )
+    }
+}
+
+fn quoted(text: &str) -> String {
+    text.replace('"', "'")
+}
+
+fn told(priority: u8) -> String {
+    (priority <= WARNING)
+        .then(|| format!(" {}", level(priority)))
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Serialize)]
 pub struct Data {
     pub since: Option<String>,
@@ -279,16 +303,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "{time}{level} {}: \"{}\"", l.from, quoted(&l.quoted));
     }
     for g in data.groups.iter().flatten() {
-        let _ = writeln!(
-            out,
-            "{} x{} {}, {} to {}: \"{}\"",
-            g.count,
-            told(g.priority),
-            g.program,
-            short(&g.first),
-            short(&g.last),
-            quoted(&g.quoted)
-        );
+        let _ = writeln!(out, "{}", g.line());
     }
     if let Some(more) = &data.more {
         let _ = writeln!(out, "{}", more.line());
@@ -297,12 +312,16 @@ fn text(data: &Data) -> String {
     out
 }
 
-pub fn run(options: &Options) -> Result<Report, String> {
+/// What the query matches on this computer, and whether anything could be read at all.
+pub fn read(
+    typed: &str,
+    similar: bool,
+    limit: Option<usize>,
+    now_us: u64,
+    tz: &TimeZone,
+) -> Result<(Data, bool), String> {
     let started = Instant::now();
-    let now_us = common::now_us();
-    let tz = TimeZone::system();
-    let typed = options.words.join(" ");
-    let query = ask(&typed, now_us, &tz)?;
+    let query = ask(typed, now_us, tz)?;
     let asked = Files::asked(&query.only.files, 1);
     let status = logs::status();
     let mut failed = None;
@@ -325,14 +344,14 @@ pub fn run(options: &Options) -> Result<Report, String> {
         journal = None;
     }
     let (lines, files) = logs::file_lines(&query, from_us, to_us.unwrap_or(u64::MAX));
-    let limit = options.limit.unwrap_or(if options.similar { GROUPS } else { LIMIT });
+    let limit = limit.unwrap_or(if similar { GROUPS } else { LIMIT });
     let question = Question {
         query: &query,
         boots: &boots,
         from_us,
         to_us,
-        command: command(&typed, options.similar),
-        similar: options.similar,
+        command: command(typed, similar),
+        similar,
         limit,
     };
     let answered = journal.is_some() || !lines.is_empty() || files.iter().any(|f| f.closed.is_none());
@@ -345,16 +364,43 @@ pub fn run(options: &Options) -> Result<Report, String> {
         None => Ok(None),
     };
     let late = || started.elapsed() > BUDGET;
-    let mut data = answer(&question, next, lines, late, now_us, &tz).map_err(|e| format!("{e:#}"))?;
-    data.not_read = missing(&status, asked.journal, failed, &files, &tz);
+    let mut data = answer(&question, next, lines, late, now_us, tz).map_err(|e| format!("{e:#}"))?;
+    data.not_read = missing(&status, asked.journal, failed, &files, tz);
+    Ok((data, answered))
+}
+
+pub fn run(options: &Options) -> Result<Report, String> {
+    let now_us = common::now_us();
+    let tz = TimeZone::system();
+    let typed = options.words.join(" ");
+    let (data, answered) = read(&typed, options.similar, options.limit, now_us, &tz)?;
     Ok(Report {
         answered,
         text: common::render(options.format, "logs", (now_us, &tz), &data, || text(&data)),
     })
 }
 
+/// The groups `read` would make of these entries.
 #[cfg(test)]
-pub mod tests {
+pub fn of_entries(typed: &str, entries: &[Entry], now_us: u64, limit: usize) -> Data {
+    let tz = TimeZone::UTC;
+    let query = ask(typed, now_us, &tz).expect(typed);
+    let (from_us, to_us) = span(&query, &[], now_us);
+    let question = Question {
+        query: &query,
+        boots: &[],
+        from_us,
+        to_us,
+        command: command(typed, true),
+        similar: true,
+        limit,
+    };
+    let mut newest = entries.to_vec().into_iter();
+    answer(&question, || Ok(newest.next()), Vec::new(), || false, now_us, &tz).expect("made up")
+}
+
+#[cfg(test)]
+mod tests {
     use std::cell::Cell;
 
     use sysman_data::logs::fake::entry;
@@ -507,7 +553,7 @@ pub mod tests {
         let data = asked("", &entries, true, 1, usize::MAX);
         let out = shown(&data, Format::Text);
         assert!(
-            out.contains("4 x web, 2025-12-29 09:19 to 2025-12-29 09:19: \"served request 1 in 1 ms\""),
+            out.contains("4x web, 2025-12-29 09:19 to 2025-12-29 09:19: \"served request 1 in 1 ms\""),
             "{out}"
         );
         assert!(
