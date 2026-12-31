@@ -1,12 +1,13 @@
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+    Context, Div, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::{CHANGES, Help, Question, column};
+use super::page::column;
+use super::{CHANGES, Help, Question};
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
 use crate::data::now::{Now, Verdict};
@@ -21,6 +22,7 @@ use crate::ui::widgets::answer::part_title;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
+use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::now::{checks, explained, reading, verdict};
 use crate::ui::widgets::panel::heading;
@@ -83,7 +85,7 @@ fn section() -> Div {
 }
 
 impl Help {
-    pub(super) fn start(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn start(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         let ask = section()
             .child(
@@ -103,7 +105,7 @@ impl Help {
             )
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
-                    this.ask(CHANGES, Question::Changes, None, cx);
+                    this.ask(CHANGES, Question::Changes, None, None, cx);
                 })
                 .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );
@@ -114,7 +116,11 @@ impl Help {
             .gap(rem_px(28.))
             .child(ask)
             .child(self.known(cx))
-            .child(section().child(part_title("Often asked", cx)).child(self.often(cx)))
+            .child(
+                section()
+                    .child(part_title("Often asked", cx))
+                    .child(self.often(window, cx)),
+            )
             .child(lately)
     }
 
@@ -126,11 +132,17 @@ impl Help {
         cx: &mut Context<Self>,
         ask: fn(&mut Self, &mut Context<Self>),
     ) -> Div {
-        div().flex().flex_row().items_center().gap(rem_px(12.)).child(
-            button(id, label, cx)
-                .icon(Icon::new(icon))
-                .on_click(cx.listener(move |this, _, _, cx| ask(this, cx))),
-        )
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(rem_px(12.))
+            .child(
+                button(id, label, cx)
+                    .icon(Icon::new(icon))
+                    .on_click(cx.listener(move |this, _, _, cx| ask(this, cx))),
+            )
     }
 
     fn known(&self, cx: &mut Context<Self>) -> Div {
@@ -162,7 +174,7 @@ impl Help {
             format!("{more} more")
         };
         section()
-            .child(heading(IconName::Sparkles, "sysman noticed", cx))
+            .child(heading(IconName::Search, "sysman noticed", cx))
             .children(
                 all.into_iter()
                     .take(shown)
@@ -219,7 +231,7 @@ impl Help {
             .test_support()
     }
 
-    pub(super) fn often(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn often(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let power = self.live.read(cx).latest.as_ref().and_then(|s| s.power.as_ref());
         let battery = power.is_some_and(|p| p.values().any(is_system_battery));
         let last = OFTEN.len() - 1;
@@ -229,7 +241,7 @@ impl Help {
             .map(move |(i, often)| if battery && i == last { BATTERY } else { often });
         div()
             .grid()
-            .grid_cols(3)
+            .grid_cols(if stacked(window) { 2 } else { 3 })
             .gap(rem_px(8.))
             .children(shown.map(|(icon, text)| {
                 button(text, text, cx)

@@ -7,7 +7,6 @@ use gpui_component::button::Button;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::invented::{CASES, Case, End, Scene};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
@@ -15,8 +14,9 @@ use crate::ui::widgets::button::button;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::inspector::{action, actions, inspector, outcome, section, sections, state_line, title};
-use crate::ui::widgets::mark::{row_mark, status};
-use crate::ui::widgets::permission::change;
+use crate::ui::widgets::lines::{lines, numbered};
+use crate::ui::widgets::mark::{Tone, row_mark, status};
+use crate::ui::widgets::permission::exact;
 use crate::ui::widgets::rows::{self, ListKey, cell, list_key, row, rows as list};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::state::{State, state};
@@ -26,6 +26,124 @@ use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 /// Below this the list keeps the name and how it ended, and gives up what helped.
 const WIDE: f32 = 1000.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Watching,
+    Fixed,
+    CameBack,
+    NotTheComputer,
+}
+
+impl End {
+    fn tone(self) -> Tone {
+        match self {
+            Self::Watching => Tone::Notice,
+            Self::Fixed => Tone::Good,
+            Self::CameBack => Tone::Warning,
+            Self::NotTheComputer => Tone::Quiet,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Watching => "Fixed, watching",
+            Self::Fixed => "Fixed",
+            Self::CameBack => "Came back",
+            Self::NotTheComputer => "Not the computer",
+        }
+    }
+}
+
+/// What was done with a yes.
+#[derive(Clone, Copy)]
+struct Changed {
+    result: &'static str,
+    command: &'static str,
+    /// How it is undone, or what is lost.
+    take_back: Result<&'static str, &'static str>,
+}
+
+#[derive(Clone)]
+struct Case {
+    day: &'static str,
+    icon: IconName,
+    name: &'static str,
+    end: End,
+    until: &'static str,
+    cause: &'static str,
+    helped: &'static str,
+    help: &'static str,
+    change: Option<Changed>,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        day: "Dec 30",
+        icon: IconName::Volume2,
+        name: "No sound",
+        end: End::Watching,
+        until: "until January 6",
+        cause: "After an update, the sound program could not read the settings it had saved before, and stopped each \
+                time.",
+        helped: "Old sound settings put aside",
+        help: "Putting the old settings aside, so that it started with fresh ones.",
+        change: Some(Changed {
+            result: "The old settings are put aside.",
+            command: "mv ~/.local/state/wireplumber ~/.local/state/wireplumber.old\n\
+                      systemctl --user restart wireplumber",
+            take_back: Ok("You can take this back."),
+        }),
+    },
+    Case {
+        day: "Dec 21",
+        icon: IconName::HardDrive,
+        name: "The disk was full",
+        end: End::Fixed,
+        until: "for 9 days",
+        cause: "The trash had not been emptied since March and held 38 GB.",
+        helped: "Trash emptied",
+        help: "Emptying the trash.",
+        change: Some(Changed {
+            result: "The trash is empty.",
+            command: "gio trash --empty",
+            take_back: Err("This cannot be taken back. The files are gone for good."),
+        }),
+    },
+    Case {
+        day: "Dec 12",
+        icon: IconName::Wifi,
+        name: "Wi-Fi drops every evening",
+        end: End::CameBack,
+        until: "on December 14",
+        cause: "Not found. The signal is strong, and the router is the one that ends the connection.",
+        helped: "Nothing yet",
+        help: "Nothing so far. Restarting the router helped for two days.",
+        change: None,
+    },
+    Case {
+        day: "Nov 30",
+        icon: IconName::AppWindow,
+        name: "The second screen stays black after the computer wakes up from sleep",
+        end: End::Fixed,
+        until: "for 30 days",
+        cause: "The screen woke up slower than the computer waited for it.",
+        helped: "Newer graphics driver",
+        help: "The newer graphics driver, which came with the updates of December 1.",
+        change: None,
+    },
+    Case {
+        day: "Nov 18",
+        icon: IconName::Globe,
+        name: "The internet was slow",
+        end: End::NotTheComputer,
+        until: "over after 2 hours",
+        cause: "A fault at the internet provider.",
+        helped: "Waiting",
+        help: "Waiting. The provider mended it.",
+        change: None,
+    },
+];
 
 pub struct Cases {
     cases: Vec<Case>,
@@ -40,11 +158,8 @@ pub struct Cases {
 
 impl Cases {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let kept = super::scene() != Some(Scene::Well);
-        Self::with(if kept { CASES.to_vec() } else { vec![] }, cx)
-    }
-
-    fn with(cases: Vec<Case>, cx: &mut Context<Self>) -> Self {
+        let empty = super::scene() == Some("no-cases");
+        let cases = if empty { vec![] } else { CASES.to_vec() };
         let mut this = Self {
             selected: None,
             details: false,
@@ -125,8 +240,7 @@ impl Cases {
         let t = theme(cx);
         let this = cx.entity().downgrade();
         let (close, delete, name) = (this.clone(), this.clone(), case.name);
-        let change_section = case.change.map(|card| {
-            let p = card.permission();
+        let change_section = case.change.map(|p| {
             let undo = match (p.take_back, self.undone) {
                 (Err(text), _) => body(text, cx).text_color(t.text_secondary).into_any_element(),
                 (Ok(_), true) => {
@@ -145,7 +259,7 @@ impl Cases {
                     .into_any_element(),
             };
             section(IconName::PencilLine, "What was changed", cx)
-                .child(body(card.result(), cx))
+                .child(body(p.result, cx))
                 .child(undo)
                 .child(fold("case-details", "Details", self.details, move |_, cx| {
                     this.update(cx, |this, cx| {
@@ -154,7 +268,9 @@ impl Cases {
                     })
                     .ok();
                 }))
-                .when(self.details, |d| d.child(change(p, cx)))
+                .when(self.details, |d| {
+                    d.child(exact("What ran", None, cx).child(lines(&numbered(p.command), cx)))
+                })
         });
         let watching = case.end == End::Watching;
         Some(

@@ -1,13 +1,20 @@
 mod answer;
+mod assistant;
+mod cards;
 mod changed;
+mod guard;
+mod offer;
+mod page;
 #[cfg(debug_assertions)]
 pub mod picture;
 mod question;
 mod start;
+mod talk;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,14 +24,14 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    accesskit::Live as Politeness, div,
+    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    accesskit::Live as Politeness, div, list,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Icon, Sizable};
+use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
 use crate::data::cause::{self, Cause, SinceYesterday, Start, Thing, only_changes};
@@ -39,12 +46,16 @@ use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::button::{button, labelled, named};
+use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
-use crate::ui::widgets::text::{body, caption};
+use crate::ui::widgets::layout::stacked;
+use crate::ui::widgets::text::body;
 use crate::ui::widgets::toolbar::{field, toolbar};
 
+use assistant::{Assistant, assistant};
+use page::{Page, Row, column, spoken_by};
+
 const COLUMN: f32 = 860.;
-const WHO: f32 = 64.;
 /// A question can be a whole log, and its answer has to be in sight.
 const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
@@ -73,6 +84,34 @@ enum Fold {
     Details(Thing),
     LookedAt,
     MoreChanges,
+}
+
+/// What is opened of the assistant's part of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Open {
+    Item(u64),
+    Card(u64),
+    /// The rest of the first message.
+    Also,
+    Limits,
+    Which,
+    /// The assistant's last words.
+    Said,
+    /// The files that it wrote for itself.
+    Own,
+}
+
+struct Next {
+    said: SharedString,
+    question: Question,
+    before: Option<Rc<Before>>,
+    about: Option<(String, Start)>,
+}
+
+/// What waits until the user agrees to end the talk.
+enum Pending {
+    Ask(Box<Next>),
+    StartOver,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,10 +178,22 @@ pub struct Help {
     more_noticed: bool,
     search: Option<Search>,
     input: Option<Entity<InputState>>,
-    scroll: ScrollHandle,
-    /// The question to bring to the top of the page with the next drawing.
-    show: Option<usize>,
+    page: Page,
+    /// What to bring to the top of the page with the next drawing.
+    bring: Option<Row>,
     clear: bool,
+    assistant: Entity<Assistant>,
+    open: HashSet<Open>,
+    boxes: Option<offer::Boxes>,
+    writing: Option<Entity<TextareaState>>,
+    /// What stood in the field was sent.
+    said: bool,
+    ready: Option<cards::Ready>,
+    guard: Rc<RefCell<guard::Guard>>,
+    pending: Option<Pending>,
+    guards_closing: bool,
+    /// The height of the page, as it was drawn last.
+    room: Pixels,
 }
 
 impl Keep for Help {
@@ -162,13 +213,19 @@ impl Help {
         let watch = follow(cx);
         cx.observe(&watch, |this: &mut Self, _, cx| this.read_findings(cx))
             .detach();
+        let assistant = assistant(cx);
+        cx.observe(&assistant, |_: &mut Self, _, cx| cx.notify()).detach();
         let mut talk = kept.unwrap_or_default();
+        // a talk goes on whatever was shown here before
+        if let Some(talking) = &assistant.read(cx).talking {
+            talk.asked.clone_from(&talking.asked);
+        }
         for asked in &mut talk.asked {
             // the screen was left before the answer came, so nothing here says how it went
             asked.tried.take_if(|t| t.result.is_none());
         }
         let mut this = Self {
-            show: (!talk.asked.is_empty()).then(|| talk.asked.len() - 1),
+            bring: talk.asked.len().checked_sub(1).map(Row::Asked),
             talk,
             live,
             watch,
@@ -177,8 +234,18 @@ impl Help {
             more_noticed: false,
             search: None,
             input: None,
-            scroll: ScrollHandle::new(),
+            page: Page::new(),
             clear: false,
+            assistant,
+            open: HashSet::new(),
+            boxes: None,
+            writing: None,
+            said: false,
+            ready: None,
+            guard: Rc::default(),
+            pending: None,
+            guards_closing: false,
+            room: Pixels::ZERO,
         };
         this.read_findings(cx);
         #[cfg(debug_assertions)]
@@ -225,8 +292,7 @@ impl Help {
         };
         // the field takes one line
         let about = (!said.contains('\n') && said.chars().count() <= FILLED).then(|| (said.clone(), start.clone()));
-        self.ask(said, Question::Cause(start), None, cx);
-        self.talk.about = about;
+        self.ask(said, Question::Cause(start), None, about, cx);
         true
     }
 
@@ -237,8 +303,8 @@ impl Help {
         }
         if let Some((said, start)) = self.talk.about.take() {
             if said.trim() == text {
-                self.ask(said.clone(), Question::Cause(start.clone()), None, cx);
-                self.talk.about = Some((said, start));
+                let about = Some((said.clone(), start.clone()));
+                self.ask(said, Question::Cause(start), None, about, cx);
                 return;
             }
             // edited, it is still about the same moment
@@ -250,7 +316,7 @@ impl Help {
             };
             if let Some(us) = moment.filter(|_| !only_changes(text)) {
                 let start = Start::WordsAt(text.to_owned(), us);
-                self.ask(text.to_owned(), Question::Cause(start), None, cx);
+                self.ask(text.to_owned(), Question::Cause(start), None, None, cx);
                 return;
             }
         }
@@ -259,7 +325,7 @@ impl Help {
         } else {
             Question::Cause(Start::Words(text.to_owned()))
         };
-        self.ask(text.to_owned(), question, None, cx);
+        self.ask(text.to_owned(), question, None, None, cx);
     }
 
     fn ask(
@@ -267,8 +333,65 @@ impl Help {
         said: impl Into<SharedString>,
         question: Question,
         before: Option<Rc<Before>>,
+        about: Option<(String, Start)>,
         cx: &mut Context<Self>,
     ) {
+        let next = Next {
+            said: said.into(),
+            question,
+            before,
+            about,
+        };
+        self.leave_talk(Pending::Ask(Box::new(next)), cx);
+    }
+
+    /// Ends the talk for something new; where that would lose something, only after the user agreed.
+    fn leave_talk(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        if self.assistant.read(cx).unfinished().is_some() {
+            self.pending = Some(pending);
+            cx.notify();
+        } else {
+            self.go_on(pending, cx);
+        }
+    }
+
+    fn go_on(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        self.assistant.update(cx, |a, cx| a.clear(cx));
+        self.open.clear();
+        match pending {
+            Pending::Ask(next) => self.ask_now(*next, cx),
+            Pending::StartOver => {
+                self.search = None;
+                self.talk = Talk::default();
+                self.clear = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn agree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(why) = self.assistant.read(cx).unfinished() else {
+            if let Some(pending) = self.pending.take() {
+                self.go_on(pending, cx);
+            }
+            return;
+        };
+        let Some(pending) = self.pending.take() else { return };
+        let (this, pending) = (cx.entity().downgrade(), RefCell::new(Some(pending)));
+        window.defer(cx, move |window, cx| {
+            ending(why).ask(
+                move |_, cx| {
+                    if let Some(pending) = pending.take() {
+                        this.update(cx, |this, cx| this.go_on(pending, cx)).ok();
+                    }
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
+    fn ask_now(&mut self, next: Next, cx: &mut Context<Self>) {
         if self.talk.asked.last().is_some_and(|a| !a.done) {
             self.talk.asked.pop();
         }
@@ -276,17 +399,17 @@ impl Help {
             self.talk.asked.remove(0);
         }
         self.talk.asked.push(Asked {
-            said: said.into(),
+            said: next.said,
             at_us: now_us(),
-            question,
+            question: next.question,
             reply: None,
             done: false,
-            before,
+            before: next.before,
             tried: None,
             open: BTreeSet::new(),
         });
-        self.talk.about = None;
-        self.show = Some(self.talk.asked.len() - 1);
+        self.talk.about = next.about;
+        self.bring = Some(Row::Asked(self.talk.asked.len() - 1));
         self.clear = true;
         self.search(cx);
         cx.notify();
@@ -321,10 +444,13 @@ impl Help {
                     if let Some(asked) = this.talk.asked.last_mut() {
                         if asked.reply.is_none() {
                             // the page was too short to bring the question to the top before
-                            this.show = Some(last);
+                            this.bring = Some(Row::Asked(last));
                         }
                         asked.reply = Some(Rc::new(reply));
                         asked.done = done;
+                    }
+                    if done {
+                        this.answered_now(cx);
                     }
                     cx.notify();
                 });
@@ -339,6 +465,16 @@ impl Help {
         });
     }
 
+    /// Only looks which assistants there are; none is started.
+    fn answered_now(&mut self, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if let (Some(scene), Some(asked)) = (picture::scene(), self.talk.asked.last()) {
+            self.assistant.update(cx, |a, cx| a.made_up(scene, asked, cx));
+            return;
+        }
+        self.assistant.update(cx, |a, cx| a.look(cx));
+    }
+
     fn check_again(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(asked) = self.talk.asked.get(i) else { return };
         let before = Before {
@@ -346,7 +482,7 @@ impl Help {
             at_us: asked.at_us,
         };
         let question = asked.question.clone();
-        self.ask("Check again", question, Some(Rc::new(before)), cx);
+        self.ask("Check again", question, Some(Rc::new(before)), None, cx);
     }
 
     fn act(&mut self, i: usize, tried: Tried, cx: &mut Context<Self>) {
@@ -381,17 +517,37 @@ impl Help {
     }
 
     fn start_over(&mut self, cx: &mut Context<Self>) {
-        self.search = None;
-        self.talk = Talk::default();
-        self.scroll.set_offset(Point::default());
-        self.clear = true;
+        self.leave_talk(Pending::StartOver, cx);
+    }
+
+    fn turn(&mut self, open: Open, cx: &mut Context<Self>) {
+        if !self.open.remove(&open) {
+            self.open.insert(open);
+        }
         cx.notify();
+    }
+
+    fn is_opened(&self, open: Open) -> bool {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SYSMAN_DEV_HELP_OPEN").is_some() {
+            return true;
+        }
+        self.open.contains(&open)
     }
 
     /// Before the first drawing there is no field yet; it takes the keys when it is made.
     pub fn focus_field(&self, window: &mut Window, cx: &mut App) {
-        if let Some(input) = &self.input {
-            input.focus_handle(cx).focus(window, cx);
+        let assistant = self.assistant.read(cx);
+        let talks = assistant.talking.as_ref().is_some_and(|t| t.ending().is_none());
+        let handle = if assistant.offer.is_some() {
+            self.boxes.as_ref().map(|b| b.message.focus_handle(cx))
+        } else if talks {
+            self.writing.as_ref().map(|w| w.focus_handle(cx))
+        } else {
+            self.input.as_ref().map(|i| i.focus_handle(cx))
+        };
+        if let Some(handle) = handle {
+            handle.focus(window, cx);
         }
     }
 
@@ -432,9 +588,20 @@ impl Help {
             }
             s.set_placeholder(placeholder, window, cx);
         });
-        if let Some(i) = self.show.take() {
-            self.scroll.scroll_to_top_of_item(i);
+        self.ensure_boxes(window, cx);
+        self.ensure_writing(window, cx);
+        if !std::mem::replace(&mut self.guards_closing, true) {
+            window.defer(cx, ask_before_closing);
+            // what had the keys is gone, such as the button of a card that was answered
+            cx.on_focus_lost(window, |this, window, cx| {
+                let assistant = this.assistant.read(cx);
+                if assistant.talking.is_some() || assistant.offer.is_some() {
+                    this.focus_field(window, cx);
+                }
+            })
+            .detach();
         }
+        self.agree(window, cx);
     }
 
     fn field(&self, cx: &Context<Self>) -> Div {
@@ -469,7 +636,12 @@ impl Help {
     }
 
     /// What a screen reader is told: that the search runs, then once what it found.
-    fn spoken(&self) -> Option<String> {
+    fn spoken(&self, cx: &App) -> Option<String> {
+        if let Some(spoken) = self.spoken_talk(cx) {
+            return Some(spoken);
+        }
+        // an answer kept from an earlier visit is not news
+        self.search.as_ref()?;
         let asked = self.talk.asked.last()?;
         let Some(reply) = asked.reply.as_deref().filter(|_| asked.done) else {
             return Some("Looking at this computer…".into());
@@ -491,9 +663,8 @@ impl Help {
     }
 
     /// A node of its own, since all inside a live region is read out piece by piece.
-    fn announcer(&self) -> Option<impl IntoElement + use<>> {
-        // an answer kept from an earlier visit is not news
-        let spoken = self.search.as_ref().and_then(|_| self.spoken())?;
+    fn announcer(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let spoken = self.spoken(cx)?;
         Some(
             div()
                 .id("help-announce")
@@ -506,103 +677,109 @@ impl Help {
         )
     }
 
-    fn entry(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn entry(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let asked = &self.talk.asked[i];
-        let last = i + 1 == self.talk.asked.len();
-        let who = |name: &'static str, first: bool| {
-            let t = theme(cx);
-            let at = question::when(asked.at_us, now_us());
-            column(cx)
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(rem_px(12.))
-                .pt(rem_px(20.))
-                .when(last && !first, |d| d.pb(rem_px(20.)))
-                .child(
-                    div()
-                        .w(rem_px(WHO))
-                        .flex_shrink_0()
-                        .child(
-                            body(name, cx)
-                                .font_weight(t.weight_semibold)
-                                .text_color(t.text_secondary),
-                        )
-                        .when(first, |d| {
-                            d.child(
-                                caption(at, cx)
-                                    .text_color(t.text_tertiary)
-                                    .font_features(t.numbers.clone()),
-                            )
-                        }),
-                )
-        };
-        let you = who("You", true).child(
-            body(asked.said.clone(), cx)
-                .id(("help-said", i))
-                .role(Role::Label)
-                .aria_value(format!("You asked: {}", asked.said))
-                .flex_1()
-                .min_w_0()
-                .max_h(rem_px(SAID))
-                .overflow_y_scroll()
-                .font_weight(theme(cx).weight_semibold),
-        );
-        let sysman = who("sysman", false).child(div().flex_1().min_w_0().child(self.reply(i, last, cx)));
+        let assistant = self.assistant.read(cx);
+        // with an assistant at work, what sysman said shrinks to one line
+        let last = i + 1 == self.talk.asked.len() && assistant.talking.is_none() && assistant.offer.is_none();
+        let stacked = stacked(window);
+        let said = body(asked.said.clone(), cx)
+            .id(("help-said", i))
+            .role(Role::Label)
+            .aria_value(format!("You asked: {}", asked.said))
+            .w_full()
+            .max_h(rem_px(SAID))
+            .overflow_y_scroll()
+            .font_weight(theme(cx).weight_semibold);
+        let you = spoken_by(Some(("You".into(), asked.at_us)), said, stacked, true, cx).pt(rem_px(20.));
+        let reply = self.reply(i, last, window, cx);
+        let sysman = spoken_by(Some(("sysman".into(), asked.at_us)), reply, stacked, true, cx)
+            .pt(rem_px(20.))
+            .when(last, |d| d.pb(rem_px(8.)));
         div().id(("help-entry", i)).child(you).child(sysman).into_any_element()
     }
 }
 
-fn column(cx: &App) -> Div {
-    div()
-        .w_full()
-        .max_w(rem_px(COLUMN))
-        .mx_auto()
-        .px(theme(cx).page_padding)
+fn ending(why: &'static str) -> Confirm {
+    Confirm {
+        title: "End the talk?".into(),
+        explain: why.into(),
+        action: "End the talk",
+        danger: false,
+    }
+}
+
+/// Closing the window ends the assistant, which can lose a command that runs.
+fn ask_before_closing(window: &mut Window, cx: &mut App) {
+    window.on_window_should_close(cx, |window, cx| {
+        let assistant = assistant(cx);
+        let Some(why) = assistant.read(cx).unfinished() else {
+            return true;
+        };
+        if !window.has_active_dialog(cx) {
+            ending(why).ask(
+                move |window, cx| {
+                    assistant.update(cx, |a, cx| a.clear(cx));
+                    window.remove_window();
+                },
+                window,
+                cx,
+            );
+        }
+        false
+    });
 }
 
 impl Render for Help {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
+        self.prepare(cx);
+        self.arrange(cx);
+        self.room = self.page.list.viewport_bounds().size.height;
+        if let Some(row) = self.bring.take() {
+            self.page.show(&row);
+        }
         let started = !self.talk.asked.is_empty();
+        let narrow = stacked(window);
+        let mut running = self.running(cx);
         let bar = toolbar(cx)
             .children(views::switch(Tab::Help, cx))
             .child(div().flex_1())
+            .children(running.take_if(|_| !narrow))
             .when(started, |d| {
                 d.child(
                     button("help-new", "New question", cx)
+                        .debug_selector(|| "help-new".into())
                         .icon(Icon::new(IconName::Plus))
                         .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
                 )
             });
-        let page = if started {
-            (0..self.talk.asked.len()).map(|i| self.entry(i, cx)).collect()
+        let assistant = self.assistant.read(cx);
+        let foot = if assistant.offer.is_some() {
+            Some(self.offer_foot(cx))
+        } else if assistant.talking.is_some() {
+            // after the end only a new question can follow, or a new start
+            self.write_foot(cx).or_else(|| Some(self.field(cx)))
         } else {
-            vec![self.start(cx).into_any_element()]
+            started.then(|| self.field(cx))
         };
-        let foot = started.then(|| {
-            hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(self.field(cx)))
-        });
+        let foot = foot
+            .map(|foot| hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot)));
+        let rows = cx.processor(|this, i, window, cx| this.row(i, window, cx));
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(bar)
-            .children(self.announcer())
+            .children(running.map(|running| toolbar(cx).child(running.w_full())))
+            .children(self.announcer(cx))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("help-page")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(page),
-                    )
-                    .vertical_scrollbar(&self.scroll),
+                    .child(list(self.page.list.clone(), rows).size_full())
+                    .vertical_scrollbar(&self.page.list),
             )
             .children(foot)
     }

@@ -17,6 +17,8 @@ use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 use crate::ui::widgets::{met, nameless};
 
+mod with_assistant;
+
 macro_rules! machine {
     ($name:literal) => {
         include_str!(concat!("../../data/cause/cases/", $name, ".toml"))
@@ -42,7 +44,7 @@ fn open(link: Link, cx: &mut VisualTestContext) {
 fn help(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Help> {
     shell
         .read_with(cx, |shell, _| shell.screen::<Help>())
-        .expect("Help is open")
+        .expect("the tab is open")
 }
 
 fn asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Asked> {
@@ -581,7 +583,7 @@ fn the_tab_that_is_open_says_so(cx: &mut TestAppContext) {
         .filter(|(_, s)| *s == Some(true))
         .map(|(n, _)| n.as_str())
         .collect();
-    assert_eq!(selected, ["Help"]);
+    assert_eq!(selected, ["Ask"]);
 }
 
 #[gpui::test]

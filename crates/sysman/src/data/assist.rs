@@ -6,6 +6,8 @@ mod desk;
 mod edit;
 mod first;
 mod later;
+#[cfg(any(test, debug_assertions))]
+pub mod made_up;
 mod own;
 mod portal;
 mod programs;
@@ -15,7 +17,7 @@ mod shell;
 mod sight;
 mod source;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 mod words;
 
@@ -35,12 +37,12 @@ use card::Mask;
 pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
 pub use desk::StepItem;
 use desk::{Begin, News, Stops, Unasked};
-pub use first::{Shared, first_message};
+pub use first::{Shared, also_sent, first_message, report};
 pub use own::{How, OwnFiles, Written};
 pub use portal::{DesktopPortal, Portal, Shot, take_screenshot};
 use run::Running;
 pub use run::{End, Outcome};
-pub use words::{Limit, Notice, answered, limits, outcome};
+pub use words::{Limit, Matter, Notice, answered, limits, outcome};
 
 const NEWS_AHEAD: usize = 256;
 const NEWS_AT_ONCE: usize = 512;
@@ -716,7 +718,8 @@ impl Assist {
                     agent::Stop::Limit => Notice::new(
                         format!("{} reached a limit of its own", self.name),
                         "Write “go on” if you want it to continue.",
-                    ),
+                    )
+                    .about(Matter::Limit),
                     agent::Stop::Refused => Notice::new(
                         format!("{} does not want to answer this", self.name),
                         "It may help to ask in other words.",

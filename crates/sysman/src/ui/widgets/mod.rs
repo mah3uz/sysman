@@ -14,6 +14,7 @@ pub mod inspector;
 pub mod keys;
 pub mod layout;
 pub mod legend;
+pub mod lines;
 pub mod link_line;
 pub mod listening;
 pub mod mark;

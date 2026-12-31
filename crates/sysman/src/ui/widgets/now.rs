@@ -38,7 +38,7 @@ pub fn seen(item: &Item) -> (Tab, Link) {
     item.screen()
 }
 
-/// To Help, which looks for the cause; what has none to look for goes to the screen that shows it.
+/// To Ask, which looks for the cause; what has none to look for goes to the screen that shows it.
 pub fn explained(item: &Item) -> (Tab, Link) {
     item.question().map_or_else(|| item.screen(), ask::way)
 }

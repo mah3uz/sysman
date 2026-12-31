@@ -144,7 +144,7 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
             if view != View::Main {
                 let entry = Entry::new(Kind::Screen, tab.icon(), view.label(tab), tab.label(), go);
                 return match view {
-                    View::Findings => entry.found_by("Help Insights"),
+                    View::Findings => entry.found_by("Ask Insights"),
                     _ => entry,
                 };
             }
@@ -152,9 +152,14 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
                 .iter()
                 .find(|c| self::tab(c) == Some(tab))
                 .map(|c| c.keys.clone());
+            let entry = Entry::new(Kind::Screen, tab.icon(), tab.label(), "", go);
             Entry {
                 keys: keys.unwrap_or_default(),
-                ..Entry::new(Kind::Screen, tab.icon(), tab.label(), "", go)
+                ..if tab == Tab::Help {
+                    entry.found_by("Help")
+                } else {
+                    entry
+                }
             }
         })
         .collect()

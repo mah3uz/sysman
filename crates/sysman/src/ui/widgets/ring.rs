@@ -2,7 +2,8 @@ use gpui::{
     App, Div, Entity, Focusable, Hsla, InteractiveElement, IntoElement, Rems, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
-use gpui_component::input::InputState;
+
+use gpui_component::input::{IndentInline, OutdentInline};
 
 use crate::ui::theme::theme;
 
@@ -31,18 +32,18 @@ pub fn stop(control: Stateful<Div>, name: impl Into<SharedString>, colour: Hsla)
 }
 
 #[derive(IntoElement)]
-pub struct FieldRing {
-    input: Entity<InputState>,
+pub struct FieldRing<T: Focusable + 'static> {
+    input: Entity<T>,
     radius: Rems,
 }
 
 /// Goes last into the `relative` box of a field, over its border, and is seen while the field has the keys.
-pub fn field_ring(input: &Entity<InputState>, radius: Rems) -> FieldRing {
+pub fn field_ring<T: Focusable>(input: &Entity<T>, radius: Rems) -> FieldRing<T> {
     let input = input.clone();
     FieldRing { input, radius }
 }
 
-impl RenderOnce for FieldRing {
+impl<T: Focusable + 'static> RenderOnce for FieldRing<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let typing = self.input.read(cx).focus_handle(cx).is_focused(window);
         div()
@@ -51,4 +52,17 @@ impl RenderOnce for FieldRing {
             .rounded(self.radius)
             .when(typing, |d| d.border_1().border_color(theme(cx).blue))
     }
+}
+
+/// A field of more lines would write a tab instead, and nobody without a mouse gets out of it.
+pub fn tab_leaves(field: Div) -> Div {
+    field
+        .capture_action(|_: &IndentInline, window, cx| {
+            window.focus_next(cx);
+            cx.stop_propagation();
+        })
+        .capture_action(|_: &OutdentInline, window, cx| {
+            window.focus_prev(cx);
+            cx.stop_propagation();
+        })
 }

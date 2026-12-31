@@ -43,7 +43,6 @@ impl View {
     pub fn label(self, tab: Tab) -> &'static str {
         match self {
             Self::Main if tab == Tab::Disk => "Overview",
-            Self::Main if tab == Tab::Help => "Ask",
             Self::Main => tab.label(),
             Self::Groups => "Groups",
             Self::DiskMap => "Disk Map",
@@ -61,6 +60,8 @@ impl View {
 }
 
 pub fn named(name: &str) -> Option<(Tab, View)> {
+    // links and scripts written before the tab was renamed
+    let name = if name.eq_ignore_ascii_case("Help") { "Ask" } else { name };
     let same = |label: &str| label.eq_ignore_ascii_case(name);
     let tab = Tab::ALL.iter().find(|t| same(t.label())).map(|&t| (t, View::Main));
     tab.or_else(|| {
@@ -120,6 +121,14 @@ mod tests {
         for &tab in Tab::ALL {
             assert_eq!(named(tab.label()), Some((tab, View::Main)));
             assert_eq!(View::of(tab)[0], View::Main);
+        }
+    }
+
+    #[test]
+    fn the_old_name_of_a_tab_still_opens_it() {
+        assert_eq!(Tab::Help.label(), "Ask");
+        for name in ["Help", "help", "ask"] {
+            assert_eq!(named(name), Some((Tab::Help, View::Main)), "{name}");
         }
     }
 

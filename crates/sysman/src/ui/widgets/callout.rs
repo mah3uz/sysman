@@ -13,8 +13,24 @@ pub fn callout(
     detail: impl Into<SharedString>,
     cx: &App,
 ) -> Div {
+    say(tinted(tint, cx), icon, tint, title.into(), detail.into(), cx)
+}
+
+/// What a [`callout`] says, without its panel.
+pub fn saying(
+    icon: IconName,
+    tint: Hsla,
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let row = div().flex().flex_row().items_start().gap(rem_px(12.));
+    say(row, icon, tint, title.into(), detail.into(), cx)
+}
+
+fn say(row: Div, icon: IconName, tint: Hsla, title: SharedString, detail: SharedString, cx: &App) -> Div {
     let t = theme(cx);
-    tinted(tint, cx).child(tile(icon, tint)).child(
+    row.child(tile(icon, tint)).child(
         div()
             .flex_1()
             .min_w_0()
