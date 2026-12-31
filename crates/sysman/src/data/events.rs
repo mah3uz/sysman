@@ -24,7 +24,6 @@ pub enum Kind {
     AccountRisk,
     RestartLoop,
     UnitFailed,
-    /// A program opened a port that the network can reach.
     Port,
     Account,
     Packages,
@@ -101,7 +100,6 @@ pub struct Event {
     pub kind: Kind,
     pub summary: SharedString,
     pub alert: Option<Alert>,
-    /// The port a `Port` event is about.
     pub port: Option<u16>,
 }
 

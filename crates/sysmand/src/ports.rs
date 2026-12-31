@@ -276,7 +276,7 @@ impl Watch {
     }
 }
 
-// an update or a new start can move a program to a path of its own, which would make it look like another.
+// an update or a new start can move a program to a path of its own, which would make it look like another
 fn stable(exe: &str) -> String {
     let version = |part: &str| {
         let digits = part.strip_prefix('v').unwrap_or(part);

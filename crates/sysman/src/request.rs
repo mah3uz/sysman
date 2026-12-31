@@ -48,7 +48,6 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// What follows `--open` for one port in Connections, as `port:8080`.
     pub fn port(name: &str) -> Option<Self> {
         let port = name.strip_prefix("port:")?.parse().ok()?;
         (port != 0).then_some(Self::Port(port))

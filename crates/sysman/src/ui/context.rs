@@ -31,7 +31,6 @@ pub enum Subject {
     Series(String),
     LogQuery(String),
     Remote(IpAddr),
-    /// A port that programs here listen on.
     Port(u16),
     /// A process as a log entry names it: by its pid, without its start time.
     Logged {
