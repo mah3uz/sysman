@@ -213,7 +213,7 @@ fn difference(
 
 /// The earlier runs, one in each line of a small file that only the user may read.
 pub struct History {
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
 impl History {
@@ -221,7 +221,7 @@ impl History {
         Self::at(history::db_path().with_file_name("measured.jsonl"))
     }
 
-    fn at(path: PathBuf) -> Self {
+    pub(super) fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
@@ -233,9 +233,7 @@ impl History {
             Err(e) => return Err(format!("The earlier runs cannot be read: {e}.")),
         };
         let lines = text.split(|&b| b == b'\n');
-        let mut all: Vec<Kept> = lines.filter_map(|line| serde_json::from_slice(line).ok()).collect();
-        all.sort_by_key(|kept| std::cmp::Reverse(kept.id));
-        Ok(all)
+        Ok(lines.filter_map(|line| serde_json::from_slice(line).ok()).collect())
     }
 
     pub fn add(&self, mut new: Kept) -> Result<Vec<Kept>, String> {
@@ -243,8 +241,8 @@ impl History {
             while all.iter().any(|kept| kept.id == new.id) {
                 new.id += 1;
             }
-            all.push(new);
-            all.sort_by_key(|kept| std::cmp::Reverse(kept.id));
+            // not sorted by time, as the clock can be set back
+            all.insert(0, new);
             all.truncate(MOST_KEPT);
         })
     }

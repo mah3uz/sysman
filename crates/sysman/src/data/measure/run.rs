@@ -182,7 +182,7 @@ impl Job {
         }
     }
 
-    fn starter(&self, unit: &str, counted: bool) -> Command {
+    pub fn starter(&self, unit: &str, counted: bool) -> Command {
         let mut command = if counted {
             let mut command = Command::new(&self.tools.systemd_run);
             command.args(["--user", "--scope", "--collect", "--quiet"]);
