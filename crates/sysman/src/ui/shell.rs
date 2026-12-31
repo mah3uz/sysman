@@ -20,6 +20,7 @@ use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
 use crate::charts::format::TempUnit;
+use crate::data::first_start;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Event, Live};
 use crate::data::prefs::prefs;
@@ -49,10 +50,11 @@ use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
-use crate::ui::widgets::button::named;
-use crate::ui::widgets::hairline;
+use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::text::said;
+use crate::ui::widgets::{hairline, hairline_bottom};
 use crate::ui::windows::{self, Which};
 
 pub(crate) const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
@@ -447,6 +449,8 @@ pub struct Shell {
     paused: bool,
     /// Window activation and visibility observers, made on the first render, which is the first to see the window.
     watching: Vec<Subscription>,
+    /// The way to what sysman can read is offered, as this is its first start here.
+    first_look: bool,
     #[cfg(debug_assertions)]
     frames: Option<(Instant, u32)>,
 }
@@ -523,6 +527,7 @@ impl Shell {
             idle: Idle::new(idle_after),
             paused: false,
             watching: Vec::new(),
+            first_look: first_start::offered(),
             #[cfg(debug_assertions)]
             frames: std::env::var_os("SYSMAN_DEV_FRAMES").map(|_| (Instant::now(), 0)),
         };
@@ -1040,6 +1045,7 @@ impl Render for Shell {
             .font_weight(t.weight_body)
             .child(self.title_bar(window, cx))
             .when(waiting, |d| d.child(banner(cx)))
+            .when(self.first_look, |d| d.child(first_look(cx)))
             .child(
                 div()
                     .flex_1()
@@ -1211,6 +1217,50 @@ fn banner(cx: &App) -> impl IntoElement {
                 .text_color(t.text_secondary)
                 .child(format!("waiting for sysmand at {path}")),
         )
+        .child(div().flex_1())
+        .child(button("banner-can-see", "What is missing", cx).on_click(|_, _, cx| settings::open_can_see(cx)))
+}
+
+fn first_look(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let answered = |show: bool| {
+        cx.listener(move |shell: &mut Shell, _: &gpui::ClickEvent, _, cx| {
+            first_start::done();
+            shell.first_look = false;
+            if show {
+                settings::open_can_see(cx);
+            }
+            cx.notify();
+        })
+    };
+    let (show, close) = (answered(true), answered(false));
+    let t = theme(cx);
+    hairline_bottom(
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(rem_px(8.))
+            .px(t.page_padding)
+            .py(rem_px(6.))
+            .bg(t.panel)
+            .text_size(t.caption),
+        t,
+    )
+    .child(
+        Icon::new(IconName::Eye)
+            .small()
+            .flex_shrink_0()
+            .text_color(t.text_secondary),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(said("See what sysman can read and what it keeps")),
+    )
+    .child(button("first-look-show", "Show", cx).on_click(show))
+    .child(button("first-look-close", "Close", cx).on_click(close))
 }
 
 /// Development aid: presses `keys`, written as in a binding with spaces between, once the screen has been drawn.

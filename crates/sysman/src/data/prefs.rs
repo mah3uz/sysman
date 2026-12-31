@@ -30,6 +30,10 @@ impl Prefs {
         Stamp::of(&self.path) != self.stamp
     }
 
+    pub fn on_disk(&self) -> bool {
+        self.path.exists()
+    }
+
     pub fn reload(&mut self) {
         *self = Self::load(std::mem::take(&mut self.path));
     }

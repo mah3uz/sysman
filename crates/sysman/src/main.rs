@@ -1,6 +1,7 @@
 use gpui::App;
 
 use sysman::data::agent::keep;
+use sysman::data::first_start;
 #[cfg(debug_assertions)]
 use sysman::data::history::db_path;
 use sysman::data::marks;
@@ -136,6 +137,7 @@ fn main() {
     if let Some(notice) = &notice {
         eprintln!("sysman: {notice}");
     }
+    first_start::decide();
     gpui_platform::application()
         .with_assets(ui::Assets)
         .run(move |cx: &mut App| {

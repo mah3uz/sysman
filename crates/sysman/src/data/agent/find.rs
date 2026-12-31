@@ -261,6 +261,8 @@ pub enum Missing {
     /// It asks only where the kernel can hold it, and this one can't.
     Hold,
     NotTried,
+    /// Its version decides, and it was not run to learn it.
+    Unasked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,7 +280,7 @@ pub struct Launch {
 #[cfg(any(test, debug_assertions))]
 impl Launch {
     /// Of an assistant that is not there: there is nothing that could be started.
-    pub(in crate::data) fn nowhere() -> Self {
+    pub(crate) fn nowhere() -> Self {
         Self {
             program: "/nonexistent".into(),
             args: vec![],
@@ -294,11 +296,17 @@ impl Launch {
 
 /// Runs a program only where its version decides, which can take seconds.
 pub fn find() -> Vec<Agent> {
+    search(&usual(), &limit::held())
+}
+
+/// As [`find`], but runs nothing.
+pub fn present() -> Vec<Agent> {
+    look(&usual(), &limit::held(), None)
+}
+
+fn usual() -> Vec<PathBuf> {
     let home = env::home_dir().unwrap_or_default();
-    search(
-        &folders(&env::var_os("PATH").unwrap_or_default(), &home),
-        &limit::held(),
-    )
+    folders(&env::var_os("PATH").unwrap_or_default(), &home)
 }
 
 pub(in crate::data) fn folders(path: &OsString, home: &Path) -> Vec<PathBuf> {
@@ -386,6 +394,11 @@ pub(in crate::data) fn environment(
 }
 
 fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
+    look(folders, held, Some(VERSION_TAKES))
+}
+
+/// Without `ask` no program is run.
+fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>) -> Vec<Agent> {
     let place = |name: &str| {
         folders.iter().map(|dir| dir.join(name)).find(|file| {
             file.metadata()
@@ -397,11 +410,12 @@ fn search(folders: &[PathBuf], held: &Held) -> Vec<Agent> {
         let own = place(known.program);
         let speaks = known.adapter.map_or_else(|| own.clone(), &place);
         let program = own.or_else(|| speaks.clone())?;
-        let version = (known.oldest > 0)
-            .then(|| version(&program, folders, VERSION_TAKES))
-            .flatten();
+        let version = ask
+            .filter(|_| known.oldest > 0)
+            .and_then(|within| version(&program, folders, within));
         let hosting = match (speaks, known.adapter) {
             (None, adapter) => Err(Missing::Adapter(adapter.unwrap_or(known.program))),
+            (Some(_), _) if known.oldest > 0 && ask.is_none() => Err(Missing::Unasked),
             (Some(_), _) if major(version.as_deref()) < known.oldest => Err(Missing::Newer(known.oldest)),
             (Some(_), _) if known.needs_hold && !held.stops(Power::WriteFiles) => Err(Missing::Hold),
             (Some(speaks), _) => Ok(launch(known, speaks, folders)),

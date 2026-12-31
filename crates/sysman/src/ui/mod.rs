@@ -144,6 +144,7 @@ gpui_kit_assets::icon_assets!(
         MessageCircleQuestionMark,
         ChartGantt,
         PictureInPicture2,
+        Eye,
     ]
 );
 
