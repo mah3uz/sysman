@@ -67,7 +67,7 @@
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
 - **Processes at a past moment:** choose a time and see what ran then, step back and forward, and sort by what changed. Also from Explorer and from a line of the log.
-- **Crashes and power loss:** sysman tells you once when an app crashed, and when the computer went off without shutting down. It stays silent where the desktop already tells of crashes.
+- **Crashes and power loss:** sysman tells you once when an app crashed, and when the computer went off without shutting down. It stays silent where the desktop already tells of crashes. Settings, Alerts has a switch for each, and a list of all that you silenced, with Undo.
 - **Without a mouse, and with a screen reader:** rows, cards and charts are read as one sentence, more is reached with Tab, Shift+F10 opens the menu of a row, and "Run now" and the startup actions are in Ctrl+K.
 - **Quiet alerts:** `sysmand` can keep one alert or a whole rule quiet, for today or for good. It is still recorded, and what becomes critical still speaks up unless you said never.
 - **More from the keyboard:** Tab leaves tables, Logs has keys for following, errors, findings and filtering by app (`x` now hides the app; `m` marks a line), Ctrl+K acts on the selected service, process or search, and `?` lists only what works on the open screen.

@@ -181,6 +181,8 @@ top_n = 20
 
 [alerts]                # desktop notifications; also in Settings, Alerts
 new_port = false        # true: a program opened a port the network can reach
+app_crash = true        # "always": also where another program already tells of crashes
+power_loss = true       # the computer went off without shutting down
 ```
 
 ### Modules

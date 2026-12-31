@@ -63,6 +63,11 @@ crates/sysman/src/
   sends it. `Eraser` lives as long as the app: it finds a delete that is still
   running, and once the readings are gone it empties the live rings of them and
   has the open screen read again.
+- Settings, Alerts has a switch for each notice. Under "An app crashed" it says
+  who else already tells of crashes, or why they cannot be seen, with a button
+  that writes `app_crash = "always"` and one that takes it back. "What you don't
+  want to be told of" is the collector's `quiet_list`, newest first, with Undo;
+  it is read when the tab opens, after an Undo and when the collector is back.
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.
