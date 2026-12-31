@@ -288,9 +288,12 @@ mod tests {
         }
         let writer = crate::db::Writer::spawn(db);
         let _ = hub.history.set(writer.shared());
-        let stored = || -> i64 {
+        let stored = || {
             let db = rusqlite::Connection::open(&file).unwrap();
-            db.query_row("SELECT count(*) FROM points", [], |r| r.get(0)).unwrap()
+            let tx = db.unchecked_transaction().unwrap();
+            let reader = store::Reader::default();
+            let all = reader.read(&tx, store::Kind::Points, store::Ids::All, 0, i64::MAX);
+            all.unwrap().len()
         };
         assert_eq!(stored(), 1, "the rest of the minute is held");
         assert_eq!(ask(&path, "flush"), json!({"type": "flush"}));

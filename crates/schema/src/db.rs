@@ -1,17 +1,6 @@
-/// Tables of `history.db`, shared by the daemon that writes it and the app that reads it.
+/// Tables of `history.db`, shared by the daemon and the app; the `store` crate has those of the readings.
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS series (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS points (
-    series_id INTEGER NOT NULL, t INTEGER NOT NULL, value REAL NOT NULL,
-    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS rollup_1m (
-    series_id INTEGER NOT NULL, t INTEGER NOT NULL,
-    min REAL NOT NULL, avg REAL NOT NULL, max REAL NOT NULL, count INTEGER NOT NULL,
-    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS rollup_15m (
-    series_id INTEGER NOT NULL, t INTEGER NOT NULL,
-    min REAL NOT NULL, avg REAL NOT NULL, max REAL NOT NULL, count INTEGER NOT NULL,
-    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS snapshots (
     module TEXT NOT NULL, t INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (module, t)) WITHOUT ROWID;
@@ -24,14 +13,6 @@ CREATE TABLE IF NOT EXISTS procs (
     cmdline TEXT, user TEXT, first_t INTEGER NOT NULL, last_t INTEGER NOT NULL,
     UNIQUE (pid, start_time));
 CREATE TABLE IF NOT EXISTS cgroups (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS proc_points (
-    proc_id INTEGER NOT NULL, t INTEGER NOT NULL, cpu_pct REAL, rss_bytes INTEGER, threads INTEGER,
-    fds INTEGER, read_bps REAL, write_bps REAL,
-    PRIMARY KEY (proc_id, t)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS proc_rollup_1m (
-    proc_id INTEGER NOT NULL, t INTEGER NOT NULL, cpu_avg REAL, cpu_max REAL, rss_avg REAL, rss_max INTEGER,
-    threads_max INTEGER, fds_max INTEGER, read_bps_avg REAL, write_bps_avg REAL, count INTEGER NOT NULL,
-    PRIMARY KEY (proc_id, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS events (
     t INTEGER NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, boot_id TEXT, summary TEXT NOT NULL,
     data TEXT NOT NULL,
@@ -63,8 +44,30 @@ CREATE TABLE IF NOT EXISTS conn_hourly (
 CREATE TABLE IF NOT EXISTS conn_owners (
     id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, unit_id INTEGER NOT NULL, program_id INTEGER NOT NULL,
     UNIQUE (uid, unit_id, program_id));
-CREATE INDEX IF NOT EXISTS procs_comm ON procs (comm);
 CREATE INDEX IF NOT EXISTS procs_last ON procs (last_t);
+";
+
+/// Readings as single rows, as written before they were packed. Only a history not converted yet has these.
+pub const PLAIN: &str = "
+CREATE TABLE IF NOT EXISTS points (
+    series_id INTEGER NOT NULL, t INTEGER NOT NULL, value REAL NOT NULL,
+    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rollup_1m (
+    series_id INTEGER NOT NULL, t INTEGER NOT NULL,
+    min REAL NOT NULL, avg REAL NOT NULL, max REAL NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rollup_15m (
+    series_id INTEGER NOT NULL, t INTEGER NOT NULL,
+    min REAL NOT NULL, avg REAL NOT NULL, max REAL NOT NULL, count INTEGER NOT NULL,
+    PRIMARY KEY (series_id, t)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS proc_points (
+    proc_id INTEGER NOT NULL, t INTEGER NOT NULL, cpu_pct REAL, rss_bytes INTEGER, threads INTEGER,
+    fds INTEGER, read_bps REAL, write_bps REAL,
+    PRIMARY KEY (proc_id, t)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS proc_rollup_1m (
+    proc_id INTEGER NOT NULL, t INTEGER NOT NULL, cpu_avg REAL, cpu_max REAL, rss_avg REAL, rss_max INTEGER,
+    threads_max INTEGER, fds_max INTEGER, read_bps_avg REAL, write_bps_avg REAL, count INTEGER NOT NULL,
+    PRIMARY KEY (proc_id, t)) WITHOUT ROWID;
 ";
 
 /// Columns added to `SCHEMA`'s tables since their first release, as (table, column, type). A new database gets them

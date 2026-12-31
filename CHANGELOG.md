@@ -60,6 +60,10 @@
   from a pasted timestamp. When there are too many entries to show, the hour that was cut off is one click away.
 - **Connection history:** the collector records which programs and services connected where, how often and how much they
   sent and received, for 7 days. On by default; the switch, the days kept and the stored size are in Settings, Collector.
+- **History takes far less space:** recorded readings are packed without losing any of them (1.6 GB became 67 MB on one
+  computer), and the collector writes much less to the drive. An existing history is converted in the background after the
+  update; recording and charts go on meanwhile. sysman 0.3.0 cannot open a converted history, so copy
+  `~/.local/share/sysman/history.db` first if you may want to go back.
 - **Crash log:** it is forced to disk at every reading only while something looks risky (heat, heavy load, low memory, drive or
   kernel errors, low battery) and for two minutes after; in calm times every 30 seconds. A power cut in a calm moment can
   lose up to 30 seconds of readings. *Force every sample* in Settings, Collector brings the old behaviour back.

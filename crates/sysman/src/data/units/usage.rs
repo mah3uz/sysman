@@ -35,9 +35,10 @@ fn usage_in(history: &History, id: &Id, uid: u32, from: i64, to: i64) -> Result<
             .collect()
     };
     let mut procs = Vec::new();
-    let mut stmt = history
-        .conn()
-        .prepare("SELECT id FROM procs WHERE cgroup_id = ?1 AND last_t >= ?2 AND first_t < ?3")?;
+    let mut stmt = history.conn().prepare(&format!(
+        "SELECT id FROM {} WHERE id IN (SELECT id FROM procs WHERE cgroup_id = ?1) AND last_t >= ?2 AND first_t < ?3",
+        history.seen()?
+    ))?;
     for group in groups {
         let rows = stmt.query_map(params![group, from, to], |r| r.get::<_, i64>(0))?;
         procs.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
@@ -162,6 +163,43 @@ mod tests {
         rusqlite::Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         let history = History::open(&path).unwrap();
         (dir, history)
+    }
+
+    #[test]
+    fn a_service_whose_process_started_long_before_the_range_and_still_runs_has_figures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(schema::db::SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE procs ADD COLUMN cgroup_id INTEGER;
+             INSERT INTO cgroups (id, path) VALUES (1, '/system.slice/a.service');
+             INSERT INTO procs (id, pid, start_time, comm, first_t, last_t, cgroup_id) VALUES
+               (1, 7, 50, 'a', 100, 100, 1), (2, 8, 50, 'a', 100, 100, 1);",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        store::set_aside(&tx).unwrap();
+        let mut rows = store::Readings::new(store::Kind::ProcPoints);
+        rows.push(
+            1,
+            90_000,
+            &[
+                2.0.into(),
+                4096i64.into(),
+                1i64.into(),
+                1i64.into(),
+                0.0.into(),
+                0.0.into(),
+            ],
+        );
+        store::append(&tx, rows).unwrap();
+        store::set_alive(&tx, &[(1, 90_000)]).unwrap();
+        tx.commit().unwrap();
+        let history = History::open(&path).unwrap();
+        let usage = usage_in(&history, &id("a.service", false), 1000, 89_000, 91_000).unwrap();
+        assert_eq!(usage.processes, 1, "not the one that ended before the range");
+        assert_eq!(usage.cpu.iter().map(|b| b.avg).collect::<Vec<_>>(), [2.0]);
     }
 
     const EVENTS: &str = "CREATE TABLE events (t INTEGER, kind TEXT, summary TEXT, data TEXT);";

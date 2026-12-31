@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
-use rusqlite::Connection;
+use store::proc_minute::{CPU_AVG, RSS_AVG};
 
 use crate::charts::format::{bytes, duration};
 use crate::data::history::{Bucket, History, db_path};
@@ -91,36 +91,30 @@ pub struct Insight {
 }
 
 /// Stored minutes of every process seen in the window, oldest first.
-fn proc_histories(conn: &Connection, from: i64) -> Result<Vec<ProcHistory>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT p.id, p.pid, p.start_time, p.comm, p.cmdline, r.t, r.rss_avg, r.cpu_avg
-         FROM procs p JOIN proc_rollup_1m r ON r.proc_id = p.id AND r.t >= ?1
-         WHERE p.last_t >= ?1 ORDER BY p.id, r.t",
-    )?;
-    let mut rows = stmt.query([from])?;
-    let mut out: Vec<(i64, ProcHistory)> = Vec::new();
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        if out.last().is_none_or(|(last, _)| *last != id) {
-            out.push((
-                id,
-                ProcHistory {
-                    pid: r.get(1)?,
-                    start_time: r.get::<_, i64>(2)? as u64,
-                    comm: r.get(3)?,
-                    cmdline: r.get(4)?,
-                    minutes: Vec::new(),
-                },
-            ));
-        }
-        let minute = Minute {
-            t: r.get::<_, i64>(5)? as f64,
-            rss: r.get(6)?,
-            cpu: r.get(7)?,
+fn proc_histories(history: &History, from: i64) -> Result<Vec<ProcHistory>> {
+    let mut procs: BTreeMap<i64, ProcHistory> = BTreeMap::new();
+    for p in history.procs_between(from, i64::MAX)? {
+        let known = ProcHistory {
+            pid: p.pid as _,
+            start_time: p.start_time as u64,
+            comm: p.comm,
+            cmdline: p.cmdline,
+            minutes: Vec::new(),
         };
-        out.last_mut().expect("pushed above").1.minutes.push(minute);
+        procs.insert(p.id, known);
     }
-    Ok(out.into_iter().map(|(_, p)| p).collect())
+    history.proc_minutes(from, i64::MAX, |rows| {
+        for (i, (id, t)) in rows.keys().iter().enumerate() {
+            if let Some(p) = procs.get_mut(id) {
+                p.minutes.push(Minute {
+                    t: *t as f64,
+                    rss: rows.real(i, RSS_AVG),
+                    cpu: rows.real(i, CPU_AVG),
+                });
+            }
+        }
+    })?;
+    Ok(procs.into_values().filter(|p| !p.minutes.is_empty()).collect())
 }
 
 /// Recent stored history the rules read.
@@ -161,7 +155,7 @@ pub fn load_recent(now: f64) -> Result<Recent> {
     Ok(Recent {
         swap: points("/memory/swap_used_bytes", SWAP_SPAN_S, 120, |b| b.avg)?,
         pressure: pressure_source().query(&history, to - PRESSURE_WINDOW_S as i64, to, PRESSURE_BUCKETS)?,
-        procs: proc_histories(history.conn(), to - GROWTH_WINDOW_S as i64)?,
+        procs: proc_histories(&history, to - GROWTH_WINDOW_S as i64)?,
     })
 }
 
@@ -955,16 +949,24 @@ mod tests {
 
     #[test]
     fn process_histories_group_minutes_by_instance_in_time_order() {
-        let conn = Connection::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(schema::db::PLAIN).unwrap();
         conn.execute_batch(schema::db::SCHEMA).unwrap();
         conn.execute_batch(
             "INSERT INTO procs VALUES (1, 10, 5, 'a', NULL, NULL, 0, 600);
-             INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 600);
+             INSERT INTO procs VALUES (2, 10, 9, 'a', 'a --x', NULL, 0, 0);
              INSERT INTO proc_rollup_1m (proc_id, t, cpu_avg, rss_avg, count)
              VALUES (1, 180, 1, 100, 30), (1, 120, 2, NULL, 30), (2, 120, 3, 300, 30), (2, 0, 9, 9, 30);",
         )
         .unwrap();
-        let h = proc_histories(&conn, 100).unwrap();
+        // the second still runs, and its row is from when it started
+        let tx = conn.transaction().unwrap();
+        store::set_aside(&tx).unwrap();
+        store::set_alive(&tx, &[(2, 600)]).unwrap();
+        tx.commit().unwrap();
+        let h = proc_histories(&History::open(&path).unwrap(), 100).unwrap();
         assert_eq!(h.len(), 2, "a reused pid is a separate instance");
         assert_eq!((h[0].pid, h[0].start_time), (10, 5));
         assert_eq!(h[0].minutes.iter().map(|m| m.t).collect::<Vec<_>>(), [120., 180.]);
