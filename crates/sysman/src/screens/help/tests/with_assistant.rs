@@ -117,7 +117,10 @@ impl<'a> Scene<'a> {
     fn written(&mut self) -> String {
         let help = help(&self.shell, self.cx);
         help.read_with(self.cx, |help, cx| {
-            help.writing.as_ref().map(|w| w.read(cx).value().to_string()).unwrap_or_default()
+            help.writing
+                .as_ref()
+                .map(|w| w.read(cx).value().to_string())
+                .unwrap_or_default()
         })
     }
 
@@ -174,8 +177,15 @@ fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut Te
     });
     tap("enter", scene.cx);
     scene.pass(LONGEST);
-    assert!(scene.assistant.read_with(scene.cx, |a, _| a.talking.is_none()), "nobody agreed yet");
-    assert_eq!(fs::read_dir(scene.folder.join("state")).unwrap().count(), 0, "something was started");
+    assert!(
+        scene.assistant.read_with(scene.cx, |a, _| a.talking.is_none()),
+        "nobody agreed yet"
+    );
+    assert_eq!(
+        fs::read_dir(scene.folder.join("state")).unwrap().count(),
+        0,
+        "something was started"
+    );
 
     let shown = shown.trim().to_owned();
     assert!(shown.starts_with("My own words"), "{shown}");
@@ -195,7 +205,11 @@ fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut Te
             Body::Words(words) => Some(words.text.clone()),
             _ => None,
         });
-        assert_eq!(heard, Some(format!("heard: {shown}")), "the assistant got something else");
+        assert_eq!(
+            heard,
+            Some(format!("heard: {shown}")),
+            "the assistant got something else"
+        );
     });
 }
 
@@ -205,8 +219,15 @@ fn not_now_sends_nothing(cx: &mut TestAppContext) {
     click("help-continue", scene.cx);
     click("help-not-now", scene.cx);
     scene.pass(LONGEST);
-    assert!(scene.assistant.read_with(scene.cx, |a, _| a.offer.is_none() && a.talking.is_none()));
-    assert!(scene.cx.debug_bounds("help-continue").is_some(), "it can still be chosen");
+    assert!(
+        scene
+            .assistant
+            .read_with(scene.cx, |a, _| a.offer.is_none() && a.talking.is_none())
+    );
+    assert!(
+        scene.cx.debug_bounds("help-continue").is_some(),
+        "it can still be chosen"
+    );
 }
 
 #[gpui::test]
@@ -215,7 +236,10 @@ fn a_yes_in_the_first_second_is_not_meant_for_the_card(cx: &mut TestAppContext) 
     scene.press("card-allow");
     scene.pass(REST - Duration::from_millis(200));
     scene.press("card-allow");
-    assert!(scene.waits() && scene.ran().is_empty(), "a click for something else said yes");
+    assert!(
+        scene.waits() && scene.ran().is_empty(),
+        "a click for something else said yes"
+    );
     scene.pass(REST);
     scene.press("card-allow");
     scene.until(|a| a.unfinished().is_none());
@@ -247,7 +271,10 @@ fn no_key_that_is_pressed_for_something_else_says_yes(cx: &mut TestAppContext) {
     scene.cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
     tap("enter", scene.cx);
     scene.pass(REST * 2);
-    assert!(scene.waits() && scene.ran().is_empty(), "Enter in the field answered the card");
+    assert!(
+        scene.waits() && scene.ran().is_empty(),
+        "Enter in the field answered the card"
+    );
 }
 
 #[gpui::test]
@@ -257,9 +284,9 @@ fn whoever_uses_the_keyboard_can_answer_after_the_second(cx: &mut TestAppContext
     for _ in 0..80 {
         scene.cx.simulate_keystrokes("tab");
         draw(scene.cx);
-        let on_allow = met(scene.cx).iter().any(|e| {
-            e.label() == Some("Allow once") && e.focused() == Some(true)
-        });
+        let on_allow = met(scene.cx)
+            .iter()
+            .any(|e| e.label() == Some("Allow once") && e.focused() == Some(true));
         if on_allow {
             tap("enter", scene.cx);
             scene.until(|a| a.unfinished().is_none());
@@ -334,7 +361,9 @@ fn a_card_that_is_withdrawn_under_the_pointer_takes_no_click(cx: &mut TestAppCon
     let allow = scene.cx.debug_bounds("card-allow").unwrap().center();
     let id = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().id);
     // no drawing in between: the button is still where the pointer is
-    scene.assistant.update(scene.cx, |a, _| a.talking.as_mut().unwrap().assist.stop());
+    scene
+        .assistant
+        .update(scene.cx, |a, _| a.talking.as_mut().unwrap().assist.stop());
     let help = help(&scene.shell, scene.cx);
     help.update(scene.cx, |help, cx| help.allow(id, cx));
     scene.cx.simulate_click(allow, Modifiers::default());
@@ -350,8 +379,17 @@ fn stop_gives_back_what_was_not_sent(cx: &mut TestAppContext) {
     click("help-say", scene.cx);
     assert_eq!(scene.written(), "", "it waits to be sent");
     click("help-stop", scene.cx);
-    scene.until(|a| matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle | State::Ended(_)));
-    assert_eq!(scene.written(), "Look at the cable too", "the words of the user are lost");
+    scene.until(|a| {
+        matches!(
+            a.talking.as_ref().unwrap().assist.state(),
+            State::Idle | State::Ended(_)
+        )
+    });
+    assert_eq!(
+        scene.written(),
+        "Look at the cable too",
+        "the words of the user are lost"
+    );
 }
 
 #[gpui::test]
@@ -378,9 +416,13 @@ fn what_would_lose_an_open_question_asks_first(cx: &mut TestAppContext) {
 fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
     scene.pass(REST * 2);
-    scene.cx.update(|_, cx| navigate(Tab::Logs, View::Main, Link::default(), cx));
+    scene
+        .cx
+        .update(|_, cx| navigate(Tab::Logs, View::Main, Link::default(), cx));
     wait(scene.cx);
-    scene.cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+    scene
+        .cx
+        .update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
     draw(scene.cx);
     assert!(scene.waits());
     assert_eq!(asked(&scene.shell, scene.cx).len(), 1, "the question it is about");
@@ -395,10 +437,14 @@ fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_new_card_is_told_with_its_warnings(cx: &mut TestAppContext) {
     let scene = Scene::picture("warnings", cx);
-    let warnings = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().warnings.clone());
+    let warnings = scene
+        .assistant
+        .read_with(scene.cx, |a, _| a.open_card().unwrap().warnings.clone());
     assert!(!warnings.is_empty());
     let all = met(scene.cx);
-    let card = names(&all, Role::Group).into_iter().find(|n| n.starts_with("Marlo asks to run a command"));
+    let card = names(&all, Role::Group)
+        .into_iter()
+        .find(|n| n.starts_with("Marlo asks to run a command"));
     let status = announced(&all).join(" ");
     for warning in &warnings {
         assert!(status.contains(warning), "{warning:?} is not read out: {status}");

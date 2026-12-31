@@ -17,6 +17,7 @@ use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::facts_card;
+use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::{answers, note};
@@ -84,7 +85,9 @@ impl Help {
                 let button = button("help-continue", format!("Continue with {}", choice.name), cx)
                     .debug_selector(|| "help-continue".into())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(asked) = this.talk.asked.last().cloned() else { return };
+                        let Some(asked) = this.talk.asked.last().cloned() else {
+                            return;
+                        };
                         this.assistant.update(cx, |a, cx| a.offer(&asked, cx));
                         this.bring = Some(super::page::Row::Offer);
                     }));
@@ -110,9 +113,9 @@ impl Help {
             .icon(Icon::new(IconName::Copy))
             .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
         let which = self.opener(Open::Which, "Which assistants work with sysman", cx);
-        let which = div()
-            .child(which)
-            .when(self.is_opened(Open::Which), |d| d.child(footnote_said(none_found().text, cx)));
+        let which = div().child(which).when(self.is_opened(Open::Which), |d| {
+            d.child(footnote_said(none_found().text, cx))
+        });
         let steps = div()
             .child(step(true, "Ask a person", report, cx).child(copy))
             .child(step(false, "Add an assistant", add, cx));
@@ -174,7 +177,13 @@ impl Help {
         });
         let problem = offer.problem.as_ref().or(offer.choice.problem());
         let problem = problem.map(|p| {
-            callout(IconName::TriangleAlert, Tone::Warning.colour(t), p.title.clone(), p.text.clone(), cx)
+            callout(
+                IconName::TriangleAlert,
+                Tone::Warning.colour(t),
+                p.title.clone(),
+                p.text.clone(),
+                cx,
+            )
         });
         let row = |title: &'static str, value: AnyElement| {
             div()
@@ -206,6 +215,12 @@ impl Help {
         } else {
             format!("Also sent: what sysman found, {log}and sysman's rules for {name}")
         };
+        // the label of a button takes one line
+        let narrow = stacked(window);
+        let (label, below) = match label.split_once(": ").filter(|_| narrow) {
+            Some((label, below)) => (label.to_owned(), Some(footnote_said(below.to_owned(), cx))),
+            None => (label, None),
+        };
         let field = |state: &Entity<TextareaState>, id: &'static str, name: &'static str| {
             tab_leaves(div())
                 .relative()
@@ -222,7 +237,11 @@ impl Help {
             .child(
                 div()
                     .px(rem_px(8.))
-                    .child(self.opener(Open::Also, label, cx).debug_selector(|| "offer-also".into())),
+                    .child(
+                        self.opener(Open::Also, label, cx)
+                            .debug_selector(|| "offer-also".into()),
+                    )
+                    .children(below),
             )
             .when(also, |d| {
                 let field = field(&boxes.also, "offer-rest", "What is sent with it");
@@ -231,15 +250,13 @@ impl Help {
         let title = headline(IconName::Share, t.blue, format!("What you share with {name}"), cx);
         frame(cx)
             .id("help-offer")
-            .child(title.when(crate::ui::widgets::layout::stacked(window), |d| d.flex_wrap()).children(pick))
+            .child(title.when(narrow, |d| d.flex_wrap()).children(pick))
             .children(problem)
             .child(facts)
-            .child(
-                part("First message", cx).child(first).child(footnote_said(
-                    "You can change it or take anything out. sysman took out the passwords it could recognise.",
-                    cx,
-                )),
-            )
+            .child(part("First message", cx).child(first).child(footnote_said(
+                "You can change it or take anything out. sysman took out the passwords it could recognise.",
+                cx,
+            )))
             .into_any_element()
     }
 
@@ -253,7 +270,11 @@ impl Help {
         let open = self.is_opened(Open::Limits);
         let more = all.len().saturating_sub(FIRST);
         let shown = if open { all.len() } else { FIRST };
-        let label = if open { "Show less".to_owned() } else { format!("{more} more") };
+        let label = if open {
+            "Show less".to_owned()
+        } else {
+            format!("{more} more")
+        };
         div()
             .flex()
             .flex_col()

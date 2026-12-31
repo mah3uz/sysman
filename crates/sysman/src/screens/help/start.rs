@@ -116,7 +116,11 @@ impl Help {
             .gap(rem_px(28.))
             .child(ask)
             .child(self.known(cx))
-            .child(section().child(part_title("Often asked", cx)).child(self.often(window, cx)))
+            .child(
+                section()
+                    .child(part_title("Often asked", cx))
+                    .child(self.often(window, cx)),
+            )
             .child(lately)
     }
 
@@ -128,11 +132,17 @@ impl Help {
         cx: &mut Context<Self>,
         ask: fn(&mut Self, &mut Context<Self>),
     ) -> Div {
-        div().flex().flex_row().flex_wrap().items_center().gap(rem_px(12.)).child(
-            button(id, label, cx)
-                .icon(Icon::new(icon))
-                .on_click(cx.listener(move |this, _, _, cx| ask(this, cx))),
-        )
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(rem_px(12.))
+            .child(
+                button(id, label, cx)
+                    .icon(Icon::new(icon))
+                    .on_click(cx.listener(move |this, _, _, cx| ask(this, cx))),
+            )
     }
 
     fn known(&self, cx: &mut Context<Self>) -> Div {

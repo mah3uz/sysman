@@ -51,7 +51,9 @@ impl Guard {
     }
 
     pub fn allows(&self, mark: Mark, now: Instant) -> bool {
-        let still = self.still_since.is_some_and(|since| now.saturating_duration_since(since) >= REST);
+        let still = self
+            .still_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= REST);
         self.mark == Some(mark) && self.read && self.in_sight && still
     }
 }

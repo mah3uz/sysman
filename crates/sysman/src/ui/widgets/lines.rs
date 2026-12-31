@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
 use crate::ui::theme::{rem_px, theme};
@@ -64,7 +64,11 @@ pub fn numbered(text: &str) -> Vec<Line> {
     let mut out = vec![];
     let lines = split(text);
     for (n, line) in lines.iter().enumerate() {
-        let kind = if lines.len() == 1 { Kind::Alone } else { Kind::Number(n + 1) };
+        let kind = if lines.len() == 1 {
+            Kind::Alone
+        } else {
+            Kind::Number(n + 1)
+        };
         push(&mut out, kind, line);
     }
     out
@@ -179,12 +183,11 @@ fn steps(a: &[&str], b: &[&str]) -> Option<Vec<(Range<usize>, Range<usize>)>> {
         let down = k == -d || k != d && far(k - 1) < far(k + 1);
         let from = if down { k + 1 } else { k - 1 };
         (x, y) = (far(from), far(from) - from);
-        let (old, new) = if down {
-            (x..x, y..y + 1)
-        } else {
-            (x..x + 1, y..y)
-        };
-        let (old, new) = (old.start as usize..old.end as usize, new.start as usize..new.end as usize);
+        let (old, new) = if down { (x..x, y..y + 1) } else { (x..x + 1, y..y) };
+        let (old, new) = (
+            old.start as usize..old.end as usize,
+            new.start as usize..new.end as usize,
+        );
         match out.last_mut() {
             Some((o, w)) if o.start == old.end && w.start == new.end => (o.start, w.start) = (old.start, new.start),
             _ => out.push((old, new)),
@@ -225,14 +228,18 @@ pub fn line(n: usize, line: &Line, cx: &App) -> AnyElement {
         .flex_row()
         .gap(rem_px(8.))
         .line_height(rem_px(18.))
-        .when(!numbers && line.kind != Kind::Alone, |d| d.px(rem_px(6.)).rounded(t.sub_radius))
+        .when(!numbers && line.kind != Kind::Alone, |d| {
+            d.px(rem_px(6.)).rounded(t.sub_radius)
+        })
         .when_some(coloured, |d, (_, tone, _)| d.bg(tone.colour(t).opacity(0.12)))
         .when(quiet, |d| d.text_color(t.text_secondary))
         .when(line.kind != Kind::Alone, |d| {
             d.child(
                 div()
                     .flex_shrink_0()
-                    .when(numbers, |d| d.min_w(rem_px(16.)).text_right().text_color(t.text_secondary))
+                    .when(numbers, |d| {
+                        d.min_w(rem_px(16.)).text_right().text_color(t.text_secondary)
+                    })
                     .when(!numbers, |d| d.w(rem_px(8.)))
                     .when_some(coloured, |d, (_, tone, _)| d.text_color(t.ink(tone.colour(t))))
                     .child(sign),
@@ -274,7 +281,13 @@ mod tests {
         let old: String = (0..400).map(|n| format!("line {n}\n")).collect();
         let new = old.replace("line 5\n", "").replace("line 300\n", "other\nand more\n");
         let change = change(Some(&old), &new);
-        let of = |kind| change.lines.iter().filter(move |l| l.kind == kind).map(|l| l.text.to_string());
+        let of = |kind| {
+            change
+                .lines
+                .iter()
+                .filter(move |l| l.kind == kind)
+                .map(|l| l.text.to_string())
+        };
         assert_eq!(of(Kind::Out).collect::<Vec<_>>(), ["line 5", "line 300"]);
         assert_eq!(of(Kind::Put).collect::<Vec<_>>(), ["other", "and more"]);
         assert_eq!(change.says, "3 lines change. All the others stay as they are.");
@@ -292,7 +305,11 @@ mod tests {
         let new = old.replace("old", "new");
         let started = std::time::Instant::now();
         let change = change(Some(&old), &new);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(change.lines.len(), 40_000);
     }
 

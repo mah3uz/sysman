@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};

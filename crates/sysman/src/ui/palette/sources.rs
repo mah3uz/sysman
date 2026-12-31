@@ -155,7 +155,11 @@ fn screens(commands: &[Binding]) -> Vec<Entry> {
             let entry = Entry::new(Kind::Screen, tab.icon(), tab.label(), "", go);
             Entry {
                 keys: keys.unwrap_or_default(),
-                ..if tab == Tab::Help { entry.found_by("Help") } else { entry }
+                ..if tab == Tab::Help {
+                    entry.found_by("Help")
+                } else {
+                    entry
+                }
             }
         })
         .collect()

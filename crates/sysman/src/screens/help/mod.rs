@@ -24,8 +24,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live as Politeness, div,
-    list,
+    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    accesskit::Live as Politeness, div, list,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -46,8 +46,8 @@ use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::button::{button, labelled, named};
-use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::confirm::Confirm;
+use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::text::body;
 use crate::ui::widgets::toolbar::{field, toolbar};
@@ -763,9 +763,8 @@ impl Render for Help {
         } else {
             started.then(|| self.field(cx))
         };
-        let foot = foot.map(|foot| {
-            hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot))
-        });
+        let foot = foot
+            .map(|foot| hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot)));
         let rows = cx.processor(|this, i, window, cx| this.row(i, window, cx));
         div()
             .size_full()

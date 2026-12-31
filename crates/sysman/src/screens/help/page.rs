@@ -178,7 +178,9 @@ impl Help {
         let talks = talking.is_some();
         self.page.set(rows);
         if talks != std::mem::replace(&mut self.page.talks, talks) {
-            self.page.list.set_follow_mode(if talks { FollowMode::Tail } else { FollowMode::Normal });
+            self.page
+                .list
+                .set_follow_mode(if talks { FollowMode::Tail } else { FollowMode::Normal });
             if talks {
                 self.bring = None;
                 self.page.list.scroll_to_end();
@@ -201,7 +203,7 @@ impl Help {
         };
         let last = i + 1 == self.page.rows.len();
         let inner = match &row {
-            Row::Start => return self.start(window, cx).into_any_element(),
+            Row::Start => return div().child(self.start(window, cx)).into_any_element(),
             Row::Asked(i) => return self.entry(*i, window, cx),
             Row::Continue => self.continue_with(cx),
             Row::Offer => self.offered(window, cx),

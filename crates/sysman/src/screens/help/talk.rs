@@ -10,7 +10,7 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::cards::{more_after, Part, detail, title};
+use super::cards::{Part, detail, more_after, title};
 use super::page::Row;
 use super::{Help, Open, question};
 use crate::charts::format;
@@ -76,15 +76,7 @@ impl Help {
         }
     }
 
-    fn sent(
-        &self,
-        key: u64,
-        first: bool,
-        own: String,
-        added: String,
-        name: &str,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn sent(&self, key: u64, first: bool, own: String, added: String, name: &str, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let (label, all) = match (first, own.is_empty()) {
             (true, _) => (format!("Sent the first message to {name}"), own.clone()),
@@ -92,16 +84,13 @@ impl Help {
             _ => (format!("With it, {name} was told how it went"), added),
         };
         let open = self.is_opened(Open::Item(key));
-        let said = (!first && !own.is_empty())
-            .then(|| body_said(own, cx).font_weight(t.weight_semibold).into_any_element());
+        let said =
+            (!first && !own.is_empty()).then(|| body_said(own, cx).font_weight(t.weight_semibold).into_any_element());
         let row = (!all.is_empty()).then(|| {
             let row = self.quiet(key, Some(IconName::Share), label, true, cx);
-            div()
-                .flex()
-                .flex_col()
-                .gap(rem_px(6.))
-                .child(row)
-                .when(open, |d| d.child(detail(Part::text(format!("As {name} got it"), &all), cx)))
+            div().flex().flex_col().gap(rem_px(6.)).child(row).when(open, |d| {
+                d.child(detail(Part::text(format!("As {name} got it"), &all), cx))
+            })
         });
         div()
             .flex()
@@ -113,14 +102,7 @@ impl Help {
     }
 
     /// One quiet line of the talk, which opens where there is more to it.
-    fn quiet(
-        &self,
-        key: u64,
-        icon: Option<IconName>,
-        text: String,
-        opens: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn quiet(&self, key: u64, icon: Option<IconName>, text: String, opens: bool, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let open = self.is_opened(Open::Item(key));
         let line = div()
@@ -137,7 +119,11 @@ impl Help {
         if !opens {
             return line.into_any_element();
         }
-        let chevron = if open { IconName::ChevronDown } else { IconName::ChevronRight };
+        let chevron = if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
         let line = line
             .child(Icon::new(chevron).xsmall().flex_shrink_0())
             .id(("help-line", key))
@@ -148,7 +134,10 @@ impl Help {
             .cursor_pointer()
             .hover(|d| d.text_color(t.text))
             .on_click(cx.listener(move |this, _, _, cx| this.turn(Open::Item(key), cx)));
-        div().flex().child(ring(line, t.blue).min_w_0().test_support()).into_any_element()
+        div()
+            .flex()
+            .child(ring(line, t.blue).min_w_0().test_support())
+            .into_any_element()
     }
 
     fn step(&self, key: u64, step: &StepItem, cx: &Context<Self>) -> AnyElement {
@@ -169,11 +158,20 @@ impl Help {
         }
         let part = |title: &'static str, text: &str| Part::text(title, text);
         let command = step.command.as_deref().map(|text| part("What it ran by itself", text));
-        let input = step.input.as_deref().filter(|_| command.is_none()).map(|text| part("With", text));
+        let input = step
+            .input
+            .as_deref()
+            .filter(|_| command.is_none())
+            .map(|text| part("With", text));
         let files = (!step.files.is_empty()).then(|| part("Files", &step.files.join("\n")));
         let changes = step.changes.iter().map(|c| Part::change(c, "What it changed in"));
         let output = (!step.output.trim().is_empty()).then(|| part("What came of it", &step.output));
-        let all = command.into_iter().chain(input).chain(files).chain(changes).chain(output);
+        let all = command
+            .into_iter()
+            .chain(input)
+            .chain(files)
+            .chain(changes)
+            .chain(output);
         let all: Vec<Div> = all.map(|p| detail(p, cx)).collect();
         div()
             .flex()
@@ -186,7 +184,11 @@ impl Help {
     }
 
     fn ending_known(&self, cx: &gpui::App) -> bool {
-        self.assistant.read(cx).talking.as_ref().is_some_and(|t| t.ending().is_some())
+        self.assistant
+            .read(cx)
+            .talking
+            .as_ref()
+            .is_some_and(|t| t.ending().is_some())
     }
 
     pub(super) fn working(&self, cx: &Context<Self>) -> AnyElement {
@@ -210,7 +212,9 @@ impl Help {
 
     fn told(&self, key: u64, told: &Notice, cx: &Context<Self>) -> AnyElement {
         let talking = self.assistant.read(cx).talking.as_ref();
-        let last = talking.and_then(|t| t.assist.items().next_back()).is_some_and(|item| item.key == key);
+        let last = talking
+            .and_then(|t| t.assist.items().next_back())
+            .is_some_and(|item| item.key == key);
         let idle = talking.is_some_and(|t| *t.assist.state() == State::Idle);
         let icon = match told.matter {
             Matter::Limit => IconName::Hourglass,
@@ -281,7 +285,12 @@ impl Help {
             let text = format!("Not sent, and in the field again after a new start: {unsent}");
             more.push(note(IconName::Pencil, None, text, cx).into_any_element());
         }
-        more.extend(ending.notice.as_ref().and_then(|n| self.last_words(n, &name, Open::Said, cx)));
+        more.extend(
+            ending
+                .notice
+                .as_ref()
+                .and_then(|n| self.last_words(n, &name, Open::Said, cx)),
+        );
         more.extend(self.own_files(&ending.own, &name, cx));
         let mut buttons = vec![];
         if assistant.offer.is_none() {
@@ -295,10 +304,12 @@ impl Help {
             } else {
                 button("help-restart", again, cx)
             };
-            let start = start.debug_selector(|| "help-restart".into()).on_click(cx.listener(|this, _, _, cx| {
-                this.assistant.update(cx, |a, cx| a.again(cx));
-                this.bring = Some(Row::Offer);
-            }));
+            let start = start
+                .debug_selector(|| "help-restart".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.assistant.update(cx, |a, cx| a.again(cx));
+                    this.bring = Some(Row::Offer);
+                }));
             let copy = || {
                 button("help-report", "Copy report", cx)
                     .icon(Icon::new(IconName::Copy))
@@ -362,13 +373,25 @@ impl Help {
 
     /// Who runs, what that takes, and the way to end it.
     pub(super) fn running(&self, cx: &Context<Self>) -> Option<Div> {
-        let talking = self.assistant.read(cx).talking.as_ref().filter(|t| t.ending().is_none())?;
+        let talking = self
+            .assistant
+            .read(cx)
+            .talking
+            .as_ref()
+            .filter(|t| t.ending().is_none())?;
         let t = theme(cx);
         let name = &talking.assist.name;
         let used = talking.used.map(|used| {
             let share = used.share * 100.;
-            let share = if share > 0. && share < 1. { "under 1".into() } else { format!("{share:.0}") };
-            format!("{} of memory, {share}% of the processor", format::bytes(used.memory as f64))
+            let share = if share > 0. && share < 1. {
+                "under 1".into()
+            } else {
+                format!("{share:.0}")
+            };
+            format!(
+                "{} of memory, {share}% of the processor",
+                format::bytes(used.memory as f64)
+            )
         });
         let end = action("help-end", IconName::CircleStop, "End the talk")
             .debug_selector(|| "help-end".into())
@@ -438,7 +461,12 @@ impl Help {
 
     pub(super) fn write_foot(&self, cx: &Context<Self>) -> Option<Div> {
         let field = self.writing.as_ref()?;
-        let talking = self.assistant.read(cx).talking.as_ref().filter(|t| t.ending().is_none())?;
+        let talking = self
+            .assistant
+            .read(cx)
+            .talking
+            .as_ref()
+            .filter(|t| t.ending().is_none())?;
         let t = theme(cx);
         let name = &talking.assist.name;
         let empty = field.read(cx).value().trim().is_empty();
@@ -467,14 +495,23 @@ impl Help {
             .bg(if t.mode.is_dark() { t.card } else { t.panel })
             .border_1()
             .border_color(t.control_border)
-            .child(Icon::new(IconName::Pencil).small().flex_shrink_0().text_color(t.text_secondary))
             .child(
-                tab_leaves(div()).flex_1().min_w_0().debug_selector(|| "help-write".into()).child(
-                    Textarea::new(field)
-                        .appearance(false)
-                        .small()
-                        .aria_label(format!("Write to {name}")),
-                ),
+                Icon::new(IconName::Pencil)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(t.text_secondary),
+            )
+            .child(
+                tab_leaves(div())
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "help-write".into())
+                    .child(
+                        Textarea::new(field)
+                            .appearance(false)
+                            .small()
+                            .aria_label(format!("Write to {name}")),
+                    ),
             )
             .children(stop)
             .child(

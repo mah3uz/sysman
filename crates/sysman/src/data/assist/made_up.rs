@@ -16,8 +16,8 @@ const SPEAKERS: &str = "monitor.alsa.rules = [ {\n  matches = [ { node.name = \"
                         { priority.session = 1200 } }\n} ]\n";
 
 pub const SCENES: &[&str] = &[
-    "before", "starting", "talk", "warnings", "command", "file", "you", "nobody", "long", "large", "several", "running",
-    "answered", "limit", "refused", "idle", "ended", "crash", "silent", "signin", "network", "left", "many",
+    "before", "starting", "talk", "warnings", "command", "file", "you", "nobody", "long", "large", "several",
+    "running", "answered", "limit", "refused", "idle", "ended", "crash", "silent", "signin", "network", "left", "many",
 ];
 
 pub fn choices() -> Vec<Choice> {
@@ -32,7 +32,10 @@ pub fn choices() -> Vec<Choice> {
 /// Looks as if it ran. There is no agent, and nothing that is pressed in it does anything.
 pub fn talk(scene: &str, first: &str) -> Assist {
     let step = |text: &str| {
-        Body::Step(StepItem::made_up(text, "journalctl --user -u wireplumber --since 19:30 --no-pager"))
+        Body::Step(StepItem::made_up(
+            text,
+            "journalctl --user -u wireplumber --since 19:30 --no-pager",
+        ))
     };
     let looked = || {
         [
@@ -126,7 +129,11 @@ pub fn talk(scene: &str, first: &str) -> Assist {
                     attached: vec![],
                 });
             }
-            items.push(Body::Card(command(STARTS, Some("Starts the sound programs again."), &[])));
+            items.push(Body::Card(command(
+                STARTS,
+                Some("Starts the sound programs again."),
+                &[],
+            )));
         }
         "answered" => {
             items.push(Body::Card(command(COPIES, None, &[])));
@@ -209,7 +216,12 @@ fn waiting(scene: &str) -> Vec<Card> {
                 &["It writes over files in Documents that have the same names."],
             )]
         }
-        "several" => (0..3).map(|n| Card { id: n, ..command(STARTS, Some("Starts the sound programs again."), &[]) }).collect(),
+        "several" => (0..3)
+            .map(|n| Card {
+                id: n,
+                ..command(STARTS, Some("Starts the sound programs again."), &[])
+            })
+            .collect(),
         _ => vec![command(
             STARTS,
             Some("Starts the sound programs again. A call may drop."),
@@ -296,7 +308,10 @@ fn command(text: &str, note: Option<&str>, warnings: &[&str]) -> Card {
         warnings: warnings.iter().map(|&w| w.to_owned()).collect(),
         facts: vec![
             fact(About::Sent, format!("What it prints is sent to {READER}.")),
-            fact(About::Time, "It is ended after 10 minutes. You can stop it before.".into()),
+            fact(
+                About::Time,
+                "It is ended after 10 minutes. You can stop it before.".into(),
+            ),
             fact(About::Undo, "sysman can't undo a command for you.".into()),
         ],
         state: CardState::Open,
@@ -319,7 +334,11 @@ fn file(before: Option<String>, after: String) -> Card {
             fact(About::Open, "Close programs that have this file open."),
             fact(About::Undo, "sysman can't put the old text back for you."),
         ],
-        ..command("", Some("Your speakers were set to a name that the new version no longer uses."), &[])
+        ..command(
+            "",
+            Some("Your speakers were set to a name that the new version no longer uses."),
+            &[],
+        )
     }
 }
 

@@ -103,7 +103,9 @@ impl Talking {
     /// The user's part of an own message, and what sysman added to it.
     pub fn parts<'a>(&self, item: &'a Item) -> (&'a str, &'a str) {
         match &item.body {
-            Body::Sent { text, by_user: true, .. } => {
+            Body::Sent {
+                text, by_user: true, ..
+            } => {
                 let own = self.own.get(&item.key).copied().unwrap_or(text.len());
                 text.split_at(own)
             }
@@ -270,7 +272,10 @@ impl Assistant {
     }
 
     pub fn choose(&mut self, name: &str, cx: &mut Context<Self>) {
-        let choice = self.choices().and_then(|all| all.iter().find(|c| c.name == name)).cloned();
+        let choice = self
+            .choices()
+            .and_then(|all| all.iter().find(|c| c.name == name))
+            .cloned();
         if let (Some(offer), Some(choice)) = (&mut self.offer, choice) {
             (offer.choice, offer.problem) = (choice, None);
             cx.notify();

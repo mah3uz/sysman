@@ -268,7 +268,9 @@ impl Cases {
                     })
                     .ok();
                 }))
-                .when(self.details, |d| d.child(exact("What ran", None, cx).child(lines(&numbered(p.command), cx))))
+                .when(self.details, |d| {
+                    d.child(exact("What ran", None, cx).child(lines(&numbered(p.command), cx)))
+                })
         });
         let watching = case.end == End::Watching;
         Some(

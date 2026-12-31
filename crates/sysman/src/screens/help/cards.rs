@@ -118,7 +118,10 @@ fn parts(what: &What, way: &Way, when: When) -> Vec<Part> {
 
 fn bytes(what: &What) -> usize {
     match what {
-        What::Files(all) => all.iter().map(|c| c.after.len() + c.before.as_ref().map_or(0, String::len)).sum(),
+        What::Files(all) => all
+            .iter()
+            .map(|c| c.after.len() + c.before.as_ref().map_or(0, String::len))
+            .sum(),
         _ => 0,
     }
 }
@@ -196,7 +199,11 @@ impl Help {
             self.ready = None;
             return;
         };
-        if self.ready.as_ref().is_some_and(|r| r.id == card.id && Arc::ptr_eq(&r.what, &card.what)) {
+        if self
+            .ready
+            .as_ref()
+            .is_some_and(|r| r.id == card.id && Arc::ptr_eq(&r.what, &card.what))
+        {
             return;
         }
         let (id, what, way) = (card.id, card.what.clone(), card.way.clone());
@@ -239,7 +246,11 @@ impl Help {
         let (icon, title) = title(card, name);
         let said = [title.clone()].into_iter().chain(card.warnings.iter().cloned());
         let said = said.collect::<Vec<_>>().join(". ");
-        let room = if self.room > px(0.) { self.room } else { window.viewport_size().height / 2. };
+        let room = if self.room > px(0.) {
+            self.room
+        } else {
+            window.viewport_size().height / 2.
+        };
         let rem = window.rem_size();
         let room = (room - rem_px(AROUND).to_pixels(rem)).max(rem_px(LEAST).to_pixels(rem));
         let ready = self.ready.as_ref().filter(|r| r.id == id);
@@ -252,14 +263,20 @@ impl Help {
         drop(guard);
         let more = more_after(self.assistant.read(cx).open_cards());
         let hint = if !read {
-            Some(note(IconName::ArrowDown, Some(t.blue), "There is more below. Read it to its end first.", cx))
+            Some(note(
+                IconName::ArrowDown,
+                Some(t.blue),
+                "There is more below. Read it to its end first.",
+                cx,
+            ))
         } else {
             more.map(|text| footnote_said(text, cx))
         };
         let no = button(("card-no", id), "No", cx)
             .debug_selector(|| "card-no".into())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.assistant.update(cx, |a, cx| a.change(|assist| assist.refuse(id), cx));
+                this.assistant
+                    .update(cx, |a, cx| a.change(|assist| assist.refuse(id), cx));
             }));
         let mut buttons = vec![no.into_any_element()];
         match &card.way {
@@ -269,7 +286,14 @@ impl Help {
                     .disabled(!allows)
                     .on_click(cx.listener(move |this, _, _, cx| this.allow(id, cx)));
                 let place = self.watch_button(mark, cx);
-                buttons.push(div().relative().flex_shrink_0().child(allow).child(place).into_any_element());
+                buttons.push(
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(allow)
+                        .child(place)
+                        .into_any_element(),
+                );
             }
             Way::You { copy, .. } => {
                 let did = button(("card-did", id), "I did it", cx)
@@ -305,7 +329,8 @@ impl Help {
         let meant = self.assistant.read(cx).open_card();
         let meant = meant.is_some_and(|card| card.id == id && self.guard.borrow().allows(mark(card), now));
         if meant {
-            self.assistant.update(cx, |a, cx| a.change(|assist| assist.allow(id), cx));
+            self.assistant
+                .update(cx, |a, cx| a.change(|assist| assist.allow(id), cx));
         }
     }
 
@@ -412,9 +437,10 @@ impl Help {
             .role(Role::Group)
             .aria_label("What is asked. The arrow keys scroll it.")
             // only where there is something to scroll is it a stop of Tab
-            .when(!read || ready.scroll.max_offset().y > px(1.) || ready.long.is_some(), |d| {
-                d.tab_index(0).focus_visible(move |d| d.border_color(ring))
-            })
+            .when(
+                !read || ready.scroll.max_offset().y > px(1.) || ready.long.is_some(),
+                |d| d.tab_index(0).focus_visible(move |d| d.border_color(ring)),
+            )
             .border_1()
             .border_color(gpui::transparent_black())
             .rounded(theme(cx).card_radius)
@@ -489,7 +515,11 @@ impl Help {
         };
         let mut rows = what.lines();
         let first = rows.next().unwrap_or_default().to_owned();
-        let what = if rows.next().is_some() { format!("{first} …") } else { first };
+        let what = if rows.next().is_some() {
+            format!("{first} …")
+        } else {
+            first
+        };
         let text = match &card.state {
             CardState::Running(since) => format!("Running for {}", seconds(since.elapsed().as_secs())),
             _ => assist::answered(card).unwrap_or_default(),
@@ -501,7 +531,8 @@ impl Help {
                 .icon(Icon::new(IconName::CircleStop))
                 .debug_selector(|| "card-stop".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.assistant.update(cx, |a, cx| a.change(|assist| assist.stop_command(id), cx));
+                    this.assistant
+                        .update(cx, |a, cx| a.change(|assist| assist.stop_command(id), cx));
                 }))
                 .into_any_element()
         } else {
@@ -520,8 +551,15 @@ impl Help {
             {
                 let reader = self.assistant.read(cx).reader();
                 let cut = if done.cut { ", only its end" } else { "" };
-                let printed = if done.output.trim().is_empty() { "Nothing." } else { &done.output };
-                details.push(Part::text(format!("What it printed, as sent to {reader}{cut}"), printed));
+                let printed = if done.output.trim().is_empty() {
+                    "Nothing."
+                } else {
+                    &done.output
+                };
+                details.push(Part::text(
+                    format!("What it printed, as sent to {reader}{cut}"),
+                    printed,
+                ));
             }
         }
         frame(cx)
