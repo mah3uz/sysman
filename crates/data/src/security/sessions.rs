@@ -61,7 +61,7 @@ fn session(id: &str, mut p: Props) -> Option<Session> {
 
 /// Asks logind, or elogind which answers the same way; blocks for up to a few seconds.
 pub fn sessions() -> Result<Vec<Session>, String> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(made_up) = super::demo::sessions() {
         return made_up;
     }

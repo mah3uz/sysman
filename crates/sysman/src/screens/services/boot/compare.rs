@@ -56,7 +56,7 @@ fn find(job: impl FnOnce() -> Found) -> Found {
     return FOUND.with_borrow(|f| f.clone()).unwrap_or_else(job);
     #[cfg(all(debug_assertions, not(test)))]
     return super::dev::found(job());
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     job()
 }
 

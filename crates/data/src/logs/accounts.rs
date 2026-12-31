@@ -115,7 +115,7 @@ impl People {
 }
 
 pub fn group_name(gid: u32) -> Option<String> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         let known = super::demo::GROUPS.iter().find(|(_, id, _)| *id == gid);
         return known.map(|(name, ..)| name.to_string());
@@ -136,7 +136,7 @@ fn number(text: &str) -> Option<u32> {
 }
 
 fn user_named(name: &str) -> Lookup<User> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         return Ok(super::demo::users().into_iter().find(|u| u.name == name));
     }
@@ -149,7 +149,7 @@ fn user_named(name: &str) -> Lookup<User> {
 }
 
 fn user_by_id(uid: u32) -> Lookup<User> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         return Ok(super::demo::users().into_iter().find(|u| u.uid == uid));
     }
@@ -181,7 +181,7 @@ impl Account {
 
 /// The accounts in this computer's own file; those of a directory server are not in it.
 pub(super) fn everyone() -> Vec<Account> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         let account = |u: User| Account {
             full: String::new(),
@@ -211,7 +211,7 @@ pub fn own_name() -> Option<String> {
 }
 
 fn group_named(name: &str) -> Lookup<u32> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         return Ok(super::demo::GROUPS
             .iter()
@@ -227,7 +227,7 @@ fn group_named(name: &str) -> Lookup<u32> {
 }
 
 fn groups_of(user: &User) -> Vec<u32> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if super::demo::get().is_some() {
         let listed = super::demo::GROUPS
             .iter()

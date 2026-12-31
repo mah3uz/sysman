@@ -400,7 +400,7 @@ pub fn guards() -> Guards {
 
 /// Blocks, for up to tens of seconds on a slow machine: call it off the UI thread.
 pub fn load() -> Vec<Check> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(made_up) = demo::chosen() {
         return made_up;
     }

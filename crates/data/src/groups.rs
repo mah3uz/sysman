@@ -190,7 +190,21 @@ struct File {
     groups: Vec<Group>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // missing reads as no groups, and nothing can be written there
+    pub static INSTEAD: std::cell::RefCell<PathBuf> = std::cell::RefCell::new("/nonexistent/groups.toml".into());
+}
+
 pub fn config_path() -> PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
+    return INSTEAD.with(|p| p.borrow().clone());
+    #[cfg(not(any(test, feature = "test-support")))]
+    user_path()
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn user_path() -> PathBuf {
     let base = match std::env::var_os("XDG_CONFIG_HOME") {
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"),

@@ -101,7 +101,7 @@ fn read_boot() -> ReadBoot {
         .map_or(Ok(boot::Boot::default()), |m| m.0);
     #[cfg(all(debug_assertions, not(test)))]
     return dev::boot(boot::read());
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     boot::read()
 }
 
@@ -110,7 +110,7 @@ fn read_trend() -> ReadTrend {
     return MACHINE.with_borrow(|m| m.clone()).map_or(Ok(Vec::new()), |m| m.1);
     #[cfg(all(debug_assertions, not(test)))]
     return dev::trend(boot::read_trend());
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(test, debug_assertions)))]
     boot::read_trend()
 }
 
