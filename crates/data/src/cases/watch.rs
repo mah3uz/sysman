@@ -40,6 +40,15 @@ pub enum Ended {
 }
 
 impl Watch {
+    pub fn word(&self) -> &'static str {
+        match self.ended {
+            None => "watched",
+            Some(Ended::CameBack { .. }) => "came back",
+            Some(Ended::StayedAway) => "did not come back",
+            Some(Ended::NotKnown) => "not known",
+        }
+    }
+
     fn is_due(&self, now_us: u64) -> bool {
         // a clock that was set back gives no age
         now_us < self.looked_us || now_us - self.looked_us >= EVERY_US || now_us >= self.until_us

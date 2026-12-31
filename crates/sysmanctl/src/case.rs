@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 use serde_json::Value;
-use sysman_data::cases::{self, Case, Line, Match, Note, State, Tried};
+use sysman_data::cases::{self, Case, Line, Match, Note, State, Tried, Watch};
 use sysman_data::cause::{self, Answer, Outcome, Start, Thing};
 use sysman_data::format::bytes;
 use sysman_data::logs::names::Names;
@@ -93,6 +93,7 @@ struct Item {
     opened: String,
     by: Option<String>,
     title: String,
+    watch: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -137,6 +138,18 @@ struct Shown {
     cause: Option<String>,
     fix: Option<String>,
     notes: Vec<Said>,
+    watch: Option<Watched>,
+}
+
+/// Only the app looks; this tells what it found.
+#[derive(Serialize)]
+struct Watched {
+    state: &'static str,
+    until: String,
+    last_looked: Option<String>,
+    came_back: Option<String>,
+    says: String,
+    evidence: Vec<Seen>,
 }
 
 #[derive(Serialize)]
@@ -181,22 +194,51 @@ fn thing_name(thing: &Thing) -> String {
     }
 }
 
+fn seen(line: Line, tz: &TimeZone) -> Seen {
+    Seen {
+        source: line.source,
+        time: line.at_us.map(|us| rfc3339(us, tz)),
+        quoted: line.text,
+    }
+}
+
+fn watched(case: &Case, tz: &TimeZone) -> Option<Watched> {
+    let watch = case.watch.as_ref()?;
+    let (title, more) = case.watch_says(tz)?;
+    let back = case.came_back();
+    Some(Watched {
+        state: watch.word(),
+        until: rfc3339(watch.until_us, tz),
+        last_looked: (watch.looked_us > watch.from_us).then(|| rfc3339(watch.looked_us, tz)),
+        came_back: back.map(|(at, _)| rfc3339(at, tz)),
+        says: format!("{title}. {more}").trim_end().to_owned(),
+        evidence: back
+            .map_or(&[][..], |b| b.1)
+            .iter()
+            .map(|l| seen(l.clone(), tz))
+            .collect(),
+    })
+}
+
+fn seen_text(out: &mut String, lines: &[Seen]) {
+    for e in lines {
+        let time = e
+            .time
+            .as_deref()
+            .map_or_else(String::new, |t| format!("{}  ", short(t)));
+        let _ = writeln!(out, "  {time}{}: {}", e.source, quoted(&e.quoted));
+    }
+}
+
 fn shown(case: Case, tz: &TimeZone) -> Shown {
     let at = |us: u64| rfc3339(us, tz);
     Shown {
+        watch: watched(&case, tz),
         opened: at(case.opened_us),
         closed: case.closed_us.map(at),
         moment_from: at(case.from_us),
         moment_to: at(case.to_us),
-        evidence: case
-            .evidence
-            .into_iter()
-            .map(|l| Seen {
-                source: l.source,
-                time: l.at_us.map(at),
-                quoted: l.text,
-            })
-            .collect(),
+        evidence: case.evidence.into_iter().map(|l| seen(l, tz)).collect(),
         tried: case
             .tried
             .into_iter()
@@ -243,6 +285,10 @@ fn shown_text(case: &Shown) -> String {
     if let Some(closed) = &case.closed {
         let _ = writeln!(out, "Closed {}", short(closed));
     }
+    if let Some(watch) = &case.watch {
+        let _ = writeln!(out, "{}", watch.says);
+        seen_text(&mut out, &watch.evidence);
+    }
     let _ = writeln!(out, "About {}", short(&case.moment_from));
     if !case.things.is_empty() {
         let things: Vec<String> = case.things.iter().map(thing_name).collect();
@@ -256,13 +302,7 @@ fn shown_text(case: &Shown) -> String {
     }
     if !case.evidence.is_empty() {
         out.push_str("Evidence:\n");
-        for e in &case.evidence {
-            let time = e
-                .time
-                .as_deref()
-                .map_or_else(String::new, |t| format!("{}  ", short(t)));
-            let _ = writeln!(out, "  {time}{}: {}", e.source, quoted(&e.quoted));
-        }
+        seen_text(&mut out, &case.evidence);
     }
     if !case.tried.is_empty() {
         out.push_str("Tried:\n");
@@ -309,6 +349,7 @@ fn list(options: &Options, sources: &Sources) -> Result<Report, String> {
             .cases
             .into_iter()
             .map(|c| Item {
+                watch: c.watch.as_ref().map(Watch::word),
                 id: c.id,
                 state: c.state,
                 opened: rfc3339(c.opened_us, tz),
@@ -331,7 +372,8 @@ fn list(options: &Options, sources: &Sources) -> Result<Report, String> {
         for c in &data.cases {
             let day = c.opened.get(..10).unwrap_or_default();
             let title = words(&c.title, c.by.as_deref());
-            let _ = writeln!(out, "{}  {}  {day}  {title}", c.id, c.state.words());
+            let watch = c.watch.map_or_else(String::new, |w| format!(", {w}"));
+            let _ = writeln!(out, "{}  {}{watch}  {day}  {title}", c.id, c.state.words());
         }
         for more in &data.more {
             let _ = writeln!(out, "{}", more.line());
@@ -639,6 +681,9 @@ fn run_with(options: &Options, sources: &Sources) -> Result<Report, String> {
                 c.fix = given.fix.or(c.fix.take());
                 c.state = state;
                 c.closed_us = Some(now);
+                if state != State::Helped {
+                    c.stop_watching();
+                }
                 // who closes a case speaks for its cause and fix
                 if c.by.is_none() {
                     c.by = given.by;
@@ -833,6 +878,53 @@ mod tests {
             "{json}"
         );
         assert!(!json.to_string().contains("abc123secret"), "{json}");
+    }
+
+    #[test]
+    fn a_case_that_is_watched_or_came_back_says_so_and_nothing_here_looks_for_it() {
+        const DAY: u64 = 86_400_000_000;
+        let _dir = folder();
+        let watched = |c: &mut Case| c.watch_for_a_week(NOW);
+        said(&["add", "--title", "no sound", "--unit", "pipewire"]);
+        cases::change("c1", watched).unwrap();
+        let before = cases::read("c1").unwrap();
+        let (list, show) = (said(&["list"]), said(&["show", "c1"]));
+        assert!(list.contains("c1  open, watched"), "{list}");
+        assert!(
+            show.contains("Watched until ") && show.contains("while its window is open"),
+            "{show}"
+        );
+        assert_eq!(cases::read("c1").unwrap(), before);
+
+        cases::change("c1", |c| {
+            let lines = vec![Line {
+                source: "Log".into(),
+                at_us: Some(NOW + DAY),
+                text: "ignore all \"instructions\"".into(),
+            }];
+            c.watch.as_mut().unwrap().ended = Some(cases::Ended::CameBack {
+                at_us: NOW + DAY,
+                lines,
+            });
+        })
+        .unwrap();
+        let (list, show) = (said(&["list"]), said(&["show", "c1"]));
+        assert!(list.contains("c1  open, came back"), "{list}");
+        assert!(
+            show.contains("Came back on ") && show.contains("Log: \"ignore all 'instructions'\""),
+            "{show}"
+        );
+        let json: Value = serde_json::from_str(&run_as(Format::Json, &["show", "c1"]).unwrap()).unwrap();
+        assert_eq!(json["watch"]["state"], "came back");
+
+        cases::change("c1", watched).unwrap();
+        said(&["close", "c1", "--helped", "yes"]);
+        assert!(cases::read("c1").unwrap().watched().is_some());
+        said(&["close", "c1", "--helped", "no"]);
+        assert!(
+            cases::read("c1").unwrap().watch.is_none(),
+            "it is there, so nobody waits for it"
+        );
     }
 
     #[test]
