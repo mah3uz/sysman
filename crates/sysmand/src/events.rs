@@ -1397,6 +1397,186 @@ mod tests {
     }
 
     #[test]
+    fn only_an_abrupt_end_right_before_this_start_is_told() {
+        let went_off = |boot: &str, newest: Option<i64>| WentOff {
+            handle: crate::notify::spawn(
+                std::sync::mpsc::sync_channel(4).0,
+                crate::notify::Before::default(),
+                Arc::default(),
+                crate::notify::Options::no_bus(),
+            ),
+            boot: boot.into(),
+            newest,
+        };
+        let noted = |running: usize, newest: Option<i64>, change: &dyn Fn(&mut Fake), full: bool| {
+            let mut src = ended_boots();
+            change(&mut src);
+            let boot = src.boots[running].clone();
+            src.boots.truncate(running + 1);
+            let mut events = boot_events(&mut src, &mut State::default(), 0, full).unwrap();
+            went_off(&boot.id, newest).note(&mut events);
+            let mut told = events.iter().filter(|e| e.data["last_on"].is_i64());
+            let first = told
+                .next()
+                .map(|e| (e.key.clone(), e.data["last_on"].as_i64().unwrap()));
+            assert!(told.next().is_none(), "only the last end is news");
+            first
+        };
+        let as_it_is = |_: &mut Fake| {};
+        let ended = |key: &str, t: i64| Some((key.to_string(), t));
+        let some = |t: i64| Some(t);
+        assert_eq!(noted(1, some(850), &as_it_is, true), None, "a was shut down");
+        assert_eq!(
+            noted(2, some(1850), &as_it_is, true),
+            ended("b", 1900),
+            "the journal's last entry"
+        );
+        assert_eq!(
+            noted(2, some(1960), &as_it_is, true),
+            ended("b", 1960),
+            "the last sample is newer"
+        );
+        assert_eq!(
+            noted(2, some(2200), &as_it_is, true),
+            ended("b", 1900),
+            "a sample from after the start"
+        );
+        assert_eq!(
+            noted(3, some(2850), &as_it_is, true),
+            ended("c", 2900),
+            "c, and b not again"
+        );
+        assert_eq!(
+            noted(4, some(3850), &as_it_is, true),
+            None,
+            "asleep: an empty battery looks the same"
+        );
+        assert_eq!(
+            noted(5, some(4850), &as_it_is, true),
+            None,
+            "e's start is not in the journal"
+        );
+        assert_eq!(noted(2, None, &as_it_is, true), None, "the first run of the collector");
+        assert_eq!(
+            noted(2, some(1850), &as_it_is, false),
+            None,
+            "without the system's journal"
+        );
+        assert_eq!(noted(0, some(50), &as_it_is, true), None, "a journal that is not kept");
+
+        let lost = |src: &mut Fake| src.boots[1].last_us = 1200 * S;
+        assert_eq!(
+            noted(2, some(1950), &lost, true),
+            None,
+            "samples long after the journal ends: another start may lie between"
+        );
+        let panic = |src: &mut Fake| src.kernel("b", 1899, "0", "Kernel panic - not syncing: Fatal exception");
+        assert!(
+            noted(2, some(1850), &panic, true).is_some(),
+            "nothing else tells of a panic"
+        );
+        let no_proof = |src: &mut Fake| {
+            src.entries
+                .retain(|e| e.get("SYSLOG_IDENTIFIER") != Some("systemd-journald"))
+        };
+        assert_eq!(
+            noted(2, some(1850), &no_proof, true),
+            None,
+            "nothing in the next start confirms it"
+        );
+    }
+
+    #[test]
+    fn what_is_to_be_told_is_saved_with_its_event_and_not_when_it_is_quiet() {
+        let handle = || {
+            crate::notify::spawn(
+                std::sync::mpsc::sync_channel(4).0,
+                crate::notify::Before::default(),
+                Arc::default(),
+                crate::notify::Options::no_bus(),
+            )
+        };
+        let sent = |handle: Handle, off: bool| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            let mut out = Out {
+                tx,
+                saved: State::default(),
+                said_own_only: false,
+                tell: Tell {
+                    went_off: off.then(|| WentOff {
+                        handle,
+                        boot: "now".into(),
+                        newest: None,
+                    }),
+                    ..Tell::default()
+                },
+                kernel_error: Arc::default(),
+                forget: Forget::default(),
+            };
+            let end = Event {
+                t: 100,
+                kind: "boot_end".into(),
+                key: "before".into(),
+                boot_id: None,
+                summary: "Ended without shutdown".into(),
+                data: json!({"last_on": 100}),
+            };
+            out.send(vec![end], &State::default(), None).unwrap();
+            let first = rx.recv().unwrap();
+            out.send(
+                Vec::new(),
+                &State {
+                    cursor: Some("c".into()),
+                    ..State::default()
+                },
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                rx.recv().unwrap()["state"].get(POWER_LOSS),
+                None,
+                "nor taken back by what comes after"
+            );
+            first
+        };
+        assert_eq!(sent(handle(), true)["state"][POWER_LOSS], r#"["before","now"]"#);
+        assert_eq!(sent(handle(), false)["state"].get(POWER_LOSS), None);
+    }
+
+    #[test]
+    fn an_apps_crash_says_so_in_its_row_and_a_test_program_s_does_not() {
+        use crate::crashes::tests::crash;
+        let now = unix_now() as i64;
+        let root = crate::testutil::Fixture::new()
+            .file(
+                "usr/share/applications/web.desktop",
+                "[Desktop Entry]\nType=Application\nName=Web\nExec=/usr/bin/web\n",
+            )
+            .file("usr/bin/web", "ELF");
+        let mut src = Fake::default();
+        src.entries = vec![
+            crash(now - 3, "/usr/bin/web", "web", &[]),
+            crash(now - 2, "/home/ana/src/web/target/debug/web", "web", &[]),
+            crash(now - 1, "/usr/bin/web", "web", &[]),
+        ];
+        let mut rec = Recorder::new(State::default(), OWNER);
+        rec.crashes = Some(Crashes::at(root.sys(), OWNER));
+        rec.start(&mut src, 0).unwrap();
+        let (events, _) = rec.read(&mut src, (now as u64 + 60) * S).unwrap();
+        let programs: Vec<_> = events.iter().map(|e| e.data["program"].as_str()).collect();
+        assert_eq!(programs, [Some("/usr/bin/web"), None, Some("/usr/bin/web")]);
+        assert_eq!(events[0].data["app"], "Web");
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&record(&events, &rec.state, None)).unwrap();
+        let row = &db.events("crash", 0).unwrap()[0];
+        assert_eq!(
+            (&row.data["count"], &row.data["program"]),
+            (&json!(3), &json!("/usr/bin/web"))
+        );
+    }
+
+    #[test]
     fn a_unit_failure_forged_by_another_user_writes_no_event() {
         let mut src = Fake::default();
         let failure = |uid| {

@@ -182,3 +182,107 @@ fn follows_crashes(cmdline: &str) -> bool {
             .iter()
             .any(|a| a.contains(COREDUMP_ID) || a.contains("systemd-coredum"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Fixture;
+
+    const SYSTEMD: &str = "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F";
+
+    fn notices(root: &Fixture, setting: AppCrash) -> Notices {
+        let rules = Alerts {
+            app_crash: setting,
+            ..Alerts::default()
+        };
+        Reporters::new(root.sys(), &rules).notices(None)
+    }
+
+    fn pattern(text: &str) -> Fixture {
+        Fixture::new().file("proc/sys/kernel/core_pattern", text)
+    }
+
+    #[test]
+    fn crashes_the_kernel_gives_to_another_reporter_are_its_to_tell() {
+        let told = notices(&pattern(SYSTEMD), AppCrash::On);
+        assert_eq!((told.state, told.by), (CrashState::Told, None));
+        assert_eq!(
+            notices(&Fixture::new(), AppCrash::On).state,
+            CrashState::Told,
+            "not known"
+        );
+        for (text, by) in [
+            ("|/usr/share/apport/apport -p%p -s%s", "Apport"),
+            ("|/usr/libexec/abrt-hook-ccpp %s %c", "ABRT"),
+        ] {
+            let on = notices(&pattern(text), AppCrash::On);
+            assert_eq!((on.state, on.by.as_deref()), (CrashState::Quiet, Some(by)));
+            let always = notices(&pattern(text), AppCrash::Always);
+            assert_eq!(always.state, CrashState::Unseen, "a promise that could not be kept");
+        }
+        for elsewhere in ["core", "|/usr/bin/false %p"] {
+            let on = notices(&pattern(elsewhere), AppCrash::On);
+            assert_eq!((on.state, on.by), (CrashState::Unseen, None), "{elsewhere}");
+        }
+        assert_eq!(notices(&pattern(SYSTEMD), AppCrash::Off).state, CrashState::Off);
+        let off = Alerts {
+            enabled: false,
+            ..Alerts::default()
+        };
+        assert_eq!(
+            Reporters::new(pattern(SYSTEMD).sys(), &off).notices(None).state,
+            CrashState::Off
+        );
+    }
+
+    #[test]
+    fn a_program_that_follows_the_journal_for_crashes_tells_of_them() {
+        let id = format!("MESSAGE_ID={COREDUMP_ID}");
+        let root = |args: &[&str]| {
+            pattern(SYSTEMD).file("proc/70/cmdline", &args.join("\0")).file(
+                "proc/70/cgroup",
+                "0::/user.slice/user@1000.service/app.slice/desk-watch.service\n",
+            )
+        };
+        for args in [
+            ["/usr/bin/journalctl", "-f", "-n", "0", &id].as_slice(),
+            &["journalctl", "--user", "--follow", "-t", "systemd-coredump"],
+            &["journalctl", "-fn0", &id],
+        ] {
+            let on = notices(&root(args), AppCrash::On);
+            assert_eq!(
+                (on.state, on.by.as_deref()),
+                (CrashState::Quiet, Some("desk-watch.service")),
+                "{args:?}"
+            );
+            let always = notices(&root(args), AppCrash::Always);
+            assert_eq!((always.state, always.by.is_some()), (CrashState::Told, true));
+        }
+        for args in [
+            ["journalctl", "-f"].as_slice(),
+            &["journalctl", "-n", "5", &id],
+            &["grep", "-f", "x", &id],
+        ] {
+            assert_eq!(notices(&root(args), AppCrash::On).state, CrashState::Told, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_unit_about_crashes_counts() {
+        for name in [
+            "drkonqi-coredump-launcher.socket",
+            "update-notifier-crash.path",
+            "desk-crash-watch.service",
+        ] {
+            assert!(waits_for_crashes(name), "{name}");
+        }
+        for name in [
+            "crashplan.service",
+            "app-game-crash-4242.scope",
+            "drkonqi-coredump-cleanup.timer",
+            "pipewire.socket",
+        ] {
+            assert!(!waits_for_crashes(name), "{name}");
+        }
+    }
+}

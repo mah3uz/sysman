@@ -86,6 +86,19 @@ impl Crashes {
         }
     }
 
+    #[cfg(test)]
+    pub fn at(sys: Sys, uid: u32) -> Self {
+        Self {
+            sys,
+            uid,
+            home: "/home/ana".into(),
+            data: ["/home/ana/.local/share", "/usr/share", "/var/lib/flatpak/exports/share"]
+                .map(PathBuf::from)
+                .to_vec(),
+            path: vec!["/usr/bin".into()],
+        }
+    }
+
     pub fn app(&self, e: &Entry) -> Option<App> {
         if e.get("MESSAGE_ID") != Some(ids::COREDUMP) || !fresh((e.t_us / 1_000_000) as i64) {
             return None;
@@ -419,8 +432,309 @@ impl Told {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::*;
+    use crate::testutil::Fixture;
+
+    const FIREFOX: &str = "/usr/lib/firefox/firefox";
+
+    fn entry(name: &str, exec: &str, more: &str) -> String {
+        format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nName[de]=x\nExec={exec}\n{more}\n[Desktop Action a]\nName=New Window\nExec=other\n"
+        )
+    }
+
+    struct Machine {
+        root: Fixture,
+        crashes: Crashes,
+    }
+
+    impl Machine {
+        /// A computer with some apps, each started in another of the usual ways.
+        fn new() -> Self {
+            let app = |id: &str| format!("usr/share/applications/{id}.desktop");
+            let root = Fixture::new()
+                .file(&app("firefox"), &entry("Firefox", "firefox %u", ""))
+                .file("usr/bin/firefox", "#!/bin/sh\nexec /usr/lib/firefox/firefox \"$@\"\n")
+                .file("usr/lib/firefox/firefox", "ELF")
+                .file("usr/lib/firefox/firefox-probe", "ELF")
+                .file(&app("web"), &entry("Web", "env A=b \"web\" --new-window %U", ""))
+                .file(
+                    "opt/web/start",
+                    "#!/bin/bash\nHERE=$(dirname $0)\nexec \"$HERE/web\" $@\n",
+                )
+                .file("opt/web/web", "ELF")
+                .file("opt/web/web-helper", "ELF")
+                .file(
+                    &app("org.example.Notes"),
+                    &entry("Notes", "/usr/bin/notes-applet-long", ""),
+                )
+                .file("usr/bin/notes-applet-long", "#!/usr/bin/python3\nimport notes\n")
+                .file("usr/bin/python3", "ELF")
+                .file("usr/bin/bash", "ELF")
+                .file(&app("office"), &entry("Office", "office %U", ""))
+                .file(&app("office-writer"), &entry("Writer", "office --writer %U", ""))
+                .file("usr/bin/office", "ELF")
+                .file(&app("menu"), &entry("Menu", "bash -c \"menu | run\"", ""))
+                .file(&app("shot"), &entry("Shot", "shot open %f", ""))
+                .file("usr/bin/shot", "ELF")
+                .file(&app("top"), &entry("Top", "top", "Terminal=true"))
+                .file("usr/bin/top", "ELF")
+                .file(&app("part"), &entry("Part", "part", "NoDisplay=true"))
+                .file("usr/bin/part", "ELF")
+                .file(&app("gone"), &entry("Gone", "gone", ""))
+                .file(
+                    "home/ana/.local/share/applications/gone.desktop",
+                    "[Desktop Entry]\nHidden=true\n",
+                )
+                .file("usr/bin/gone", "ELF")
+                .file(
+                    "home/ana/.local/share/applications/mine.desktop",
+                    &entry("Mine", "/home/ana/apps/mine", ""),
+                )
+                .file("home/ana/apps/mine", "ELF")
+                .file(
+                    "home/ana/.local/share/applications/dev.desktop",
+                    &entry("Dev", "/home/ana/src/dev/target/debug/dev", ""),
+                )
+                .file("home/ana/src/dev/target/debug/dev", "ELF")
+                .file("home/ana/src/dev/target/CACHEDIR.TAG", "")
+                .file("home/ana/.git/HEAD", "")
+                .file(
+                    "var/lib/flatpak/exports/share/applications/org.example.Draw.desktop",
+                    &entry(
+                        "Draw",
+                        "/usr/bin/flatpak run org.example.Draw @@u %u @@",
+                        "X-Flatpak=org.example.Draw",
+                    ),
+                )
+                .file("tmp/t/firefox", "ELF")
+                .file("proc/stat", "btime 1000\n");
+            symlink("../../opt/web/start", root.path().join("usr/bin/web")).unwrap();
+            let crashes = Crashes::at(root.sys(), 1000);
+            Self { root, crashes }
+        }
+
+        fn told(&self, exe: &str, comm: &str, more: &[(&str, &str)]) -> Option<App> {
+            self.crashes.app(&crash(unix_now() as i64, exe, comm, more))
+        }
+
+        fn name(&self, exe: &str, comm: &str) -> Option<String> {
+            self.told(exe, comm, &[]).map(|a| a.name)
+        }
+
+        fn process(&self, pid: u32, parent: u32, exe: &str, comm: &str, started: i64) {
+            let dir = self.root.path().join(format!("proc/{pid}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            symlink(exe, dir.join("exe")).unwrap();
+            // SAFETY: sysconf has no preconditions.
+            let ticks = started * unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+            let stat = format!("{pid} ({comm}) S {parent} {} {ticks} 0", ["0"; 17].join(" "));
+            std::fs::write(dir.join("stat"), stat).unwrap();
+        }
+    }
+
+    pub fn crash(t: i64, exe: &str, comm: &str, more: &[(&str, &str)]) -> Entry {
+        let mut fields: BTreeMap<String, String> = [
+            ("MESSAGE_ID", ids::COREDUMP),
+            ("_SYSTEMD_UNIT", "systemd-coredump@3-48300-0.service"),
+            ("COREDUMP_UID", "1000"),
+            ("COREDUMP_COMM", comm),
+            ("COREDUMP_EXE", exe),
+        ]
+        .iter()
+        .chain(more)
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        fields.insert("__CURSOR".into(), format!("{t}{exe}"));
+        Entry {
+            t_us: t as u64 * 1_000_000,
+            fields,
+        }
+    }
+
+    #[test]
+    fn an_app_is_known_however_its_menu_entry_starts_it() {
+        let m = Machine::new();
+        for (exe, comm, name) in [
+            (FIREFOX, "GeckoMain", "Firefox"),
+            ("/opt/web/web", "web-main", "Web"),
+            ("/usr/bin/python3", "notes-applet-lo", "Notes"),
+            ("/usr/bin/office", "office", "Office"),
+            ("/usr/bin/shot", "shot", "Shot"),
+            ("/home/ana/apps/mine", "mine", "Mine"),
+            // replaced by an update while it ran
+            ("/usr/lib/firefox/firefox (deleted)", "firefox", "Firefox"),
+        ] {
+            assert_eq!(m.name(exe, comm).as_deref(), Some(name), "{exe}");
+        }
+        let unit = [("COREDUMP_USER_UNIT", "app-flatpak-org.example.Draw-4242.scope")];
+        let draw = m.told("/app/bin/draw", "draw", &unit).unwrap();
+        assert_eq!(
+            (draw.name.as_str(), draw.program.as_str()),
+            ("Draw", "flatpak:org.example.Draw")
+        );
+        assert_eq!(m.told("/usr/bin/bash", "bash", &unit), None, "a shell in its sandbox");
+    }
+
+    #[test]
+    fn what_is_no_app_of_the_menu_is_not_told() {
+        // on a developer's machine these are nearly all crashes there are
+        let m = Machine::new();
+        for (exe, comm, why) in [
+            (
+                "/tmp/t/firefox",
+                "firefox",
+                "a test in a temporary folder that has an app's name",
+            ),
+            (
+                "/home/ana/src/dev/target/debug/dev",
+                "dev",
+                "a build, though the menu has it",
+            ),
+            ("/home/ana/src/x/build/probe", "probe", "no entry"),
+            ("/usr/bin/bash", "sh", "a shell that a script started"),
+            (
+                "/usr/bin/bash",
+                "bash",
+                "the program of an entry that is about something else",
+            ),
+            ("/usr/bin/python3", "python3", "any script"),
+            ("/usr/bin/top", "top", "the terminal shows it"),
+            ("/usr/bin/part", "part", "a part of the desktop"),
+            ("/usr/bin/gone", "gone", "the user took it out of the menu"),
+            ("/usr/lib/firefox/firefox-probe", "firefox-probe", "Firefox goes on"),
+            ("/opt/web/web-helper", "web-helper", "so does this"),
+            ("relative", "firefox", "no path"),
+        ] {
+            assert_eq!(m.told(exe, comm, &[]), None, "{exe}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_crash_of_another_user_or_one_only_claimed_is_not_told() {
+        let m = Machine::new();
+        assert!(m.told(FIREFOX, "firefox", &[]).is_some());
+        assert_eq!(m.told(FIREFOX, "firefox", &[("COREDUMP_UID", "1001")]), None);
+        // any program can log these fields, but not from that unit
+        assert_eq!(
+            m.told(FIREFOX, "firefox", &[("_SYSTEMD_UNIT", "user@1000.service")]),
+            None
+        );
+        assert_eq!(m.told(FIREFOX, "firefox", &[("MESSAGE_ID", ids::UNIT_FAILURE)]), None);
+    }
+
+    #[test]
+    fn a_crash_read_late_or_from_before_the_clock_was_set_back_is_no_news() {
+        let m = Machine::new();
+        let now = unix_now() as i64;
+        let told = |t| m.crashes.app(&crash(t, FIREFOX, "firefox", &[])).is_some();
+        assert!(told(now - FRESH_S + 5));
+        assert!(!told(now - FRESH_S - 5));
+        assert!(
+            !told(now + 6 * 3600),
+            "yesterday's crash, when the clock was six hours ahead"
+        );
+    }
+
+    #[test]
+    fn a_tab_that_crashes_is_not_the_browser() {
+        let m = Machine::new();
+        m.process(70, 1, FIREFOX, "firefox", 10);
+        m.process(71, 1, "/usr/bin/bash", "bash", 10);
+        let child_of = |pid: u32| {
+            let status = format!("Name:\tfirefox\nPid:\t90\nPPid:\t{pid}\n");
+            m.told(FIREFOX, "firefox", &[("COREDUMP_PROC_STATUS", &status)])
+        };
+        assert_eq!(child_of(70), None);
+        assert!(child_of(71).is_some());
+        assert!(child_of(99).is_some(), "its parent is gone as well");
+    }
+
+    #[test]
+    fn a_name_is_one_short_line_whatever_the_file_says() {
+        let root = Fixture::new()
+            .file(
+                "usr/share/applications/x.desktop",
+                &entry(&format!("a\u{202e}\u{7}b{}", "c".repeat(500)), "x", ""),
+            )
+            .file("usr/bin/x", "ELF");
+        let m = Machine {
+            crashes: Crashes::at(root.sys(), 1000),
+            root,
+        };
+        let name = m.name("/usr/bin/x", "x").unwrap();
+        assert!(
+            name.starts_with("a  bccc") && name.chars().count() == NAME_MAX,
+            "{name:?}"
+        );
+    }
+
+    #[test]
+    fn running_again_means_started_after_the_crash() {
+        let m = Machine::new();
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        let again = |exe, comm| runs_again(&m.root.sys(), uid, exe, comm, 1500);
+        m.process(70, 1, FIREFOX, "firefox", 100);
+        assert!(!again(FIREFOX, "firefox"), "another window that was there before");
+        m.process(71, 70, FIREFOX, "firefox", 600);
+        assert!(!again(FIREFOX, "firefox"), "a new tab of that one");
+        m.process(72, 1, "/usr/bin/python3", "other", 600);
+        assert!(!again("/usr/bin/python3", "notes-applet-lo"), "another script");
+        m.process(73, 1, FIREFOX, "firefox", 600);
+        assert!(again(FIREFOX, "firefox"));
+        assert!(!runs_again(&m.root.sys(), uid + 1, FIREFOX, "firefox", 1500));
+        assert!(!runs_again(&m.root.sys(), uid, "", "firefox", 1500));
+    }
+
+    #[test]
+    fn a_program_is_told_once_a_day_also_around_midnight() {
+        const HOUR: i64 = 3600;
+        let midnight = 1_800_000_000 / 86400 * 86400;
+        let mut told = Told::default();
+        let noted = |t: i64| {
+            let mut told = Told::default();
+            told.note(FIREFOX, t, TimeZone::UTC);
+            Told::read(Some(&serde_json::to_string(&told).unwrap()))
+        };
+        assert!(!told.lately(FIREFOX, midnight, TimeZone::UTC));
+        let mut told = noted(midnight + 10 * HOUR);
+        assert!(told.lately(FIREFOX, midnight + 23 * HOUR, TimeZone::UTC));
+        assert!(
+            !told.lately("/opt/other/firefox", midnight + 11 * HOUR, TimeZone::UTC),
+            "another of that name"
+        );
+        assert!(
+            !told.lately(FIREFOX, midnight + 24 * HOUR, TimeZone::UTC),
+            "the next day"
+        );
+        let mut told = noted(midnight - 60);
+        assert!(
+            told.lately(FIREFOX, midnight + 60, TimeZone::UTC),
+            "two minutes later is no new day"
+        );
+        assert_eq!(Told::read(Some("{broken")), Told::default());
+    }
+
+    #[test]
+    fn a_clock_set_back_neither_tells_again_nor_keeps_it_quiet_for_a_year() {
+        let (now, year, day) = (1_800_000_000, 365 * 86400, 86400);
+        let mut told = Told::default();
+        told.note(FIREFOX, now + year, TimeZone::UTC);
+        assert!(told.lately(FIREFOX, now, TimeZone::UTC));
+        assert!(!told.lately(FIREFOX, now + day, TimeZone::UTC));
+    }
+
+    #[test]
+    fn what_was_told_does_not_name_the_program() {
+        // it outlives a delete of the history by up to a day
+        let mut told = Told::default();
+        told.note(FIREFOX, 1_800_000_000, TimeZone::UTC);
+        assert!(!serde_json::to_string(&told).unwrap().contains("firefox"));
+    }
 
     #[test]
     #[ignore = "reads this machine's journal"]
