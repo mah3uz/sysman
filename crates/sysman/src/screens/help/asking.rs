@@ -11,7 +11,7 @@ use super::assistant::Assistant;
 use super::picture;
 use super::{Asked, Fold, Keeping, Next, POLL, Question, Reply, Tried, moment};
 use crate::data::cases::{self, Case};
-use crate::data::cause::{self, Start};
+use crate::data::cause;
 use crate::data::logs::now_us;
 
 const KEPT_QUESTIONS: usize = 20;
@@ -30,8 +30,6 @@ impl Drop for Search {
 #[derive(Default)]
 pub struct Asking {
     pub asked: Vec<Asked>,
-    /// While its words stand in the field unchanged, asking again is still about the same thing.
-    pub about: Option<(String, Start)>,
     pub question: SharedString,
     pub words: SharedString,
     pub round: u64,
@@ -67,11 +65,7 @@ impl Assistant {
             keeping: None,
             open: BTreeSet::new(),
         });
-        talk.question = next
-            .about
-            .as_ref()
-            .map_or_else(SharedString::default, |a| a.0.clone().into());
-        talk.about = next.about;
+        talk.question = SharedString::default();
         talk.round += 1;
         self.search(cx);
         cx.notify();
@@ -86,8 +80,6 @@ impl Assistant {
     }
 
     pub fn type_question(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        // an emptied field starts afresh
-        self.talk.about.take_if(|_| text.is_empty());
         self.talk.question = text;
         cx.notify();
     }

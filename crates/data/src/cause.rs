@@ -70,8 +70,6 @@ pub enum Start {
     },
     Moment(u64),
     Words(String),
-    /// The user's words about a moment.
-    WordsAt(String, u64),
     /// A line of the log. It stays somebody else's text, never words of the user.
     Line(AskedLine),
 }
@@ -478,7 +476,6 @@ fn find_with(
     let moment = match start {
         Start::Moment(t) => Some(*t),
         Start::Thing { at_us, .. } => *at_us,
-        Start::WordsAt(_, t) => Some(*t),
         Start::Line(line) => line.at_us,
         Start::Words(_) => None,
     };
@@ -549,7 +546,7 @@ impl<'a> Look<'a> {
                 vec![unit.unwrap_or(0)]
             }
             Start::Thing { thing, .. } => of_thing(&world, thing).into_iter().collect(),
-            Start::Words(text) | Start::WordsAt(text, _) => {
+            Start::Words(text) => {
                 words = words::understand(text, &world, areas);
                 // the small word list is the narrower one: "wifi" is not about a cable
                 let area = words
@@ -581,7 +578,7 @@ impl<'a> Look<'a> {
             }
         };
         let symptom = |s| words.symptoms.contains(&s);
-        if matches!(start, Start::Words(_) | Start::WordsAt(..))
+        if matches!(start, Start::Words(_))
             && (symptom(Symptom::StartUp)
                 || symptom(Symptom::Hot)
                 || (asked.is_empty() && (words.whole || !words.symptoms.is_empty())))

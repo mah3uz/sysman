@@ -191,7 +191,7 @@ impl Help {
             .children(marked(cx))
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
-                    this.ask(CHANGES, Question::Changes, None, None, cx);
+                    this.ask(CHANGES, Question::Changes, None, cx);
                 })
                 .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );

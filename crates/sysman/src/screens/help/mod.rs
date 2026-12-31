@@ -60,7 +60,6 @@ const COLUMN: f32 = 860.;
 /// A question can be a whole log, and its answer has to be in sight.
 const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
-const FILLED: usize = 300;
 const CHANGES: &str = "What changed since yesterday?";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +104,6 @@ struct Next {
     said: SharedString,
     question: Question,
     before: Option<Rc<Before>>,
-    about: Option<(String, Start)>,
 }
 
 /// What waits until the user agrees to end the talk.
@@ -304,9 +302,6 @@ impl Help {
             let talks = a.talking.as_ref().is_some_and(|t| t.ending().is_none());
             let typed = if talks { &mut a.talk.words } else { &mut a.talk.question };
             let had = !std::mem::take(typed).is_empty();
-            if had && !talks {
-                a.talk.about = None;
-            }
             cx.notify();
             had
         })
@@ -358,9 +353,7 @@ impl Help {
         let Some((said, start)) = question::of_link(link, now_us()) else {
             return false;
         };
-        // the field takes one line
-        let about = (!said.contains('\n') && said.chars().count() <= FILLED).then(|| (said.clone(), start.clone()));
-        self.ask(said, Question::Cause(start), None, about, cx);
+        self.ask(said, Question::Cause(start), None, cx);
         true
     }
 
@@ -369,26 +362,12 @@ impl Help {
         if text.is_empty() {
             return;
         }
-        let about = self.assistant.update(cx, |a, _| a.talk.about.take());
-        if let Some((said, start)) = about {
-            if said.trim() == text {
-                let about = Some((said.clone(), start.clone()));
-                self.ask(said, Question::Cause(start), None, about, cx);
-                return;
-            }
-            // edited, it is still about the same moment
-            if let Some(us) = moment(&start).filter(|_| !only_changes(text)) {
-                let start = Start::WordsAt(text.to_owned(), us);
-                self.ask(text.to_owned(), Question::Cause(start), None, None, cx);
-                return;
-            }
-        }
         let question = if only_changes(text) {
             Question::Changes
         } else {
             Question::Cause(Start::Words(text.to_owned()))
         };
-        self.ask(text.to_owned(), question, None, None, cx);
+        self.ask(text.to_owned(), question, None, cx);
     }
 
     fn ask(
@@ -396,14 +375,12 @@ impl Help {
         said: impl Into<SharedString>,
         question: Question,
         before: Option<Rc<Before>>,
-        about: Option<(String, Start)>,
         cx: &mut Context<Self>,
     ) {
         let next = Next {
             said: said.into(),
             question,
             before,
-            about,
         };
         self.leave_talk(Pending::Ask(Box::new(next)), cx);
     }
@@ -464,7 +441,7 @@ impl Help {
             at_us: asked.at_us,
         };
         let question = asked.question.clone();
-        self.ask("Check again", question, Some(Rc::new(before)), None, cx);
+        self.ask("Check again", question, Some(Rc::new(before)), cx);
     }
 
     pub fn start_over(&mut self, cx: &mut Context<Self>) {
@@ -640,7 +617,7 @@ fn moment(start: &Start) -> Option<u64> {
     match start {
         Start::Thing { at_us, .. } => *at_us,
         Start::Line(line) => line.at_us,
-        Start::Moment(us) | Start::WordsAt(_, us) => Some(*us),
+        Start::Moment(us) => Some(*us),
         Start::Words(_) => None,
     }
 }

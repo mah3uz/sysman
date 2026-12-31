@@ -458,7 +458,7 @@ fn another_program_cannot_bring_a_log_entry_or_a_time() {
 }
 
 #[gpui::test]
-fn an_edited_question_is_still_about_the_same_moment_and_back_returns(cx: &mut TestAppContext) {
+fn a_question_that_was_asked_leaves_the_field_empty_for_the_next_and_back_returns(cx: &mut TestAppContext) {
     ask_about(&[WELL]);
     let (shell, cx) = test_window(cx);
     cx.update(|_, cx| navigate(Tab::Services, View::Main, Link::default(), cx));
@@ -474,14 +474,13 @@ fn an_edited_question_is_still_about_the_same_moment_and_back_returns(cx: &mut T
         let help = help(&shell, cx);
         help.read_with(cx, |help, cx| help.input.as_ref().unwrap().read(cx).value().to_string())
     };
-    assert_eq!(field(cx), first[0].said.as_ref(), "it stands there to be edited");
+    assert_eq!(field(cx), "", "it stands in the talk above");
 
-    help(&shell, cx).update(cx, |help, cx| help.ask_words("why is there no sound", cx));
+    cx.simulate_input("why is there no sound");
+    assert_eq!(field(cx), "why is there no sound");
+    cx.simulate_keystrokes("enter");
     wait(cx);
-    assert_eq!(
-        asked(&shell, cx)[1].question,
-        Question::Cause(Start::WordsAt("why is there no sound".into(), AT))
-    );
+    assert_eq!(asked(&shell, cx)[1].said.as_ref(), "why is there no sound");
     assert_eq!(field(cx), "");
 
     cx.update(|_, cx| crate::ui::shell::step(gpui::NavigationDirection::Back, cx));
