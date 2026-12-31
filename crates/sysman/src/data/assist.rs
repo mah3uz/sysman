@@ -419,8 +419,7 @@ impl Assist {
         Err((attached, notice))
     }
 
-    /// A message that was stopped before it was sent, or one with files that failed or that waited when the assistant broke
-    /// down; the oldest first. To be asked after each [`Assist::poll`] and each [`Assist::stop`].
+    /// What was not sent or failed, the oldest first. To be asked after each [`Assist::poll`] and [`Assist::stop`].
     pub fn take_back(&mut self) -> Option<Draft> {
         if self.returned.is_empty() {
             return None;
@@ -496,8 +495,7 @@ impl Assist {
         }
     }
 
-    /// Stops what the assistant does now, and before it runs too. No message that still waits is sent: it comes back with
-    /// [`Assist::take_back`]. A command that was allowed goes on; see [`Assist::stop_command`].
+    /// Also before it runs. What waits comes back; a command that was allowed goes on, see [`Assist::stop_command`].
     pub fn stop(&mut self) {
         self.stopped = true;
         if let Some(talk) = &self.talk {

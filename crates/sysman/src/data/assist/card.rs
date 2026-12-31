@@ -1232,6 +1232,21 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_took_the_place_of_another_after_the_question_does_not_start() {
+        let mut scene = Scene::new();
+        scene.ground.around.folders.push("/usr/bin".into());
+        let Some(Act::Command { command, starts, .. }) = scene.command("ls").1 else {
+            panic!()
+        };
+        assert!(still_as_shown(&command, &starts, &scene.ground));
+        fs::write(scene.at("bin/ls"), "").unwrap();
+        assert!(
+            !still_as_shown(&command, &starts, &scene.ground),
+            "the card did not name it"
+        );
+    }
+
+    #[test]
     fn a_change_to_a_file_shows_what_is_there_and_not_what_the_agent_says() {
         let scene = Scene::new();
         fs::write(scene.at("a"), "one\ntwo\n").unwrap();

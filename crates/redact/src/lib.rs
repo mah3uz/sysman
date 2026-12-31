@@ -1586,7 +1586,9 @@ fn hook(bytes: &[u8]) -> Option<Range<usize>> {
     let mut public = public.iter();
     let mut at = host.len();
     for piece in path.split(|b| matches!(b, b'/' | b'\\')) {
-        let version = piece.strip_prefix(b"v").is_some_and(|n| n.iter().all(u8::is_ascii_digit));
+        let version = piece
+            .strip_prefix(b"v")
+            .is_some_and(|n| n.iter().all(u8::is_ascii_digit));
         if !piece.is_empty() && !version {
             match public.next() {
                 Some(name) if piece == name.as_bytes() => {}
@@ -1608,7 +1610,10 @@ fn token(bytes: &[u8]) -> Option<usize> {
         return (run(&bytes[..bytes.len().min(40)], is_dashed) == 39).then_some(39);
     }
     if let Some(rest) = bytes.strip_prefix(b"SG.") {
-        let (id, value) = (run(rest, is_dashed), rest.get(23..).map_or(0, |value| run(value, is_dashed)));
+        let (id, value) = (
+            run(rest, is_dashed),
+            rest.get(23..).map_or(0, |value| run(value, is_dashed)),
+        );
         return (id == 22 && rest[22] == b'.' && value == 43).then_some(3 + 22 + 1 + 43);
     }
     let found = |list: &[(&str, usize)], part: fn(u8) -> bool| {
@@ -2083,7 +2088,10 @@ mod tests {
             for hide in [line, setting] {
                 assert_eq!(hide(&format!("found {secret} here")), "found *** here");
                 assert_eq!(hide(&format!("{{\"note\":\"{secret}\"}}")), "{\"note\":\"***\"}");
-                assert_eq!(hide(&format!("https://h.example/{secret}/x")), "https://h.example/***/x");
+                assert_eq!(
+                    hide(&format!("https://h.example/{secret}/x")),
+                    "https://h.example/***/x"
+                );
             }
         }
     }
@@ -2091,7 +2099,10 @@ mod tests {
     #[test]
     fn a_private_key_in_base64_is_removed_and_a_certificate_is_not() {
         for kind in ["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "] {
-            let key = base64(&format!("-----BEGIN {kind}PRIVATE KEY-----\n{}", "MIIEvQIBADAN\n".repeat(20)));
+            let key = base64(&format!(
+                "-----BEGIN {kind}PRIVATE KEY-----\n{}",
+                "MIIEvQIBADAN\n".repeat(20)
+            ));
             assert!(key.as_bytes().starts_with(ENCODED_KEY));
             for hide in [line, setting] {
                 assert_eq!(hide(&format!("    client-key-data: {key}")), "    client-key-data: ***");
@@ -2106,7 +2117,11 @@ mod tests {
                 assert_eq!(hide(&text), text, "everybody may know it");
             }
         }
-        kept(&["app LS0tLS1CRUdJTi", "app LS0tLS1CRUdJTiBQUklWQVRF", "app LS0tLS1CRUdJTi=="]);
+        kept(&[
+            "app LS0tLS1CRUdJTi",
+            "app LS0tLS1CRUdJTiBQUklWQVRF",
+            "app LS0tLS1CRUdJTi==",
+        ]);
     }
 
     fn base64(text: &str) -> String {
@@ -2140,7 +2155,10 @@ mod tests {
                 "{\"u\":\"https:\\/\\/hooks.slack.com\\/services\\/T0\\/B0\\/aB3\"}",
                 "{\"u\":\"https:\\/\\/hooks.slack.com\\/services\\/***\"}",
             ),
-            ("GET Hooks.Slack.com/services/T0/B0/aB3", "GET Hooks.Slack.com/services/***"),
+            (
+                "GET Hooks.Slack.com/services/T0/B0/aB3",
+                "GET Hooks.Slack.com/services/***",
+            ),
         ] {
             assert_eq!(line(text), want);
             assert_eq!(setting(text), want);
@@ -2164,7 +2182,9 @@ mod tests {
         for title in ["CERTIFICATE", "PUBLIC KEY", "PGP PUBLIC KEY BLOCK", "OPENVPN"] {
             assert!(!begins_key(&format!("-----BEGIN {title}-----")), "{title}");
         }
-        assert!(begins_key("-----BEGIN CERTIFICATE----- -----BEGIN RSA PRIVATE KEY-----"));
+        assert!(begins_key(
+            "-----BEGIN CERTIFICATE----- -----BEGIN RSA PRIVATE KEY-----"
+        ));
     }
 
     #[test]
