@@ -87,7 +87,7 @@ impl Ended {
                 "It ended with code {code}, which a shell gives when signal {} ended a program.",
                 code - 128
             ),
-            Self::Code(code) => format!("It ended with code {code}."),
+            Self::Code(code) => format!("It ended with code {code}, which mostly means that something did not work."),
             Self::Signal(signal) => format!("Signal {signal} ended it."),
             Self::OutOfMemory => "Linux ended it or a part of it because memory ran out.".into(),
             Self::Stopped => "You stopped it.".into(),

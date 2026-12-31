@@ -2,6 +2,7 @@ use gpui::{
     ClipboardItem, Context, Div, InteractiveElement, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, px, relative,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
@@ -244,7 +245,8 @@ fn fact_card(fact: Fact, cx: &gpui::App) -> Div {
                 .when(!known, |d| d.text_color(t.text_secondary))
                 .child(fact.value),
         )
-        .child(caption(fact.means, cx));
+        .child(caption(fact.means, cx))
+        .test_support();
     div().min_w_0().child(card)
 }
 
@@ -279,6 +281,7 @@ fn runs(outcome: &Outcome, kept: &Kept, cx: &gpui::App) -> Div {
         .id("measure-dots")
         .role(Role::Image)
         .aria_label(format!("One dot for each run: {said}"))
+        .test_support()
         .relative()
         .mx(rem_px(DOT / 2.))
         .h(rem_px(DOT + 8.))

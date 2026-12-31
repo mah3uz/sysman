@@ -2,6 +2,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, Sizable};
@@ -75,6 +76,7 @@ impl Measure {
                         .child(value),
                 )
                 .child(caption(means, cx))
+                .test_support()
         };
         let numbers = going.now.as_ref();
         let processor = numbers.map(|n| n.user_us.and_then(|user| Ok(user + n.system_us?)));
