@@ -396,6 +396,15 @@ fn each_option_of_a_command_is_an_argument_of_its_tool() {
 }
 
 #[test]
+fn what_a_library_prints_or_a_child_reads_is_not_the_protocol() {
+    let mut agent = Agent::agreed();
+    agent.ask(1, "ping", json!({}));
+    let end = |fd: u32| std::fs::read_link(format!("/proc/{}/fd/{fd}", agent.child.id())).unwrap();
+    assert_eq!(end(0).to_str(), Some("/dev/null"));
+    assert_eq!(end(1), end(2), "standard output is standard error");
+}
+
+#[test]
 fn between_calls_it_sleeps_and_keeps_nothing_open() {
     let mut agent = Agent::agreed();
     for tool in ["sysman_services", "sysman_now", "sysman_logs", "sysman_changes"] {

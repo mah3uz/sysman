@@ -1,4 +1,4 @@
-use std::io::{PipeReader, PipeWriter};
+use std::io::PipeWriter;
 use std::time::Instant;
 
 use sysman_data::logs::fake::entry;
@@ -37,7 +37,7 @@ fn made_up(command: Command, options: Options) -> Result<Report, String> {
 
 struct Client {
     to: PipeWriter,
-    from: BufReader<PipeReader>,
+    from: Receiver<String>,
 }
 
 impl Client {
@@ -50,10 +50,9 @@ impl Client {
             answer: made_up,
         });
         thread::spawn(move || serve(server, BufReader::new(input)));
-        let mut client = Self {
-            to,
-            from: BufReader::new(from),
-        };
+        let (line, lines) = mpsc::channel();
+        thread::spawn(move || BufReader::new(from).lines().try_for_each(|l| line.send(l.unwrap())));
+        let mut client = Self { to, from: lines };
         client.ask(0, "initialize", json!({"protocolVersion": WITH_BATCHES}));
         client.read();
         client
@@ -80,8 +79,7 @@ impl Client {
     }
 
     fn read(&mut self) -> Value {
-        let mut line = String::new();
-        self.from.read_line(&mut line).unwrap();
+        let line = self.from.recv_timeout(Duration::from_secs(10)).expect("an answer");
         serde_json::from_str(&line).unwrap()
     }
 }
