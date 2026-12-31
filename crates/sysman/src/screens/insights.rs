@@ -1,3 +1,5 @@
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -605,6 +607,7 @@ impl Insights {
             cx,
         )
         .id(("callout", i))
+        .map(|d| menu_by_key(stop(d, format!("{}: {}", insight.title, insight.detail), t.blue)))
         .cursor_pointer()
         .hover(|d| d.bg(tint.opacity(0.13)))
         .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
@@ -703,6 +706,10 @@ impl Insights {
                     let at_us = (e.t.max(0.) * 1e6) as u64;
                     div()
                         .id(("pressure-event", i))
+                        .map(|d| {
+                            let name = format!("{}, memory pressure {}", clock(e.t, "%H:%M:%S"), band_label(e.band));
+                            menu_by_key(stop(d, name, t.blue))
+                        })
                         .flex()
                         .flex_row()
                         .items_center()
@@ -817,6 +824,7 @@ impl Insights {
         };
         div()
             .id(("growth", i))
+            .map(|d| menu_by_key(stop(d, format!("{} keeps growing", g.comm), t.blue)))
             .flex()
             .flex_col()
             .gap(rem_px(8.))
@@ -973,6 +981,7 @@ impl Insights {
         let (feed, comm) = (self.feed.clone(), c.comm.clone());
         div()
             .id(("consumer", i))
+            .map(|d| stop(d, c.comm.clone(), t.blue))
             .flex()
             .flex_row()
             .items_center()

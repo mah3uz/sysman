@@ -1,5 +1,7 @@
 mod health;
 
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -821,6 +823,11 @@ impl Network {
         let name = a.name.to_owned();
         let summary = div()
             .id(("adapter", i))
+            .map(|d| {
+                let state = if a.connected { "connected" } else { "down" };
+                let name = format!("{}, {}, {state}", a.name, a.kind.label());
+                menu_by_key(stop(d, name, t.blue)).aria_expanded(expanded)
+            })
             .flex()
             .flex_row()
             .items_start()

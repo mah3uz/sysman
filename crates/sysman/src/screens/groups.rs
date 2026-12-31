@@ -1,3 +1,6 @@
+use crate::ui::widgets::ring::stop;
+use crate::ui::widgets::rows::menu_by_key;
+use gpui_base::TestSupportExt as _;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -682,7 +685,13 @@ impl Groups {
         hairline(
             div()
                 .id(("group", i))
-                .map(|d| crate::ui::widgets::ring::stop(d, format!("{}, {detail}", group.name), t.blue))
+                .map(|d| {
+                    menu_by_key(crate::ui::widgets::ring::stop(
+                        d,
+                        format!("{}, {detail}", group.name),
+                        t.blue,
+                    ))
+                })
                 .aria_selected(selected)
                 .flex()
                 .flex_col()
@@ -871,6 +880,7 @@ impl Groups {
                 .xsmall()
                 .icon(Icon::new(IconName::Plus))
                 .label("Add")
+                .accessibility_label(format!("Add group {}", s.group.name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = this.suggestions.get(k) {
                         let group = s.group.clone();
@@ -1516,6 +1526,7 @@ impl Editor {
                             d.bg(t.card_hover).text_color(t.text_secondary)
                         }
                     })
+                    .map(|d| stop(d, "Negate this condition", t.blue).aria_selected(row.not))
                     .child("NOT")
                     .tooltip(|window, cx| Tooltip::new("Negate this condition").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1725,11 +1736,13 @@ impl Render for Editor {
                     .items_center()
                     .justify_center()
                     .when(selected, |d| d.border_2().border_color(t.text))
+                    .map(|d| stop(d, format!("{c:?}"), t.blue).aria_selected(selected))
                     .child(dot(colour(c, t), 14.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.colour = c;
                         cx.notify();
                     }))
+                    .test_support()
             }));
         div()
             .flex()
