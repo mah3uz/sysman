@@ -15,13 +15,11 @@ fn item(id: String, name: String) -> Item {
         .by(Removal::Empty)
 }
 
-/// The folder the home Trash stands in.
 pub(super) fn data(env: &Env) -> Result<PathBuf, String> {
     env.folder("XDG_DATA_HOME", ".local/share")?
         .ok_or_else(|| "There is no folder for the Trash.".into())
 }
 
-/// Why `seen` can't be moved to the home Trash.
 pub(super) fn refuses(env: &Env, seen: &[Seen]) -> Option<String> {
     let data = match data(env) {
         Ok(data) => data,
@@ -32,7 +30,6 @@ pub(super) fn refuses(env: &Env, seen: &[Seen]) -> Option<String> {
     other.then(|| hold::ELSEWHERE.into())
 }
 
-/// Every place where a Trash of the user's may be, with the disk's top for those outside home.
 pub(super) fn places(env: &Env) -> (Vec<(PathBuf, Option<PathBuf>)>, Option<String>) {
     let mut out = Vec::new();
     let mut unknown = None;

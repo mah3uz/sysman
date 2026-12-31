@@ -80,7 +80,6 @@ impl Id {
     }
 }
 
-/// What was listed: the folder, and for the Trash each thing in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Seen {
     pub id: Id,
@@ -124,7 +123,6 @@ fn why(e: Errno) -> String {
     .into()
 }
 
-/// The folder above and the name, for a path written in the one plain way.
 pub(super) fn parts(path: &Path) -> Result<(&Path, &OsStr), String> {
     let plain: PathBuf = path.components().collect();
     let odd = !path.is_absolute()
@@ -195,7 +193,6 @@ struct Look<'a> {
     linked: HashSet<u64>,
 }
 
-/// Looks at everything inside and returns its size, or why it may not be touched.
 pub(super) fn inspect(held: &Held, uid: u32, no_profile: bool, stop: &Stop) -> Result<u64, String> {
     let dir = openat(&held.dir, ".", LIST, Mode::empty()).map_err(why)?;
     let top = fstat(&dir).map_err(why)?;
@@ -250,7 +247,6 @@ impl Look<'_> {
     }
 }
 
-/// The home Trash, held open.
 pub(super) struct Bin {
     files: OwnedFd,
     info: OwnedFd,
@@ -260,7 +256,6 @@ pub(super) const ELSEWHERE: &str =
     "The Trash is on another disk, or another part of this one, so moving it there would copy it and free nothing.";
 
 impl Bin {
-    /// `data` is the folder the Trash stands in; what is missing of the Trash is made.
     pub(super) fn open(data: &Path, uid: u32, item: &Id) -> Result<Self, String> {
         let data = openat2(CWD, data, HOLD, Mode::empty(), NO_LINKS).map_err(|e| format!("The Trash: {}", why(e)))?;
         let trash = Self::part(&data, "Trash", uid, item)?;
@@ -356,7 +351,6 @@ pub(super) struct Emptied {
     pub left: Vec<(PathBuf, String)>,
 }
 
-/// Every name in the Trash at `path`, to tell later what was there when it was shown.
 pub(super) fn listed(path: &Path) -> Vec<(OsString, Id)> {
     let files = path.join("files");
     let Ok(dir) = openat(CWD, &files, LIST, Mode::empty()) else {
@@ -417,7 +411,6 @@ pub(super) struct Remover<'a> {
     pub uid: u32,
     pub dev: u64,
     pub stop: &'a Stop<'a>,
-    /// Everything that went, at any depth.
     pub gone: u64,
 }
 
@@ -431,7 +424,6 @@ impl Remover<'_> {
         Ok(())
     }
 
-    /// Goes on past what can't be removed and returns the first reason.
     pub(super) fn remove(&mut self, dir: &OwnedFd, name: &OsStr, depth: usize) -> Result<(), String> {
         self.stop.check()?;
         let found = match stat(dir, name) {

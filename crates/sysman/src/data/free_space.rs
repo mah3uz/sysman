@@ -49,7 +49,6 @@ pub enum Removal {
     },
     /// The user's own files: `paths` may be moved to the Trash.
     Trash,
-    /// `paths` is a Trash, and what is in it may be removed for good.
     Empty,
     /// A tool that sysman may run itself, with these words after its name.
     Tool {
@@ -121,7 +120,6 @@ impl Disk {
     }
 }
 
-/// Which rule offered an item; the same rule is asked again before anything happens to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Thumbnails,
@@ -153,9 +151,7 @@ pub struct Item {
     /// The program that uses it is running now.
     pub running: bool,
     pub program: Option<String>,
-    /// Why sysman would not do it, found while looking.
     pub refused: Option<String>,
-    /// The folder of the project it belongs to.
     pub project: Option<PathBuf>,
     place: Option<Place>,
     seen: Vec<hold::Seen>,
@@ -239,7 +235,6 @@ pub fn nothing_worth(items: &[Item]) -> bool {
     items.iter().all(|i| i.bytes.is_some()) && totals(items).all() < WORTH
 }
 
-/// Each disk that has something to free, once.
 pub fn disks(items: &[Item]) -> Vec<&Disk> {
     let mut out: Vec<&Disk> = Vec::new();
     for disk in items.iter().filter_map(|i| i.disk.as_ref()) {
@@ -258,7 +253,6 @@ pub struct Project<'a> {
     pub bytes: u64,
 }
 
-/// Build folders under the project they belong to, the largest first.
 pub fn projects(items: &[Item]) -> Vec<Project<'_>> {
     let mut out: Vec<Project> = Vec::new();
     for item in items {
@@ -288,11 +282,9 @@ pub enum Part {
     Whole,
     /// The item has other folders too, which would go with it.
     OneOf,
-    /// The path is somewhere inside the item.
     Inside,
 }
 
-/// The item a path of the Disk Map belongs to.
 pub fn item_at<'a>(items: &'a [Item], path: &Path) -> Option<(&'a Item, Part)> {
     let all = items.iter().flat_map(|item| item.paths.iter().map(move |p| (item, p)));
     // one item can lie inside another, and the nearest is the one that is meant
@@ -414,7 +406,6 @@ struct Env {
 }
 
 impl Env {
-    /// This computer as it is now.
     fn here(cancel: Arc<AtomicBool>) -> Self {
         Self {
             root: PathBuf::from("/"),

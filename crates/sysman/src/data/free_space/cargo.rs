@@ -17,13 +17,11 @@ use super::{Env, find_files::shown};
 const ANSWER: u64 = 16 << 20;
 const SAID: u64 = 16 << 10;
 const POLL: Duration = Duration::from_millis(10);
-/// How long a tool has to end by itself once it is asked to.
 const GRACE: Duration = Duration::from_secs(5);
 /// Written by cargo into every build folder it makes.
 const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 const ELSEWHERE: [&str; 3] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
 
-/// The one command that cleans `folder`, the build folder of the project above it.
 pub(super) fn words(folder: &Path) -> Vec<OsString> {
     let manifest = folder.with_file_name("Cargo.toml");
     let words: [&OsStr; 6] = [
@@ -37,7 +35,6 @@ pub(super) fn words(folder: &Path) -> Vec<OsString> {
     words.map(OsStr::to_owned).to_vec()
 }
 
-/// Checks that cargo would clean `folder` and nothing else.
 pub(super) fn check(env: &Env, folder: &Path, stop: &Stop) -> Result<(), String> {
     let project = folder.parent().ok_or("It has no project.")?;
     let manifest = project.join("Cargo.toml");
@@ -131,7 +128,6 @@ fn asked(env: &Env, folder: &Path, project: &Path, manifest: &Path, stop: &Stop)
 pub(super) struct Ended {
     pub ok: bool,
     stdout: Vec<u8>,
-    /// The first thing it complained about, as plain text.
     pub said: String,
 }
 

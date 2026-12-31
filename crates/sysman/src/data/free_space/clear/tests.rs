@@ -433,7 +433,7 @@ fn what_is_only_partly_removed_is_not_called_untouched() {
     f.write(&format!("{TRASH}/files/folder/closed/b"), 10);
     let bin = item(&f, "trash");
     let closed = f.path(&format!("{TRASH}/files/folder/closed"));
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
     let done = one(&f, &bin);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(done.outcome, Outcome::Partly, "{done:?}");
@@ -853,7 +853,6 @@ fn the_screen_finds_its_disks_projects_and_places() {
     let big = format!("build:{}", f.path("home/big/node_modules").display());
     assert_eq!(at("home/big/node_modules"), Some((big.clone(), Part::Whole)));
     assert_eq!(at("home/big/node_modules/x"), Some((big, Part::Inside)));
-    // ticking this one would take `b` with it
     assert_eq!(at("home/.cache/a"), Some(("cache:other".into(), Part::OneOf)));
     assert_eq!(at("home/big"), None);
     let mut outer = Item::new("outer", "outer", super::super::Group::ComesBack);
@@ -870,7 +869,6 @@ fn the_screen_finds_its_disks_projects_and_places() {
     assert!(!nothing_worth(&large), "what could not be measured may be large");
 }
 
-/// Runs `test` again where it may attach disks of its own; true inside.
 fn in_own_namespace(test: &str) -> bool {
     if std::env::var_os("SYSMAN_TEST_NAMESPACE").is_some() {
         return true;

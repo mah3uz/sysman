@@ -7,25 +7,18 @@ use super::{Item, Removal};
 pub enum Way {
     /// sysman does it; only these can be ticked.
     Itself,
-    /// A command for the person to run.
     Command,
-    /// In the program that owns it.
     Program,
     ByItself,
 }
 
-/// How an item goes, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handling {
     pub way: Way,
-    /// It can be put back afterwards.
     pub undo: bool,
-    /// For a narrow column.
     pub short: String,
     pub text: String,
-    /// To show, and to copy where the person runs it.
     pub command: Option<String>,
-    /// Why it can't be ticked now, though sysman could do it.
     pub blocked: Option<String>,
 }
 

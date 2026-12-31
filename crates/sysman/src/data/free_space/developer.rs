@@ -19,7 +19,6 @@ struct Tool {
     var: &'static str,
     base: Base,
     parts: &'static [&'static str],
-    /// The programs that read and write it.
     programs: &'static [&'static str],
     /// The tool's own way, when it is installed.
     command: Option<(&'static str, &'static str)>,
@@ -138,7 +137,6 @@ pub(super) fn claimed(env: &Env) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether `path` is still one that a tool keeps downloads in, and whether that tool is at work.
 pub(super) fn owner(env: &Env, path: &Path) -> Option<bool> {
     let tool = TOOLS.iter().find(|tool| {
         let folder = find(env, tool).ok().flatten();

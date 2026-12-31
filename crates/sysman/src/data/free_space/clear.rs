@@ -78,7 +78,6 @@ impl Step {
         self.does == Does::Trash
     }
 
-    /// "You can put it back." or "Can't be undone."
     pub fn promise(&self) -> &'static str {
         if self.undo() {
             "You can put it back."
@@ -87,7 +86,6 @@ impl Step {
         }
     }
 
-    /// Stands before the paths or the command.
     pub fn text(&self) -> String {
         match &self.does {
             Does::Trash if self.paths.len() == 1 => "This folder moves to the Trash:".into(),
@@ -104,7 +102,6 @@ impl Step {
         }
     }
 
-    /// While it runs.
     pub fn working(&self) -> String {
         match &self.does {
             Does::Tool { program, .. } => format!("{program} is at work"),
@@ -147,17 +144,14 @@ impl Plan {
         &self.steps
     }
 
-    /// The name of what was ticked but will not happen, and why.
     pub fn left_out(&self) -> &[(String, String)] {
         &self.left_out
     }
 
-    /// Up to this much comes free at once.
     pub fn at_once(&self) -> u64 {
         self.sum(false)
     }
 
-    /// Up to this much comes free when the Trash is emptied.
     pub fn in_trash(&self) -> u64 {
         self.sum(true)
     }
@@ -171,11 +165,8 @@ impl Plan {
 pub enum Outcome {
     Cleared,
     InTrash,
-    /// Some of it; `left` says what is not and why.
     Partly,
-    /// Nothing was removed; `left` says why.
     Left,
-    /// It was stopped before its turn.
     NotBegun,
 }
 
@@ -184,7 +175,6 @@ pub struct Done {
     pub outcome: Outcome,
     /// Measured on the disk; `None` when nothing should come free or it could not be measured.
     pub freed: Option<u64>,
-    /// Up to this much waits in the Trash.
     pub in_trash: u64,
     pub left: Vec<(PathBuf, String)>,
     pub text: String,
@@ -260,7 +250,6 @@ impl Drop for Clearing {
     }
 }
 
-/// Carries out `plan` in the background, looking at each thing again right before.
 pub fn start(plan: Plan) -> Clearing {
     start_with(plan, Env::here)
 }
@@ -346,12 +335,10 @@ fn later(disk: &Disk) -> bool {
     LATER.contains(&disk.fstype.as_str())
 }
 
-/// Clearly less than what was expected.
 fn short(freed: u64, expected: u64) -> bool {
     freed < expected - expected / 20
 }
 
-/// The space after a moment for the disk to give it back.
 fn settled(step: &Step, before: Space, expected: u64, now: &AtomicBool) -> Space {
     let slow = step.disk.as_ref().is_some_and(later);
     let limit = Duration::from_millis(if slow { 4000 } else { 300 });
@@ -376,7 +363,6 @@ fn not_begun() -> Done {
     }
 }
 
-/// What a step did, before anything is measured.
 #[derive(Debug, Default)]
 struct Did {
     removed: bool,
@@ -436,7 +422,6 @@ fn less(step: &Step) -> String {
     format!("Less than it could have been, probably because {because}.")
 }
 
-/// A folder that passed every check, held open.
 struct Ready {
     held: Held,
     bytes: u64,
@@ -474,7 +459,6 @@ impl Step {
         did
     }
 
-    /// Everything that was true when `path` was listed has to be true still.
     fn check(&self, env: &Env, path: &Path, seen: &Seen, stop: &Stop) -> Result<Ready, String> {
         hold::parts(path)?;
         self.offered(env, path)?;
@@ -502,7 +486,6 @@ impl Step {
         Ok(Ready { held, bytes })
     }
 
-    /// The rule that listed `path` is asked again.
     fn offered(&self, env: &Env, path: &Path) -> Result<(), String> {
         const BUSY: &str = "A program that uses it is running now.";
         const GONE: &str = "It is no longer a folder that sysman would offer.";
@@ -638,7 +621,6 @@ impl Step {
     }
 }
 
-/// Neither home nor any other folder with things of its own may be inside.
 fn keeps_nothing_else(env: &Env, path: &Path) -> Result<(), String> {
     let home = env.home()?;
     let real = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);

@@ -113,7 +113,6 @@ fn known_by(name: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.folder == name)
 }
 
-/// The program that `folder` is the cache of is running, or something has a file in it open.
 pub(super) fn running(env: &Env, folder: &Path) -> bool {
     let name = find_files::shown(folder.file_name().unwrap_or_default());
     env.programs.holds(folder)
