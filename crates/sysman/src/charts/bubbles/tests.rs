@@ -171,7 +171,7 @@ mod moving {
 
     fn shown(folder: &str, items: &Bubbles, still: bool) -> Show {
         Show {
-            folder: PathBuf::from(folder),
+            folder: (PathBuf::from(folder), 0),
             items: items.clone(),
             growing: false,
             pointed: None,

@@ -31,7 +31,7 @@ use gpui_kit_assets::IconName;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::charts::bubbles::{Bubbles, Stage, Way};
+use crate::charts::bubbles::{Bubbles, REST, Stage, Way};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{self, DIR, FOLD, Kind, OTHER_FS, ROOT, Scan, Tree, classify};
 use crate::data::live::Live;
@@ -49,7 +49,7 @@ use crate::ui::widgets::state::{self, State};
 use crate::ui::widgets::text::footnote;
 use crate::ui::widgets::toolbar;
 use blocks::{Colour, SceneCache, Tile};
-use level::{Item, Level};
+use level::{Item, Level, Place};
 use scanning::Growth;
 use tables::{Col, KindTotals, RowsKey};
 
@@ -192,7 +192,7 @@ struct Learned {
 }
 
 struct Shown {
-    key: (usize, u32, bool),
+    key: (usize, Place, bool),
     level: Rc<Level>,
     bubbles: Bubbles,
 }
@@ -212,11 +212,12 @@ pub struct DiskMap {
     mode: Mode,
     colour: Colour,
     zoom: u32,
-    trail: (Vec<u32>, usize),
+    /// How often the smaller items of the open folder were opened.
+    depth: usize,
+    trail: (Vec<Place>, usize),
     selected: Option<u32>,
     /// The row of the smaller items is selected, which is no node of the tree.
     on_rest: bool,
-    unfolded: bool,
     pointed: Option<(Over, Item)>,
     /// What the rail shows: the selection, kept through the rail's slide out after a deselect.
     shown: Option<u32>,
@@ -285,10 +286,10 @@ impl DiskMap {
             mode: Mode::named(mode.as_deref()),
             colour: dev_colour(),
             zoom: ROOT,
-            trail: (vec![ROOT], 0),
+            depth: 0,
+            trail: (vec![(ROOT, 0)], 0),
             selected: None,
             on_rest: false,
-            unfolded: false,
             pointed: None,
             shown: None,
             refusal: None,
@@ -372,8 +373,8 @@ impl DiskMap {
         self.tree = tree;
         self.learned = None;
         let open = self.tree.as_ref().map_or(ROOT, |t| level::start(t));
-        self.enter(open);
-        self.trail = (vec![open], 0);
+        self.enter((open, 0));
+        self.trail = (vec![(open, 0)], 0);
         self.select(None, cx);
         self.shown = None;
         self.learn(cx);
@@ -384,7 +385,7 @@ impl DiskMap {
                     let mut kids = tree.node(at).children.iter().copied();
                     kids.find(|k| tree.name(*k) == name).unwrap_or(at)
                 };
-                self.enter(path.split('/').fold(open, under));
+                self.enter((path.split('/').fold(open, under), 0));
             }
             if self.dev_select {
                 let biggest = tree.largest(tree.files(), 1).first().copied();
@@ -501,25 +502,26 @@ impl DiskMap {
         if mode == Mode::Map
             && let (Some(tree), Some(id)) = (&self.tree, self.selected.filter(|id| *id != ROOT))
         {
-            let folder = tree.node(id).parent;
-            self.zoom_to(folder, cx);
+            // the first opening lists them all, also what has its bubble further down
+            let (folder, depth) = level::home(tree, id);
+            self.go_to((folder, depth.min(1)), cx);
             self.pick(Item::Node(id), ScrollStrategy::Center, cx);
         }
         cx.notify();
     }
 
-    fn enter(&mut self, node: u32) {
-        self.zoom = node;
-        self.unfolded = false;
+    fn enter(&mut self, place: Place) {
+        (self.zoom, self.depth) = place;
         self.pointed = None;
         self.hover.set(None);
         self.list.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    fn travel(&mut self, node: u32, cx: &mut Context<Self>) {
+    fn travel(&mut self, place: Place, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else { return };
-        let from = self.zoom;
-        if node == from {
+        let (from, depth) = (self.zoom, self.depth);
+        let node = place.0;
+        if place == (from, depth) {
             return;
         }
         let step = |outer: u32, inner: u32| {
@@ -528,9 +530,17 @@ impl DiskMap {
             line.get(at + 1).copied()
         };
         let (inward, outward) = (step(from, node), step(node, from));
-        self.enter(node);
+        self.enter(place);
         self.select(None, cx);
-        if let Some(child) = inward {
+        if node == from {
+            let deeper = place.1 > depth;
+            self.stage
+                .borrow_mut()
+                .go(if deeper { Way::In(REST) } else { Way::Out(REST) });
+            if !deeper {
+                self.pick(Item::Rest, ScrollStrategy::Center, cx);
+            }
+        } else if let Some(child) = inward {
             self.stage.borrow_mut().go(Way::In(child));
         } else if let Some(child) = outward {
             self.stage.borrow_mut().go(Way::Out(child));
@@ -540,38 +550,45 @@ impl DiskMap {
     }
 
     fn zoom_to(&mut self, node: u32, cx: &mut Context<Self>) {
-        if node == self.zoom {
+        self.go_to((node, 0), cx);
+    }
+
+    fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        if place == (self.zoom, self.depth) {
             return;
         }
         let (trail, at) = &mut self.trail;
         trail.truncate(*at + 1);
-        trail.push(node);
+        trail.push(place);
         *at += 1;
-        self.travel(node, cx);
+        self.travel(place, cx);
     }
 
     fn retrace(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(at) = self.trail.1.checked_add_signed(by)
-            && let Some(node) = self.trail.0.get(at).copied()
+            && let Some(place) = self.trail.0.get(at).copied()
         {
             self.trail.1 = at;
-            self.travel(node, cx);
+            self.travel(place, cx);
         }
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        if let Some(tree) = &self.tree
+        if self.depth > 0 {
+            self.go_to((self.zoom, self.depth - 1), cx);
+        } else if let Some(tree) = &self.tree
             && self.zoom != ROOT
         {
-            let parent = tree.node(self.zoom).parent;
-            self.zoom_to(parent, cx);
+            let outer = level::home(tree, self.zoom);
+            self.go_to(outer, cx);
         }
     }
 
     fn level(&mut self, tree: &Arc<Tree>) -> (Rc<Level>, Bubbles) {
-        let key = (tree_key(tree), self.zoom, self.learned.is_some());
+        let place = (self.zoom, self.depth);
+        let key = (tree_key(tree), place, self.learned.is_some());
         if self.level.as_ref().is_none_or(|l| l.key != key) {
-            let level = Rc::new(Level::of(tree, self.zoom));
+            let level = Rc::new(Level::of(tree, place));
             let fills = self.learned.as_ref().map_or(&[][..], |l| &l.fills);
             let bubbles = Rc::new(level.bubbles(tree, fills));
             self.level = Some(Shown { key, level, bubbles });
@@ -599,7 +616,6 @@ impl DiskMap {
                 self.on_rest = true;
             }
         }
-        self.unfolded |= row >= level.rows(false);
         self.list.scroll_to_item(row, scroll);
     }
 
@@ -607,10 +623,7 @@ impl DiskMap {
         match item {
             Item::Node(id) if self.tree.as_ref().is_some_and(|t| t.openable(id)) => self.zoom_to(id, cx),
             Item::Node(_) => {}
-            Item::Rest => {
-                self.unfolded = !self.unfolded;
-                cx.notify();
-            }
+            Item::Rest => self.go_to((self.zoom, self.depth + 1), cx),
         }
     }
 
@@ -666,12 +679,15 @@ impl DiskMap {
             let patched = Arc::new(patched);
             diskmap::store(patched.clone());
             let parent = tree.node(id).parent;
-            let gone = |n: &u32| tree.lineage(*n).contains(&id);
-            if gone(&self.zoom) {
-                self.enter(parent);
+            let gone = |n: u32| tree.lineage(n).contains(&id);
+            if gone(self.zoom) {
+                self.enter((parent, 0));
             }
-            if self.trail.0.iter().any(gone) {
-                self.trail = (vec![self.zoom], 0);
+            while self.depth > 0 && Level::of(&patched, (self.zoom, self.depth)).len() == 0 {
+                self.depth -= 1;
+            }
+            if self.trail.0.iter().any(|(n, _)| gone(*n)) {
+                self.trail = (vec![(self.zoom, self.depth)], 0);
             }
             self.tree = Some(patched);
             self.learn(cx);
@@ -872,7 +888,9 @@ impl DiskMap {
                     known.toggle(cx);
                 }
             }
-            "escape" if self.chosen().is_some() && (!map || self.zoom == ROOT) => self.select(None, cx),
+            "escape" if self.chosen().is_some() && (!map || (self.zoom, self.depth) == (ROOT, 0)) => {
+                self.select(None, cx)
+            }
             "escape" => self.back(cx),
             "backspace" if map => self.back(cx),
             _ => {}

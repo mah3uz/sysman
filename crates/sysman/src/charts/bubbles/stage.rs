@@ -30,7 +30,8 @@ pub enum Way {
 }
 
 pub struct Show {
-    pub folder: PathBuf,
+    /// With how often its smaller items were opened.
+    pub folder: (PathBuf, usize),
     pub items: Bubbles,
     pub growing: bool,
     pub pointed: Option<u32>,
@@ -41,7 +42,7 @@ pub struct Show {
 }
 
 struct Scene {
-    folder: PathBuf,
+    folder: (PathBuf, usize),
     items: Bubbles,
     placed: Placed,
     labels: Vec<Label>,

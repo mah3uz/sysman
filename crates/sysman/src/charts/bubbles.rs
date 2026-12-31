@@ -9,7 +9,7 @@ pub use stage::{Show, Stage, Way, bubbles};
 
 pub const REST: u32 = u32::MAX;
 
-const MOST: usize = 24;
+pub const MOST: usize = 24;
 const LEAST_SHARE: f64 = 0.002;
 const MARGIN: f32 = 0.05;
 const LOOSE: f32 = 0.88;

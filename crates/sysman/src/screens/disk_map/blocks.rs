@@ -347,7 +347,7 @@ impl DiskMap {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(self.path_bar(tree, None, cx))
+            .child(self.path_bar(tree, None, None, cx))
             .child(
                 div().flex_1().min_h_0().px(rem_px(14.)).pb(rem_px(8.)).child(
                     canvas(

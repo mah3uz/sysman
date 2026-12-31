@@ -681,8 +681,8 @@ that is turned off, and a past range reads those records in the same list.
   selected together. A bubble or list icon has the colour of the kind that fills
   more than half of the item, and none when no kind does. What is too small (under
   0.2 %, or past the 24 largest) is one bubble and one row, "N smaller items",
-  which unfolds in the list. It opens at the first folder that has more than one
-  thing in it.
+  which opens as a folder does, with a bubble and a row for each of them. The map
+  opens at the first folder that has more than one thing in it.
 - Opening a folder grows its bubble to the whole and going up shrinks it back,
   from where it is when turned round midway; nothing moves when the desktop asks
   for reduced motion. Bubbles are placed once per folder and size, and nothing

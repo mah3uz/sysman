@@ -139,7 +139,7 @@ impl DiskMap {
             return page.child(state::reading(format!("Listing {path}…"), cx)).child(foot);
         }
         let show = Show {
-            folder: growth.path.clone(),
+            folder: (growth.path.clone(), 0),
             items: growth.items.clone(),
             growing: true,
             pointed: None,

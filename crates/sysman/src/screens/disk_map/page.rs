@@ -15,7 +15,7 @@ use gpui_kit_assets::IconName;
 
 use super::details::BADGES;
 use super::kinds::{icon, kind_colour, tint};
-use super::level::{Item, Level};
+use super::level::{Item, Level, Place};
 use super::{DiskMap, Learned, Over, counted, modified_text, now_s, root_name, share};
 use crate::charts::bubbles::{Bubble, Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
@@ -215,12 +215,12 @@ impl DiskMap {
                 state::state(State::Nothing, "This folder is empty", path, cx)
             };
             return page
-                .child(self.path_bar(tree, None, cx))
+                .child(self.path_bar(tree, Some(&level), None, cx))
                 .child(empty)
                 .child(self.strip(tree, &level, narrow, cx));
         }
         let (list, map) = (!narrow || !self.bubbles_only, !narrow || self.bubbles_only);
-        page.child(self.path_bar(tree, narrow.then_some(self.bubbles_only), cx))
+        page.child(self.path_bar(tree, Some(&level), narrow.then_some(self.bubbles_only), cx))
             .child(
                 div()
                     .flex_1()
@@ -236,7 +236,13 @@ impl DiskMap {
             .child(self.strip(tree, &level, narrow, cx))
     }
 
-    pub(super) fn path_bar(&self, tree: &Tree, bubbles_only: Option<bool>, cx: &Context<Self>) -> Div {
+    pub(super) fn path_bar(
+        &self,
+        tree: &Tree,
+        level: Option<&Level>,
+        bubbles_only: Option<bool>,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = theme(cx);
         let (trail, at) = (&self.trail.0, self.trail.1);
         let name = |id: u32| {
@@ -246,9 +252,10 @@ impl DiskMap {
                 tree.name(id).to_string()
             }
         };
-        let step = |id: &'static str, icon: IconName, to: Option<u32>, by: isize, word: &str| {
+        let step = |id: &'static str, icon: IconName, to: Option<Place>, by: isize, word: &str| {
             let tooltip = match to {
-                Some(to) => format!("{word} to {}", name(to)),
+                Some((id, 0)) => format!("{word} to {}", name(id)),
+                Some((id, _)) => format!("{word} to the smaller items in {}", name(id)),
                 None => word.to_string(),
             };
             Button::new(id)
@@ -265,13 +272,20 @@ impl DiskMap {
         let line = tree.lineage(self.zoom);
         let parts = crumbs(&line);
         let hidden = line.len().checked_sub(CRUMBS - 1).map(|i| line[i]);
-        let last = parts.len() - 1;
+        let small = level.filter(|_| self.depth > 0);
+        let last = small.is_none().then(|| parts.len() - 1);
         let open = tree.node(self.zoom);
-        let total = format!(
-            "{} in {}",
-            bytes(open.bytes as f64),
-            counted(open.items.saturating_sub(1))
-        );
+        let (size, count) = match small {
+            Some(level) => (level.total, level.len() as u64),
+            None => (open.bytes, open.items.saturating_sub(1)),
+        };
+        let total = format!("{} in {}", bytes(size as f64), counted(count));
+        let separator = || {
+            Icon::new(IconName::ChevronRight)
+                .size(rem_px(12.))
+                .flex_shrink_0()
+                .text_color(t.text_tertiary)
+        };
         bar(cx)
             .child(
                 div()
@@ -292,7 +306,7 @@ impl DiskMap {
                     .max_w(rem_px(260.))
                     .truncate()
                     .child(text);
-                let crumb = if i == last {
+                let crumb = if Some(i) == last {
                     crumb.font_weight(t.weight_semibold).text_color(t.text)
                 } else {
                     ring(crumb, t.blue)
@@ -302,15 +316,19 @@ impl DiskMap {
                         .hover(|d| d.text_color(t.text).bg(t.card_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.zoom_to(id, cx)))
                 };
-                let sep = (i > 0).then(|| {
-                    Icon::new(IconName::ChevronRight)
-                        .size(rem_px(12.))
-                        .flex_shrink_0()
-                        .text_color(t.text_tertiary)
-                        .into_any_element()
-                });
+                let sep = (i > 0).then(|| separator().into_any_element());
                 sep.into_iter().chain([crumb.into_any_element()])
             }))
+            .when_some(small, |d, level| {
+                d.child(separator()).child(
+                    div()
+                        .px(rem_px(4.))
+                        .truncate()
+                        .font_weight(t.weight_semibold)
+                        .text_color(t.text)
+                        .child(level.name()),
+                )
+            })
             .child(div().flex_1())
             .map(|d| match bubbles_only {
                 None => d
@@ -346,20 +364,19 @@ impl DiskMap {
     }
 
     fn items(&self, tree: &Arc<Tree>, level: Rc<Level>, cx: &Context<Self>) -> Div {
-        let (tree, learned, unfolded) = (tree.clone(), self.learned.clone(), self.unfolded);
+        let (tree, learned) = (tree.clone(), self.learned.clone());
         let (chosen, pointed) = (self.chosen(), self.pointed);
-        let count = level.rows(unfolded);
+        let count = level.rows();
         let this = cx.entity().downgrade();
         let clears = |item| known(&tree, item, cx).is_some_and(|k| k.ticks());
         let boxes = (0..count).filter_map(|i| level.item(i)).any(clears);
         let build = move |range: Range<usize>, _: &mut Window, cx: &mut App| {
             let made = range.filter_map(|i| {
                 let item = level.item(i)?;
-                let mut look = look(&tree, learned.as_deref(), &level, item, unfolded);
+                let mut look = look(&tree, learned.as_deref(), &level, item);
                 let known = known(&tree, item, cx);
                 look.front = boxes.then(|| known.as_ref().and_then(|k| k.tick_in_list(chosen == Some(item), cx)));
                 look.mark = known.map(|k| k.mark(cx));
-                // pointing at the bubble of the rest means its row, also while the rows below it are in sight
                 let lit = pointed.is_some_and(|(_, p)| p == item);
                 let (on_row, on_end, on_hover) = (this.clone(), this.clone(), this.clone());
                 let opens = look.end.is_some();
@@ -429,7 +446,7 @@ impl DiskMap {
         };
         let ticked = items.iter().filter(ticks).map(|b| b.key).collect();
         let show = Show {
-            folder: tree.path(self.zoom),
+            folder: (tree.path(self.zoom), self.depth),
             items,
             growing: false,
             pointed: bubble(self.pointed.map(|(_, i)| i)),
@@ -467,13 +484,10 @@ impl DiskMap {
             return self.select(None, cx);
         };
         match item {
-            Item::Node(id) if self.tree.as_ref().is_some_and(|t| t.openable(id)) => self.zoom_to(id, cx),
-            Item::Node(_) => self.pick(item, ScrollStrategy::Nearest, cx),
-            Item::Rest => {
-                self.unfolded = true;
-                self.bubbles_only = false;
-                self.pick(item, ScrollStrategy::Top, cx);
+            Item::Node(id) if !self.tree.as_ref().is_some_and(|t| t.openable(id)) => {
+                self.pick(item, ScrollStrategy::Nearest, cx)
             }
+            _ => self.open(item, cx),
         }
     }
 
@@ -491,7 +505,7 @@ impl DiskMap {
         };
         match key {
             Some(ListKey::Step(by)) => {
-                let count = level.rows(self.unfolded);
+                let count = level.rows();
                 let from = self.chosen().and_then(|item| level.row(item));
                 if let Some(item) = rows::step(from, count, by, |_| true).and_then(|row| level.item(row)) {
                     self.pick(item, ScrollStrategy::Nearest, cx);
@@ -523,23 +537,31 @@ impl DiskMap {
     fn strip(&self, tree: &Tree, level: &Level, narrow: bool, cx: &Context<Self>) -> Div {
         let t = theme(cx);
         let within = |bytes: u64, of: u64, name: &str| format!("{} of {name}", share(bytes, of));
-        if self.on_rest {
-            let facts = [
-                bytes(level.rest_bytes as f64),
-                within(level.rest_bytes, level.total, &self.name_of(tree, self.zoom)),
-            ];
-            let how = if self.unfolded {
-                "Each is too small for a bubble. Enter folds them away."
-            } else {
-                "Each is too small for a bubble. Enter lists them."
+        let opened = self.depth > 0 && self.selected.is_none();
+        if self.on_rest || opened {
+            let (name, size, how) = match opened {
+                true => (
+                    level.name(),
+                    level.total,
+                    "What was too small for a bubble among the larger ones.",
+                ),
+                false => (
+                    level.rest_name(),
+                    level.rest_bytes,
+                    "Each is too small for a bubble here. Enter opens them.",
+                ),
             };
+            let facts = [
+                bytes(size as f64),
+                within(size, tree.node(self.zoom).bytes, &self.name_of(tree, self.zoom)),
+            ];
             return item::strip(cx)
                 .child(
                     Icon::new(IconName::Ellipsis)
                         .size(rem_px(20.))
                         .text_color(t.text_secondary),
                 )
-                .child(item::told(level.rest_name(), facts.join(" · "), caption(how, cx), cx));
+                .child(item::told(name, facts.join(" · "), caption(how, cx), cx));
         }
         let id = self.selected.unwrap_or(self.zoom);
         let n = tree.node(id);
@@ -665,7 +687,7 @@ pub(super) fn bar(cx: &App) -> Div {
     )
 }
 
-fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item, unfolded: bool) -> Row {
+fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item) -> Row {
     let share = |bytes: u64| bytes as f32 / level.total.max(1) as f32;
     let id = match item {
         Item::Node(id) => id,
@@ -677,11 +699,7 @@ fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item, unfol
                 note: SharedString::default(),
                 size: bytes(level.rest_bytes as f64).into(),
                 share: share(level.rest_bytes),
-                end: Some(if unfolded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                }),
+                end: Some(IconName::ChevronRight),
                 counting: false,
                 front: None,
                 mark: None,

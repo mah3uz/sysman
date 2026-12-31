@@ -2,7 +2,7 @@ use gpui::SharedString;
 
 use super::compact;
 use super::kinds::{icon, tint};
-use crate::charts::bubbles::{Bubble, REST, own};
+use crate::charts::bubbles::{Bubble, MOST, REST, own};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{Kind, Tree};
 
@@ -12,8 +12,13 @@ pub(super) enum Item {
     Rest,
 }
 
+/// An open folder, and how often the smaller items in it were opened.
+pub(super) type Place = (u32, usize);
+
 #[derive(Debug, PartialEq)]
 pub(super) struct Level {
+    /// How often the smaller items were opened to get here; 0 is the folder itself.
+    depth: usize,
     kids: Vec<u32>,
     own: usize,
     pub total: u64,
@@ -21,13 +26,14 @@ pub(super) struct Level {
 }
 
 impl Level {
-    pub fn of(tree: &Tree, folder: u32) -> Self {
-        let kids = tree.node(folder).children.clone();
-        let sizes: Vec<u64> = kids.iter().map(|k| tree.node(*k).bytes).collect();
-        let sized = sizes.partition_point(|b| *b > 0);
-        let own = own(&sizes[..sized]);
+    pub fn of(tree: &Tree, (folder, depth): Place) -> Self {
+        let all = &tree.node(folder).children;
+        let sizes: Vec<u64> = all.iter().map(|k| tree.node(*k).bytes).collect();
+        let (from, own) = steps(&sizes).nth(depth).unwrap_or((all.len(), 0));
+        let sizes = &sizes[from..];
         Self {
-            kids,
+            depth,
+            kids: all[from..].to_vec(),
             own,
             total: sizes.iter().sum(),
             rest_bytes: sizes[own..].iter().sum(),
@@ -43,23 +49,17 @@ impl Level {
     }
 
     fn folds(&self) -> bool {
-        self.own > 0 && self.rest() > 0
+        self.depth == 0 && self.own > 0 && self.rest() > 0
     }
 
-    pub fn rows(&self, unfolded: bool) -> usize {
-        match self.folds() {
-            true if unfolded => self.kids.len() + 1,
-            true => self.own + 1,
-            false => self.kids.len(),
-        }
+    pub fn rows(&self) -> usize {
+        if self.folds() { self.own + 1 } else { self.kids.len() }
     }
 
     pub fn item(&self, row: usize) -> Option<Item> {
-        let fold = self.folds() as usize;
         match row {
-            row if row < self.own => self.kids.get(row).map(|k| Item::Node(*k)),
-            row if fold == 1 && row == self.own => Some(Item::Rest),
-            row => self.kids.get(row - fold).map(|k| Item::Node(*k)),
+            row if self.folds() && row >= self.own => (row == self.own).then_some(Item::Rest),
+            row => self.kids.get(row).map(|k| Item::Node(*k)),
         }
     }
 
@@ -68,7 +68,7 @@ impl Level {
             Item::Rest => self.folds().then_some(self.own),
             Item::Node(id) => {
                 let at = self.kids.iter().position(|k| *k == id)?;
-                Some(if at < self.own { at } else { at + self.folds() as usize })
+                (at < self.rows() && (at < self.own || !self.folds())).then_some(at)
             }
         }
     }
@@ -83,11 +83,13 @@ impl Level {
         }
     }
 
+    /// What the open smaller items are called together.
+    pub fn name(&self) -> SharedString {
+        named(self.kids.len(), "smaller")
+    }
+
     pub fn rest_name(&self) -> SharedString {
-        let count = compact(self.rest() as u64);
-        let small = if self.own > 0 { "smaller" } else { "small" };
-        let items = if self.rest() == 1 { "item" } else { "items" };
-        format!("{count} {small} {items}").into()
+        named(self.rest(), if self.own > 0 { "smaller" } else { "small" })
     }
 
     pub fn bubbles(&self, tree: &Tree, fills: &[Option<Kind>]) -> Vec<Bubble> {
@@ -107,6 +109,38 @@ impl Level {
         let rest = (self.rest_bytes > 0).then(|| rest(self.rest(), self.rest_bytes, self.rest_name()));
         kids.chain(rest).collect()
     }
+}
+
+fn named(count: usize, small: &str) -> SharedString {
+    let items = if count == 1 { "item" } else { "items" };
+    format!("{} {small} {items}", compact(count as u64)).into()
+}
+
+/// From which child on each depth of a folder is, and how many of those have a bubble of their own.
+fn steps(sizes: &[u64]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let sized = sizes.partition_point(|b| *b > 0);
+    let mut from = 0;
+    (0..).map_while(move |depth| {
+        let left = sizes.get(from..sized).unwrap_or_default();
+        let own = match own(left) {
+            // once opened, some have to show, or opening would never lead anywhere
+            0 if depth > 0 => left.len().min(MOST),
+            own => own,
+        };
+        let step = (from < sizes.len()).then_some((from, own));
+        from = if own == 0 && depth > 0 { sizes.len() } else { from + own };
+        step
+    })
+}
+
+/// Where an item has its own bubble, or where it is listed if it has no bytes.
+pub(super) fn home(tree: &Tree, id: u32) -> Place {
+    let folder = tree.node(id).parent;
+    let kids = &tree.node(folder).children;
+    let sizes: Vec<u64> = kids.iter().map(|k| tree.node(*k).bytes).collect();
+    let at = kids.iter().position(|k| *k == id).unwrap_or_default();
+    let depth = steps(&sizes).take_while(|(from, own)| from + own <= at).count();
+    (folder, depth.min(steps(&sizes).count().saturating_sub(1)))
 }
 
 pub(super) fn rest(many: usize, value: u64, name: SharedString) -> Bubble {
@@ -148,7 +182,7 @@ mod tests {
     fn the_rest_bubble_holds_exactly_what_has_no_bubble() {
         let sizes: Vec<u64> = [90_000, 40_000].into_iter().chain([20; 100]).collect();
         let tree = folder(&sizes);
-        let level = Level::of(&tree, 0);
+        let level = Level::of(&tree, (0, 0));
         let bubbles = level.bubbles(&tree, &[]);
         assert_eq!(bubbles.len(), 3);
         assert_eq!(bubbles[2].key, REST);
@@ -161,28 +195,61 @@ mod tests {
     fn every_bubble_has_a_row_and_every_row_a_bubble() {
         let sizes: Vec<u64> = [90_000, 40_000].into_iter().chain([20; 100]).collect();
         let tree = folder(&sizes);
-        let level = Level::of(&tree, 0);
-        assert_eq!(level.rows(false), 3, "the small ones are one row until it is opened");
-        assert_eq!(level.rows(true), 103);
-        for row in 0..level.rows(true) {
-            let item = level.item(row).unwrap();
-            assert_eq!(
-                level.row(item),
-                Some(row),
-                "the keys and the pointer agree on where it is"
-            );
-            assert!(level.bubble(item).is_some());
+        let level = Level::of(&tree, (0, 0));
+        assert_eq!(level.rows(), 3, "the small ones are one row until they are opened");
+        let opened = Level::of(&tree, (0, 1));
+        assert_eq!(opened.rows(), 100, "and then each has its own");
+        for level in [level, opened] {
+            for row in 0..level.rows() {
+                let item = level.item(row).unwrap();
+                assert_eq!(
+                    level.row(item),
+                    Some(row),
+                    "the keys and the pointer agree on where it is"
+                );
+                assert!(level.bubble(item).is_some());
+            }
+            assert_eq!(level.item(level.rows()), None);
         }
-        assert_eq!(level.item(103), None);
-        let small = level.item(50).unwrap();
-        assert_eq!(level.bubble(small), Some(REST), "a small one is shown in the rest");
+    }
+
+    #[test]
+    fn opening_the_smaller_items_again_and_again_shows_each_of_them_once() {
+        let mixed: Vec<u64> = [900_000, 40_000]
+            .into_iter()
+            .chain((1..200).rev())
+            .chain([0; 3])
+            .collect();
+        for sizes in [mixed, vec![7; 3_000], vec![0; 4], vec![5]] {
+            let tree = folder(&sizes);
+            let mut seen = Vec::new();
+            for depth in 0.. {
+                let level = Level::of(&tree, (0, depth));
+                let bubbles = level.bubbles(&tree, &[]);
+                let own = bubbles.iter().filter(|b| b.key != REST).map(|b| b.key);
+                seen.extend(own.inspect(|id| assert_eq!(home(&tree, *id), (0, depth))));
+                if level.rest_bytes == 0 {
+                    break;
+                }
+                assert!(depth < 200, "it leads nowhere");
+            }
+            let sized = sizes.iter().filter(|b| **b > 0).count() as u32;
+            assert_eq!(seen, (1..=sized).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn what_has_no_bytes_is_found_where_it_is_listed() {
+        let tree = folder(&[500, 0, 0]);
+        let (folder, depth) = home(&tree, 3);
+        assert!(Level::of(&tree, (folder, depth)).row(Item::Node(3)).is_some());
     }
 
     #[test]
     fn where_all_are_small_the_list_shows_them_at_once() {
         let tree = folder(&[7; 3_000]);
-        let level = Level::of(&tree, 0);
-        assert_eq!(level.rows(false), 3_000, "or the list would be a single row");
+        let level = Level::of(&tree, (0, 0));
+        assert_eq!(level.rows(), 3_000, "or the list would be a single row");
         assert_eq!(level.bubbles(&tree, &[]).len(), 1);
         assert_eq!(level.rest_name(), "3000 small items");
     }
@@ -190,11 +257,12 @@ mod tests {
     #[test]
     fn things_without_bytes_are_listed_and_have_no_bubble() {
         let tree = folder(&[500, 0, 0]);
-        let level = Level::of(&tree, 0);
-        assert_eq!(level.rows(true), 4);
+        let level = Level::of(&tree, (0, 0));
+        assert_eq!(level.rows(), 2);
+        assert_eq!(Level::of(&tree, (0, 1)).rows(), 2);
         assert_eq!(level.bubbles(&tree, &[]).len(), 1);
         let empty = folder(&[]);
-        assert_eq!(Level::of(&empty, 0).rows(false), 0);
+        assert_eq!(Level::of(&empty, (0, 0)).rows(), 0);
     }
 
     #[test]
