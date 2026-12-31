@@ -604,6 +604,7 @@ impl Shelf {
         let text = b.text.lines().take(TEXT_LINES).collect::<Vec<_>>().join("\n");
         hairline_bottom(div(), t)
             .id(("logs-mark", ix))
+            .map(|d| crate::ui::widgets::ring::stop(d, format!("Bookmark, {}: {}", b.source, if b.note.is_empty() { &b.text } else { &b.note }), t.blue))
             .w_full()
             .flex()
             .flex_col()

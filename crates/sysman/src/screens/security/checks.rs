@@ -240,6 +240,14 @@ impl grid::Rows for List {
         self.rebuild();
     }
 
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(check) = self.at(row) else {
+            return String::new();
+        };
+        let (label, state) = (check.kind.label(), self.shown(check).label());
+        format!("{label}, {state}, {}", check.found)
+    }
+
     fn cell(&self, row: usize, col: Col, cx: &mut Context<grid::State<Self>>) -> AnyElement {
         let Some(check) = self.at(row) else {
             return div().into_any_element();

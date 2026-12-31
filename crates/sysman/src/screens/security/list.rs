@@ -582,6 +582,15 @@ impl table::Rows for List {
         self.rebuild();
     }
 
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(line) = self.lines.get(row) else {
+            return String::new();
+        };
+        let what = blocked::say(line, &self.groups);
+        let (count, result) = (thousands(line.count as i64), line.result());
+        format!("{what}, {result}, {count} times, last {}", when(line.last_us))
+    }
+
     fn cell(&self, row: usize, col: Col, cx: &mut Context<State<Self>>) -> AnyElement {
         let Some(line) = self.lines.get(row) else {
             return div().into_any_element();

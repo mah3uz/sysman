@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use gpui::App;
 use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::model::{arrange, folder_of};
@@ -153,6 +154,17 @@ impl table::Rows for Files {
     fn set_sort(&mut self, sort: (Col, bool)) {
         self.sort = sort;
         self.arrange();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(hit) = self.hits.get(row) else {
+            return String::new();
+        };
+        let (name, folder) = (hit.name(), folder_of(&hit.path));
+        match hit.kind {
+            Some(EntryKind::Folder) => format!("{name}, a folder in {folder}"),
+            _ => format!("{name}, {}, in {folder}", bytes(hit.size as f64)),
+        }
     }
 
     fn cell(&self, row: usize, col: Col, cx: &mut Context<State<Self>>) -> AnyElement {

@@ -682,6 +682,8 @@ impl Groups {
         hairline(
             div()
                 .id(("group", i))
+                .map(|d| crate::ui::widgets::ring::stop(d, format!("{}, {detail}", group.name), t.blue))
+                .aria_selected(selected)
                 .flex()
                 .flex_col()
                 .gap(px(4.))

@@ -194,6 +194,8 @@ impl Logs {
         };
         div()
             .id(("logs-boot", i))
+            .map(|d| crate::ui::widgets::ring::stop(d, format!("Start of {}{}", model::clock(b.first_us, "%b %-d %H:%M", &self.tz), state.map_or(String::new(), |s| format!(", {s}"))), t.blue))
+            .aria_selected(selected)
             .flex()
             .flex_row()
             .gap(rem_px(8.))

@@ -21,6 +21,12 @@ pub fn press(control: Stateful<Div>, name: impl Into<SharedString>, colour: Hsla
     ring(control, colour).my(px(-1.)).role(Role::Button).aria_label(name.into())
 }
 
+/// For a block with a border or a shape of its own: named, a stop of Tab, and bordered while reached by keyboard.
+pub fn stop(control: Stateful<Div>, name: impl Into<SharedString>, colour: Hsla) -> Stateful<Div> {
+    let control = control.role(Role::Button).aria_label(name.into()).tab_index(0);
+    control.focus_visible(move |d| d.border_1().border_color(colour))
+}
+
 #[derive(IntoElement)]
 pub struct FieldRing {
     input: Entity<InputState>,

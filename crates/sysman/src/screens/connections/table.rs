@@ -401,6 +401,25 @@ impl table::Rows for Talking {
         self.model.rebuild();
     }
 
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some((line, r)) = self.line(row) else {
+            return String::new();
+        };
+        let mut said = r.name.to_string();
+        if line.sum.remotes > 1 {
+            said = format!("{said}, {} addresses", line.sum.remotes);
+        } else {
+            said = format!("{said}, to {} port {}", r.c.remote.addr, r.c.remote.port);
+        }
+        if let Some(total) = line.sum.total() {
+            said = format!("{said}, {} moved", bytes(total as f64));
+        }
+        if let Some(phase) = self.same(line, |r| r.phase) {
+            said = format!("{said}, {}", phase.label().to_lowercase());
+        }
+        said
+    }
+
     fn cell(&self, row: usize, col: Col, cx: &mut Context<State<Self>>) -> AnyElement {
         let Some((line, r)) = self.line(row) else {
             return div().into_any_element();
@@ -627,6 +646,14 @@ impl table::Rows for Listening {
     fn set_sort(&mut self, sort: (PortCol, bool)) {
         self.ports.sort = sort;
         self.ports.rebuild();
+    }
+
+    fn name(&self, row: usize, _: &App) -> String {
+        let Some(p) = self.port(row) else {
+            return String::new();
+        };
+        let proto = p.proto.name().to_uppercase();
+        format!("{}, port {} {proto}, {}", p.name, p.port, p.reach_label())
     }
 
     fn cell(&self, row: usize, col: PortCol, cx: &mut Context<State<Self>>) -> AnyElement {

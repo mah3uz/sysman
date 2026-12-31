@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::Role;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Global, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
@@ -451,8 +452,14 @@ impl Settings {
             .gap(rem_px(4.))
             .children(Tab::ALL.iter().map(|&tab| {
                 let selected = tab == self.tab;
+                let t_focus = t.selection;
                 div()
                     .id(tab.label())
+                    .role(Role::Tab)
+                    .aria_label(tab.label())
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .focus_visible(|d| d.bg(t_focus))
                     .w(rem_px(76.))
                     .py(rem_px(5.))
                     .flex()

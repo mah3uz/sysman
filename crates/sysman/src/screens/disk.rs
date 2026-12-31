@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use gpui::Role;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
@@ -55,7 +56,6 @@ use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
-use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, key_value};
 
@@ -1132,6 +1132,8 @@ impl Disk {
         hairline(
             div()
                 .id(("device", i))
+                .map(|d| crate::ui::widgets::ring::stop(d, format!("{}, {state_label}", drive.and_then(|d| d.model.clone()).unwrap_or_else(|| name.clone())), t.blue))
+                .aria_selected(selected)
                 .flex()
                 .flex_col()
                 .gap(rem_px(7.))
@@ -1403,6 +1405,8 @@ impl Disk {
                 let pick = mount.clone();
                 let row = div()
                     .id(SharedString::from(format!("mount-{mount}")))
+                    .map(|d| crate::ui::widgets::ring::stop(d, format!("{mount}, {} free of {}", bytes(f.avail_bytes as f64), bytes(f.total_bytes as f64)), t.blue))
+                    .aria_selected(on_this)
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -1414,7 +1418,7 @@ impl Disk {
                     .when(!on_this, |d| d.hover(|d| d.bg(t.card_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_mount(pick.clone(), cx)));
                 let asked = Subject::Mount(mount.clone());
-                ring(row, t.blue)
+                crate::ui::widgets::rows::menu_by_key(row)
                     .child(
                         div()
                             .flex()
@@ -1622,6 +1626,11 @@ impl Disk {
     ) -> impl IntoElement {
         let t = theme(cx);
         card(id, label, color, cx)
+            .role(Role::Button)
+            .aria_label(match &detail {
+                Some(detail) => format!("{label}: {value}, {detail}"),
+                None => format!("{label}: {value}"),
+            })
             .on_click(self.expand(metric))
             .child(
                 div()

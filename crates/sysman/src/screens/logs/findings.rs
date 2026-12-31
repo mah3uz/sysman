@@ -198,6 +198,8 @@ impl Logs {
                     };
                     card_box(t)
                         .id(("logs-finding", card.members[0]))
+                        .map(|d| crate::ui::widgets::ring::stop(d, evidence.clone(), t.blue))
+                        .aria_selected(selected)
                         .map(|d| {
                             if selected {
                                 d.bg(colour.opacity(0.10)).border_1().border_color(colour.opacity(0.55))

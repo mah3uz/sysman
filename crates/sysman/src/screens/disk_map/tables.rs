@@ -1,6 +1,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::Role;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, relative,
@@ -107,6 +108,14 @@ impl DiskMap {
         };
         div()
             .id(("disk-map-col", col as usize))
+            .role(Role::ColumnHeader)
+            .aria_label(match (current == col, desc) {
+                (true, true) => format!("{label}, sorted, largest first"),
+                (true, false) => format!("{label}, sorted, smallest first"),
+                _ => label.to_owned(),
+            })
+            .tab_index(0)
+            .focus_visible(|d| d.underline())
             .whitespace_nowrap()
             .overflow_hidden()
             .text_color(if current == col { t.text } else { t.text_secondary })
