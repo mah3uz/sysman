@@ -34,7 +34,7 @@ pub use query::{
 };
 #[cfg(test)]
 pub use scan::fake;
-pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, current_boot_id, entry_hash, now_us};
+pub use scan::{Narrow, ROW_CAP, Scan, ScanState, Scope, Search, Span, booted_us, current_boot_id, entry_hash, now_us};
 #[cfg(test)]
 pub use walk::made_up;
 pub use walk::{Chosen, Of, Read, only, still_there};

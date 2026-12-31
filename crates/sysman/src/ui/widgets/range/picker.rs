@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use gpui::{
     Anchor, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -8,18 +6,65 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Selectable, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::exact::Form;
-use super::{Period, Range, Scope, go_live, link, linked, period, pick};
+use super::{Form, LEAST_S, Period, Range, Scope, Typed, go_live, link, linked, now_s, period, pick};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::ring::ring;
 
 /// The range of `scope`: whether it follows the shared one, the presets, and an exact time.
 #[derive(IntoElement)]
-pub struct RangePicker(Scope);
+pub struct RangePicker {
+    scope: Scope,
+    presets: &'static [Range],
+    exact: Option<bool>,
+}
 
 pub fn range_picker(scope: Scope) -> RangePicker {
-    RangePicker(scope)
+    RangePicker {
+        scope,
+        presets: &Range::ALL,
+        exact: None,
+    }
+}
+
+impl RangePicker {
+    pub fn of(mut self, presets: &'static [Range]) -> Self {
+        self.presets = presets;
+        self
+    }
+
+    /// For a screen with a preset control of its own, which says whether it shows an exact time.
+    pub fn bare(mut self, exact: bool) -> Self {
+        (self.presets, self.exact) = (&[], Some(exact));
+        self
+    }
+}
+
+/// Whether `scope` follows the shared range, and the way to change that.
+pub fn link_mark(scope: Scope, cx: &App) -> gpui::Div {
+    frame(cx).child(mark(scope, cx))
+}
+
+fn mark(scope: Scope, cx: &App) -> Stateful<gpui::Div> {
+    let t = theme(cx);
+    let linked = linked(scope, cx);
+    let (icon, colour, tip) = if linked {
+        (
+            IconName::Link,
+            t.blue,
+            "Every linked screen shows this time. Click to give this one its own.",
+        )
+    } else {
+        (
+            IconName::Unlink,
+            t.text_tertiary,
+            "This screen keeps its own time. Click to follow the other screens.",
+        )
+    };
+    control(("linked", scope as usize), false, tip, cx)
+        .px(rem_px(6.))
+        .child(Icon::new(icon).xsmall().text_color(colour))
+        .on_click(move |_, _, cx| link(scope, !linked, cx))
 }
 
 fn frame(cx: &App) -> gpui::Div {
@@ -93,69 +138,53 @@ impl RenderOnce for Trigger {
 
 impl RenderOnce for RangePicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = self.0;
+        let scope = self.scope;
         let form = window.use_keyed_state(("range-form", scope as usize), cx, |window, cx| {
-            Form::new(scope, window, cx)
+            let done = move |typed: Option<&Typed>, cx: &mut App| {
+                if let Some(t) = typed {
+                    pick(scope, Period::Exact(t.from, t.to), cx);
+                }
+            };
+            Form::new(LEAST_S, done, window, cx)
         });
         let t = theme(cx);
-        let (linked, now) = (linked(scope, cx), period(scope, cx));
-        let (icon, colour, tip) = if linked {
-            (
-                IconName::Link,
-                t.blue,
-                "Every linked screen shows this time. Click to give this one its own.",
-            )
-        } else {
-            (
-                IconName::Unlink,
-                t.text_tertiary,
-                "This screen keeps its own time. Click to follow the other screens.",
-            )
+        let now = period(scope, cx);
+        let exact = self.exact.unwrap_or(!now.live());
+        let presets = self.presets;
+        let current = match now {
+            Period::Last(range) if presets.contains(&range) => Some(range),
+            _ => presets.first().copied(),
         };
-        let mark = control("linked", false, tip, cx)
-            .px(rem_px(6.))
-            .child(Icon::new(icon).xsmall().text_color(colour))
-            .on_click(move |_, _, cx| link(scope, !linked, cx));
         let (open, set_open, content) = (form.read(cx).open, form.clone(), form.clone());
-        let exact = popover("exact-form", t)
+        let trigger = popover("exact-form", t)
             .anchor(Anchor::TopRight)
             .open(open)
-            .on_open_change(move |open, window, cx| set_open.update(cx, |form, cx| form.set_open(*open, window, cx)))
+            .on_open_change(move |open, window, cx| {
+                let on = open.then(|| period(scope, cx).bounds(now_s() as f64));
+                set_open.update(cx, |form, cx| form.set_open(on, window, cx))
+            })
             .track_focus(&form.read(cx).focus_handle(cx))
-            .trigger(Trigger((!now.live()).then(|| now.label())))
+            .trigger(Trigger(exact.then(|| now.label())))
             .content(move |_, _, _| content.clone());
         frame(cx)
             .id(("range", scope as usize))
-            .child(mark)
-            .map(|d| match now {
-                Period::Last(current) => d.children(Range::ALL.into_iter().map(|range| {
-                    control(range.short(), range == current, range.over(), cx)
-                        .px(rem_px(7.))
-                        .child(range.short())
-                        .on_click(move |_, _, cx| pick(scope, Period::Last(range), cx))
-                })),
-                Period::Exact(..) => d.child(
-                    control("live", false, "Back to now (Esc)", cx)
-                        .child("Live")
-                        .on_click(move |_, _, cx| go_live(scope, cx)),
-                ),
+            .child(mark(scope, cx))
+            .map(|d| {
+                if exact {
+                    d.child(
+                        control("live", false, "Back to now (Esc)", cx)
+                            .child("Live")
+                            .on_click(move |_, _, cx| go_live(scope, cx)),
+                    )
+                } else {
+                    d.children(presets.iter().map(|&range| {
+                        control(range.short(), Some(range) == current, range.over(), cx)
+                            .px(rem_px(7.))
+                            .child(range.short())
+                            .on_click(move |_, _, cx| pick(scope, Period::Last(range), cx))
+                    }))
+                }
             })
-            .child(exact)
+            .child(trigger)
     }
-}
-
-/// A picker offering only `choices`, for a screen that takes no part in the shared range.
-pub fn range_picker_of(
-    choices: &[Range],
-    current: Range,
-    on_select: impl Fn(Range, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    let on_select = Rc::new(on_select);
-    frame(cx).children(choices.iter().map(|&range| {
-        let on_select = on_select.clone();
-        segment(range.label(), range == current, cx)
-            .child(range.label())
-            .on_click(move |_, window, cx| on_select(range, window, cx))
-    }))
 }

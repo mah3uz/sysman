@@ -27,7 +27,7 @@ use crate::charts::format::thousands;
 use crate::charts::trend::clock;
 use crate::data::checks::Kind;
 use crate::data::connections::Network;
-use crate::data::logs::{self as journal_data, Part as Word, Scope, Status, now_us, written};
+use crate::data::logs::{self as journal_data, Part as Word, Scope, Status, booted_us, now_us, written};
 use crate::data::security::sessions::{Session, sessions};
 use crate::data::security::{Book, Field, Group, Outcome, Part, Reading, Short, Text};
 use crate::screens::logs::model::ticks;
@@ -40,6 +40,7 @@ use crate::ui::widgets::chip::{chip, remove_button, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector as panel;
 use crate::ui::widgets::mark::{Tone, status};
+use crate::ui::widgets::range::{self, Period, Range, Ranges, pick, pick_between, picked, range_picker, shortest};
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
@@ -78,6 +79,8 @@ enum Since {
     Month,
     Boot,
     Start,
+    /// Unix seconds.
+    Exact(i64, i64),
 }
 
 impl Since {
@@ -97,6 +100,29 @@ impl Since {
             Self::Month => last(30 * DAY),
             Self::Boot => Scope::this_boot(),
             Self::Start => Scope::since(0),
+            Self::Exact(from, to) => Scope::range(from as u64 * SECOND, to as u64 * SECOND),
+        }
+    }
+
+    /// The nearest it has to the shared range.
+    fn following(shared: Option<Period>) -> Self {
+        match shared {
+            None | Some(Period::Last(Range::D7)) => Self::Week,
+            Some(Period::Last(_)) => Self::Day,
+            Some(Period::Exact(from, to)) => Self::Exact(from, to),
+        }
+    }
+
+    /// Gives the shared range what this shows; "All" has no start to give.
+    fn share(self, cx: &mut App) {
+        let now = (now_us() / SECOND) as f64;
+        let scope = range::Scope::Security;
+        match self {
+            Self::Day => pick(scope, Period::Last(Range::H24), cx),
+            Self::Week => pick(scope, Period::Last(Range::D7), cx),
+            Self::Month => pick_between(scope, now - (30 * DAY / SECOND) as f64, now, cx),
+            Self::Boot => pick_between(scope, (booted_us() / SECOND) as f64, now, cx),
+            Self::Start | Self::Exact(..) => {}
         }
     }
 }
@@ -105,6 +131,8 @@ impl Since {
 pub struct Kept {
     part: Part,
     since: Since,
+    /// The shared range as last followed or set here.
+    seen: Option<Period>,
     text: String,
     filters: HashMap<Part, Filters>,
     sorts: HashMap<Part, (list::Col, bool)>,
@@ -122,6 +150,7 @@ pub struct Security {
     checks: Checks,
     on_checks: bool,
     since: Since,
+    seen: Option<Period>,
     text: String,
     filters: HashMap<Part, Filters>,
     sorts: HashMap<Part, (list::Col, bool)>,
@@ -155,6 +184,7 @@ impl Keep for Security {
         Kept {
             part: list.part,
             since: self.since,
+            seen: self.seen,
             text: places::text(&self.text),
             filters,
             sorts,
@@ -177,6 +207,11 @@ impl Security {
     pub fn new(kept: Option<Kept>, cx: &mut Context<Self>) -> Self {
         #[allow(unused_mut)]
         let mut kept = kept.unwrap_or_default();
+        let shared = picked(range::Scope::Security, cx);
+        if shared != kept.seen {
+            (kept.seen, kept.since) = (shared, Since::following(shared));
+            kept.filters.values_mut().for_each(|f| f.window = None);
+        }
         #[cfg(debug_assertions)]
         {
             let var = |name: &str| std::env::var(format!("SYSMAN_DEV_SECURITY_{name}")).ok();
@@ -215,6 +250,7 @@ impl Security {
             checks: Checks::new(kept.only, kept.check, kept.checks_sort, words),
             on_checks: kept.on_checks,
             since: kept.since,
+            seen: kept.seen,
             text: kept.text,
             filters: kept.filters,
             sorts: kept.sorts,
@@ -235,6 +271,7 @@ impl Security {
             shown: None,
             _poll: Self::poll(cx),
         };
+        cx.observe_global::<Ranges>(Self::follow_range).detach();
         this.sync(cx);
         this.read(cx);
         if this.on_checks {
@@ -324,6 +361,25 @@ impl Security {
     }
 
     fn set_since(&mut self, since: Since, cx: &mut Context<Self>) {
+        since.share(cx);
+        self.seen = picked(range::Scope::Security, cx);
+        self.show_since(since, cx);
+    }
+
+    fn follow_range(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let shared = picked(range::Scope::Security, cx);
+        if shared == self.seen {
+            return;
+        }
+        self.seen = shared;
+        let since = Since::following(shared);
+        if since != self.since {
+            self.show_since(since, cx);
+        }
+    }
+
+    fn show_since(&mut self, since: Since, cx: &mut Context<Self>) {
         self.since = since;
         self.filters.values_mut().for_each(|f| f.window = None);
         self.list.with(cx, |l| l.filters.window = None);
@@ -594,7 +650,10 @@ impl Security {
             }
             Part::Accounts => vec![say(count(Outcome::Changed, None), "changes", Outcome::Changed)],
         };
+        let exact = matches!(self.since, Since::Exact(..));
+        let short = (self.since == Since::Day).then(|| shortest(range::Scope::Security, Range::H24, cx));
         tallies(cx)
+            .child(range_picker(range::Scope::Security).bare(exact))
             .child(
                 segmented(
                     "security-range",
@@ -607,6 +666,7 @@ impl Security {
                 )
                 .flex_shrink_0(),
             )
+            .children(short.flatten())
             .when(self.book.is_some() && !self.blind(cx), |d| d.children(told))
             .child(
                 div()
