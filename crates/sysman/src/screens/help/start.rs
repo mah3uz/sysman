@@ -110,7 +110,8 @@ impl Help {
                 .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );
         column(cx)
-            .py(rem_px(36.))
+            .pt(rem_px(if self.alone { 16. } else { 36. }))
+            .pb(rem_px(36.))
             .flex()
             .flex_col()
             .gap(rem_px(28.))

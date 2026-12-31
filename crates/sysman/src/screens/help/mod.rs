@@ -503,7 +503,9 @@ impl Help {
             input
         });
         let talk = &self.assistant.read(cx).talk;
-        let placeholder = if talk.asked.is_empty() {
+        let placeholder = if talk.asked.is_empty() && self.alone {
+            "Such as “no sound” or “it is slow”"
+        } else if talk.asked.is_empty() {
             "In your own words, such as “no sound” or “it is slow”"
         } else {
             "Ask something else"
@@ -706,7 +708,11 @@ impl Render for Help {
                 this.focus_field(window, cx);
             }))
             .when(!self.alone, |d| d.child(bar))
-            .children(running.map(|running| toolbar(cx).child(running.w_full())))
+            .children(running.map(|running| {
+                let row = toolbar(cx).child(running.w_full());
+                // the title bar above has no line of its own
+                if self.alone { hairline_top(row, theme(cx)) } else { row }
+            }))
             .children(self.spoken(cx).map(|said| Self::announcer("help-announce", said)))
             .children(
                 self.spoken_files(cx)

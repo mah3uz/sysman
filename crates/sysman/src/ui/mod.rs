@@ -141,6 +141,7 @@ gpui_kit_assets::icon_assets!(
         FileCode,
         ScrollText,
         MessageCircleQuestionMark,
+        PictureInPicture2,
     ]
 );
 
