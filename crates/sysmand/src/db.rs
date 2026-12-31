@@ -390,6 +390,11 @@ impl Db {
         self.connections = limits;
     }
 
+    /// The time of the last sample.
+    pub fn newest(&self) -> Option<i64> {
+        Some(self.newest).filter(|t| *t != i64::MIN)
+    }
+
     #[cfg(test)]
     pub fn conn(&self) -> &Connection {
         &self.conn

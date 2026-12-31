@@ -158,7 +158,12 @@ fn client(stream: UnixStream, hub: &Hub, sys: Sys, alerts: &Handle) -> Result<()
                     Err(e) => error(&format!("{e:#}")),
                 }
             }
-            Some("quiet_list") => json!({"type": "quiet_list", "quiet": alerts.quiet_list()}).to_string(),
+            Some("quiet_list") => json!({
+                "type": "quiet_list",
+                "quiet": alerts.quiet_list(),
+                "app_crash": alerts.crash_notices(),
+            })
+            .to_string(),
             Some("subscribe") => return stream_records(hub, &mut out),
             Some(other) => error(&format!(
                 "unknown command {other:?}; known: meta, latest, subscribe, processes, listeners, connections, activity, test_alert, quiet, unquiet, quiet_list, flush, delete, delete_status"
@@ -251,8 +256,7 @@ mod tests {
     fn no_alerts() -> Handle {
         notify::spawn(
             mpsc::sync_channel(1).0,
-            Vec::new(),
-            Vec::new(),
+            notify::Before::default(),
             Arc::default(),
             Options::no_bus(),
         )

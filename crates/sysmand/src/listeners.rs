@@ -119,7 +119,7 @@ pub fn held(sys: &Sys, pid: u32, wanted: &HashSet<u64>) -> Option<(Instance, Vec
 
 /// Boot time in Unix seconds and clock ticks per second, to turn `start_ticks` into `start_time` as the process
 /// table does.
-fn clock(sys: &Sys) -> Result<(u64, u64)> {
+pub fn clock(sys: &Sys) -> Result<(u64, u64)> {
     // SAFETY: sysconf has no preconditions.
     let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if clk_tck <= 0 {
