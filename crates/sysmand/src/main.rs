@@ -17,6 +17,7 @@ mod execs;
 mod helper;
 mod listeners;
 mod notify;
+mod pace;
 mod pool;
 mod ports;
 mod quiet;
@@ -35,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -316,9 +317,12 @@ fn run() -> Result<()> {
     let mut meta = serde_json::Value::Null;
     let log = || log.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
+        daemon
+            .pace
+            .sleep(|| hub.watched() || kernel_error.load(Ordering::Relaxed));
         let now = unix_now();
-        thread::sleep(Duration::from_secs_f64(base as f64 - now % base as f64));
-        let now = unix_now();
+        danger.expect(daemon.pace.every());
+        alerts.expect(daemon.pace.every());
         let today = local_date(now);
         if log().day() != Some(today) {
             log().start_day(today);
@@ -333,8 +337,7 @@ fn run() -> Result<()> {
             meta["history"] = serde_json::json!(changed);
             hub.publish(&meta);
         }
-        let tick = (now / base as f64).round() as u64;
-        let due = if first { None } else { Some(tick) };
+        let due = if first { None } else { Some(now.round() as u64) };
         first = false;
         if let Some(record) = daemon.sample_record(due) {
             let sync = danger.must_sync(&record, kernel_error.swap(false, Ordering::Relaxed));
@@ -349,6 +352,9 @@ fn run() -> Result<()> {
             }
             history.send(record);
         }
+        daemon
+            .pace
+            .decide(Instant::now(), || hub.watched() || danger.near() || alerts.waiting());
         let minute = now as u64 / 60;
         if std::mem::replace(&mut trimmed, minute) != minute {
             trim_heap();

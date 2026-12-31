@@ -94,4 +94,17 @@ mod tests {
         let (_, out) = d.update_at(c(&[("new", &[5])]), t0 + Duration::from_secs(2)).unwrap();
         assert!(out.is_empty(), "a key seen once has no previous value to differ from");
     }
+
+    #[test]
+    fn a_rate_stays_the_same_over_a_change_of_pace() {
+        // one divided by the usual interval would read 2.5 times too high in each slow sample
+        let mut d = Deltas::default();
+        let t0 = Instant::now();
+        let mut rates = Vec::new();
+        for t in [0, 2, 4, 9, 14, 15, 16, 18] {
+            let step = d.update_at(c(&[("eth0", &[t * 1000])]), t0 + Duration::from_secs(t));
+            rates.extend(step.map(|(dt, out)| out["eth0"][0] as f64 / dt));
+        }
+        assert_eq!(rates, [1000.0; 7]);
+    }
 }

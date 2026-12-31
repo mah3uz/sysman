@@ -35,24 +35,24 @@ struct Acc {
     min: f64,
     max: f64,
     sum: f64,
-    count: i64,
+    count: f64,
 }
 
 impl Acc {
-    fn new(v: f64) -> Self {
+    fn new(v: f64, weight: f64) -> Self {
         Self {
             min: v,
             max: v,
-            sum: v,
-            count: 1,
+            sum: v * weight,
+            count: weight,
         }
     }
 
-    fn add(&mut self, v: f64) {
+    fn add(&mut self, v: f64, weight: f64) {
         self.min = self.min.min(v);
         self.max = self.max.max(v);
-        self.sum += v;
-        self.count += 1;
+        self.sum += v * weight;
+        self.count += weight;
     }
 }
 
@@ -76,14 +76,14 @@ struct ProcAcc {
     threads_max: i64,
     fds_max: Option<i64>,
     read_sum: f64,
-    read_n: i64,
+    read_n: f64,
     write_sum: f64,
-    write_n: i64,
-    count: i64,
+    write_n: f64,
+    count: f64,
 }
 
 impl ProcAcc {
-    fn new(p: ProcPoint) -> Self {
+    fn new(p: ProcPoint, weight: f64) -> Self {
         let mut a = Self {
             cpu_sum: 0.0,
             cpu_max: p.cpu_pct,
@@ -92,32 +92,53 @@ impl ProcAcc {
             threads_max: p.threads,
             fds_max: None,
             read_sum: 0.0,
-            read_n: 0,
+            read_n: 0.0,
             write_sum: 0.0,
-            write_n: 0,
-            count: 0,
+            write_n: 0.0,
+            count: 0.0,
         };
-        a.add(p);
+        a.add(p, weight);
         a
     }
 
-    fn add(&mut self, p: ProcPoint) {
-        self.cpu_sum += p.cpu_pct;
+    fn add(&mut self, p: ProcPoint, weight: f64) {
+        self.cpu_sum += p.cpu_pct * weight;
         self.cpu_max = self.cpu_max.max(p.cpu_pct);
-        self.rss_sum += p.rss_bytes as f64;
+        self.rss_sum += p.rss_bytes as f64 * weight;
         self.rss_max = self.rss_max.max(p.rss_bytes);
         self.threads_max = self.threads_max.max(p.threads);
         self.fds_max = self.fds_max.max(p.fds);
         if let Some(r) = p.read_bps {
-            self.read_sum += r;
-            self.read_n += 1;
+            self.read_sum += r * weight;
+            self.read_n += weight;
         }
         if let Some(w) = p.write_bps {
-            self.write_sum += w;
-            self.write_n += 1;
+            self.write_sum += w * weight;
+            self.write_n += weight;
         }
-        self.count += 1;
+        self.count += weight;
     }
+}
+
+/// A module's usual seconds between two readings and the longest, where a battery makes them differ.
+type Steps = HashMap<String, (f64, f64)>;
+
+fn steps_of(meta: &Value) -> Steps {
+    let modules = meta["modules"].as_object().into_iter().flatten();
+    modules
+        .filter_map(|(name, m)| {
+            let steps = (m["interval_s"].as_f64()?, m["battery_interval_s"].as_f64()?);
+            Some((name.clone(), steps))
+        })
+        .collect()
+}
+
+/// How many usual readings one stands for that came `since` seconds after the one before. In an average the busy time,
+/// which is read more often, would otherwise count for more than it lasted.
+fn weight(steps: &Steps, module: &str, since: i64) -> f64 {
+    steps.get(module).map_or(1.0, |(usual, longest)| {
+        (since as f64 / usual).clamp(1.0, longest / usual)
+    })
 }
 
 /// Readings not yet in the database.
@@ -152,6 +173,7 @@ pub struct Db {
     snapshot_modules: HashSet<String>,
     /// Path to (id, last_t); only those of the last hour, as containers and VPNs come and go under new names.
     series: HashMap<String, (i64, i64)>,
+    steps: Steps,
     /// Open 1-minute buckets by (series id, bucket start).
     minute: HashMap<(i64, i64), Acc>,
     /// (pid, start time) to (id, last_t); only processes seen within raw retention are kept.
@@ -363,6 +385,7 @@ impl Db {
             retention,
             snapshot_modules,
             series: HashMap::new(),
+            steps: Steps::new(),
             minute,
             without_origin: procs.values().map(|(id, _)| *id).collect(),
             procs,
@@ -471,6 +494,7 @@ impl Db {
         let tx = self.conn.transaction()?;
         match record["type"].as_str() {
             Some("meta") => {
+                self.steps = steps_of(record);
                 tx.execute(
                     "INSERT OR REPLACE INTO meta (t, data) VALUES (?1, ?2)",
                     params![t, record.to_string()],
@@ -554,15 +578,16 @@ impl Db {
 
         for (path, v) in points {
             let (id, last) = self.series.get_mut(&path).expect("added above");
-            *last = t;
+            let since = t - std::mem::replace(last, t);
+            let weight = weight(&self.steps, path.split('/').nth(1).unwrap_or_default(), since);
             let id = *id;
             self.held.points.push((id, t, v));
-            add_point(&mut self.minute, id, t, 60, v);
+            add_point(&mut self.minute, id, t, 60, v, weight);
         }
         let mut scan = Vec::with_capacity(table.len());
         for r in table {
             let (id, last) = self.procs.get_mut(&proc_key(&r)).expect("added above");
-            *last = t;
+            let weight = weight(&self.steps, "processes", t - std::mem::replace(last, t));
             let p = ProcPoint {
                 cpu_pct: r.cpu_pct,
                 rss_bytes: r.rss_bytes as i64,
@@ -572,7 +597,7 @@ impl Db {
                 write_bps: r.write_bps.map(|v| v as f64),
             };
             self.held.proc_points.push((*id, t, p));
-            add_proc_point(&mut self.proc_minute, *id, t, p);
+            add_proc_point(&mut self.proc_minute, *id, t, p, weight);
             self.held.seen.insert(*id, t);
             scan.push((*id, t));
             if self.without_origin.remove(id) || r.cgroup.is_some() {
@@ -604,8 +629,9 @@ impl Db {
         self.add_series(t, points)?;
         for (path, v) in points {
             let (id, last) = self.series.get_mut(path).expect("added above");
-            *last = t;
-            add_point(&mut self.quarters, *id, t, QUARTER, *v);
+            let since = t - std::mem::replace(last, t);
+            let weight = weight(&self.steps, path.split('/').nth(1).unwrap_or_default(), since);
+            add_point(&mut self.quarters, *id, t, QUARTER, *v, weight);
         }
         self.newest = self.newest.max(t);
         written
@@ -1535,11 +1561,11 @@ fn intern_cgroup(tx: &Transaction, path: &str) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-fn add_proc_point(minute: &mut HashMap<(i64, i64), ProcAcc>, id: i64, t: i64, p: ProcPoint) {
+fn add_proc_point(minute: &mut HashMap<(i64, i64), ProcAcc>, id: i64, t: i64, p: ProcPoint, weight: f64) {
     minute
         .entry((id, t - t.rem_euclid(60)))
-        .and_modify(|a| a.add(p))
-        .or_insert_with(|| ProcAcc::new(p));
+        .and_modify(|a| a.add(p, weight))
+        .or_insert_with(|| ProcAcc::new(p, weight));
 }
 
 /// After a start that found many minutes open, or a moment with many processes.
@@ -1549,10 +1575,10 @@ fn shrink<T>(minute: &mut Open<T>) {
     }
 }
 
-fn add_point(open: &mut Open<Acc>, id: i64, t: i64, span: i64, v: f64) {
+fn add_point(open: &mut Open<Acc>, id: i64, t: i64, span: i64, v: f64, weight: f64) {
     open.entry((id, t - t.rem_euclid(span)))
-        .and_modify(|a| a.add(v))
-        .or_insert_with(|| Acc::new(v));
+        .and_modify(|a| a.add(v, weight))
+        .or_insert_with(|| Acc::new(v, weight));
 }
 
 type Open<A> = HashMap<(i64, i64), A>;
@@ -1564,7 +1590,7 @@ fn reopen_minutes(conn: &Connection, counted_to: i64) -> Result<(Open<Acc>, Open
     let (mut minute, mut proc_minute) = (HashMap::new(), HashMap::new());
     unrolled(&tx, Kind::Points, Kind::Minute, |rows, i, id, t| {
         if t > counted_to {
-            add_point(&mut minute, id, t, 60, rows.real(i, 0).unwrap_or_default());
+            add_point(&mut minute, id, t, 60, rows.real(i, 0).unwrap_or_default(), 1.0);
         }
     })?;
     unrolled(&tx, Kind::ProcPoints, Kind::ProcMinute, |rows, i, id, t| {
@@ -1577,7 +1603,7 @@ fn reopen_minutes(conn: &Connection, counted_to: i64) -> Result<(Open<Acc>, Open
             write_bps: rows.real(i, store::proc::WRITE),
         };
         if t > counted_to {
-            add_proc_point(&mut proc_minute, id, t, p);
+            add_proc_point(&mut proc_minute, id, t, p, 1.0);
         }
     })?;
     Ok((minute, proc_minute))
@@ -1622,14 +1648,14 @@ fn unrolled(tx: &Transaction, raw: Kind, rolled: Kind, mut each: impl FnMut(&Rea
 fn close_proc_minutes(tx: &Transaction, minute: &Open<ProcAcc>, current: i64) -> Result<()> {
     let mut rows = Readings::new(Kind::ProcMinute);
     for ((id, t), a) in minute.iter().filter(|((_, t), _)| *t < current) {
-        let n = a.count as f64;
-        let read = (a.read_n > 0).then(|| a.read_sum / a.read_n as f64);
-        let write = (a.write_n > 0).then(|| a.write_sum / a.write_n as f64);
+        let n = a.count;
+        let read = (a.read_n > 0.0).then(|| a.read_sum / a.read_n);
+        let write = (a.write_n > 0.0).then(|| a.write_sum / a.write_n);
         rows.push(
             *id,
             *t,
             &[
-                a.count.into(),
+                (n.round() as i64).into(),
                 a.cpu_max.into(),
                 (a.cpu_sum / n).into(),
                 a.rss_max.into(),
@@ -1652,8 +1678,8 @@ fn close_minutes(tx: &Transaction, minute: &Open<Acc>, current: i64) -> Result<(
 fn rolled(kind: Kind, open: &Open<Acc>, current: i64) -> Readings {
     let mut rows = Readings::new(kind);
     for ((id, t), a) in open.iter().filter(|((_, t), _)| *t < current) {
-        let avg = a.sum / a.count as f64;
-        rows.push(*id, *t, &[a.count.into(), a.max.into(), a.min.into(), avg.into()]);
+        let (count, avg) = (a.count.round() as i64, a.sum / a.count);
+        rows.push(*id, *t, &[count.into(), a.max.into(), a.min.into(), avg.into()]);
     }
     rows
 }
@@ -1863,7 +1889,7 @@ fn serve(db: Shared, rx: Receiver<Value>, mut programs: bool) {
             }
             programs = db.with(|db| db.records_programs());
         }
-        let look = programs.then(|| Instant::now() + PROGRAMS_EVERY);
+        let look = programs.then(|| Instant::now() + PROGRAMS_EVERY.max(crate::daemon::tick()));
         let record = match (waiting, next_step.into_iter().chain(look).min()) {
             (Ok(record), _) => Ok(record),
             (Err(_), Some(at)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
@@ -1993,6 +2019,56 @@ mod tests {
         db.write(&sample(180, 70.0)).unwrap();
         assert_eq!(rollup(&db, Kind::Minute), [(120, 40.0, 50.0, 60.0, 3)]);
         assert_eq!(rollup(&db, Kind::Quarter), [(0, 40.0, 50.0, 60.0, 3)]);
+    }
+
+    #[test]
+    fn averages_are_of_the_time_and_not_of_the_samples_where_the_pace_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        db.write(&json!({"type": "meta", "t": 1, "modules": {
+            "hwmon": {"interval_s": 2, "battery_interval_s": 5}, "processes": {"interval_s": 10}}}))
+            .unwrap();
+        // ten calm minutes on battery, then five busy ones, which are read more often
+        let calm = (3600..4200).step_by(5).map(|t| (t, 30.0));
+        let busy = (4200..4500).step_by(2).map(|t| (t, 90.0));
+        let mut rows = 0;
+        for (t, v) in calm.chain(busy) {
+            let mut s = sample(t, v);
+            if t % 10 == 0 {
+                s["processes"] = json!({"table": [proc_row(7, 90, v)]});
+                rows += 1;
+            }
+            db.write(&s).unwrap();
+        }
+        db.write(&sample(4500, 90.0)).unwrap();
+        while db.step().is_some_and(|pause| pause <= PACK_EVERY) {}
+
+        let quarter = rollup(&db, Kind::Quarter);
+        let (_, min, avg, max, count) = quarter[0];
+        assert_eq!((min, max), (30.0, 90.0));
+        assert!((avg - 50.0).abs() < 0.3, "two parts at 30 and one at 90, not {avg}");
+        assert!((449..=451).contains(&count), "as many as the usual pace has: {count}");
+        let minutes = rollup(&db, Kind::Minute);
+        assert_eq!(minutes.len(), 15, "no minute is missing");
+        assert_eq!(minutes[5], (3900, 30.0, 30.0, 30.0, 30));
+        let points = readings(&db.conn, Kind::Points);
+        assert!(points.keys().windows(2).all(|w| w[1].1 - w[0].1 <= 5));
+        let procs = readings(&db.conn, Kind::ProcMinute);
+        let counted: i64 = (0..procs.len())
+            .map(|i| procs.int(i, store::proc_minute::COUNT).unwrap())
+            .sum();
+        assert_eq!(counted, rows, "a module that keeps its interval counts as before");
+    }
+
+    #[test]
+    fn a_pause_of_the_collector_weighs_no_more_than_a_slow_step() {
+        let steps = steps_of(&json!({"modules": {
+            "cpu": {"interval_s": 2, "battery_interval_s": 5}, "fs": {"interval_s": 30}}}));
+        assert_eq!(
+            [1, 2, 4, 5, 3600].map(|s| weight(&steps, "cpu", s)),
+            [1.0, 1.0, 2.0, 2.5, 2.5]
+        );
+        assert_eq!(weight(&steps, "fs", 3600), 1.0);
     }
 
     /// The database as the app finds it, without what the daemon holds.

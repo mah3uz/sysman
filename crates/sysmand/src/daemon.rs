@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
@@ -9,18 +10,23 @@ use serde_json::{Map, Value, json};
 
 use crate::collector::Spec;
 use crate::config::Config;
+use crate::pace::Pace;
 use crate::pool::{Outcome, Pool, Reply, Req};
 use crate::sys::Sys;
 
 struct Module {
     spec: &'static Spec,
-    every: u64,
+    /// Seconds between two readings, unless the pace is slower.
+    period: u64,
+    /// Which period of the wall clock it was last read in.
+    read_in: u64,
     last_error: Option<String>,
 }
 
 pub struct Daemon {
     config: Config,
     base: u64,
+    pub pace: Pace,
     modules: Vec<Module>,
     failed: BTreeMap<String, String>,
     pool: Pool,
@@ -52,7 +58,8 @@ impl Daemon {
                     let every = ((interval as f64 / base as f64).round() as u64).max(1);
                     modules.push(Module {
                         spec,
-                        every,
+                        period: every * base,
+                        read_in: 0,
                         last_error: None,
                     });
                     collectors.push((spec.name, collector));
@@ -65,6 +72,7 @@ impl Daemon {
             }
         }
         Ok(Self {
+            pace: Pace::new(&config.general, sys),
             config,
             base,
             modules,
@@ -96,10 +104,11 @@ impl Daemon {
                 Outcome::Done(Reply::Meta(info)) => info,
                 _ => None,
             };
-            modules.insert(
-                m.spec.name.into(),
-                json!({"interval_s": m.every * self.base, "info": info}),
-            );
+            let mut module = json!({"interval_s": m.period, "info": info});
+            if let Some(longest) = self.pace.longest(m.period) {
+                module["battery_interval_s"] = longest.into();
+            }
+            modules.insert(m.spec.name.into(), module);
         }
         let mut record = stamp("meta", now);
         record.insert(
@@ -111,13 +120,18 @@ impl Daemon {
         record.into()
     }
 
-    /// Samples the modules due on `tick`, or every module when `tick` is `None`.
+    /// Samples the modules due at unix second `at`, or every module when it is `None`.
     /// Returns `None` when nothing produced data or an error.
-    pub fn sample_record(&mut self, tick: Option<u64>) -> Option<Value> {
+    pub fn sample_record(&mut self, at: Option<u64>) -> Option<Value> {
         let now = unix_now();
-        let due: Vec<usize> = (0..self.modules.len())
-            .filter(|&i| tick.is_none_or(|t| t % self.modules[i].every == 0))
-            .collect();
+        let second = at.unwrap_or(now.round() as u64);
+        let mut due = Vec::new();
+        for (i, m) in self.modules.iter_mut().enumerate() {
+            let before = std::mem::replace(&mut m.read_in, second / m.period);
+            if at.is_none() || before != m.read_in {
+                due.push(i);
+            }
+        }
         let outcomes = self.pool.call(&due, Req::Sample, self.deadline(), now);
 
         let mut record = stamp("sample", now);
@@ -163,14 +177,26 @@ pub fn unix_now() -> f64 {
         .as_secs_f64()
 }
 
-/// `pause`, cut to end on an even second, when a sample is taken anyway: an idle processor is then woken once for both.
-pub fn until_tick(pause: Duration) -> Duration {
-    cut_to_tick(unix_now(), pause)
+const TICK_S: u64 = 2;
+static TICK: AtomicU64 = AtomicU64::new(TICK_S);
+
+/// How far apart the wake-ups of the other threads are: those of the samples while these are slow.
+pub fn tick() -> Duration {
+    Duration::from_secs(TICK.load(Ordering::Relaxed))
 }
 
-fn cut_to_tick(now: f64, pause: Duration) -> Duration {
-    const TICK: f64 = 2.0;
-    let left = ((now + pause.as_secs_f64()) / TICK).floor() * TICK - now;
+pub fn wake_with_samples(slow: Option<u64>) {
+    TICK.store(slow.unwrap_or(TICK_S), Ordering::Relaxed);
+}
+
+/// `pause`, cut to end when a sample is taken anyway: an idle processor is then woken once for both. It is at least as
+/// long as a slow pause between samples.
+pub fn until_tick(pause: Duration) -> Duration {
+    cut_to_tick(unix_now(), pause.max(tick()), tick().as_secs_f64())
+}
+
+fn cut_to_tick(now: f64, pause: Duration, tick: f64) -> Duration {
+    let left = ((now + pause.as_secs_f64()) / tick).floor() * tick - now;
     if left > 0.0 {
         Duration::from_secs_f64(left)
     } else {
@@ -250,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_pause_ends_with_a_sample_and_never_later_than_asked() {
-        let left = |now, s| cut_to_tick(now, Duration::from_secs(s)).as_secs_f64();
+        let left = |now, s| cut_to_tick(now, Duration::from_secs(s), 2.0).as_secs_f64();
         for (now, pause, end) in [
             (100.0, 2, 102.0),
             (100.01, 2, 102.0),
@@ -261,6 +287,18 @@ mod tests {
             assert!((now + left(now, pause) - end).abs() < 1e-6, "{pause} s from {now}");
         }
         assert_eq!(left(100.5, 1), 1.0, "too short to reach the next one");
+        for (now, pause, end) in [
+            (100.2, 5, 105.0),
+            (103.0, 5, 105.0),
+            (100.2, 10, 110.0),
+            (101.0, 6, 105.0),
+        ] {
+            let left = cut_to_tick(now, Duration::from_secs(pause), 5.0).as_secs_f64();
+            assert!(
+                (now + left - end).abs() < 1e-6,
+                "{pause} s from {now} while samples are slow"
+            );
+        }
     }
 
     #[test]
@@ -268,7 +306,114 @@ mod tests {
         let config = Config::parse("[general]\ninterval = 2\n[modules.pressure]\ninterval = 10").unwrap();
         let f = psi();
         let mut d = Daemon::new(config, f.sys(), ONLY_PSI).unwrap();
-        assert!(d.sample_record(Some(3)).is_none(), "nothing due, so no line is written");
-        assert!(d.sample_record(Some(5)).unwrap().get("pressure").is_some());
+        assert!(d.sample_record(Some(6)).is_none(), "nothing due, so no line is written");
+        assert!(d.sample_record(Some(10)).unwrap().get("pressure").is_some());
+        assert!(d.sample_record(Some(12)).is_none());
+        assert!(d.sample_record(Some(26)).is_some(), "a sleep went over its time");
+    }
+
+    struct One;
+
+    impl crate::collector::Collector for One {
+        fn sample(&mut self) -> Result<Option<Value>> {
+            Ok(Some(json!(1)))
+        }
+    }
+
+    const fn every(name: &'static str, default_interval: u64) -> Spec {
+        Spec {
+            name,
+            default_interval,
+            snapshot: false,
+            unlogged: &[],
+            build: |_, _| Ok(Box::new(One)),
+        }
+    }
+
+    const MIXED: &[Spec] = &[
+        every("s2", 2),
+        every("s6", 6),
+        every("s10", 10),
+        every("s30", 30),
+        every("s60", 60),
+    ];
+
+    fn readings(d: &mut Daemon, times: impl Iterator<Item = u64>) -> BTreeMap<&'static str, Vec<u64>> {
+        let mut out: BTreeMap<_, Vec<u64>> = BTreeMap::new();
+        for t in times {
+            let Some(record) = d.sample_record(Some(t)) else {
+                continue;
+            };
+            for spec in MIXED.iter().filter(|s| record.get(s.name).is_some()) {
+                out.entry(spec.name).or_default().push(t);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_module_keeps_its_own_interval_at_every_pace() {
+        // a sensor chip that costs milliseconds to read is set to 10 s, which a slow pace must neither halve nor double
+        let laptop = crate::pace::tests::laptop();
+        let mut counts = Vec::new();
+        for pace in [2, 5, 7] {
+            let config = format!("[general]\nbattery_interval = {}", pace.max(3));
+            let mut d = Daemon::new(Config::parse(&config).unwrap(), laptop.sys(), MIXED).unwrap();
+            let read = readings(
+                &mut d,
+                (6000u64..6600)
+                    .step_by(pace)
+                    .map(|t| t.div_ceil(pace as u64) * pace as u64),
+            );
+            for (name, times) in &read {
+                let of = MIXED.iter().find(|s| s.name == *name).unwrap().default_interval;
+                let longest = d.pace.longest(of).filter(|_| pace > 2).unwrap_or(of);
+                let widest = times.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+                assert!(
+                    widest <= longest,
+                    "{name} at {pace} s: {widest} s apart, {longest} s promised"
+                );
+                assert!(
+                    times.len() as u64 <= 600 / of + 1,
+                    "{name} at {pace} s: more often than it is set to"
+                );
+            }
+            counts.push(read.values().map(Vec::len).collect::<Vec<_>>());
+        }
+        assert_eq!(counts[0], [60, 300, 20, 100, 10]);
+        assert_eq!(counts[1], [60, 120, 20, 100, 10]);
+    }
+
+    #[test]
+    fn a_change_of_pace_reads_no_module_twice_in_its_interval() {
+        let mut d = Daemon::new(Config::parse("").unwrap(), Fixture::new().sys(), MIXED).unwrap();
+        // slow, a client at 28, then every 2 s
+        let times = [
+            6000, 6005, 6010, 6015, 6020, 6025, 6027, 6028, 6030, 6032, 6034, 6036, 6038, 6040,
+        ];
+        let read = readings(&mut d, times.into_iter());
+        assert_eq!(read["s10"], [6000, 6010, 6020, 6030, 6040]);
+        assert_eq!(read["s30"], [6000, 6030]);
+        assert_eq!(read["s60"], [6000]);
+    }
+
+    #[test]
+    fn the_app_is_told_how_far_apart_readings_can_be_only_where_a_battery_makes_them() {
+        // it draws a gap where readings are further apart than it was told
+        let told = |f: &Fixture, config: &str| {
+            let mut d = Daemon::new(Config::parse(config).unwrap(), f.sys(), MIXED).unwrap();
+            let meta = d.meta_record();
+            let typed: schema::Record = serde_json::from_value(meta.clone()).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), meta);
+            ["s2", "s6", "s10"].map(|m| meta["modules"][m]["battery_interval_s"].as_u64())
+        };
+        let laptop = crate::pace::tests::laptop();
+        assert_eq!(told(&laptop, ""), [Some(5), Some(10), None]);
+        assert_eq!(
+            told(&laptop, "[general]\nbattery_interval = 7"),
+            [Some(7), Some(7), Some(14)]
+        );
+        assert_eq!(told(&laptop, "[general]\nbattery_interval = 2"), [None; 3]);
+        assert_eq!(told(&Fixture::new(), ""), [None; 3]);
     }
 }
