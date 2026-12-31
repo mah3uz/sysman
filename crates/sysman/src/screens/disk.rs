@@ -47,7 +47,7 @@ use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
-use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{caption, key_value};
@@ -59,7 +59,6 @@ const CHART_HEIGHT: f32 = 150.;
 const SMALL_CHART_HEIGHT: f32 = 110.;
 const RAIL_CHART_HEIGHT: f32 = 120.;
 const TOP_ROWS: usize = 8;
-const RANGES: [Range; 4] = [Range::H1, Range::H6, Range::H24, Range::D7];
 const THROUGHPUT_CAPTION: &str = "Device traffic as the kernel counts it, partitions included. Filesystem caching, \
                                   metadata and swap are device traffic too, so per-process figures below may not add up \
                                   to this.";
@@ -262,7 +261,7 @@ fn temp_colour(celsius: f64, crit: Option<f64>, t: &Theme) -> Hsla {
     }
 }
 
-type Key = (Range, String, Option<String>);
+type Key = (Period, String, Option<String>);
 
 /// History read for one range, disk and filesystem; the newest end is replaced by live rings on every tick.
 struct Stored {
@@ -270,9 +269,9 @@ struct Stored {
     buckets: HashMap<Metric, Vec<Bucket>>,
 }
 
-fn load(key: Key, to: i64) -> Result<Stored> {
+fn load(key: Key, now: f64) -> Result<Stored> {
     let history = History::joined(&db_path())?;
-    let from = to - key.0.span_s();
+    let (from, to) = key.0.bounds(now);
     let mut buckets = HashMap::new();
     for metric in Metric::ALL {
         if let Some(source) = metric.source(&key.1, key.2.as_deref()) {
@@ -295,7 +294,7 @@ pub struct Disk {
     me: WeakEntity<Self>,
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
-    range: Range,
+    period: Period,
     selected: Option<String>,
     holders: HashMap<String, Vec<Holder>>,
     stored: Option<Stored>,
@@ -366,9 +365,7 @@ impl Disk {
         let kept = kept.unwrap_or_default();
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
-        let range = Some(remembered(Tab::Disk, cx))
-            .filter(|r| RANGES.contains(r))
-            .unwrap_or(Range::H1);
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let using = cx.new(|_| WhoUses::new("in-use", feed.clone()));
         let deleted = cx.new(|_| WhoUses::new("deleted-files", feed.clone()));
         cx.observe(&deleted, |_, _, cx| cx.notify()).detach();
@@ -377,7 +374,7 @@ impl Disk {
             me: cx.weak_entity(),
             live,
             feed,
-            range,
+            period: period(Scope::Disk, cx),
             mount: kept.mount.filter(|_| link.subject.is_none()),
             using,
             aimed: None,
@@ -502,15 +499,7 @@ impl Disk {
     fn key(&self, cx: &App) -> Option<Key> {
         let disk = self.selected.clone()?;
         let mount = self.mount(&disk, cx);
-        Some((self.range, disk, mount))
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Disk, range, cx);
-            self.refresh(cx);
-        }
+        Some((self.period, disk, mount))
     }
 
     fn select(&mut self, disk: String, cx: &mut Context<Self>) {
@@ -522,6 +511,7 @@ impl Disk {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Disk, cx);
         let live = self.live.read(cx);
         if let Some(sample) = live.latest.as_ref()
             && let (Some(mount), Some(disks), Some(fs)) = (self.focus.take(), &sample.disk, &sample.fs)
@@ -556,13 +546,10 @@ impl Disk {
         self.aim(cx);
         let now = self.now(cx);
         if let Some(key) = self.key(cx) {
-            let stale = self.attempt.as_ref().is_none_or(|(k, at)| {
-                *k != key
-                    || self
-                        .live
-                        .read(cx)
-                        .reload_due(*at, now, self.range.span_s() as f64, RELOAD_S)
-            });
+            let stale = self
+                .attempt
+                .as_ref()
+                .is_none_or(|(k, at)| *k != key || self.period.due(self.live.read(cx), *at, now, RELOAD_S));
             if stale && !self.loading {
                 self.load(key, now, cx);
             }
@@ -574,7 +561,7 @@ impl Disk {
     fn load(&mut self, key: Key, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
         self.attempt = Some((key.clone(), now));
-        let task = cx.background_executor().spawn(async move { load(key, now as i64) });
+        let task = cx.background_executor().spawn(async move { load(key, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -594,10 +581,9 @@ impl Disk {
     }
 
     fn merge(&mut self, now: f64, cx: &App) {
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
         self.merged.clear();
         let Some(key) = self.key(cx) else {
@@ -612,7 +598,7 @@ impl Disk {
             let history = stored
                 .and_then(|s| s.buckets.get(&metric))
                 .map_or(&[][..], Vec::as_slice);
-            let merged = source.top_up(history, live, from, self.width_s);
+            let merged = source.top_up(history, live, (from, to), self.width_s);
             self.merged.insert(metric, merged.into());
         }
     }
@@ -644,6 +630,8 @@ impl Disk {
             self.width_s as f64,
             self.gap_s(metric, cx),
         )
+        .picks(Scope::Disk)
+        .reading(self.loading)
     }
 
     fn spark(&self, metric: Metric, color: Hsla, cx: &App) -> Sparkline {
@@ -826,14 +814,8 @@ impl Disk {
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker_of(
-                        &RANGES,
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |d, cx| d.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Disk))
+                    .children(not_kept(Scope::Disk, cx)),
             )
     }
 
@@ -1715,7 +1697,7 @@ impl Disk {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Disk,
             live: self.live.clone(),
         })
     }

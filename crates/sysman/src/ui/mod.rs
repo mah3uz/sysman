@@ -121,6 +121,8 @@ gpui_kit_assets::icon_assets!(
         User,
         KeyRound,
         Unplug,
+        Link,
+        Unlink,
     ]
 );
 

@@ -39,12 +39,11 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
-use crate::ui::widgets::range::{Range, range_picker, remember_in, remembered_in};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::text::{caption, proportion};
 
-const GROUPS_RANGE: &str = "groups";
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const LIST: Widths = Widths::new(340., 280., 480.);
@@ -128,15 +127,14 @@ struct Series {
 
 /// History read for one range and one version of the group list.
 struct Stored {
-    range: Range,
+    period: Period,
     version: u64,
     series: Vec<Series>,
 }
 
 /// `live_from` is where the live trail takes over.
-fn load(groups: Vec<Group>, range: Range, to: i64, live_from: i64) -> Result<Vec<Series>> {
+fn load(groups: Vec<Group>, (from, to): (i64, i64), live_from: i64) -> Result<Vec<Series>> {
     let history = History::complete_to(&db_path(), live_from)?;
-    let from = to - range.span_s();
     let procs = history.procs_between(from, to)?;
     groups
         .iter()
@@ -222,12 +220,12 @@ pub struct Groups {
     /// Bumped on every change to the list; history and the live trail follow it.
     version: u64,
     selected: Option<usize>,
-    range: Range,
+    period: Period,
     metric: Metric,
     lens: Lens,
     stored: Option<Stored>,
     loading: bool,
-    attempt: Option<(Range, u64, f64)>,
+    attempt: Option<(Period, u64, f64)>,
     history_error: Option<SharedString>,
     /// Live totals per group at each scan since the list last changed, to reach past the last recorded point.
     trail: Vec<(f64, Vec<Totals>)>,
@@ -273,6 +271,7 @@ impl Groups {
                 Some(format!("{e:#}. Fix or move the file; changes are not saved until then.").into()),
             ),
         };
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         let mut this = Self {
             live,
             list: cx.new(|_| Sidebar::new("groups.left", Side::Left, LIST)),
@@ -283,7 +282,7 @@ impl Groups {
             file_error,
             save_error: None,
             version: 0,
-            range: remembered_in(Tab::Processes, GROUPS_RANGE, cx),
+            period: period(Scope::Groups, cx),
             metric: Metric::Memory,
             lens: Lens::Average,
             stored: None,
@@ -329,7 +328,7 @@ impl Groups {
         };
         let t = *t;
         let row = self.groups.iter().map(|g| totals(g, &table.rows)).collect();
-        self.trail.retain(|(at, _)| *at >= t - self.range.span_s() as f64);
+        self.trail.retain(|(at, _)| *at >= self.period.bounds(t).0 as f64);
         self.trail.push((t, row));
         let units = self.live.read(cx).latest.as_ref().and_then(|s| s.cgroups.as_ref());
         self.suggestions = suggest(&self.groups, &table.rows, units);
@@ -337,10 +336,11 @@ impl Groups {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Groups, cx);
         let now = self.now(cx);
-        let stale = self
-            .attempt
-            .is_none_or(|(range, version, at)| range != self.range || version != self.version || now - at > RELOAD_S);
+        let stale = self.attempt.is_none_or(|(period, version, at)| {
+            period != self.period || version != self.version || period.due_unaided(at, now, RELOAD_S)
+        });
         if stale && !self.loading {
             self.load(now, cx);
         }
@@ -350,12 +350,12 @@ impl Groups {
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        let (range, version, groups) = (self.range, self.version, self.groups.clone());
-        self.attempt = Some((range, version, now));
+        let (period, version, groups) = (self.period, self.version, self.groups.clone());
+        self.attempt = Some((period, version, now));
         let live_from = self.trail.first().map_or(now, |(t, _)| *t) as i64;
         let task = cx
             .background_executor()
-            .spawn(async move { load(groups, range, now as i64, live_from) });
+            .spawn(async move { load(groups, period.bounds(now), live_from) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -363,7 +363,11 @@ impl Groups {
                 match result {
                     Ok(series) => {
                         this.history_error = None;
-                        this.stored = Some(Stored { range, version, series });
+                        this.stored = Some(Stored {
+                            period,
+                            version,
+                            series,
+                        });
                     }
                     Err(e) => this.history_error = Some(format!("History unavailable: {e}").into()),
                 }
@@ -375,13 +379,12 @@ impl Groups {
     }
 
     fn merge(&mut self, now: f64) {
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
         let stored = self
             .stored
             .as_ref()
-            .filter(|s| s.range == self.range && s.version == self.version);
+            .filter(|s| s.period == self.period && s.version == self.version);
         let start = self.trail.first().map_or(f64::INFINITY, |(t, _)| *t);
         self.merged = (0..self.groups.len())
             .map(|i| {
@@ -395,29 +398,21 @@ impl Groups {
                     series.map_or(&[][..], |s| &s.rss),
                     start,
                     points(|t| t.rss as f64),
-                    from,
+                    (from, to),
                     self.width_s,
                 );
                 let cpu = top_up(
                     series.map_or(&[][..], |s| &s.cpu),
                     start,
                     points(|t| t.cpu),
-                    from,
+                    (from, to),
                     self.width_s,
                 );
                 (rss.into(), cpu.into())
             })
             .collect();
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.chart_version += 1;
-    }
-
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember_in(Tab::Processes, GROUPS_RANGE, range, cx);
-            self.refresh(cx);
-        }
     }
 
     /// Applies a change to the list, saves the file and starts the history and live trail afresh.
@@ -591,7 +586,6 @@ fn share(part: f64, whole: Option<u64>) -> String {
 
 impl Groups {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
         let t = theme(cx);
         div()
             .flex()
@@ -635,13 +629,15 @@ impl Groups {
                     )),
             )
             .when(self.loading, |d| d.child(caption("Loading…", cx)))
-            .child(range_picker(
-                self.range,
-                move |range, _, cx| {
-                    this.update(cx, |g, cx| g.set_range(range, cx)).ok();
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(rem_px(4.))
+                    .child(range_picker(Scope::Groups))
+                    .children(not_kept(Scope::Groups, cx)),
+            )
             .child(
                 Button::new("new-group")
                     .small()
@@ -942,7 +938,7 @@ impl Groups {
             Lens::Average => "average",
             Lens::Peak => "peak",
         };
-        let over = format!("{lens_word} over {}", self.range.label());
+        let over = format!("{lens_word} over {}", self.period.label());
         let (headline_label, headline, under) = match self.metric {
             Metric::Memory => (
                 "Share of RAM",
@@ -1030,6 +1026,8 @@ impl Groups {
             Metric::Cpu => (cpu, Unit::Percent, "CPU"),
         };
         let chart = TrendChart::new(self.chart.clone(), self.chart_version, self.span, width, gap)
+            .picks(Scope::Groups)
+            .reading(self.loading)
             .line(data, tint, label)
             .unit(unit)
             .y(YScale::Zero)

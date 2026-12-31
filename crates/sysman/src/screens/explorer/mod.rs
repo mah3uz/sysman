@@ -532,7 +532,7 @@ impl Explorer {
         for lines in self.lines.values_mut() {
             for line in lines {
                 line.data = match (&line.source, follow) {
-                    (Some(source), true) => source.top_up(&line.stored, live, from as i64, width).into(),
+                    (Some(source), true) => source.top_up(&line.stored, live, (from as i64, i64::MAX), width).into(),
                     _ => line.stored.clone(),
                 };
             }

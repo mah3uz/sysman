@@ -5,9 +5,10 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, WindowControlArea, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, SelectAll};
@@ -48,6 +49,7 @@ use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
 
 const TITLE_BAR_HEIGHT: Rems = rem_px(52.);
@@ -426,6 +428,8 @@ impl Shell {
         let place = place.or_else(picture::place);
         let (tab, view) = place.unwrap_or((Tab::Dashboard, View::Main));
         views::remember(tab, view, cx);
+        #[cfg(debug_assertions)]
+        range::pick_from_env(cx);
         let pause_after = PauseAfter::load();
         #[cfg(debug_assertions)]
         let idle_after = std::env::var("SYSMAN_DEV_PAUSE_AFTER_S")
@@ -732,6 +736,9 @@ impl Shell {
     fn open(&mut self, to: Place, link: &Link, cx: &mut Context<Self>) {
         let same_tab = to.tab == self.tab;
         views::remember(to.tab, to.view, cx);
+        if let Some(times) = link.range {
+            range::arrive(to.tab, to.view, times, cx);
+        }
         self.tab = to.tab;
         // Disk draws both its views itself, so going back to the overview keeps the map as it was
         if !(same_tab && to.tab == Tab::Disk && *link == Link::default()) {
@@ -960,6 +967,16 @@ impl Render for Shell {
                             window.defer(cx, move |window, cx| list.focus(window, cx));
                         }
                     }))
+                    .on_key_down(cx.listener(|shell, e: &KeyDownEvent, window, cx| {
+                        let typing = || window.context_stack().iter().any(|c| c.contains("Input"));
+                        if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() && !typing() {
+                            let view = views::current(shell.tab, cx);
+                            if range::leave_exact(shell.tab, view, cx) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .child(self.active.view.clone()),
             )
     }
@@ -1134,6 +1151,44 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
                         modifiers: Modifiers::default(),
                     })
                 }
+                // once across; `hold` keeps the button down, for a picture
+                ("drag" | "hold", &[x0, x1, y]) => {
+                    let modifiers = Modifiers::default();
+                    let button = MouseButton::Left;
+                    let moved = |x, pressed_button| {
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(x), px(y)),
+                            pressed_button,
+                            modifiers,
+                        })
+                    };
+                    let mut events = vec![
+                        moved(x0, None),
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position: point(px(x0), px(y)),
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        moved((x0 + x1) / 2., Some(button)),
+                        moved(x1, Some(button)),
+                    ];
+                    if kind == "drag" {
+                        events.push(PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position: point(px(x1), px(y)),
+                            modifiers,
+                            click_count: 1,
+                        }));
+                    }
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    for event in events {
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                        cx.update(|window, cx| window.dispatch_event(event, cx)).ok();
+                    }
+                    return;
+                }
                 ("menu" | "click", &[x, y]) => {
                     let at = point(px(x), px(y));
                     let button = if kind == "menu" {
@@ -1171,7 +1226,7 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
                     return;
                 }
                 _ => {
-                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover,x0,x1,y or menu|click,x,y");
+                    eprintln!("SYSMAN_DEV_DRIVE: expected scroll,x,y or hover|drag|hold,x0,x1,y or menu|click,x,y");
                     return;
                 }
             };

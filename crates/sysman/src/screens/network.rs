@@ -41,7 +41,7 @@ use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{caption_label, expand, panel, section};
-use crate::ui::widgets::range::{Range, range_picker, remember, remembered};
+use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::text::{caption, key_value};
 
 const BUCKETS: u32 = 120;
@@ -113,7 +113,7 @@ impl Key {
 
 /// History read for one range, and the newest configuration snapshot; live data tops both up.
 struct Stored {
-    range: Range,
+    period: Period,
     known: Vec<String>,
     buckets: HashMap<Key, Vec<Bucket>>,
     netinfo: Option<Netinfo>,
@@ -121,10 +121,10 @@ struct Stored {
     sleeps: Vec<Event>,
 }
 
-fn load(range: Range, to: i64) -> Result<Stored> {
+fn load(period: Period, now: f64) -> Result<Stored> {
     let history = History::joined(&db_path())?;
     let known = history.paths("/net/")?;
-    let from = to - range.span_s();
+    let (from, to) = period.bounds(now);
     let interfaces = matching(known.iter().map(String::as_str), PREFIX, "/rx_bps", |_| true);
     let mut keys = Key::FIXED.to_vec();
     for path in &interfaces {
@@ -145,7 +145,7 @@ fn load(range: Range, to: i64) -> Result<Stored> {
     let drops = health::stored_drops(&history, &known, from, to)?;
     let sleeps = events::between(&history, from, to)?.unwrap_or_default();
     Ok(Stored {
-        range,
+        period,
         known,
         buckets,
         netinfo,
@@ -170,11 +170,11 @@ pub struct Network {
     live: Entity<Live>,
     feed: Entity<ProcessFeed>,
     icons_requested: bool,
-    range: Range,
+    period: Period,
     stored: Option<Stored>,
     loading: bool,
     /// Range and time of the last history read, so a failing read is not retried every tick.
-    attempt: Option<(Range, f64)>,
+    attempt: Option<(Period, f64)>,
     error: Option<SharedString>,
     merged: HashMap<Key, Rc<[Bucket]>>,
     span: (f64, f64),
@@ -196,6 +196,7 @@ impl Network {
     pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         cx.observe_global::<Paused>(|this, cx| {
             if paused(cx) {
                 this.health.stop_ping();
@@ -207,7 +208,7 @@ impl Network {
             live,
             feed,
             icons_requested: false,
-            range: remembered(Tab::Network, cx),
+            period: period(Scope::Network, cx),
             stored: None,
             loading: false,
             attempt: None,
@@ -241,7 +242,7 @@ impl Network {
         self.live.read(cx).latest.as_ref().is_some_and(|s| s.net.is_some())
             && self.netinfo(cx).is_some()
             && !self.loading
-            && self.attempt.is_some_and(|(range, _)| range == self.range)
+            && self.attempt.is_some_and(|(period, _)| period == self.period)
     }
 
     /// The live module once it has reported; until then the stored snapshot, so the screen is whole at once.
@@ -258,14 +259,6 @@ impl Network {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_range(&mut self, range: Range, cx: &mut Context<Self>) {
-        if range != self.range {
-            self.range = range;
-            remember(Tab::Network, range, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn toggle(&mut self, name: String, cx: &mut Context<Self>) {
         self.expanded = if self.expanded.as_ref() == Some(&name) {
             None
@@ -277,14 +270,11 @@ impl Network {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.period = period(Scope::Network, cx);
         let now = self.now(cx);
-        let stale = self.attempt.is_none_or(|(range, at)| {
-            range != self.range
-                || self
-                    .live
-                    .read(cx)
-                    .reload_due(at, now, self.range.span_s() as f64, RELOAD_S)
-        });
+        let stale = self
+            .attempt
+            .is_none_or(|(period, at)| period != self.period || period.due(self.live.read(cx), at, now, RELOAD_S));
         if stale && !self.loading {
             self.load(now, cx);
         }
@@ -295,9 +285,9 @@ impl Network {
 
     fn load(&mut self, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
-        self.attempt = Some((self.range, now));
-        let range = self.range;
-        let task = cx.background_executor().spawn(async move { load(range, now as i64) });
+        self.attempt = Some((self.period, now));
+        let period = self.period;
+        let task = cx.background_executor().spawn(async move { load(period, now) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -318,10 +308,9 @@ impl Network {
 
     fn merge(&mut self, now: f64, cx: &App) {
         let live = self.live.read(cx);
-        let to = now as i64;
-        let from = to - self.range.span_s();
+        let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
-        let stored = self.stored.as_ref().filter(|s| s.range == self.range);
+        let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let known: Vec<&str> = stored
             .map(|s| s.known.iter().map(String::as_str).collect::<Vec<_>>())
             .unwrap_or_default()
@@ -341,11 +330,11 @@ impl Network {
         for key in keys {
             let source = key.source(known.iter().copied());
             let history = stored.and_then(|s| s.buckets.get(&key)).map_or(&[][..], Vec::as_slice);
-            let merged = source.top_up(history, live, from, self.width_s);
+            let merged = source.top_up(history, live, (from, to), self.width_s);
             self.merged.insert(key, merged.into());
         }
         let drops = health::live_drops(live, &physical);
-        self.span = (from as f64, now);
+        self.span = self.period.span(now);
         self.version += 1;
         self.merge_health(&physical, drops);
     }
@@ -357,6 +346,8 @@ impl Network {
     fn chart(&self, state: &Rc<RefCell<ChartState>>) -> TrendChart {
         let gap = (self.width_s as f64 * 1.5).max(NET_INTERVAL_S as f64 * 2.5);
         TrendChart::new(state.clone(), self.version, self.span, self.width_s as f64, gap)
+            .picks(Scope::Network)
+            .reading(self.loading)
     }
 }
 
@@ -472,7 +463,7 @@ fn adapters<'a>(
 }
 
 impl Network {
-    fn header(&self, sample: Option<&Sample>, this: WeakEntity<Self>, cx: &App) -> impl IntoElement {
+    fn header(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let route = self.netinfo(cx).and_then(|n| primary_route(&n.default_routes));
         let summary = match route {
@@ -539,13 +530,8 @@ impl Network {
                     .items_end()
                     .gap(rem_px(5.))
                     .child(caption_label("History", cx))
-                    .child(range_picker(
-                        self.range,
-                        move |range, _, cx| {
-                            this.update(cx, |n: &mut Network, cx| n.set_range(range, cx)).ok();
-                        },
-                        cx,
-                    )),
+                    .child(range_picker(Scope::Network))
+                    .children(not_kept(Scope::Network, cx)),
             )
     }
 
@@ -963,7 +949,7 @@ impl Network {
             ticks: None,
             meaning,
             method,
-            range: self.range,
+            scope: Scope::Network,
             live: self.live.clone(),
         }
     }
@@ -1212,7 +1198,7 @@ impl Render for Network {
                             .gap(t.gap)
                             .pl(t.page_padding)
                             .py(t.page_padding)
-                            .child(self.header(sample, this.clone(), cx))
+                            .child(self.header(sample, cx))
                             .child(self.throughput(cx))
                             .child(self.health_panel(sample, cx))
                             .child(self.per_app_panel(sample, cx))

@@ -1,0 +1,269 @@
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::FluentBuilder,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape, Input, InputEvent, InputState};
+use gpui_component::{Disableable, Sizable};
+use jiff::tz::TimeZone;
+
+use super::{LEAST_S, Period, Scope, now_s, passed, period, pick};
+use crate::charts::trend::clock;
+use crate::data::logs::{now_us, time};
+use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::mark::Tone;
+
+const WIDTH: f32 = 300.;
+const HINT: &str = "03:00, yesterday 22:00, 2026-12-29 03:00, a pasted timestamp or 2h for two hours ago. \
+                    Dragging across a chart picks a time too.";
+
+/// The two times of an exact range, as typed.
+pub(super) struct Form {
+    scope: Scope,
+    pub(super) open: bool,
+    from: Entity<InputState>,
+    to: Entity<InputState>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Typed {
+    from: i64,
+    to: i64,
+    notes: Vec<String>,
+}
+
+fn typed(from: &str, to: &str, now_us: u64, tz: &TimeZone) -> Result<Typed, String> {
+    let not_a_time = |field: &str, value: &str| match value.trim() {
+        "" => format!("{field} needs a time"),
+        v => format!("{field}: “{v}” is not a time"),
+    };
+    let start = time::read(from, now_us, tz).ok_or_else(|| not_a_time("From", from))?;
+    let end = match to.trim() {
+        "now" => "0s",
+        to => to,
+    };
+    let end = time::read_end(end, start.at, now_us, tz).ok_or_else(|| not_a_time("To", to))?;
+    if end.at.us <= start.at.us {
+        return Err("From has to be earlier than To".into());
+    }
+    let second = |us: u64| (us / 1_000_000) as i64;
+    let (asked, now) = ((second(start.at.us), second(end.at.us)), second(now_us));
+    let (from, to) = passed(asked.0, asked.1, now).ok_or("That time is still to come")?;
+    let mut notes: Vec<String> = start.note.into_iter().chain(end.note).collect();
+    if asked.1 > now {
+        notes.push("It is not over yet: shown until now".into());
+    }
+    if asked.1.min(now) - asked.0 < LEAST_S {
+        notes.push("A minute is the least that can be shown".into());
+    }
+    Ok(Typed { from, to, notes })
+}
+
+/// Development aid: `SYSMAN_DEV_RANGE` is a preset's label, or two times with a bar between.
+#[cfg(debug_assertions)]
+pub fn pick_from_env(cx: &mut gpui::App) {
+    let Ok(asked) = std::env::var("SYSMAN_DEV_RANGE") else {
+        return;
+    };
+    let period = match asked.split_once('|') {
+        Some((from, to)) => typed(from, to, now_us(), &TimeZone::system())
+            .ok()
+            .map(|t| Period::Exact(t.from, t.to)),
+        None => super::Range::ALL
+            .into_iter()
+            .find(|r| r.label() == asked)
+            .map(Period::Last),
+    };
+    match period {
+        Some(period) => pick(Scope::Dashboard, period, cx),
+        None => eprintln!("SYSMAN_DEV_RANGE: {asked:?} is no range"),
+    }
+}
+
+impl Form {
+    pub(super) fn new(scope: Scope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut field = |hint: &'static str| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.show(cx),
+                _ => {}
+            })
+            .detach();
+            input
+        };
+        Self {
+            scope,
+            open: false,
+            from: field("yesterday 22:00"),
+            to: field("06:00"),
+        }
+    }
+
+    pub(super) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        self.from.focus_handle(cx)
+    }
+
+    /// Opens on the range in force, so that one end can be changed alone.
+    pub(super) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = open;
+        if open {
+            let (from, to) = period(self.scope, cx).bounds(now_s() as f64);
+            for (input, t) in [(&self.from, from), (&self.to, to)] {
+                let value = clock(t as f64, "%Y-%m-%d %H:%M:%S");
+                input.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            self.from.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn typed(&self, cx: &gpui::App) -> Result<Typed, String> {
+        let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        typed(&value(&self.from), &value(&self.to), now_us(), &TimeZone::system())
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        if let Ok(t) = self.typed(cx) {
+            self.pick(t, cx);
+        }
+    }
+
+    fn pick(&mut self, t: Typed, cx: &mut Context<Self>) {
+        self.open = false;
+        pick(self.scope, Period::Exact(t.from, t.to), cx);
+        cx.notify();
+    }
+
+    fn shortcut(&mut self, span: Option<(String, String)>, cx: &mut Context<Self>) {
+        if let Some(Ok(t)) = span.map(|(from, to)| typed(&from, &to, now_us(), &TimeZone::system())) {
+            self.pick(t, cx);
+        }
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let labelled = |label: &'static str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(3.))
+                .child(
+                    div()
+                        .text_size(t.small_caption)
+                        .text_color(t.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    Input::new(input)
+                        .small()
+                        .when(!input.focus_handle(cx).is_focused(window), |i| {
+                            i.border_color(t.control_border)
+                        }),
+                )
+        };
+        let short = |id: &'static str, label: &'static str| Button::new(id).outline().xsmall().label(label);
+        let typed = self.typed(cx);
+        let ready = typed.is_ok();
+        let says = div().flex().flex_col().gap(rem_px(3.)).text_size(t.caption);
+        let says = match typed {
+            Ok(typed) => {
+                let shown = |s: i64| clock(s as f64, "%a %-d %b %Y %H:%M:%S");
+                says.child(format!("{} to {}", shown(typed.from), shown(typed.to)))
+                    .children(
+                        typed
+                            .notes
+                            .into_iter()
+                            .map(|n| div().text_color(Tone::Warning.colour(t)).child(n)),
+                    )
+            }
+            Err(why) => says.child(div().text_color(Tone::Bad.colour(t)).child(why)),
+        };
+        div()
+            .w(rem_px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(rem_px(10.))
+            // closing the form is all this Escape does: the range stays as it was
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.set_open(false, window, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(rem_px(6.))
+                    .child(short("last-night", "Last night").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.shortcut(time::last_night(now_us(), &TimeZone::system()), cx)
+                        }),
+                    ))
+                    .child(short("yesterday", "Yesterday").on_click(
+                        cx.listener(|this, _, _, cx| this.shortcut(time::yesterday(now_us(), &TimeZone::system()), cx)),
+                    )),
+            )
+            .child(labelled("From", &self.from))
+            .child(labelled("To", &self.to))
+            .child(says)
+            .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(HINT))
+            .child(
+                div().flex().flex_row().justify_end().child(
+                    Button::new("show-exact")
+                        .primary()
+                        .small()
+                        .label("Show")
+                        .disabled(!ready)
+                        .on_click(cx.listener(|this, _, _, cx| this.show(cx))),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_798_632_000_000_000;
+
+    fn read(from: &str, to: &str) -> Result<Typed, String> {
+        let tz = TimeZone::get("Europe/Berlin").expect("these tests need the zone database");
+        typed(from, to, NOW, &tz)
+    }
+
+    #[test]
+    fn the_times_a_person_types_give_the_seconds_the_history_is_read_by() {
+        let night = read("yesterday 22:00", "06:00").unwrap();
+        assert_eq!(
+            (night.from, night.to),
+            (1_798_578_000, 1_798_606_800),
+            "it ends after it begins"
+        );
+        let now = (NOW / 1_000_000) as i64;
+        let last = read("2h", "now").unwrap();
+        assert_eq!((last.from, last.to), (now - 7200, now));
+        assert_eq!(last.notes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_was_asked_and_what_is_shown_never_differ_in_silence() {
+        let open = read("today 10:00", "today 23:00").unwrap();
+        assert_eq!(open.to, (NOW / 1_000_000) as i64);
+        assert!(open.notes[0].contains("until now"), "{:?}", open.notes);
+        let moment = read("today 10:00:00", "today 10:00:05").unwrap();
+        assert_eq!(moment.to - moment.from, LEAST_S);
+        assert!(moment.notes[0].contains("A minute"), "{:?}", moment.notes);
+        assert!(read("2026-10-25 02:30", "2026-10-25 09:00").unwrap().notes[0].contains("came twice"));
+    }
+
+    #[test]
+    fn a_time_that_cannot_be_shown_says_why() {
+        for (from, to, why) in [
+            ("noon", "06:00", "From: “noon” is not a time"),
+            ("03:00", "", "To needs a time"),
+            ("2026-12-29 03:00", "2026-12-28 03:00", "From has to be earlier than To"),
+            ("2027-02-01 03:00", "2027-02-01 04:00", "That time is still to come"),
+        ] {
+            assert_eq!(read(from, to), Err(why.into()), "{from} to {to}");
+        }
+    }
+}

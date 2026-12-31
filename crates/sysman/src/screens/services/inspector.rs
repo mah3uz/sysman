@@ -26,7 +26,7 @@ use crate::ui::widgets::inspector::{
 };
 use crate::ui::widgets::listening::{in_order, socket, sockets};
 use crate::ui::widgets::mark::{Tone, row_mark};
-use crate::ui::widgets::range::range_picker_of;
+use crate::ui::widgets::range::{Scope, not_kept, range_picker};
 use crate::ui::widgets::text::{caption, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
@@ -596,20 +596,16 @@ impl Services {
             Some(Err(e)) => return Some(named().child(caption(format!("History unavailable: {e}"), cx))),
             Some(Ok(usage)) => usage,
         };
-        let this = cx.entity().downgrade();
-        let picker = range_picker_of(
-            &crate::ui::widgets::range::Range::ALL,
-            self.usage_range,
-            move |range, _, cx| {
-                this.update(cx, |this, cx| this.set_usage_range(range, cx)).ok();
-            },
-            cx,
-        );
-        let picker = div().flex().child(picker);
+        let picker = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(rem_px(6.))
+            .child(range_picker(Scope::Unit))
+            .children(not_kept(Scope::Unit, cx));
         if usage.processes == 0 {
-            let range = self.usage_range.label();
             return Some(named().child(picker).child(caption(
-                format!("None of its processes was recorded in the last {range}."),
+                format!("None of its processes was recorded {}.", self.usage_period.within()),
                 cx,
             )));
         }
@@ -624,7 +620,8 @@ impl Services {
                 width,
                 (width * 1.5).max(GAP_S),
             )
-            .relative_axis()
+            .picks(Scope::Unit)
+            .when(self.usage_period.live(), TrendChart::relative_axis)
             .y(YScale::Zero)
             .height(px(CHART_HEIGHT))
         };

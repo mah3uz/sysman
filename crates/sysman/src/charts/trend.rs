@@ -5,9 +5,9 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, AnyView, App, Background, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
     ElementId, Font, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Path, PathBuilder, Pixels, Point, Render, RenderOnce, SharedString, StyleRefinement, Styled,
-    TextAlign, TextRun, TransformationMatrix, Window, canvas, div, fill, linear_color_stop, linear_gradient, outline,
-    point, px, size,
+    MouseUpEvent, ParentElement, Path, PathBuilder, Pixels, Point, Render, RenderOnce, SharedString, StyleRefinement,
+    Styled, TextAlign, TextRun, TransformationMatrix, Window, canvas, div, fill, linear_color_stop, linear_gradient,
+    outline, point, px, size,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -19,6 +19,7 @@ use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::range::{self, Period, Scope};
 
 pub const GUTTER: Pixels = px(56.);
 const AXIS_HEIGHT: Pixels = px(16.);
@@ -30,6 +31,8 @@ const CLUSTER_PX: f32 = 20.;
 const MARK_REACH: Pixels = px(6.);
 const GLYPH: Pixels = px(11.);
 const TIP_EVENTS: usize = 5;
+/// A shorter drag is a click whose hand shook.
+const DRAG_MIN: Pixels = px(4.);
 const TIME_STEPS: [i64; 13] = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800,
 ];
@@ -143,10 +146,25 @@ fn local_offset(t: f64) -> i64 {
     Timestamp::from_second(t as i64).map_or(0, |ts| i64::from(TimeZone::system().to_offset(ts).seconds()))
 }
 
+pub fn nothing(reading: bool) -> &'static str {
+    if reading {
+        "Reading…"
+    } else {
+        "Nothing was recorded in this time"
+    }
+}
+
 pub fn clock(t: f64, pattern: &str) -> String {
     Timestamp::from_second(t as i64)
         .map(|ts| ts.to_zoned(TimeZone::system()).strftime(pattern).to_string())
         .unwrap_or_default()
+}
+
+/// [`time_ticks`] by this computer's clock, with their labels.
+pub fn clock_ticks(from: f64, to: f64, max: usize) -> Vec<(f64, String)> {
+    let pattern = if to - from > 2. * 86400. { "%b %-d" } else { "%H:%M" };
+    let ticks = time_ticks(from, to, max, local_offset(to)).into_iter();
+    ticks.map(|t| (t, clock(t, pattern))).collect()
 }
 
 /// Seconds before now for each label, now included, at most `max` of them on a round step.
@@ -248,6 +266,7 @@ pub struct ChartState {
     hovering: bool,
     /// The event marker under the pointer, by index into the built marks.
     mark: Option<usize>,
+    dragging: bool,
     /// The version last painted, so an unchanged chart is replayed rather than painted again.
     shown: Option<u64>,
 }
@@ -317,6 +336,8 @@ pub struct TrendChart {
     height: Pixels,
     gutter: Pixels,
     y_label: Option<fn(f64) -> String>,
+    scope: Option<Scope>,
+    empty: Option<&'static str>,
 }
 
 impl TrendChart {
@@ -341,7 +362,21 @@ impl TrendChart {
             height: px(150.),
             gutter: GUTTER,
             y_label: None,
+            scope: None,
+            empty: None,
         }
+    }
+
+    /// Dragging across it picks that time for `scope`.
+    pub fn picks(mut self, scope: Scope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// Words in place of the lines while there are none: a time without readings is not a time of zeros.
+    pub fn reading(mut self, reading: bool) -> Self {
+        self.empty = Some(nothing(reading));
+        self
     }
 
     pub fn line(mut self, data: Rc<[Bucket]>, color: Hsla, label: impl Into<SharedString>) -> Self {
@@ -487,20 +522,15 @@ impl TrendChart {
             hi,
         };
         let max_ticks = (f32::from(plot.size.width) / 90.).max(3.) as usize;
-        let pattern = if self.to - self.from > 2. * 86400. {
-            "%b %-d"
-        } else {
-            "%H:%M"
-        };
         built.x_ticks = if self.relative {
             relative_ticks(self.to - self.from, (f32::from(plot.size.width) / 60.).max(3.) as usize)
                 .into_iter()
                 .map(|ago| (self.x_of(&plot, self.to - ago), ago_label(ago).into()))
                 .collect()
         } else {
-            time_ticks(self.from, self.to, max_ticks, local_offset(self.to))
+            clock_ticks(self.from, self.to, max_ticks)
                 .into_iter()
-                .map(|tick| (self.x_of(&plot, tick), clock(tick, pattern).into()))
+                .map(|(tick, label)| (self.x_of(&plot, tick), label.into()))
                 .collect()
         };
 
@@ -754,15 +784,27 @@ impl TrendChart {
             }
         });
         window.paint_quad(outline(plot, ink.border, BorderStyle::Solid).border_widths(px(0.5)));
+        let empty = self.empty.filter(|_| built.over.is_empty() && built.dots.is_empty());
+        if let Some(words) = empty {
+            let line = shape(window, &ink.font, words.into(), ink.caption, ink.secondary);
+            let centre = plot.center();
+            paint_text(
+                window,
+                cx,
+                &line,
+                point(centre.x - line.width / 2., centre.y - LABEL_LINE / 2.),
+            );
+        }
 
-        for (y, label) in &built.y_ticks {
+        for (y, label) in built.y_ticks.iter().filter(|_| empty.is_none()) {
             let line = shape(window, &ink.font, label.clone(), ink.axis, ink.secondary);
             let origin = point(plot.left() - px(6.) - line.width, *y - LABEL_LINE / 2.);
             paint_text(window, cx, &line, origin);
         }
         for (x, label) in &built.x_ticks {
             let line = shape(window, &ink.font, label.clone(), ink.axis, ink.secondary);
-            let origin = point(*x - line.width / 2., plot.bottom() + px(3.));
+            let left = (*x - line.width / 2.).min(plot.right() - line.width).max(plot.left());
+            let origin = point(left, plot.bottom() + px(3.));
             paint_text(window, cx, &line, origin);
         }
         for (y, label, color) in &built.rule_labels {
@@ -784,7 +826,8 @@ impl TrendChart {
             std::env::var_os("SYSMAN_DEV_MARK").and_then(|_| built.marks.iter().min_by_key(|m| m.events[0].kind))
         });
         // A pin marks every chart in the group; only the chart under the pointer adds a tooltip to it.
-        let tooltip = (pinned.is_none() || state.hovering) && mark.is_none();
+        let dragged = self.scope.and_then(|scope| range::dragged(scope, cx));
+        let tooltip = (pinned.is_none() || state.hovering) && mark.is_none() && dragged.is_none();
         if let Some(at) = pinned
             .or(state.cursor.get())
             .filter(|t| *t >= self.from && *t <= self.to)
@@ -794,6 +837,11 @@ impl TrendChart {
         if let Some(mark) = mark {
             self.paint_mark_tip(mark, plot, &ink, window, cx);
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+        } else if self.scope.is_some() {
+            window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+        }
+        if let Some(ends) = dragged {
+            self.paint_dragged(ends, plot, state.dragging, &ink, window, cx);
         }
         let marks: Vec<(Pixels, u64)> = built.marks.iter().map(|m| (m.x, m.events[0].t_us())).collect();
         drop(state);
@@ -815,14 +863,61 @@ impl TrendChart {
                 navigate(Tab::Logs, View::Main, Link::at(t_us), cx);
             });
         }
+        let at = move |x: Pixels| {
+            let f = f64::from((x - plot.left()) / plot.size.width).clamp(0., 1.);
+            from + f * (to - from)
+        };
+        if let Some(scope) = self.scope {
+            let (pressed, released, hitbox) = (state.clone(), state.clone(), hitbox.clone());
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let mut state = pressed.borrow_mut();
+                if phase == DispatchPhase::Bubble
+                    && e.button == MouseButton::Left
+                    && state.mark.is_none()
+                    && hitbox.is_hovered(window)
+                    && plot.contains(&e.position)
+                {
+                    state.dragging = true;
+                    range::drag(scope, at(e.position.x), at(e.position.x), cx);
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble
+                    || e.button != MouseButton::Left
+                    || !std::mem::take(&mut released.borrow_mut().dragging)
+                {
+                    return;
+                }
+                if let Some((a, b)) = range::dropped(cx)
+                    && (b - a).abs() * f64::from(plot.size.width) >= f64::from(DRAG_MIN) * (to - from)
+                {
+                    range::pick_between(scope, a, b, cx);
+                }
+                cx.notify(owner);
+            });
+        }
+        let scope = self.scope;
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
             let mut state = state.borrow_mut();
+            if state.dragging {
+                match scope.and_then(|scope| Some((scope, range::dragged(scope, cx)?.0))) {
+                    Some((scope, start)) if e.pressed_button == Some(MouseButton::Left) => {
+                        range::drag(scope, start, at(e.position.x), cx);
+                    }
+                    // Escape took it back, or the button came up outside the window
+                    _ => {
+                        state.dragging = false;
+                        range::dropped(cx);
+                    }
+                }
+                cx.notify(owner);
+                return;
+            }
             if hitbox.is_hovered(window) && plot.contains(&e.position) {
-                let f = f64::from((e.position.x - plot.left()) / plot.size.width);
-                state.cursor.set(Some(from + f * (to - from)));
+                state.cursor.set(Some(at(e.position.x)));
                 state.hovering = true;
                 state.mark = marks
                     .iter()
@@ -839,6 +934,35 @@ impl TrendChart {
                 cx.notify(owner);
             }
         });
+    }
+
+    fn paint_dragged(
+        &self,
+        (a, b): (f64, f64),
+        plot: Bounds<Pixels>,
+        named: bool,
+        ink: &Ink,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (from, to) = (a.min(b).max(self.from), a.max(b).min(self.to));
+        if to <= from {
+            return;
+        }
+        let (left, right) = (self.x_of(&plot, from), self.x_of(&plot, to));
+        let accent = theme(cx).blue;
+        window.paint_quad(
+            fill(
+                Bounds::from_corners(point(left, plot.top()), point(right, plot.bottom())),
+                accent.opacity(0.16),
+            )
+            .border_widths(px(1.))
+            .border_color(accent.opacity(0.8)),
+        );
+        if named {
+            let time = Period::Exact(from as i64, to as i64).label();
+            paint_tip(&[(None, time.into(), ink.text)], right, plot, ink, window, cx);
+        }
     }
 
     fn paint_mark_tip(&self, mark: &Mark, plot: Bounds<Pixels>, ink: &Ink, window: &mut Window, cx: &mut App) {
@@ -1008,7 +1132,73 @@ impl RenderOnce for TrendChart {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::ui::theme::{self, Appearance, TextSize};
+    use crate::ui::widgets::range::period;
+
+    /// A chart of the seconds 1000 to 2000 over the whole window.
+    struct Alone(Rc<RefCell<ChartState>>);
+
+    impl Render for Alone {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TrendChart::new(self.0.clone(), 0, (1000., 2000.), 10., 25.).picks(Scope::Disk)
+        }
+    }
+
+    fn alone(cx: &mut TestAppContext) -> (Bounds<Pixels>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let state = Rc::new(RefCell::new(ChartState::default()));
+        let (_, cx) = cx.add_window_view(|_, _| Alone(state.clone()));
+        cx.run_until_parked();
+        let plot = state.borrow().built.as_ref().expect("the chart was drawn").plot;
+        (plot, cx)
+    }
+
+    fn drag_across(plot: Bounds<Pixels>, (a, b): (f32, f32), cx: &mut VisualTestContext) {
+        let at = |f: f32| point(plot.left() + plot.size.width * f, plot.center().y);
+        cx.simulate_mouse_down(at(a), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(b), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn dragging_over_a_chart_shows_the_time_dragged_out_on_every_linked_screen(cx: &mut TestAppContext) {
+        let (plot, cx) = alone(cx);
+        drag_across(plot, (0.75, 0.25), cx);
+        cx.update(|_, cx| {
+            assert!(
+                period(Scope::Disk, cx).live(),
+                "nothing changes until the button comes up"
+            )
+        });
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| {
+            let Period::Exact(from, to) = period(Scope::Disk, cx) else {
+                panic!("a drag leaves live");
+            };
+            assert!(
+                (from - 1250).abs() <= 1 && (to - 1750).abs() <= 1,
+                "{from} to {to}, though dragged leftwards"
+            );
+            assert_eq!(period(Scope::Dashboard, cx), Period::Exact(from, to));
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_chart_is_not_a_drag_and_escape_takes_one_back(cx: &mut TestAppContext) {
+        let (plot, cx) = alone(cx);
+        drag_across(plot, (0.5, 0.5), cx);
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| assert_eq!(period(Scope::Disk, cx), Period::Last(range::Range::H1)));
+        drag_across(plot, (0.2, 0.8), cx);
+        cx.update(|_, cx| assert!(range::leave_exact(Tab::Disk, View::Main, cx)));
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| assert_eq!(period(Scope::Disk, cx), Period::Last(range::Range::H1)));
+    }
 
     /// Deterministic pseudo-random values, so a failure reproduces.
     fn noise(seed: &mut u64) -> f32 {
