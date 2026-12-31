@@ -26,6 +26,8 @@ use placed::{Node, Note, Placed, Store};
 
 const RESERVE: u64 = 500 << 20;
 const ASK: Duration = Duration::from_secs(15);
+/// The key in the app's settings for the one that Ask uses first; the value is an [`Offer::name`].
+pub const FIRST: &str = "ask.assistant";
 
 /// An assistant, and what is to be done to use it in Ask. Without an account it can be ready and still ask to sign in.
 #[derive(Debug, Clone, PartialEq, Eq)]

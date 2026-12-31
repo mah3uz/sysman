@@ -27,6 +27,7 @@ status (the usual): what was found and written. setup: shows the files, asks, wr
 remove: takes away what sysman wrote, after the same question.
 It asks on a terminal, so that it does not happen by accident. --for: one agent only.
 --replace: also write over pages you changed; yours are kept as .bak.
+The assistants that Ask in sysman uses are another thing: sysmanctl assistants
 Example: sysmanctl agent setup";
 
 const PATIENCE: Duration = Duration::from_secs(30);
