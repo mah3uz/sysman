@@ -349,6 +349,7 @@ echo '{"cmd":"status"}' | socat - UNIX-CONNECT:/run/sysman-helper/helper.sock | 
 crates/schema    record types, DB schema and series naming shared by daemon and app
 crates/sysmand   the collector daemon
 crates/sysman-helper  the optional privileged helper (builds an eBPF program; needs clang)
+crates/data      what the app reads of the system and the history, without windows
 crates/sysman    the GPUI app
 dist/            systemd units, desktop entry, file layout, Arch PKGBUILDs, .deb scripts, install.sh, release CI
 docs/            app design
