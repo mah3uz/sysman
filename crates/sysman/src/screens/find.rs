@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, SharedString,
-    Task, UniformListScrollHandle, Window,
+    AppContext, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window,
 };
 use gpui_component::WindowExt;
 use gpui_component::input::{InputEvent, InputState};

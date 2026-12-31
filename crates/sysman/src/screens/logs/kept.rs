@@ -1,4 +1,4 @@
-use gpui::{App, Context, ScrollStrategy};
+use gpui::{App, Context, FocusHandle, ScrollStrategy};
 use journal::findings::FindingKind;
 
 use jiff::tz::TimeZone;
@@ -122,6 +122,10 @@ impl Kept {
 
 impl Keep for Logs {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, _: &App) -> Kept {
         Kept {

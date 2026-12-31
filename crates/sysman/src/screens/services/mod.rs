@@ -775,6 +775,10 @@ impl Framed for Services {
         &mut self.frame
     }
 
+    fn copied(&self, cx: &App) -> Option<String> {
+        self.rows(cx).selected.as_ref().map(|id| id.name.clone())
+    }
+
     fn inspecting(&self, _: &App) -> bool {
         self.inspected.is_some()
     }

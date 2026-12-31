@@ -70,6 +70,9 @@ pub enum ListKey {
 
 const PAGE: isize = 20;
 
+/// The key context of a screen that has a list, so its keys are told only there.
+pub const LIST_CONTEXT: &str = "List";
+
 pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
     ("up", ListKey::Step(-1), "Row above"),
     ("down", ListKey::Step(1), "Row below"),

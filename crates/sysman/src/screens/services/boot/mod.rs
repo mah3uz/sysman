@@ -712,6 +712,10 @@ impl Framed for Boot {
         &mut self.frame
     }
 
+    fn copied(&self, cx: &App) -> Option<String> {
+        self.rows(cx).selected.clone()
+    }
+
     fn inspecting(&self, cx: &App) -> bool {
         self.rows(cx).selected.is_some()
     }

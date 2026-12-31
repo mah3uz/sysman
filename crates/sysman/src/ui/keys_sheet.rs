@@ -1,31 +1,30 @@
 use gpui::{
     App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::WindowExt;
 
 use crate::ui::actions::{Binding, OpenTab, bindings};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::keys::keys;
-use crate::ui::widgets::rows::LIST_KEYS;
-use crate::ui::widgets::text::footnote;
+use crate::ui::widgets::rows::{LIST_CONTEXT, LIST_KEYS};
 
 const WIDTH: f32 = 800.;
 
 struct Row {
     keys: Vec<SharedString>,
     label: &'static str,
-    works: bool,
 }
 
 struct KeysSheet(Vec<(&'static str, Vec<Row>)>);
 
-fn groups(bindings: &[Binding], can: impl Fn(&Binding) -> bool) -> Vec<(&'static str, Vec<Row>)> {
+fn groups(bindings: &[Binding], can: impl Fn(&Binding) -> bool, listed: bool) -> Vec<(&'static str, Vec<Row>)> {
     let (mut everywhere, mut screens): (Vec<Row>, Vec<Row>) = Default::default();
     for (i, b) in bindings.iter().enumerate() {
         if bindings[..i]
             .iter()
             .any(|other| other.action.partial_eq(b.action.as_ref()))
+            || !can(b)
         {
             continue;
         }
@@ -35,27 +34,32 @@ fn groups(bindings: &[Binding], can: impl Fn(&Binding) -> bool) -> Vec<(&'static
         let row = Row {
             keys: same.map(|b| b.keys.clone()).collect(),
             label: b.label,
-            works: can(b),
         };
         let screen = b.action.as_any().is::<OpenTab>();
         if screen { &mut screens } else { &mut everywhere }.push(row);
     }
-    let list = LIST_KEYS.iter().map(|&(keys, _, label)| Row {
+    let list = LIST_KEYS.iter().filter(|_| listed).map(|&(keys, _, label)| Row {
         keys: vec![keys.into()],
         label,
-        works: true,
     });
-    vec![
+    let mut groups = vec![
         ("Everywhere", everywhere),
         ("In a list", list.collect()),
         ("Screens", screens),
-    ]
+    ];
+    groups.retain(|(_, rows)| !rows.is_empty());
+    groups
+}
+
+/// What works where the focus is.
+fn here(window: &Window, cx: &App) -> Vec<(&'static str, Vec<Row>)> {
+    let listed = window.context_stack().iter().any(|c| c.contains(LIST_CONTEXT));
+    let can = |b: &Binding| !b.on_screen || window.is_action_available(b.action.as_ref(), cx);
+    groups(&bindings(), can, listed)
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
-    let groups = groups(&bindings(), |b| {
-        !b.on_screen || window.is_action_available(b.action.as_ref(), cx)
-    });
+    let groups = here(window, cx);
     let view = cx.new(|_| KeysSheet(groups));
     window.open_dialog(cx, move |dialog, window, cx| {
         let t = theme(cx);
@@ -91,7 +95,6 @@ fn group((title, rows): &(&'static str, Vec<Row>), cx: &App) -> Div {
                 .items_center()
                 .gap(rem_px(12.))
                 .text_size(t.caption)
-                .when(!row.works, |d| d.text_color(t.text_tertiary))
                 .child(div().flex_1().min_w_0().child(row.label))
                 .child(
                     div()
@@ -106,7 +109,6 @@ fn group((title, rows): &(&'static str, Vec<Row>), cx: &App) -> Div {
 
 impl Render for KeysSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let grey = self.0.iter().flat_map(|(_, rows)| rows).any(|r| !r.works);
         let room = window.viewport_size().height - rem_px(150.).to_pixels(window.rem_size());
         div()
             .id("keys-sheet")
@@ -124,9 +126,6 @@ impl Render for KeysSheet {
                     .gap(rem_px(32.))
                     .children(self.0.iter().map(|g| group(g, cx).flex_1().min_w_0())),
             )
-            .when(grey, |d| {
-                d.child(footnote("What is grey does nothing on the screen that is open.", cx))
-            })
     }
 }
 
@@ -136,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_sheet_lists_every_key_there_is() {
-        let listed: Vec<SharedString> = groups(&bindings(), |_| true)
+        let listed: Vec<SharedString> = groups(&bindings(), |_| true, true)
             .into_iter()
             .flat_map(|(_, rows)| rows)
             .flat_map(|r| r.keys)

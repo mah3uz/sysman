@@ -45,19 +45,23 @@ use journal::Entry;
 use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
+use self::menu::Verb;
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
     self as data, BootEnd, BootSummary, Bucket, CategoryCounts, Chosen, Fetcher, Field, Lane, People, Problem, Query,
     Reach, Scan, ScanState, Search, Split, Status, Stop, now_us, only, without_times,
 };
 use crate::data::prefs::prefs;
-use crate::ui::actions::{BookmarkRow, CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
+use crate::ui::actions::{
+    BookmarkRow, CopyRow, FollowLog, GoToTime, HideApp, NextError, NextFinding, OnlyApp, PreviousError,
+    PreviousFinding, SelectAbove, SelectAll, SelectBelow, SelectRow,
+};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::paused;
 use crate::ui::theme::theme;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::range::{Period, Ranges, Scope, picked};
-use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
 use charts::Charts;
@@ -1429,6 +1433,47 @@ impl Logs {
         }
     }
 
+    /// The next error from the selected line in that direction, else from the end that direction starts at.
+    fn step_error(&mut self, by: isize, cx: &mut Context<Self>) {
+        let rows: Vec<(usize, u32)> = self.entry_rows().collect();
+        let at = self.selected.and_then(|s| rows.iter().position(|(_, r)| *r == s));
+        let found = {
+            let index = self.scan.index();
+            let error = |(_, row): &&(usize, u32)| index.row(*row).is_some_and(|r| r.priority <= 3);
+            match by > 0 {
+                true => rows.iter().skip(at.map_or(0, |i| i + 1)).find(error).copied(),
+                false => rows[..at.unwrap_or(rows.len())].iter().rev().find(error).copied(),
+            }
+        };
+        if let Some((i, row)) = found {
+            self.move_to(row, cx);
+            self.list.scroll_to_item(i, ScrollStrategy::Center);
+        }
+    }
+
+    fn step_finding(&mut self, by: isize, cx: &mut Context<Self>) {
+        let shown = self.controls.finding.as_ref();
+        let cards = &self.view.cards;
+        let at = shown.and_then(|shown| cards.iter().position(|c| &c.members == shown));
+        let to = match at {
+            Some(i) => i.saturating_add_signed(by),
+            None if by > 0 => 0,
+            None => cards.len().saturating_sub(1),
+        };
+        if let Some(members) = cards.get(to).map(|c| c.members.clone())
+            && at != Some(to)
+        {
+            self.set_finding(Some(members), cx);
+        }
+    }
+
+    fn choose_app(&mut self, verb: Verb, cx: &mut Context<Self>) {
+        let choices = self.selected.map(|row| self.row_choices(row));
+        if let Some(app) = choices.and_then(|c| c.into_iter().next()) {
+            self.choose(verb, &app, cx);
+        }
+    }
+
     fn set_findings_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.findings_collapsed = collapsed;
         prefs()
@@ -1868,6 +1913,23 @@ impl Render for Logs {
             .flex_col()
             .bg(t.window)
             .track_focus(&self.keys)
+            .key_context(LIST_CONTEXT)
+            .on_action(cx.listener(|this, _: &GoToTime, window, cx| this.open_picker(window, cx)))
+            .when(self.span.reaches_now() && !self.follow_capped(), |d| {
+                d.on_action(cx.listener(|this, _: &FollowLog, _, cx| this.set_follow(!this.follow, cx)))
+            })
+            .when(lines && !self.view.cards.is_empty(), |d| {
+                d.on_action(cx.listener(|this, _: &NextFinding, _, cx| this.step_finding(1, cx)))
+                    .on_action(cx.listener(|this, _: &PreviousFinding, _, cx| this.step_finding(-1, cx)))
+            })
+            .when(lines && self.selected.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &HideApp, _, cx| this.choose_app(Verb::Hide, cx)))
+                    .on_action(cx.listener(|this, _: &OnlyApp, _, cx| this.choose_app(Verb::Only, cx)))
+            })
+            .when(lines, |d| {
+                d.on_action(cx.listener(|this, _: &NextError, _, cx| this.step_error(1, cx)))
+                    .on_action(cx.listener(|this, _: &PreviousError, _, cx| this.step_error(-1, cx)))
+            })
             .when(lines, |d| {
                 d.on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
                     .on_action(cx.listener(|this, _: &SelectAbove, _, cx| this.extend_by(-1, cx)))
@@ -1898,6 +1960,9 @@ impl Render for Logs {
                     Some(ListKey::Close) if this.has_details() => this.select(None, cx),
                     Some(ListKey::Step(by)) if e.keystroke.modifiers.shift => this.extend_by(by, cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),
+                    Some(ListKey::Open) if this.keys.is_focused(window) && this.has_details() && this.folded => {
+                        this.toggle_inspector(cx)
+                    }
                     Some(ListKey::Copy) if this.has_details() => this.copy_selected(window, cx),
                     _ => return,
                 }

@@ -70,7 +70,7 @@ use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
 use crate::ui::widgets::ring::field_ring;
-use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, number, text};
 use crate::ui::widgets::text::caption;
@@ -2901,6 +2901,7 @@ impl Render for Processes {
             .flex()
             .flex_row()
             .track_focus(&self.keys)
+            .key_context(LIST_CONTEXT)
             .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
             .when(self.inspected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))

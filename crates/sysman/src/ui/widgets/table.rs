@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::menu::PopupMenu;
@@ -157,6 +157,11 @@ pub fn state<R: Rows>(table: Table<R>, show: Option<usize>, window: &mut Window,
         .detach();
         state
     })
+}
+
+pub fn selected_row<R: Rows>(rows: &R) -> Option<usize> {
+    let key = rows.selected()?;
+    (0..rows.count()).find(|&i| rows.key(i).as_ref() == Some(&key))
 }
 
 /// Moves the selection as `rows::step` does and keeps it in sight.

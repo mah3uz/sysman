@@ -686,6 +686,7 @@ impl Render for Find {
             .flex()
             .flex_col()
             .track_focus(&self.keys)
+            .key_context(list::LIST_CONTEXT)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.keys.focus(window, cx)))
             .child(self.head(narrow, cx))

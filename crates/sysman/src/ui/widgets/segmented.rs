@@ -62,7 +62,6 @@ impl Selectable for Segment {
 
 impl RenderOnce for Segment {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        // what it opens belongs to the popover around it, so Enter on it would do nothing
         let options = [(true, self.label)];
         build(
             self.id.into(),
@@ -84,13 +83,13 @@ fn build<T: Clone + PartialEq + 'static>(
     current: &T,
     on_select: OnSelect<T>,
     full_width: bool,
-    tab_stop: bool,
+    group: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
     div()
         .id(id.clone())
-        .when(tab_stop, |d| d.role(Role::RadioGroup))
+        .when(group, |d| d.role(Role::RadioGroup))
         .flex()
         .flex_row()
         .p(px(2.))
@@ -103,7 +102,7 @@ fn build<T: Clone + PartialEq + 'static>(
             let selected = value == *current;
             let label: SharedString = label.into();
             // a lone segment only opens a popover, so it is a button and no choice among others
-            let role = if tab_stop { Role::RadioButton } else { Role::Button };
+            let role = if group { Role::RadioButton } else { Role::Button };
             div()
                 .id(ElementId::NamedInteger(format!("{id}").into(), i as u64))
                 .role(role)
@@ -120,7 +119,7 @@ fn build<T: Clone + PartialEq + 'static>(
                 .when(!selected, |d| {
                     d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))
                 })
-                .when(tab_stop, |d| ring(d, if selected { t.text } else { t.blue }))
+                .map(|d| ring(d, if selected { t.text } else { t.blue }))
                 .child(label)
                 .on_click(move |_, window, cx| on_select(value.clone(), window, cx))
                 .test_support()

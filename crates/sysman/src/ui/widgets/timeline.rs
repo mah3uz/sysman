@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Background, Bounds, Context, Div, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
 use gpui_component::tooltip::Tooltip;
@@ -14,6 +14,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
+use crate::ui::widgets::ring::ring;
 
 const BARS_HEIGHT: f32 = 40.;
 const COLUMNS_HEIGHT: f32 = 76.;
@@ -277,8 +278,10 @@ pub fn columns<const N: usize>(
         let Column { parts, marked, tip } = column;
         let cut = parts.iter().sum::<u64>() > top;
         let (on_click, menu) = (Rc::clone(&on_click), Rc::clone(&menu));
-        div()
+        let column = div()
             .id((id, i))
+            .role(Role::Button)
+            .aria_label(tip.first().cloned().unwrap_or_default())
             .relative()
             .flex_1()
             .h_full()
@@ -311,8 +314,8 @@ pub fn columns<const N: usize>(
                 let tip = tip.clone();
                 Tooltip::element(move |_, _| div().flex().flex_col().children(tip.clone())).build(window, cx)
             })
-            .on_click(move |_, window, cx| on_click(i, window, cx))
-            .context_menu(move |shown, _, _| menu(i, shown))
+            .on_click(move |_, window, cx| on_click(i, window, cx));
+        ring(column, t.blue).context_menu(move |shown, _, _| menu(i, shown))
     });
     div()
         .relative()

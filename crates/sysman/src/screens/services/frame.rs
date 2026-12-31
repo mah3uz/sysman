@@ -1,8 +1,9 @@
 use std::sync::PoisonError;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, ScrollStrategy, Styled, Window, div,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollStrategy, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
@@ -10,13 +11,14 @@ use gpui_component::{Selectable, Sizable};
 
 use crate::data::prefs::prefs;
 use crate::screens::processes::InspectorPref;
+use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::shell::Tab;
 use crate::ui::views;
 use crate::ui::widgets::inspector as panel;
 use crate::ui::widgets::layout;
-use crate::ui::widgets::rows::{ListKey, list_key, step};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
-use crate::ui::widgets::table::{self, Held, Rows, Table};
+use crate::ui::widgets::table::{self, Held, Rows, Table, selected_row};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, toolbar};
 
 const SIDEBAR: Widths = Widths::new(200., 176., 300.);
@@ -85,11 +87,6 @@ impl<R: Rows> Frame<R> {
     }
 }
 
-fn selected_row<R: Rows>(rows: &R) -> Option<usize> {
-    let key = rows.selected()?;
-    (0..rows.count()).find(|&i| rows.key(i).as_ref() == Some(&key))
-}
-
 pub(super) struct Panes {
     left: AnyElement,
     right: AnyElement,
@@ -110,6 +107,15 @@ pub(super) trait Framed: Render + Sized {
     fn follow(&mut self, cx: &mut Context<Self>);
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>);
+
+    /// What Ctrl+C takes of the selected row.
+    fn copied(&self, cx: &App) -> Option<String>;
+
+    fn copy_row(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.copied(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
 
     fn unfilter(&mut self, cx: &mut Context<Self>);
 
@@ -243,6 +249,13 @@ pub(super) trait Framed: Render + Sized {
             .flex()
             .flex_col()
             .track_focus(&self.frame().keys)
+            .key_context(LIST_CONTEXT)
+            .when(self.inspecting(cx), |d| {
+                d.on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_row(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &ToggleDetails, _, cx| this.fold(!this.frame().folded.collapsed, cx)),
+                    )
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let search = this.frame().search.as_ref();
                 if search.is_some_and(|s| s.read(cx).focus_handle(cx).contains_focused(window, cx)) {
@@ -256,6 +269,9 @@ pub(super) trait Framed: Render + Sized {
                             && this.frame().folded.collapsed =>
                     {
                         this.fold(false, cx)
+                    }
+                    Some(ListKey::Copy) if this.frame().keys.is_focused(window) && this.inspecting(cx) => {
+                        this.copy_row(cx)
                     }
                     Some(ListKey::Step(by)) => this.step(by, cx),
                     _ => return,

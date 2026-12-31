@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::thread::sleep;
 use std::time::Instant;
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Focusable, Modifiers, TestAppContext, VisualTestContext};
 
 use super::model::Changed;
 use super::*;

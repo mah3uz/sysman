@@ -22,6 +22,13 @@ actions!(
         CopyRow,
         SelectRow,
         BookmarkRow,
+        FollowLog,
+        NextError,
+        PreviousError,
+        NextFinding,
+        PreviousFinding,
+        HideApp,
+        OnlyApp,
         SelectAll,
         SelectAbove,
         SelectBelow,
@@ -85,7 +92,24 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("alt-left", GoBack, "Back"),
         Binding::new("alt-right", GoForward, "Forward"),
         Binding::new("t", GoToTime, "Go to a time").unless_typing().on_screen(),
-        Binding::new("x", SelectRow, "Select this row too, or not")
+        Binding::new("f", FollowLog, "Follow new entries, or stop")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("n", NextError, "Next error").unless_typing().on_screen(),
+        Binding::new("shift-n", PreviousError, "Previous error")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("]", NextFinding, "Next finding")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("[", PreviousFinding, "Previous finding")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("x", HideApp, "Hide this app").unless_typing().on_screen(),
+        Binding::new("o", OnlyApp, "Show only this app")
+            .unless_typing()
+            .on_screen(),
+        Binding::new("m", SelectRow, "Select this row too, or not")
             .unless_typing()
             .on_screen(),
         Binding::new("b", BookmarkRow, "Bookmark this row, or not")

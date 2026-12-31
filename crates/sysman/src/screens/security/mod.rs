@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
@@ -33,6 +33,7 @@ use crate::data::security::sessions::{Session, sessions};
 use crate::data::security::{Book, Field, Group, Outcome, Part, Reading, Short, Text, recorded};
 use crate::screens::logs::model::ticks;
 use crate::screens::logs::toolbar::JOIN_GROUP;
+use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused};
@@ -44,7 +45,7 @@ use crate::ui::widgets::inspector as panel;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::range::{self, Period, Range, Ranges, pick, pick_between, picked, range_picker, shortest};
-use crate::ui::widgets::rows::{ListKey, list_key};
+use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -178,6 +179,10 @@ pub struct Security {
 
 impl Keep for Security {
     type State = Kept;
+
+    fn keys(&self) -> Option<FocusHandle> {
+        Some(self.keys.clone())
+    }
 
     fn keep(&self, cx: &App) -> Kept {
         let (list, checks) = (self.list.read(cx), self.checks.list.read(cx));
@@ -514,6 +519,24 @@ impl Security {
         }
     }
 
+    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.folded = !self.folded;
+        self.sync(cx);
+        cx.notify();
+    }
+
+    fn copy_row(&self, cx: &mut Context<Self>) {
+        let text = if self.on_checks {
+            self.checks.list.read(cx).copied()
+        } else {
+            let list = self.list.read(cx);
+            list.chosen().map(|line| list.copied(line))
+        };
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
     fn inspector_open(&self) -> bool {
         self.shown.is_some() && !self.folded
     }
@@ -590,11 +613,7 @@ impl Security {
                 inspector_button(Button::new("security-inspector").small(), "line", selected, open)
                     .ml_auto()
                     .selected(open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.folded = !this.folded;
-                        this.sync(cx);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
     }
 
@@ -1184,12 +1203,21 @@ impl Render for Security {
             .flex()
             .flex_col()
             .track_focus(&self.keys)
+            .key_context(LIST_CONTEXT)
+            .when(self.shown.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))
+                    .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_row(cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if this.typing(window, cx) {
                     return;
                 }
                 match list_key(e) {
                     Some(ListKey::Close) if this.shown.is_some() => this.select(None, cx),
+                    Some(ListKey::Open) if this.keys.is_focused(window) && this.shown.is_some() && this.folded => {
+                        this.toggle_inspector(cx)
+                    }
+                    Some(ListKey::Copy) if this.keys.is_focused(window) && this.shown.is_some() => this.copy_row(cx),
                     Some(ListKey::Step(by)) if this.on_checks => this.checks.list.step(by, cx),
                     Some(ListKey::Step(by)) => this.list.step(by, cx),
                     _ => return,
