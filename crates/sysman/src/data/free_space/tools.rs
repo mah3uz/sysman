@@ -119,7 +119,8 @@ fn containers_item(engine: &str) -> Item {
     )
     .says(
         "Downloaded images, stopped containers and build leftovers that nothing running uses.",
-        "Stopped containers and images you built yourself cannot be downloaded again. Volumes are kept.",
+        "Stopped containers and images you built yourself cannot be downloaded again. Networks that nothing uses go \
+         too. Volumes are kept.",
     )
     .by(Removal::Command {
         line: format!("{} system prune -a", engine.to_lowercase()),
