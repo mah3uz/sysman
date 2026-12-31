@@ -330,7 +330,7 @@ means" and "How it is calculated". Panels without a chart have no arrow.
     inspector) is read from the cgroups at every refresh and confirmed by the
     unit's `FreezerState` and `CPUWeight`, so it also shows what was done with
     `systemctl` or before sysman was closed.
-  - A service with a watchdog is not paused: before systemd 258 that would end it.
+  - A service with a watchdog is not paused: before systemd 259 that would end it.
   - End on a paused program continues it first. systemd 256 and newer neither
     stops nor restarts a paused unit, so Stop and Restart continue it too, and
     one left paused can hold up the log out.
