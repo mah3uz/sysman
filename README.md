@@ -1,20 +1,46 @@
-<p align="center"><img src="assets/banner.svg" alt="sysman: a system monitor for Linux, live, recorded and crash-proof" width="100%"></p>
+<p align="center"><img src="assets/banner.svg" alt="sysman, a system monitor for Linux: see it live, look back, find the cause" width="100%"></p>
 
 # sysman
 
 A system monitor for Linux desktops: a small collector daemon that records what
-your machine is doing, and a native app that shows it live and as history.
+your machine is doing, an app that shows it live and as history and helps to find
+out what is wrong, and the same answers in a terminal.
 
 - **`sysmand`** runs as a user service. Every 2 seconds it samples CPU, memory,
-  pressure, sensors, GPUs, disks, network, processes and more. It keeps a crash
-  log on disk (every line forced to disk, so the last readings before a freeze
-  or power cut survive), stores history in SQLite, and serves live data over a
-  Unix socket.
-- **`sysman`** is a GPUI desktop app that reads that data.
+  pressure, sensors, GPUs, disks, network, processes and more. It stores history
+  in SQLite, sends alerts, serves live data over a Unix socket, and keeps a
+  [crash log](#after-a-crash-or-power-cut) on disk for what happened just before a
+  freeze or a power cut.
+- **`sysman`** is the desktop app.
+- **`sysmanctl`** answers in a terminal, also without a display.
 
-No root is needed for either. The app has eleven tabs: Dashboard, Processes
-(with Groups), Services, Logs, Network, Disk (with a Disk Map), Explorer,
-Ask (with Findings and Cases), GPU, Energy and Hardware.
+No root is needed for any of them.
+
+## What it does
+
+- **What needs attention:** one line on the Dashboard says so: a failed service, a
+  crash, a disk that will be full soon, a restart that is due. Alerts tell you of
+  the urgent ones, also while the app is closed.
+- **Ask what is wrong:** say it in your own words, such as "no sound" or "it is
+  slow". sysman looks for the cause on this computer and says how sure it is and
+  what to try. Conversations are kept for 30 days, and a problem can be kept as a
+  case with what helped.
+- **Go on with your own AI assistant,** if you like. You see what is sent before it
+  is sent, and each command and change it wants waits for your yes.
+- **Look back:** every chart, the processes and the log at any time that was
+  recorded, with one time range for all screens.
+- **Processes and services:** what each is for, why it runs, what starts it, and why
+  it failed. Scheduled jobs, what starts by itself, and what made the start slow.
+- **Logs:** the system log and the log files of programs in one search, with
+  sign-ins, administrator rights and a check of how safe the computer is.
+- **Network:** which program talks to whom, now and in the past days, and where it
+  is slow.
+- **Disk:** a map of what takes the space, files by name or content, what keeps a
+  disk busy, and what can be cleared. Only what you tick and confirm is removed.
+- **Hardware:** GPU, energy, temperatures, fans, drives and every other sensor.
+
+What sysman records and answers stays on this computer. Only an assistant that you
+chose can send anything of it, and only what you agreed to.
 
 ## Hardware support
 
@@ -43,8 +69,10 @@ systemctl --user enable --now sysmand
 
 From a checkout, `just install` builds the package from the committed state,
 installs it and starts the collector. The package installs the four binaries,
-the systemd user unit, the helper's system unit (not enabled), a desktop entry,
-hicolor icons, and the manual page and shell completion of `sysmanctl`. `sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
+the systemd user unit, the helper's system unit (not enabled), menu entries for
+sysman and Ask Sysman, icons, the manual page of `sysmanctl`, and completion for
+`sysman`, `sysmand` and `sysmanctl` in bash, zsh and fish.
+`sudo pacman -Rns sysman` (or `sysman-bin`) removes it.
 
 ### Debian and Ubuntu
 
@@ -146,9 +174,9 @@ desktop, press it when the computer stutters, and look later: the mark is on the
 charts and under **It just happened** in Ask. In the app it is `Ctrl+M`. The last
 50 are kept in `~/.local/share/sysman/marks.json`.
 
-The other commands only open and fill in a screen; sysman answers from this computer, and
-nothing is changed or sent anywhere. `sysman ask` can be put on a keyboard
-shortcut in the settings of your desktop. Whether the window may take the focus
+The other commands only open and fill in a screen; sysman answers from this
+computer, and nothing is changed or sent anywhere. `sysman ask` can be put on a
+keyboard shortcut too. Whether the window may take the focus
 is up to the desktop; one that refuses marks it as asking for attention.
 
 A notification of sysman has the buttons **Ask**, **Show** and **Don't tell me
@@ -165,6 +193,7 @@ skill files and `assistants` installs what Ask uses, the last two when you agree
 sysmanctl now                        # what needs attention
 sysmanctl changes --since yesterday  # what changed
 sysmanctl logs unit:sshd since:1h    # search the system log
+sysmanctl why slow                   # the likely causes, and how sure each is
 sysmanctl case list                  # problems kept, and what helped
 ```
 
@@ -194,13 +223,20 @@ it away again; pages you changed yourself are left alone.
 | What | Path |
 | --- | --- |
 | Config | `~/.config/sysman/config.toml` (optional; defaults apply without it) |
+| Choices made in the app | `~/.config/sysman/ui.toml`, `groups.toml` (your groups), `bookmarks.toml` (kept log entries) |
 | History | `~/.local/share/sysman/history.db` |
 | Crash log | `~/.local/share/sysman/log/samples.ring` (`sysmand --log` prints it) |
 | Marks | `~/.local/share/sysman/marks.json` (`sysman mark`) |
+| Conversations in Ask | `~/.local/share/sysman/asks/` (30 days after the last question) |
+| Cases | `~/.local/share/sysman/cases/` |
+| Runs of Run and Measure | `~/.local/share/sysman/measured.jsonl` |
+| Old texts of files that Ask changed | `~/.local/share/sysman/before-changes/` (30 days) |
 | Socket | `$XDG_RUNTIME_DIR/sysman.sock` (the collector); `sysman-*.sock` and `.lock` (the open app) |
 | Service | `~/.config/systemd/user/sysmand.service` |
 
-`XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honoured.
+`XDG_CONFIG_HOME` and `XDG_DATA_HOME` are honoured. Settings, Storage shows how
+large the history, the conversations and the cases are, and deletes what you no
+longer want.
 
 ## Configuration
 
@@ -222,6 +258,7 @@ raw_hours = 48          # full-resolution history
 rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
 proc_rollup_days = 7    # per-process 1-minute history
+events_days = 90        # alerts, crashes and other events
 # max_mb = 500          # all of history.db; unset: 2% of the disk, 50 to 500 MB
 
 [connections]           # which program connected to which address, and when
@@ -240,9 +277,27 @@ max_mb = 200            # the oldest is removed first beyond this size
 top_n = 20
 
 [alerts]                # desktop notifications; also in Settings, Alerts
+enabled = true          # false: none at all
+disk_space = true       # a disk is almost full
+memory = true           # memory is running out
+oom = true              # something was killed to free memory
+drive_health = true     # a drive is failing
+drive_temp = true       # a drive is too hot
+mute = []               # mount points or devices that send none, such as "/mnt/usb"
 new_port = false        # true: a program opened a port the network can reach
 app_crash = true        # "always": also where another program already tells of crashes
 power_loss = true       # the computer went off without shutting down
+```
+
+Your own limit on anything that is recorded is easiest made in Settings, Alerts or
+with the bell in Explorer. In the file it has a name, a series as Explorer shows
+it, `above` or `below`, and for how many seconds it has to hold:
+
+```toml
+[alerts.custom.hot-cpu]
+series = "/cpu/temp_c"
+above = 90
+for = 60
 ```
 
 ### Modules
@@ -290,7 +345,8 @@ without splitting its history. Labels are listed under
 `modules.hwmon.info.labels` and the app shows them. A setting that matches no
 sensor is reported at startup in `journalctl --user -u sysmand`.
 
-Measured cost with defaults: about 2% of one core.
+Measured cost with defaults: about 2% of one core, 3% while many programs start,
+and about 75 MB of memory.
 
 ## After a crash or power cut
 
@@ -336,14 +392,19 @@ echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq
 | `{"cmd":"subscribe"}` | meta, then every record as it is produced |
 | `{"cmd":"processes"}` | the full process table now |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now, with the processes holding it where known |
+| `{"cmd":"connections"}` | every open TCP and connected UDP socket now, with its program, service, bytes and delay where known |
 | `{"cmd":"activity"}` | whether programs that start are recorded, since when, what was missed, and how much is stored |
 | `{"cmd":"flush"}` | an answer once `history.db` holds every sample so far |
 | `{"cmd":"delete","kinds":["connections"],"from":1767200000,"to":1767203600}` | deletes what was recorded then, for good: what will be deleted and the delete's `id`, or why not. Without `kinds`, everything; without `from` or `to`, from the start or until now |
 | `{"cmd":"delete_status","id":1}` | how far that delete is, and what it removed |
+| `{"cmd":"quiet","rule":"disk_space","entity":"/","for":"today"}` | keeps that alert quiet, `today` or for `good`; without `entity`, the whole rule |
+| `{"cmd":"quiet_list"}` | what is quiet now, and whether crashed apps are told |
+| `{"cmd":"unquiet","id":1}` | takes one of these back |
+| `{"cmd":"test_alert"}` | sends a test notification |
 
 History is read directly from `history.db` (SQLite, WAL mode; open it
-read-only). Samples reach it once a minute, or on `flush`. The record format and table layout are in [DESIGN.md](DESIGN.md)
-and `crates/schema`.
+read-only). Samples reach it once a minute, or on `flush`. The record format and
+table layout are in [DESIGN.md](DESIGN.md) and `crates/schema`.
 
 ## Limits
 
@@ -385,6 +446,10 @@ echo '{"cmd":"status"}' | socat - UNIX-CONNECT:/run/sysman-helper/helper.sock | 
 
 ```
 crates/schema    record types, DB schema and series naming shared by daemon and app
+crates/config    the settings file
+crates/store     reading and packing the history
+crates/journal   reading the system log and log files
+crates/redact    takes passwords and keys out of text
 crates/sysmand   the collector daemon
 crates/sysman-helper  the optional privileged helper (builds an eBPF program; needs clang)
 crates/data      what the app reads of the system and the history, without windows
@@ -410,6 +475,8 @@ checks; release builds ignore them:
 | Variable | Effect |
 | --- | --- |
 | `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
+| `SYSMAN_DEV_SETTINGS=<page>` | open Settings on that page, such as `Storage` or `Assistants` |
+| `SYSMAN_DEV_ASK=<words>` | ask this in the Ask tab at the start |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
 | `SYSMAN_DEV_CALM=<prefix>` | the only units a debug build may pause or slow, by the start of their name; unset, none |

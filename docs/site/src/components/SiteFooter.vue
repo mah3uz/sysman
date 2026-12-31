@@ -14,7 +14,7 @@ import logo from '@repo/assets/logo.svg'
           width="1600"
           height="520"
           loading="lazy"
-          alt="sysman: a system monitor for Linux, live, recorded and crash-proof. CPU, memory, GPU, disk, network and sensors."
+          alt="sysman: a system monitor for Linux, see it live, look back, find the cause. CPU, memory, GPU, disk, network and sensors."
           class="h-auto w-full rounded-[1.25rem] shadow-[var(--shot-shadow)] sm:rounded-[1.75rem]"
         />
       </div>

@@ -260,9 +260,10 @@ writes.
 .I ~/.local/state/sysman/agent\-skill.json
 What it wrote, so that it can be told from your changes and taken back.
 .PP
-.B XDG_CONFIG_HOME
-and
+.BR XDG_CONFIG_HOME ,
 .B XDG_DATA_HOME
+and
+.B XDG_STATE_HOME
 are honoured.
 .SH EXAMPLES
 .EX
@@ -270,4 +271,14 @@ sysmanctl now
 sysmanctl changes \-\-since yesterday
 sysmanctl logs unit:sshd since:1h
 sysmanctl moment "yesterday 22:10"
+sysmanctl why "no sound"
+sysmanctl case add \-\-title "no sound" \-\-moment 19:40 \-\-unit pipewire
 .EE
+.SH SEE ALSO
+.BR journalctl (1),
+.BR systemctl (1)
+.PP
+.B sysman \-\-help
+and
+.B sysmand \-\-help
+tell how the app and the collector are started.
