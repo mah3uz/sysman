@@ -1,7 +1,7 @@
 use super::*;
 use crate::data::desktop::parse_entry;
 
-/// An index of apps, each `.desktop` text with an icon named after its number.
+/// An index of apps, each the text of a `.desktop` file.
 fn apps(entries: &[&str]) -> IconIndex {
     let mut by_name = HashMap::new();
     for text in entries {

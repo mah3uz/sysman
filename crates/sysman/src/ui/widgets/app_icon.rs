@@ -234,7 +234,13 @@ mod tests {
             size(DevicePixels(12), DevicePixels(6)),
             "it is not stretched"
         );
-        let seen = small.as_bytes(0).unwrap().chunks_exact(4).filter(|p| p[3] > 60);
+        let seen = small
+            .as_bytes(0)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 60);
         for p in seen {
             assert!(p[2] > 190 && p[1] > 92, "darker at its edge: {p:?}");
         }
