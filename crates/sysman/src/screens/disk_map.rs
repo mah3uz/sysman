@@ -107,9 +107,9 @@ fn node_at(tree: &Tree, folder: &Path) -> Option<u32> {
 }
 
 /// The icon of a file or folder, in the colour of its kind.
-pub(crate) fn mark(name: &str, folder: bool, cx: &App) -> Icon {
+pub(crate) fn mark(name: &str, folder: bool, side: f32, cx: &App) -> AnyElement {
     let kind = if folder { Kind::Folder } else { classify(name, false) };
-    Icon::new(kinds::file_icon(kind)).text_color(page::marked(kinds::tint(Some(kind)), theme(cx)))
+    page::kind_icon(kinds::file_icon(kind), kinds::tint(Some(kind)), side, cx)
 }
 
 pub(crate) fn now_s() -> i64 {

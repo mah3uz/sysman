@@ -477,7 +477,7 @@ impl Find {
             further: map.into_iter().collect(),
         };
         item::strip(cx)
-            .child(mark(&name, folder, cx).size(rem_px(20.)).flex_shrink_0())
+            .child(mark(&name, folder, 20., cx))
             .child(item::told(
                 name.into(),
                 facts.join(" · "),
@@ -559,7 +559,7 @@ fn numbered(number: String, cx: &App) -> Div {
 
 fn file_row(row: gpui::Stateful<Div>, group: &Group, cx: &App) -> gpui::Stateful<Div> {
     let t = theme(cx);
-    row.child(mark(&group.name, false, cx).size(rem_px(14.)).flex_shrink_0())
+    row.child(mark(&group.name, false, 14., cx))
         .child(
             div()
                 .flex_shrink_0()

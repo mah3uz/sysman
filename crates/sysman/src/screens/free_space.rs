@@ -33,8 +33,9 @@ use crate::ui::looks::Looks as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::app_icon::{card, no_app_icon};
+use crate::ui::widgets::app_icon::{card, no_app_icon, room};
 use crate::ui::widgets::button::{button, labelled};
+use crate::ui::widgets::folder::folder;
 use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
@@ -128,6 +129,14 @@ fn glyph(item: &Item) -> IconName {
         _ if item.program.is_some() => IconName::AppWindow,
         _ => IconName::Folder,
     }
+}
+
+fn plain(glyph: IconName) -> AnyElement {
+    if matches!(glyph, IconName::Folder) {
+        let place = room(CARD).flex().justify_center();
+        return place.child(folder(None, CARD)).into_any_element();
+    }
+    no_app_icon(glyph, CARD)
 }
 
 fn beside(card: AnyElement, words: Div) -> Div {
@@ -776,7 +785,7 @@ impl FreeSpace {
             Line::Fold,
             label,
             front.into_any_element(),
-            beside(no_app_icon(IconName::Folder, CARD), Self::words(name, says.into(), cx)),
+            beside(plain(IconName::Folder), Self::words(name, says.into(), cx)),
             how,
             None,
             (Some(sum), Group::LookFirst),
@@ -862,7 +871,7 @@ impl FreeSpace {
         let icons = Icons::index(cx);
         let card = match who(item) {
             Some(who) => card(icons.who(who), IconName::AppWindow, CARD),
-            None => no_app_icon(glyph(item), CARD),
+            None => plain(glyph(item)),
         };
         let words = beside(card, words);
         self.row(line, label, front, words, how, age, of, room, cx)

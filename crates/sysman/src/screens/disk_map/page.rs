@@ -25,6 +25,7 @@ use crate::screens::free_space::known::{self, Known};
 use crate::ui::context::find_in;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::folder::folder;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows::{self, ListKey};
@@ -50,12 +51,23 @@ pub(super) struct Row {
     pub mark: Option<AnyElement>,
 }
 
-pub(super) fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
+fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
     match colour {
         Some(c) if t.mode.is_dark() => c,
         Some(c) => Hsla { l: c.l * 0.85, ..c },
         None => t.text_secondary,
     }
+}
+
+pub(super) fn kind_icon(icon: IconName, colour: Option<Hsla>, side: f32, cx: &App) -> AnyElement {
+    if matches!(icon, IconName::Folder) {
+        return folder(colour, side).into_any_element();
+    }
+    Icon::new(icon)
+        .size(rem_px(side))
+        .flex_shrink_0()
+        .text_color(marked(colour, theme(cx)))
+        .into_any_element()
 }
 
 pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App) -> Stateful<Div> {
@@ -115,12 +127,7 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
             of.front
                 .map(|front| div().w(rem_px(16.)).flex_shrink_0().children(front)),
         )
-        .child(
-            Icon::new(of.icon)
-                .size(rem_px(16.))
-                .flex_shrink_0()
-                .text_color(marked(of.colour, t)),
-        )
+        .child(kind_icon(of.icon, of.colour, 16., cx))
         .child(
             div()
                 .flex_1()
@@ -579,12 +586,7 @@ impl DiskMap {
         let tint = tint(if dir { fills } else { Some(n.kind) });
         item::strip(cx)
             .when(known.is_some(), |d| d.h_auto().min_h(rem_px(54.)).py(rem_px(6.)))
-            .child(
-                Icon::new(icon(tree, id))
-                    .size(rem_px(20.))
-                    .flex_shrink_0()
-                    .text_color(marked(tint, t)),
-            )
+            .child(kind_icon(icon(tree, id), tint, 20., cx))
             .child(item::told(self.name_of(tree, id).into(), facts.join(" · "), place, cx))
             .child(self.actions(id, path, fold, narrow, cx))
     }

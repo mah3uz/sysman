@@ -17,6 +17,7 @@ use crate::screens::free_space::known;
 use crate::ui::context::find_in;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::folder::folder;
 
 fn chip(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
     let t = theme(cx);
@@ -116,7 +117,9 @@ impl DiskMap {
                     .flex_row()
                     .items_start()
                     .gap(rem_px(10.))
-                    .child(
+                    .child(if dir {
+                        folder(Some(colour), 36.).into_any_element()
+                    } else {
                         div()
                             .size(rem_px(36.))
                             .flex_shrink_0()
@@ -125,12 +128,9 @@ impl DiskMap {
                             .justify_center()
                             .rounded(rem_px(8.))
                             .bg(colour.opacity(0.18))
-                            .child(
-                                Icon::new(if dir { IconName::Folder } else { IconName::File })
-                                    .size(rem_px(20.))
-                                    .text_color(colour),
-                            ),
-                    )
+                            .child(Icon::new(IconName::File).size(rem_px(20.)).text_color(colour))
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex_1()
