@@ -213,7 +213,7 @@ fn nothing_reaches_what_may_never_go() {
     let mut widened = editor.clone();
     widened.paths.push(f.path("home"));
     assert!(ways(&widened).iter().all(|i| !i.can_tick()));
-    let mut held_back = editor.clone();
+    let mut held_back = real.iter().find(|i| i.level == Level::Known).unwrap().clone();
     held_back.level = Level::Never;
     assert!(!held_back.can_tick());
     // what is not sure can't be called known afterwards either
