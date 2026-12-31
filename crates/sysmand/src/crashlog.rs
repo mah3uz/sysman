@@ -2,13 +2,16 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use jiff::civil::Date;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 
 const RING: &str = "samples.ring";
+const CUT: &str = "samples.ring.cut";
 const BLOCK: u64 = 4096;
 const DAY_BYTES: u64 = 32 << 20;
 const MAX_BYTES: u64 = 256 << 20;
@@ -51,6 +54,43 @@ impl CrashLog {
 
     pub fn write(&mut self, record: &Value, sync: bool) -> Result<()> {
         self.ring.write(record, sync)
+    }
+
+    /// Removes what was recorded from `from` until before `to`, with whatever cannot be read; returns lines and bytes.
+    pub fn erase(log: &Mutex<CrashLog>, from: i64, to: i64) -> Result<(u64, u64)> {
+        let held = || log.lock().unwrap_or_else(PoisonError::into_inner);
+        let (dir, file) = {
+            let log = held();
+            (log.dir.clone(), log.ring.file.try_clone()?)
+        };
+        let gone = |line: &[u8]| {
+            serde_json::from_slice::<Stamp>(line).map_or(true, |s| (from..to).contains(&(s.t.round() as i64)))
+        };
+        // unpacking takes seconds, in which samples go on; the lock is for the changes alone
+        let mut lines = 0;
+        let mut found = Vec::new();
+        for r in index(&file)? {
+            let all = r.lines(&file).unwrap_or_default();
+            let (kept, n) = without(&all, gone);
+            if n > 0 || all.is_empty() {
+                lines += n;
+                found.push((r, kept));
+            }
+        }
+        held().ring.erase(&dir, &found, gone)?;
+        file.sync_data()?;
+        let mut bytes = 0;
+        for (_, path) in daily(&dir) {
+            let (n, freed) = erase_daily(&path, gone)?;
+            lines += n;
+            bytes += freed;
+        }
+        // of a start that was killed
+        let unfinished = dir.join(format!("{RING}.new"));
+        if unfinished.exists() {
+            std::fs::remove_file(unfinished)?;
+        }
+        Ok((lines, bytes))
     }
 
     /// Deletes the daily files older versions wrote, `keep_days` days counting today.
@@ -128,19 +168,156 @@ impl Ring {
     }
 
     fn pack(&mut self) -> Result<Vec<u8>> {
-        let data = self.zip.compress(&self.batch)?;
-        let mut out = Vec::with_capacity((HEAD + data.len()).next_multiple_of(BLOCK as usize));
-        out.extend(MAGIC);
-        out.extend([0; 4]);
-        out.extend(self.seq.to_le_bytes());
-        out.extend(u32::try_from(data.len())?.to_le_bytes());
-        out.extend(u32::try_from(self.batch.len())?.to_le_bytes());
-        out.extend(data);
-        let sum = crc32fast::hash(&out[8..]);
-        out[4..8].copy_from_slice(&sum.to_le_bytes());
-        out.resize(out.capacity(), 0);
-        Ok(out)
+        framed(self.seq, &self.zip.compress(&self.batch)?, self.batch.len())
     }
+
+    fn erase(&mut self, dir: &Path, found: &[(Record, Vec<u8>)], gone: impl Fn(&[u8]) -> bool) -> Result<()> {
+        for (r, kept) in found {
+            let now = record(&self.file, r.at, self.blocks).filter(|now| now.seq == r.seq);
+            let open = r.at == self.at && !self.batch.is_empty();
+            let Some(now) = now.filter(|_| !open) else {
+                continue;
+            };
+            if now.raw == r.raw {
+                self.replace(dir, &now, kept)?;
+            } else {
+                // it had room for another sample since it was read
+                let lines = now.lines(&self.file).unwrap_or_default();
+                self.replace(dir, &now, &without(&lines, &gone).0)?;
+            }
+        }
+        let (kept, n) = without(&self.batch, gone);
+        if n > 0 {
+            self.batch = kept;
+            let mut packed = match self.batch.is_empty() {
+                true => Vec::new(),
+                false => self.pack()?,
+            };
+            let used = packed.len() as u64 / BLOCK;
+            packed.resize(packed.len().max((self.used * BLOCK) as usize), 0);
+            self.file.write_all_at(&packed, self.at * BLOCK)?;
+            self.used = used;
+        }
+        // what a newer record left of the one it was written over
+        let mut sound = index(&self.file)?;
+        sound.sort_by_key(|r| r.at);
+        let mut at = 0;
+        let mut block = [0; BLOCK as usize];
+        for (from, to) in sound
+            .iter()
+            .map(|r| (r.at, r.at + r.blocks()))
+            .chain([(self.blocks, 0)])
+        {
+            for rest in at..from {
+                self.file.read_exact_at(&mut block, rest * BLOCK)?;
+                if block != [0; BLOCK as usize] {
+                    self.file.write_all_at(&[0; BLOCK as usize], rest * BLOCK)?;
+                }
+            }
+            at = to;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, dir: &Path, r: &Record, kept: &[u8]) -> Result<()> {
+        let size = (r.blocks() * BLOCK) as usize;
+        if kept.is_empty() {
+            return Ok(self.file.write_all_at(&vec![0; size], r.at * BLOCK)?);
+        }
+        let mut new = framed(r.seq, &zstd::bulk::compress(kept, 9)?, kept.len())?;
+        ensure!(new.len() <= size, "part of a record takes more room than all of it");
+        new.resize(size, 0);
+        // a cut in the middle of this write would lose what stays, so it is on disk elsewhere first
+        let cut = dir.join(CUT);
+        let mut copy = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&cut)?;
+        let mut head = [0; BLOCK as usize];
+        head[..8].copy_from_slice(&r.at.to_le_bytes());
+        copy.write_all(&head)?;
+        copy.write_all(&new)?;
+        copy.sync_all()?;
+        File::open(dir)?.sync_all()?;
+        finish_cut(dir, &self.file)
+    }
+}
+
+/// Writes the record an erasure was changing to its place; a copy that is not whole was never begun on.
+fn finish_cut(dir: &Path, ring: &File) -> Result<()> {
+    let path = dir.join(CUT);
+    let Some(copy) = existing(&path)? else {
+        return Ok(());
+    };
+    let blocks = copy.metadata()?.len() / BLOCK;
+    if record(&copy, 1, blocks).is_some() {
+        let mut at = [0; 8];
+        copy.read_exact_at(&mut at, 0)?;
+        let mut new = vec![0; ((blocks - 1) * BLOCK) as usize];
+        copy.read_exact_at(&mut new, BLOCK)?;
+        ring.write_all_at(&new, u64::from_le_bytes(at) * BLOCK)?;
+        ring.sync_data()?;
+    }
+    Ok(std::fs::remove_file(path)?)
+}
+
+fn framed(seq: u64, data: &[u8], raw: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((HEAD + data.len()).next_multiple_of(BLOCK as usize));
+    out.extend(MAGIC);
+    out.extend([0; 4]);
+    out.extend(seq.to_le_bytes());
+    out.extend(u32::try_from(data.len())?.to_le_bytes());
+    out.extend(u32::try_from(raw)?.to_le_bytes());
+    out.extend(data);
+    let sum = crc32fast::hash(&out[8..]);
+    out[4..8].copy_from_slice(&sum.to_le_bytes());
+    out.resize((HEAD + data.len()).next_multiple_of(BLOCK as usize), 0);
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct Stamp {
+    t: f64,
+}
+
+/// The lines that stay, and how many do not.
+fn without(lines: &[u8], gone: impl Fn(&[u8]) -> bool) -> (Vec<u8>, u64) {
+    let (mut kept, mut n) = (Vec::new(), 0);
+    for line in lines.split_inclusive(|b| *b == b'\n') {
+        if gone(line) {
+            n += 1;
+        } else {
+            kept.extend(line);
+        }
+    }
+    (kept, n)
+}
+
+/// Blanks lines where they are, which needs no room and leaves the others alone if it is cut off.
+fn erase_daily(path: &Path, gone: impl Fn(&[u8]) -> bool) -> Result<(u64, u64)> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let (mut at, mut lines, mut stays) = (0, 0, false);
+    for line in io::BufRead::split(io::BufReader::with_capacity(1 << 20, File::open(path)?), b'\n') {
+        let line = line?;
+        if line.iter().any(|b| *b != b' ') {
+            if gone(&line) {
+                file.write_all_at(&vec![b' '; line.len()], at)?;
+                lines += 1;
+            } else {
+                stays = true;
+            }
+        }
+        at += line.len() as u64 + 1;
+    }
+    file.sync_data()?;
+    if stays {
+        return Ok((lines, 0));
+    }
+    let bytes = file.metadata()?.len();
+    std::fs::remove_file(path)?;
+    Ok((lines, bytes))
 }
 
 struct Record {
@@ -213,9 +390,13 @@ fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
     };
     if let Some(old) = &old {
         lock(old, &path)?;
+        finish_cut(dir, old)?;
         if old.metadata()?.len() == bytes {
             return Ok(old.try_clone()?);
         }
+    }
+    if old.is_none() && dir.join(CUT).exists() {
+        std::fs::remove_file(dir.join(CUT))?;
     }
     let failed = match build(dir, old.as_ref(), bytes) {
         Ok(new) => return Ok(new),

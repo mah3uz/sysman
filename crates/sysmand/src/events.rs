@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::daemon::unix_now;
+use crate::db::NO_TIME;
 use crate::notify::Handle;
 
 const STREAM_IDS: &[&str] = &[
@@ -84,6 +85,13 @@ impl State {
             boot_us: us("boot_us"),
             packages_us: us("packages_us"),
         }
+    }
+
+    /// Goes on as if nothing from before `t` had been read, so that what a deleted event began is not taken up again.
+    fn forget(&mut self, t: i64) {
+        let us = t.max(0) as u64 * 1_000_000;
+        self.since_us = self.since_us.map(|since| since.max(us));
+        self.packages_us = self.packages_us.map(|newest| newest.max(us));
     }
 
     fn rows(&self) -> Value {
@@ -418,6 +426,7 @@ fn finding_event(f: &Finding) -> Option<Event> {
         })
         .collect();
     let mut key = f.cursor.clone().unwrap_or_else(|| f.first_us.to_string());
+    data.insert("last_us".into(), f.last_us.into());
     match f.kind {
         FindingKind::FailedUnit => data.insert("count".into(), f.count.into()),
         FindingKind::RestartLoop => data.insert("n_restarts".into(), f.count.into()),
@@ -604,6 +613,7 @@ struct Out {
     /// Where new OOM kills are announced.
     kills: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
+    forget: Arc<AtomicI64>,
 }
 
 impl Out {
@@ -629,6 +639,7 @@ pub fn spawn(
     events_days: u32,
     kills: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
+    forget: Arc<AtomicI64>,
 ) {
     let out = Out {
         tx,
@@ -636,6 +647,7 @@ pub fn spawn(
         said_own_only: false,
         kills,
         kernel_error,
+        forget,
     };
     thread::Builder::new()
         .name("events".into())
@@ -706,6 +718,13 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     let mut files_checked = Instant::now();
     let mut change = Change::Nothing;
     loop {
+        let forget = out.forget.swap(NO_TIME, Ordering::Relaxed);
+        if forget != NO_TIME {
+            let mut state = out.saved.clone();
+            state.forget(forget);
+            out.send(Vec::new(), &state, None)?;
+            return follow(out, events_days, log_dir);
+        }
         if let Some(active) = &following {
             // a rotated file leaves the handle, so reopen before reading on, or its unread tail would be skipped; an
             // archive read to its end is let go
