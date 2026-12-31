@@ -507,7 +507,7 @@ impl Help {
             .absolute()
             .inset_0()
             .p(rem_px(10.))
-            .bg(t.window.opacity(0.94))
+            .bg(t.window)
             .invisible()
             .drag_over::<ExternalPaths>(|style, _, _, _| style.visible())
             .debug_selector(|| "help-drop".into())
