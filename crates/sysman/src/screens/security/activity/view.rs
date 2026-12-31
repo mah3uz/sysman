@@ -735,7 +735,7 @@ impl Activity {
         };
         let connection = m.leads.connection.as_ref();
         let facts = [
-            ("Began", Some(exactly(m.t_us))),
+            (if programs { "Began" } else { "Time" }, Some(exactly(m.t_us))),
             ("Ended", m.end_us.filter(|_| programs).map(exactly)),
             ("Lasted", words::lasted(m).filter(|_| programs)),
             ("PID", m.leads.process.map(|p| p.0.to_string())),
