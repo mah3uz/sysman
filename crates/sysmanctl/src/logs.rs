@@ -569,7 +569,7 @@ fn files_text(data: &FileList) -> String {
 }
 
 /// The files the user added in the app, read each time, as one may be added while this runs for an agent.
-fn file_options() -> journal::files::Options {
+pub fn file_options() -> journal::files::Options {
     let added = Prefs::load(prefs::default_path()).get::<LogFilesPref>(LogFilesPref::KEY);
     log_files::options(added.unwrap_or_default().added)
 }

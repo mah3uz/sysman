@@ -68,6 +68,16 @@ impl Asked {
     }
 }
 
+/// The agents on this computer by the word `--for` takes, without running any.
+pub fn found_names() -> Vec<(String, String)> {
+    let found = sysman_data::agent::present();
+    let client = |a: &Agent| clients::of(a.name).filter(|c| !c.program.is_empty());
+    found
+        .iter()
+        .filter_map(|a| client(a).map(|c| (c.program.to_owned(), c.name.to_owned())))
+        .collect()
+}
+
 /// Everything the command looks at and writes to, so that all of it can be made up.
 struct World<'a> {
     home: PathBuf,

@@ -4,6 +4,7 @@ mod boot;
 mod case;
 mod changes;
 mod common;
+mod complete;
 mod connections;
 mod files;
 mod here;
@@ -265,6 +266,12 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if let [first, rest @ ..] = &args[..]
+        && first == "complete"
+    {
+        complete::run(rest);
+        return ExitCode::SUCCESS;
+    }
     let asked = match parse(&args) {
         Ok(asked) => asked,
         Err(why) => return bad(&why),
