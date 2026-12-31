@@ -12,6 +12,7 @@ use crate::data::logs::now_us;
 use crate::data::now::{Now, Verdict};
 use crate::screens::energy::is_system_battery;
 use crate::screens::insights::{destination, kind_icon};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
@@ -69,8 +70,8 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
         title: insight.title.clone(),
         detail: insight.detail.clone(),
         to: match (&insight.target, destination(insight)) {
-            (insights::Target::Process { .. }, (_, link)) => (Tab::Help, link),
-            (insights::Target::None, _) => (Tab::Help, Subject::Computer.into()),
+            (insights::Target::Process { .. }, (_, link)) => ask::way(link),
+            (insights::Target::None, _) => ask::way(Subject::Computer.into()),
             (insights::Target::Gpu, shown) => shown,
         },
     });
@@ -183,7 +184,7 @@ impl Help {
         let t = theme(cx);
         let tint = n.tone.colour(t);
         let (tab, link) = n.to;
-        let detail = if tab == Tab::Help {
+        let detail = if ask::asks(tab) {
             n.detail
         } else {
             format!("{} Opens {}.", n.detail, tab.label())
@@ -202,7 +203,7 @@ impl Help {
             .hover(|d| d.bg(tint.opacity(0.13)))
             .focus_visible(|d| d.border_color(t.blue))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if tab == Tab::Help {
+                if ask::asks(tab) {
                     this.ask_link(&link, cx);
                 } else {
                     navigate(tab, View::Main, link.clone(), cx);

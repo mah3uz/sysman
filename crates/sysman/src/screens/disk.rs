@@ -12,6 +12,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -34,6 +35,7 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
+use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
@@ -1325,6 +1327,12 @@ impl Disk {
                 .mx(rem_px(-6.))
                 .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
             }))
+            .children(disk.map(|disk| {
+                let subject = Subject::Device(format!("disk:{disk}"));
+                link_line("drive-ask", ask::ICON, t.blue, ask::LABEL, cx)
+                    .mx(rem_px(-6.))
+                    .on_click(move |_, _, cx| ask::ask_about(subject.clone(), None, cx))
+            }))
     }
 
     fn free_space_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> impl IntoElement {
@@ -1352,6 +1360,7 @@ impl Disk {
                     .when(on_this, |d| d.bg(t.selection))
                     .when(!on_this, |d| d.hover(|d| d.bg(t.card_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_mount(pick.clone(), cx)));
+                let asked = Subject::Mount(mount.clone());
                 ring(row, t.blue)
                     .child(
                         div()
@@ -1382,6 +1391,7 @@ impl Disk {
                             ),
                     )
                     .child(bar(fraction, if on_this { t.blue } else { t.text_secondary }, cx))
+                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
                     .into_any_element()
             })
             .collect();

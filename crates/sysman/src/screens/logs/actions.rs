@@ -10,12 +10,13 @@ use journal::categories::source;
 use journal::findings::FindingKind;
 
 use super::export::{self, fields_json, text_line};
-use super::{Inspected, Logs, inspector, model};
+use super::{Inspected, Logs, inspector, model, read_entry};
 use crate::data::open_files::start_time;
 #[cfg(test)]
 use crate::data::systemd::Ran;
 use crate::data::systemd::{Runner, System};
-use crate::ui::context::{self, Link};
+use crate::ui::ask;
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
@@ -205,7 +206,53 @@ pub(super) fn is_crash(e: &Entry) -> bool {
     e.get("COREDUMP_PID").is_some()
 }
 
+/// What a question about an entry takes with it.
+pub(crate) fn entry_subject(e: &Entry, message: &str, me: u32) -> Subject {
+    // the handler's unit is named after the one dump
+    let handler = e.get("SYSLOG_IDENTIFIER").filter(|_| is_crash(e));
+    let from = handler.map_or_else(|| source(e).to_string(), str::to_owned);
+    Subject::Entry {
+        message: message.to_owned().into(),
+        source: from.to_string().into(),
+        // a crash is logged by the dump's handler, which is not what failed
+        unit: service_of(e, me).filter(|_| !is_crash(e)),
+        pid: e.get("_PID").and_then(|p| p.parse().ok()),
+    }
+}
+
 impl Logs {
+    pub(super) fn ask_row(&mut self, row: u32, cx: &mut Context<Self>) {
+        let Some((t_us, from)) = self
+            .scan
+            .index()
+            .row(row)
+            .map(|r| (r.t_us, self.scan.index().name(r.source).to_string()))
+        else {
+            return;
+        };
+        let (scan, fetcher, stop) = (self.scan.clone(), self.fetcher.clone(), self.stop.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_entry(scan, &fetcher, row, &stop) });
+        cx.spawn(async move |_, cx| {
+            let read = task.await;
+            let message = inspector::full_message(&read);
+            let subject = match (&read.entry, &read.transaction) {
+                (Some(e), _) => Some(entry_subject(e, &message, unsafe { libc::getuid() })),
+                (None, Some(_)) => Some(Subject::Entry {
+                    message: message.into(),
+                    source: from.into(),
+                    unit: None,
+                    pid: None,
+                }),
+                // gone from the journal, its time is still worth asking about
+                (None, None) => None,
+            };
+            cx.update(|cx| ask::ask_about(subject, Some(t_us), cx));
+        })
+        .detach();
+    }
+
     /// The inspector's actions for the selected entry, under its message.
     pub(super) fn actions(&self, i: &Inspected, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -242,6 +289,10 @@ impl Logs {
         let links = i.entry.as_deref().map(|e| self.entry_links(e));
         let restarting = self.restart.as_ref().filter(|(r, _)| *r == row).map(|(_, s)| s.clone());
         let buttons = actions()
+            .child(
+                action("logs-ask", ask::ICON, ask::LABEL)
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_row(row, cx))),
+            )
             .children(links.into_iter().flatten())
             .child(copy("logs-copy", "Copy", IconName::Copy, text, cx))
             .children(
@@ -440,6 +491,27 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    #[test]
+    fn a_question_about_an_entry_takes_its_writer_along() {
+        let e = entry(&[
+            ("_SYSTEMD_UNIT", "bluetooth.service"),
+            ("SYSLOG_IDENTIFIER", "bluetoothd"),
+            ("_PID", "712"),
+        ]);
+        let expected = Subject::Entry {
+            message: "Failed to set mode".to_owned().into(),
+            source: "bluetooth".to_owned().into(),
+            unit: Some(("bluetooth.service".into(), false)),
+            pid: Some(712),
+        };
+        assert_eq!(entry_subject(&e, "Failed to set mode", 1000), expected);
+        let dumped = entry(&[("_SYSTEMD_UNIT", "systemd-coredump@1.service"), ("COREDUMP_PID", "7")]);
+        let Subject::Entry { unit, .. } = entry_subject(&dumped, "dumped core", 1000) else {
+            panic!()
+        };
+        assert_eq!(unit, None, "the handler of the dump is not what crashed");
     }
 
     #[test]

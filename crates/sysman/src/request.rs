@@ -102,6 +102,10 @@ impl From<String> for Text {
 }
 
 impl Text {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     pub fn of(text: &str) -> Option<Self> {
         Some(Self::from(text.to_owned())).filter(|t| !t.0.is_empty())
     }

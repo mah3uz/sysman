@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::processes::Process;
@@ -28,6 +29,7 @@ use crate::data::now::{Now, Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::screens::processes::Icons;
+use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -591,6 +593,10 @@ impl Insights {
         let t = theme(cx);
         let tint = insight.severity.tone().colour(t);
         let (tab, link) = destination(insight);
+        let asked = match link.subject.clone() {
+            Some(subject @ Subject::Process { .. }) => subject,
+            _ => Subject::Event(insight.title.clone().into()),
+        };
         callout(
             kind_icon(insight.kind),
             tint,
@@ -611,6 +617,7 @@ impl Insights {
                 .text_color(tint)
                 .child(insight.value.clone()),
         )
+        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
         .into_any_element()
     }
 
@@ -692,7 +699,10 @@ impl Insights {
                     } else {
                         IconName::Activity
                     };
+                    let asked = Subject::Event(format!("Memory pressure rose to {}", band_label(e.band)).into());
+                    let at_us = (e.t.max(0.) * 1e6) as u64;
                     div()
+                        .id(("pressure-event", i))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -738,6 +748,7 @@ impl Insights {
                                         .child(format!("{} ago", short_duration((now - e.t).max(0.)))),
                                 ),
                         )
+                        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
                 }))
                 .into_any_element()
         };

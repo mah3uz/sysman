@@ -16,6 +16,7 @@ use crate::data::units::log::{Ending, Line, LogError, Run};
 use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
 use crate::data::why::unescape;
 use crate::screens::processes::{cpu_time, unit_logs_query, wall_clock};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
@@ -516,7 +517,14 @@ impl Services {
                 navigate(Tab::Processes, View::Main, subject.into(), cx)
             })
         });
+        let (subject, at_us) = list::asked_of(u);
+        let failed = matches!(subject, Subject::Failed { .. });
+        let (asked, link) = match failed {
+            true => (Some(ask::button("services-ask", subject, at_us, cx)), None),
+            false => (None, Some(ask::action("services-ask", subject, at_us))),
+        };
         let links = actions()
+            .children(link)
             .child(logs("services-logs", "Logs", unit_logs_query(&u.name)))
             .children(
                 u.invocation
@@ -537,6 +545,7 @@ impl Services {
             .flex()
             .flex_col()
             .gap(rem_px(4.))
+            .children(asked.map(|b| div().flex().child(b)))
             .child(verbs)
             .child(links)
             .children(withheld)

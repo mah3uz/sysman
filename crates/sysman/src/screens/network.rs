@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -31,7 +32,8 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
-use crate::ui::context;
+use crate::ui::ask;
+use crate::ui::context::{self, Subject};
 use crate::ui::shell::{Paused, Tab, navigate, paused};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
@@ -850,6 +852,9 @@ impl Network {
             .on_click(move |_, _, cx| {
                 this.update(cx, |n: &mut Network, cx| n.toggle(name.clone(), cx)).ok();
             });
+
+        let asked = Subject::Device(format!("net:{}", a.name));
+        let summary = summary.context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)));
 
         div()
             .flex()

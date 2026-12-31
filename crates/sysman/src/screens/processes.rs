@@ -46,6 +46,7 @@ use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
 use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
@@ -1074,7 +1075,9 @@ impl table::Rows for ProcessRows {
                 .disabled(!allowed)
                 .on_click(move |_, window, cx| confirm(p.clone(), signal, returns.clone(), window, cx))
         };
-        menu.item(copy("Copy name", p.comm.clone()))
+        menu.item(ask::menu_item(asked_of(&p), None))
+            .separator()
+            .item(copy("Copy name", p.comm.clone()))
             .item(copy("Copy PID", p.pid.to_string()))
             .item(copy("Copy command line", p.cmdline.clone()))
             .when_some(p.exe.clone(), |menu, exe| menu.item(copy("Copy path", exe)))
@@ -1085,6 +1088,13 @@ impl table::Rows for ProcessRows {
 
     fn empty(&self) -> &'static str {
         "No matching processes"
+    }
+}
+
+fn asked_of(p: &Process) -> Subject {
+    Subject::Process {
+        comm: p.comm.clone(),
+        instance: Some((p.pid, p.start_time)),
     }
 }
 
@@ -2622,6 +2632,7 @@ impl Processes {
         ))
         .child(widgets::about::what_is_it(what, None, cx))
         .children(why)
+        .child(actions().child(ask::action("process-ask", asked_of(p), None)))
         .child(details)
         .children(self.listening_section(p, cx))
         .child(self.files.clone())

@@ -4,6 +4,7 @@ use jiff::tz::TimeZone;
 
 use crate::data::logs::{Moment, Part, time, written};
 use crate::data::open_files::start_time;
+use crate::request::Text;
 use crate::ui::shell::Tab;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -37,6 +38,26 @@ pub enum Subject {
     },
     /// The sign-ins that failed in the last 24 hours.
     SignIns,
+    /// A service or timer that failed.
+    Failed {
+        name: String,
+        user: bool,
+    },
+    /// A log entry, as its writer put it.
+    Entry {
+        message: Text,
+        source: Text,
+        unit: Option<(String, bool)>,
+        pid: Option<u32>,
+    },
+    /// An alert or event, as it was summed up.
+    Event(Text),
+    /// A connection that has not been made.
+    Connection {
+        comm: String,
+        instance: Option<(u32, u64)>,
+        remote: String,
+    },
     /// For Help: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
