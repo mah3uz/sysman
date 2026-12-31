@@ -881,6 +881,8 @@ fn in_own_namespace(test: &str) -> bool {
         eprintln!("skipped: this system does not let a user make a mount namespace");
         return false;
     }
+    // what is still attached can't be cleaned up from inside
+    let temp = tempfile::tempdir().unwrap();
     let ran = Command::new("unshare")
         .arg("-Urm")
         .arg(std::env::current_exe().unwrap())
@@ -890,6 +892,7 @@ fn in_own_namespace(test: &str) -> bool {
             "--nocapture",
         ])
         .env("SYSMAN_TEST_NAMESPACE", "1")
+        .env("TMPDIR", temp.path())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&ran.stdout) + String::from_utf8_lossy(&ran.stderr);
