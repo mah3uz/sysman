@@ -417,7 +417,9 @@ into the page cache, 100 ms at a time with the same rest: every row, and through
 than 256 MB is free, says so once, and tries again every ten minutes. For its
 steps free pages in the database count as free, down to 64 MB on the disk for the
 write-ahead log; the `VACUUM` needs the 256 MB and twice the packed size on the
-disk. New readings are written and packed meanwhile.
+disk. SQLite makes its temporary copy in the data folder too (`SQLITE_TMPDIR`),
+so that is the disk that is looked at. New readings are written and packed
+meanwhile.
 
 Views with the old tables' names select from a table called "a newer sysman
 wrote this history; update sysman to use it", which is the error an older app or
@@ -926,7 +928,7 @@ events_state (name PRIMARY KEY, value)
   kept until it ends.
 - `history.db` (with `-wal` and `-shm`) is mode 0600 and the log directory
   0700, narrowed on start if an older daemon left them readable: they name
-  other users' programs, units and package commands.
+  other users' programs, units and package commands. The data folder is 0700.
 - Without journal access the thread records only what the user's journal
   holds, and says so once in `errors`.
 

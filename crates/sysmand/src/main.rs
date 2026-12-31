@@ -144,6 +144,13 @@ fn run() -> Result<()> {
         }
     }
 
+    let data = config::data_dir();
+    if !once {
+        crashlog::private_dir(&data)?;
+        // SAFETY: no other thread runs yet. SQLite would use /var/tmp, on a disk whose free space nothing checks.
+        unsafe { std::env::set_var("SQLITE_TMPDIR", &data) };
+    }
+
     flush_on_stop()?;
     let config = Config::load(&config_path)?;
     let (general, retention) = (config.general.clone(), config.retention.clone());
@@ -164,7 +171,6 @@ fn run() -> Result<()> {
         return printed(std::io::stdout().write_all(text.as_bytes()));
     }
 
-    let data = config::data_dir();
     let log_days = retention.log_days;
     let snapshots = MODULES
         .iter()

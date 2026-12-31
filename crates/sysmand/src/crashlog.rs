@@ -29,12 +29,7 @@ pub struct CrashLog {
 
 impl CrashLog {
     pub fn open(dir: PathBuf, keep_days: u32) -> Result<Self> {
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        // the samples name every process and its command line; other users have no business reading them
-        if std::fs::metadata(&dir)?.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .with_context(|| format!("restricting {}", dir.display()))?;
-        }
+        private_dir(&dir)?;
         let bytes = (u64::from(keep_days.max(1)) * DAY_BYTES).min(MAX_BYTES);
         let ring = Ring::new(open_ring(&dir, bytes)?)?;
         Ok(Self {
@@ -197,6 +192,16 @@ fn index(file: &File) -> io::Result<Vec<Record>> {
     }
     all.sort_by_key(|r| r.seq);
     Ok(all)
+}
+
+pub fn private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // the samples name every process and its command line; other users have no business reading them
+    if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("restricting {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
