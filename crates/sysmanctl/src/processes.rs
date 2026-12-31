@@ -17,6 +17,7 @@ use crate::here::{REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl processes [WORDS] [--by cpu|memory|disk|started] [--limit N] [--json]
 The programs running now. WORDS: each has to be in the name, command line or unit, or be the PID.
+This command and the shell or program that started it are not counted for WORDS.
 --by orders by processor (the usual), memory, disk traffic, or the newest first.
 100% processor is one core in full use.
 Example: sysmanctl processes --by memory";
@@ -82,11 +83,20 @@ pub struct Rest {
     pub memory_bytes: u64,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Starter {
+    pub pid: u32,
+    pub name: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Data {
     pub measured_by: Source,
     pub ordered_by: &'static str,
     pub matched: usize,
+    /// Match the words, but started this command, whose own words they often hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_counted: Vec<Starter>,
     pub processes: Vec<Row>,
     pub rest: Option<Rest>,
     pub more: Option<More>,
@@ -256,7 +266,31 @@ fn command(words: &[String], by: By) -> String {
     out
 }
 
-fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, bool)>, tz: &TimeZone) -> Data {
+/// This process and its parents, up to the one that leads its session.
+fn starters(proc_root: &Path, own: u32) -> Vec<u32> {
+    let parent_and_session = |pid: u32| {
+        let stat = proc_text(proc_root, pid, "stat").ok()?;
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+        Some((fields.next()?.parse::<u32>().ok()?, fields.nth(1)?.parse::<u32>().ok()?))
+    };
+    let mut out = vec![own];
+    let mut at = parent_and_session(own);
+    while let Some((parent, session)) = at {
+        at = parent_and_session(parent).filter(|p| p.1 == session && !out.contains(&parent));
+        if at.is_some() {
+            out.push(parent);
+        }
+    }
+    out
+}
+
+fn data(
+    found: Found,
+    options: &Options,
+    starters: &[u32],
+    unit: impl Fn(u32) -> Option<(String, bool)>,
+    tz: &TimeZone,
+) -> Data {
     let by = options.by;
     // the collector's PIDs name other processes, or none, in a sandbox's own /proc
     let foreign = options.here.own_processes && found.source == Source::Collector;
@@ -269,6 +303,20 @@ fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, b
         })
         .filter(|r| options.words.iter().all(|w| matches(r, w)))
         .collect();
+    let mut not_counted = Vec::new();
+    if !options.words.is_empty() && !foreign {
+        // a PID is asked for by itself, and stands in no command line by chance
+        rows.retain(|r| {
+            !starters.contains(&r.pid) || options.words.contains(&r.pid.to_string()) || {
+                not_counted.push(Starter {
+                    pid: r.pid,
+                    name: r.name.clone(),
+                });
+                false
+            }
+        });
+        not_counted.retain(|s| Some(&s.pid) != starters.first());
+    }
     let traffic = |r: &Row| r.disk_read_bytes_per_s.unwrap_or(0) + r.disk_write_bytes_per_s.unwrap_or(0);
     rows.sort_by(|a, b| {
         let first = match by {
@@ -308,6 +356,7 @@ fn data(found: Found, options: &Options, unit: impl Fn(u32) -> Option<(String, b
         measured_by: found.source,
         ordered_by: by.name(),
         matched,
+        not_counted,
         processes: rows,
         rest,
         more,
@@ -330,6 +379,14 @@ fn text(data: &Data) -> String {
     };
     let _ = writeln!(out, "{n} {processes}, {order}; {source}. 100% processor is one core.");
     let quoted = |text: &str| text.replace('"', "'");
+    for s in &data.not_counted {
+        let _ = writeln!(
+            out,
+            "Not counted: {} \"{}\", which started this command.",
+            s.pid,
+            quoted(&s.name)
+        );
+    }
     for p in &data.processes {
         let _ = write!(out, "{} \"{}\"", p.pid, quoted(&p.name));
         let _ = write!(out, " user {}", p.user.as_deref().unwrap_or("unknown"));
@@ -379,7 +436,13 @@ pub fn run(options: &Options) -> Report {
     let tz = TimeZone::system();
     let found = find(sysman_config::socket_path(), Path::new("/proc"), BETWEEN);
     let unit = |pid| sysman_data::cause::unit_of(&fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?);
-    report(data(found, options, unit, &tz), options, common::now_us(), &tz)
+    let starters = starters(Path::new("/proc"), std::process::id());
+    report(
+        data(found, options, &starters, unit, &tz),
+        options,
+        common::now_us(),
+        &tz,
+    )
 }
 
 #[cfg(test)]
@@ -415,7 +478,13 @@ mod tests {
             not_read: Vec::new(),
         };
         let unit = |pid| (pid == 1).then(|| ("web.service".to_owned(), false));
-        report(data(found, &options, unit, &TimeZone::UTC), &options, 0, &TimeZone::UTC).text
+        report(
+            data(found, &options, &[], unit, &TimeZone::UTC),
+            &options,
+            0,
+            &TimeZone::UTC,
+        )
+        .text
     }
 
     fn some() -> Vec<Process> {
@@ -483,6 +552,50 @@ mod tests {
     }
 
     #[test]
+    fn whoever_asks_for_a_program_does_not_count_as_that_program() {
+        // "is it running?" would else always be answered with yes, by the question itself
+        let proc_root = tempfile::tempdir().unwrap();
+        let mut rows = Vec::new();
+        for (pid, parent, session, comm) in [
+            (1, 0, 1, "init"),
+            (50, 1, 50, "agent"),
+            (60, 50, 60, "sh"),
+            (61, 60, 60, "sysmanctl"),
+            (70, 1, 70, "other"),
+        ] {
+            let dir = proc_root.path().join(pid.to_string());
+            fs::create_dir(&dir).unwrap();
+            fs::write(
+                dir.join("stat"),
+                format!("{pid} ({comm} (x)) S {parent} {pid} {session} 0"),
+            )
+            .unwrap();
+            let mut p = process(pid, comm, 1.0, 1);
+            p.cmdline = format!("{comm} -c sysmanctl processes nginx");
+            rows.push(p);
+        }
+        let starters = starters(proc_root.path(), 61);
+        assert_eq!(starters, [61, 60], "the agent leads another session");
+        let asked = |words: &[&str]| {
+            let options = Options {
+                words: words.iter().map(|w| (*w).to_owned()).collect(),
+                ..Options::default()
+            };
+            let found = Found {
+                rows: rows[2..4].to_vec(),
+                source: Source::Collector,
+                not_read: Vec::new(),
+            };
+            data(found, &options, &starters, |_| None, &TimeZone::UTC)
+        };
+        let out = asked(&["nginx"]);
+        assert_eq!((out.matched, out.not_counted.len()), (0, 1));
+        assert!(text(&out).contains("\nNot counted: 60 \"sh\", which started this command."));
+        assert_eq!(asked(&["60"]).matched, 1, "it was asked for by its PID");
+        assert_eq!(asked(&[]).matched, 2, "all are shown where no word is given");
+    }
+
+    #[test]
     fn disk_traffic_of_other_users_that_cannot_be_read_is_said_and_not_shown_as_none() {
         let text = shown(some(), &[], By::Disk, None, Format::Text);
         assert!(text.contains("disk read unknown write unknown"), "{text}");
@@ -505,7 +618,13 @@ mod tests {
             source: Source::Collector,
             not_read: Vec::new(),
         };
-        let out = data(found, &options, |_| Some(("web.service".into(), false)), &TimeZone::UTC);
+        let out = data(
+            found,
+            &options,
+            &[2],
+            |_| Some(("web.service".into(), false)),
+            &TimeZone::UTC,
+        );
         assert!(out.processes.iter().all(|p| p.unit.is_none()));
         assert_eq!(out.not_read[0].what, "units");
     }
