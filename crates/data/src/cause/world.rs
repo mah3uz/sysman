@@ -33,6 +33,7 @@ pub struct Facts {
     pub start_up: Option<Read<StartUp>>,
     pub holders: BTreeMap<String, Read<Vec<Holder>>>,
     pub about: Vec<String>,
+    pub about_names: Vec<String>,
     pub runs: BTreeMap<Id, Read<Option<Failed>>>,
     pub paths: BTreeMap<String, PathFact>,
     pub ports: BTreeMap<u16, Read<PortFact>>,

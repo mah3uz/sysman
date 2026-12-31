@@ -304,6 +304,8 @@ pub struct Answer {
     pub reading: Vec<Source>,
     pub outside: Vec<String>,
     pub beside: Vec<Beside>,
+    /// Names from outside that the sentences above may hold.
+    pub names: Vec<String>,
 }
 
 // Blocks, for up to `LATE`: call it off the UI thread. `partial` gets each fuller answer as sources come in.
@@ -665,7 +667,21 @@ impl<'a> Look<'a> {
             reading: Vec::new(),
             outside: if outside { self.outside(areas) } else { Vec::new() },
             causes,
+            names: self.names(),
         }
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.facts.about_names.iter().map(|n| clean(n)).collect();
+        for node in &self.world.nodes {
+            if node.thing != Thing::Computer {
+                names.push(clean(&node.label));
+            }
+            if let Body::Unit(u) = &node.body {
+                names.push(clean(&u.description));
+            }
+        }
+        names
     }
 
     fn outcome(&self, start: &Start, causes: &[Cause]) -> Outcome {

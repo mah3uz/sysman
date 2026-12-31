@@ -940,14 +940,15 @@ impl Machine for Live {
             .collect())
     }
 
-    fn about(&self, pid: u32, start_time: u64) -> Vec<String> {
+    fn about(&self, pid: u32, start_time: u64) -> (Vec<String>, Vec<String>) {
         let table = self.table.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let why = why::explain(pid, start_time, &table);
-        [Some(why.sentence), why.if_you_end]
+        let lines = [Some(why.sentence), why.if_you_end]
             .into_iter()
             .flatten()
             .chain(why.facts)
-            .collect()
+            .collect();
+        (lines, why.chain)
     }
 
     fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<Failed>> {

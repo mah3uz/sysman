@@ -483,6 +483,7 @@ fn causes(
     let causes = answer.causes.iter().map(|c| &c.label);
     data.names = causes
         .chain(answer.looked_at.iter().map(|l| &l.label))
+        .chain(&answer.names)
         .map(|l| outside(l))
         .collect();
     data.causes = found.into_iter().map(|c| likely(c, tz)).collect();
@@ -754,13 +755,22 @@ mod tests {
         assert!(text.contains("Read: "), "{text}");
         let json: serde_json::Value = serde_json::from_str(&shown("no sound", Format::Json)).unwrap();
         let cause = json["causes"][0]["cause"].as_str().unwrap();
-        assert!(text.contains(cause), "{text}");
+        assert!(text.replace('"', "").contains(cause), "{text}");
         for see in json["causes"][0]["see"].as_array().unwrap() {
             let command = see["command"].as_str().unwrap();
             if command.starts_with("sysmanctl") {
                 understood(command);
             }
         }
+    }
+
+    #[test]
+    fn a_name_in_a_cause_asked_by_words_stays_inside_its_quotes() {
+        ask_about(&[
+            r#"unit = [{ name = "web.service", description = "Web shop server", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "3m" }]"#,
+        ]);
+        let text = shown("web", Format::Text);
+        assert!(text.contains(r#""Web shop server" (web.service)"#), "{text}");
     }
 
     #[test]

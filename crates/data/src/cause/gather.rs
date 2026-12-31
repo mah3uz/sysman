@@ -43,7 +43,7 @@ pub enum Part {
     Changes(Changes),
     StartUp(Read<StartUp>),
     Holders(String, Read<Vec<Holder>>),
-    About(Vec<String>),
+    About((Vec<String>, Vec<String>)),
     Run(Id, Box<Read<UnitFact>>, Option<Read<Option<Failed>>>),
     Path(PathFact),
     Port(u16, Read<PortFact>),
@@ -175,7 +175,7 @@ impl Gather {
             Part::Changes(changes) => f.changes = Some(changes),
             Part::StartUp(start_up) => f.start_up = Some(start_up),
             Part::Holders(device, holders) => drop(f.holders.insert(device, holders)),
-            Part::About(lines) => f.about = lines,
+            Part::About((lines, names)) => (f.about, f.about_names) = (lines, names),
         }
     }
 

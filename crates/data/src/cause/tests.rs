@@ -528,7 +528,7 @@ impl Machine for Slow {
     fn holders(&self, node: &str, stop: Stop) -> Read<Vec<Holder>> {
         self.0.holders(node, stop)
     }
-    fn about(&self, pid: u32, start_time: u64) -> Vec<String> {
+    fn about(&self, pid: u32, start_time: u64) -> (Vec<String>, Vec<String>) {
         self.0.about(pid, start_time)
     }
     fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<crate::units::log::Failed>> {
