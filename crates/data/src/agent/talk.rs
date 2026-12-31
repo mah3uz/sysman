@@ -24,7 +24,7 @@ use super::tree::{self, Use};
 use crate::router::{self, Way};
 
 const PROTOCOL: u64 = 1;
-const LOGIN_NEEDED: i64 = -32000;
+pub(super) const LOGIN_NEEDED: i64 = -32000;
 const NO_SUCH_METHOD: i64 = -32601;
 const WRONG_PARAMETERS: i64 = -32602;
 
@@ -290,15 +290,15 @@ impl Drop for Talk {
 }
 
 /// The folder of one talk. The agent writes only in `work` and `temporary`, not in the settings beside them.
-struct Place {
-    folder: PathBuf,
+pub(super) struct Place {
+    pub folder: PathBuf,
     work: PathBuf,
-    temporary: PathBuf,
+    pub temporary: PathBuf,
     settings: Option<PathBuf>,
 }
 
 impl Place {
-    fn make(state: &Path, settings: Option<&(String, String)>) -> io::Result<Self> {
+    pub fn make(state: &Path, settings: Option<&(String, String)>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let folder = state.join(format!("{}-{}", now.as_nanos(), std::process::id()));
         let work = folder.join("work");
@@ -332,7 +332,7 @@ impl Place {
     }
 }
 
-fn job(launch: &Launch, place: &Place) -> Job {
+pub(super) fn job(launch: &Launch, place: &Place) -> Job {
     // Held, an agent could not make them itself.
     for folder in launch
         .own
