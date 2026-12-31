@@ -1,16 +1,20 @@
 use gpui::{App, Context, ScrollStrategy};
 use journal::findings::FindingKind;
 
+use jiff::tz::TimeZone;
+
 use super::model::{Controls, Span};
-use super::{Logs, Pending, find, line_key};
-use crate::data::logs::{Scope, Span as Reach};
+use super::{Logs, Pending, chips, find, line_key, picker};
+use crate::data::logs::{Scope, Span as Reach, without_times};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
+use crate::ui::widgets::range::Period;
 
 /// Rows and findings are named by content: their places in the index change with every scan.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
     pub(super) span: Span,
+    pub(super) seen: Option<Period>,
     pub(super) text: String,
     pub(super) controls: Controls,
     pub(super) follow: bool,
@@ -40,6 +44,7 @@ impl Default for Kept {
     fn default() -> Self {
         Self {
             span: Span::ThisBoot,
+            seen: None,
             text: String::new(),
             controls: Controls::default(),
             follow: true,
@@ -77,6 +82,33 @@ impl Kept {
         }
     }
 
+    /// A range picked elsewhere since this was left takes the place of the one kept here, as picking it in Logs
+    /// would; with `own` the place keeps the time it asks for itself.
+    pub(super) fn following(mut self, shared: Option<Period>, own: bool, tz: &TimeZone) -> Self {
+        if shared == self.seen {
+            return self;
+        }
+        self.seen = shared;
+        if own {
+            return self;
+        }
+        let rest = without_times(&self.text);
+        self.text = match shared {
+            Some(Period::Exact(from, to)) => chips::joined(&rest, &picker::times(from, to, tz)),
+            _ => {
+                self.span = match shared {
+                    Some(Period::Last(range)) => Span::Last(range),
+                    _ => Span::ThisBoot,
+                };
+                rest
+            }
+        };
+        self.at_us = None;
+        self.controls.window = None;
+        self.back.finding = None;
+        self
+    }
+
     pub(super) fn controls(&self, scope: &Scope) -> Controls {
         let from = match scope.span {
             Reach::Range { from_us, .. } => from_us,
@@ -95,6 +127,7 @@ impl Keep for Logs {
     fn keep(&self, _: &App) -> Kept {
         Kept {
             span: self.span.clone(),
+            seen: self.seen,
             text: places::text(&self.text),
             controls: Controls {
                 finding: None,

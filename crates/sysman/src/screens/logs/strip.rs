@@ -18,6 +18,7 @@ use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
 use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::range::{Scope, link_mark};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::timeline::{self, Brushed, brushable};
@@ -173,6 +174,7 @@ impl Logs {
             .min_h(rem_px(38.))
             .px(rem_px(14.))
             .py(rem_px(4.))
+            .child(link_mark(Scope::Logs, cx))
             .child(
                 segmented(
                     "logs-range",

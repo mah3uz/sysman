@@ -52,9 +52,10 @@ use crate::data::logs::{
 };
 use crate::data::prefs::prefs;
 use crate::ui::actions::{BookmarkRow, CopyRow, SelectAbove, SelectAll, SelectBelow, SelectRow};
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::paused;
 use crate::ui::theme::theme;
+use crate::ui::widgets::range::{Period, Ranges, Scope, picked};
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::timeline::Brush;
@@ -221,6 +222,8 @@ pub struct Logs {
     span: Span,
     /// What was picked before the query's times took over.
     before: Span,
+    /// The shared range as last followed or set here.
+    seen: Option<Period>,
     /// [`Query::time_text`] of the times the span follows.
     times: String,
     /// Clock-change notes of the times the picker wrote, which the written text no longer shows.
@@ -349,8 +352,12 @@ impl Logs {
         let now = now_us();
         #[cfg(debug_assertions)]
         let fresh = kept.is_none();
-        let kept = kept.unwrap_or_default().at(link);
         let tz = TimeZone::system();
+        let kept = kept.unwrap_or_default().at(link);
+        // a moment, or times in the question, open at theirs
+        let asks = |text: &str| Query::parse(text, now, &tz).window().is_some();
+        let own = link.at_us.is_some() || matches!(&link.subject, Some(Subject::LogQuery(q)) if asks(q));
+        let kept = kept.following(picked(Scope::Logs, cx), own, &tz);
         let (chips, draft) = chips::parted(&kept.text, &tz);
         let text = chips::joined(&chips, &draft);
         let parsed = Query::parse(&text, now, &tz);
@@ -375,6 +382,7 @@ impl Logs {
             query_gen: 0,
             span,
             before,
+            seen: kept.seen,
             times: parsed.time_text(&tz),
             picked: vec![],
             nearest: None,
@@ -463,6 +471,7 @@ impl Logs {
         this.recompute(cx);
         this.watch(cx);
         this.load_marks(cx);
+        cx.observe_global::<Ranges>(Self::follow_range).detach();
         if export::saving(cx).is_some() {
             this.watch_saving(cx);
         }
@@ -702,11 +711,23 @@ impl Logs {
     }
 
     fn apply_text(&mut self, cx: &mut Context<Self>) {
+        if self.read_text(cx) {
+            // times taken out again give the others their live range back, not the whole boot
+            if self.times.is_empty() && self.span == Span::ThisBoot {
+                self.go_live(cx);
+            } else {
+                self.share(cx);
+            }
+        }
+    }
+
+    /// Takes the text as the query. `true` where the times in it changed, and with them the span.
+    fn read_text(&mut self, cx: &mut Context<Self>) -> bool {
         self.typed += 1;
         self.adopt_text();
         let parsed = Query::parse(&self.text, now_us(), &self.tz);
         if parsed == self.parsed && parsed.time_notes() == self.parsed.time_notes() {
-            return;
+            return false;
         }
         let times = parsed.time_text(&self.tz);
         let files = parsed.only.files != self.parsed.only.files;
@@ -719,18 +740,20 @@ impl Logs {
                 true => self.rescan(cx),
                 false => self.refilter(cx),
             }
-            return;
+            return false;
         }
+        let had_none = self.times.is_empty();
         self.times = times;
         self.picked.clear();
         self.nearest = None;
         let span = model::span_for(&self.parsed, &self.span, &self.before, now_us());
-        if !matches!(self.span, Span::Exact { .. }) {
+        if had_none || !matches!(self.span, Span::Exact { .. }) {
             self.before = self.span.clone();
         }
         self.span = span;
         self.pending = self.parsed.around.map(|n| Pending::Row(n.at.us));
         self.rescan(cx);
+        true
     }
 
     /// Puts `times` in the query in place of any it had.
@@ -873,7 +896,7 @@ impl Logs {
                 };
                 this.pending = Some(Pending::Row(t_us));
                 this.set_follow(false, cx);
-                this.set_span(span, cx);
+                this.show_span(span, cx);
                 this.settle_pending(cx);
             })
             .ok();
@@ -939,7 +962,13 @@ impl Logs {
         }
     }
 
+    /// A range picked here, which the other screens are given too.
     fn set_span(&mut self, span: Span, cx: &mut Context<Self>) {
+        self.show_span(span, cx);
+        self.share(cx);
+    }
+
+    fn show_span(&mut self, span: Span, cx: &mut Context<Self>) {
         self.nearest = None;
         // picking a range takes the place of the query's times
         if !self.times.is_empty() {
