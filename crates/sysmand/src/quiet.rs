@@ -574,7 +574,11 @@ pub mod tests {
         }
         let (_after, again) = run(&copy, "", now + 10.0);
         assert_eq!(again.list(now + 10.0), [good.clone(), today]);
-        assert_eq!(again.list(now + 26.0 * HOUR), [good.clone()], "today is over");
+        assert_eq!(
+            again.list(now + 26.0 * HOUR),
+            std::slice::from_ref(&good),
+            "today is over"
+        );
 
         quiet.remove(good.id.unwrap(), now).unwrap();
         drop((writer, quiet));
