@@ -665,9 +665,17 @@ struct Out {
 
 impl Out {
     /// Waits for room in the writer's queue: this thread can fall behind, the scheduler cannot.
-    fn send(&mut self, events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
+    fn send(&mut self, mut events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
         if events.is_empty() && *state == self.saved && error.is_none() {
             return Ok(());
+        }
+        for e in &mut events {
+            let told = match e.kind.as_str() {
+                "oom" => &self.kills,
+                "port" => &self.opened,
+                _ => &None,
+            };
+            told.iter().for_each(|h| h.mark(e));
         }
         let mut r = record(&events, state, error);
         // far larger than the rest, so written only when they changed

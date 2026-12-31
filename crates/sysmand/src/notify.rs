@@ -20,6 +20,7 @@ use zbus::{MatchRule, Message, message, zvariant};
 use crate::alerts::{Alert, Change, Notice, Severity};
 use crate::daemon::unix_now;
 use crate::events::Event;
+use crate::quiet::Quiet;
 
 const SERVER: &str = "org.freedesktop.Notifications";
 const SERVER_PATH: &str = "/org/freedesktop/Notifications";
@@ -66,12 +67,15 @@ enum Msg {
     Kill(Event),
     Port(Event),
     Test(SyncSender<Result<(), String>>),
+    /// The quiet list has changed.
+    Quieted,
     Signal(Message),
 }
 
 #[derive(Clone)]
 pub struct Handle {
     tx: SyncSender<Msg>,
+    quiet: Arc<Quiet>,
     testing: Arc<AtomicBool>,
 }
 
@@ -87,6 +91,29 @@ impl Handle {
         if self.tx.try_send(Msg::Port(opened.clone())).is_err() {
             eprintln!("alerts: busy; not announcing: {}", opened.summary);
         }
+    }
+
+    /// Notes in an event that no notification is sent for it.
+    pub fn mark(&self, e: &mut Event) {
+        let now = unix_now();
+        if self.quiet.held(e, now as i64 - e.t <= KILL_FRESH_S, now) {
+            e.data["quiet"] = true.into();
+        }
+    }
+
+    pub fn quiet(&self, ask: schema::quiet::Quiet) -> anyhow::Result<schema::quiet::Entry> {
+        let entry = self.quiet.add(ask, unix_now())?;
+        // a full queue is read soon, and the change is noticed then
+        let _ = self.tx.try_send(Msg::Quieted);
+        Ok(entry)
+    }
+
+    pub fn unquiet(&self, id: u64) -> anyhow::Result<()> {
+        self.quiet.remove(id, unix_now())
+    }
+
+    pub fn quiet_list(&self) -> Vec<schema::quiet::Entry> {
+        self.quiet.list(unix_now())
     }
 
     /// Sends the test notification and waits for the outcome.
@@ -139,7 +166,7 @@ fn row_key(alert: &Alert) -> String {
 
 fn row(n: &Notice) -> Event {
     let a = &n.alert;
-    Event {
+    let mut row = Event {
         t: a.start.round() as i64,
         kind: "alert".into(),
         key: row_key(a),
@@ -154,7 +181,11 @@ fn row(n: &Notice) -> Event {
             "ended": a.ended.map(|t| t.round() as i64),
             "body": n.body,
         }),
+    };
+    if a.quiet {
+        row.data["quiet"] = true.into();
     }
+    row
 }
 
 /// The alert in a row that is still open.
@@ -174,6 +205,7 @@ pub fn open_alert(row: &Event) -> Option<Alert> {
         threshold: d["threshold"].as_f64()?,
         start: row.t as f64,
         ended: None,
+        quiet: d["quiet"] == true,
     })
 }
 
@@ -185,9 +217,28 @@ fn screen(rule: &str) -> &'static str {
     }
 }
 
+#[derive(Clone)]
+struct About {
+    rule: String,
+    entity: String,
+    severity: Severity,
+}
+
+impl About {
+    fn event(e: &Event) -> Option<Self> {
+        crate::quiet::about(e).map(|(rule, entity)| Self {
+            rule: rule.into(),
+            entity: entity.into(),
+            severity: Severity::Normal,
+        })
+    }
+}
+
 struct Notification {
     /// One per alert: a later notification with the same key takes the place of the earlier.
     key: String,
+    /// None for the test, which is never quiet.
+    about: Option<About>,
     title: String,
     body: String,
     urgency: u8,
@@ -198,6 +249,8 @@ struct Notification {
 
 struct Sent {
     key: String,
+    about: Option<About>,
+    at: f64,
     id: u32,
     /// The unique bus name of the server that gave the id; another server's ids mean other notifications.
     server: String,
@@ -246,6 +299,7 @@ struct Worker {
     tx: SyncSender<Msg>,
     testing: Arc<AtomicBool>,
     history: SyncSender<Value>,
+    quiet: Arc<Quiet>,
     /// The rows of open alerts, by key.
     rows: HashMap<String, Event>,
     /// OOM kills already announced, by key, with their time.
@@ -259,10 +313,17 @@ struct Worker {
 
 /// `open` are the rows of alerts still open and `kills` the OOM kills recorded lately; both were announced by the last
 /// run.
-pub fn spawn(history: SyncSender<Value>, open: Vec<Event>, kills: Vec<Event>, options: Options) -> Handle {
+pub fn spawn(
+    history: SyncSender<Value>,
+    open: Vec<Event>,
+    kills: Vec<Event>,
+    quiet: Arc<Quiet>,
+    options: Options,
+) -> Handle {
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let handle = Handle {
         tx: tx.clone(),
+        quiet: quiet.clone(),
         testing: Arc::default(),
     };
     let worker = Worker {
@@ -271,6 +332,7 @@ pub fn spawn(history: SyncSender<Value>, open: Vec<Event>, kills: Vec<Event>, op
         tx,
         testing: handle.testing.clone(),
         history,
+        quiet,
         rows: open.into_iter().map(|e| (e.key.clone(), e)).collect(),
         kills: kills.into_iter().map(|e| (e.key, e.t)).collect(),
         pending: Vec::new(),
@@ -301,6 +363,9 @@ impl Worker {
             while let Ok(msg) = rx.try_recv() {
                 self.handle(msg);
             }
+            if self.quiet.take_changed() {
+                self.hush();
+            }
             self.deliver();
         }
     }
@@ -313,6 +378,7 @@ impl Worker {
             Msg::Test(reply) => {
                 let outcome = self.send(&Notification {
                     key: "test".into(),
+                    about: None,
                     title: "Test alert".into(),
                     body: "sysman can send you notifications.".into(),
                     urgency: 1,
@@ -322,6 +388,7 @@ impl Worker {
                 self.testing.store(false, Ordering::Release);
                 let _ = reply.try_send(outcome.map_err(|f| f.why));
             }
+            Msg::Quieted => {}
             Msg::Signal(signal) => {
                 self.signal(&signal);
             }
@@ -335,12 +402,18 @@ impl Worker {
                 Change::Counter { key, value } => {
                     counters.insert(key, value.to_string().into());
                 }
+                Change::Rewound => self.quiet.save(),
                 Change::Fired(n) | Change::Escalated(n) => {
                     let row = row(&n);
                     let over = n.alert.ended.is_some();
                     if n.notify {
                         self.queue(Notification {
                             key: row.key.clone(),
+                            about: Some(About {
+                                rule: n.alert.rule.clone(),
+                                entity: n.alert.entity.clone(),
+                                severity: n.alert.severity,
+                            }),
                             title: n.title,
                             body: n.body,
                             urgency: match n.alert.severity {
@@ -373,8 +446,9 @@ impl Worker {
         // the row is sent again as later journal lines add to it
         let now = unix_now() as i64;
         self.kills.retain(|_, t| now - *t <= 2 * KILL_FRESH_S);
-        if self.kills.insert(kill.key.clone(), kill.t).is_none() {
+        if self.kills.insert(kill.key.clone(), kill.t).is_none() && kill.data["quiet"] != true {
             self.queue(Notification {
+                about: About::event(&kill),
                 key: format!("oom:{}", kill.key),
                 title: kill.summary,
                 body: "There was not enough memory for it to keep running.".into(),
@@ -388,7 +462,11 @@ impl Worker {
     fn port(&mut self, opened: Event) {
         let text = |k: &str| opened.data[k].as_str().unwrap_or_default();
         let port = opened.data["port"].as_u64().unwrap_or_default();
+        if opened.data["quiet"] == true {
+            return;
+        }
         self.queue(Notification {
+            about: About::event(&opened),
             key: format!("port:{}", opened.key),
             body: format!(
                 "{} over {}, run by {}. It can be reached from the network unless a firewall stops it.",
@@ -426,6 +504,7 @@ impl Worker {
         if self.pending.is_empty() || now < self.next_try {
             return;
         }
+        self.drop_quiet();
         let mut failure: Option<Failure> = None;
         for n in std::mem::take(&mut self.pending) {
             if n.until.is_some_and(|until| now >= until) {
@@ -451,6 +530,59 @@ impl Worker {
             self.record(&[], Map::new(), Some(e));
         }
         self.last_error = error;
+    }
+
+    /// Forgets what waits to be sent and is quiet by now, and says so in the rows.
+    fn drop_quiet(&mut self) {
+        let now = unix_now();
+        let mut rows = Vec::new();
+        self.pending.retain(|n| {
+            let quiet = n
+                .about
+                .as_ref()
+                .is_some_and(|a| self.quiet.hides(&a.rule, &a.entity, a.severity, now));
+            if quiet && let Some(row) = self.rows.get_mut(&n.key) {
+                row.data["quiet"] = true.into();
+                rows.push(row.clone());
+            }
+            !quiet
+        });
+        self.record(&rows, Map::new(), None);
+    }
+
+    fn hush(&mut self) {
+        self.drop_quiet();
+        let now = unix_now();
+        let Some(bus) = self.bus.clone().filter(|b| !b.is_closed()) else {
+            return;
+        };
+        let mut hung = false;
+        self.sent.retain(|s| {
+            let quiet = s
+                .about
+                .as_ref()
+                .is_some_and(|a| self.quiet.closes(&a.rule, &a.entity, a.severity, s.at, now));
+            if hung || !quiet {
+                return true;
+            }
+            // only to the server that gave the id, which is another's notification on any other
+            let closed = bus.call_method(
+                Some(s.server.as_str()),
+                SERVER_PATH,
+                Some(SERVER),
+                "CloseNotification",
+                &(s.id,),
+            );
+            if let Err(e) = closed {
+                let f = Failure::from(e);
+                // refused is also what a server says of one the user has closed
+                hung = !f.refused;
+                if hung {
+                    eprintln!("alerts: closing a notification: {}", f.why);
+                }
+            }
+            hung
+        });
     }
 
     fn bus(&mut self) -> Result<Connection, Failure> {
@@ -483,6 +615,8 @@ impl Worker {
                 }
             })
             .map_err(Failure::new)?;
+        // a bus that was started again gives the same names to other servers
+        self.sent.clear();
         Ok(self.bus.insert(bus).clone())
     }
 
@@ -533,6 +667,8 @@ impl Worker {
         self.sent.retain(|s| s.key != n.key);
         self.sent.push_back(Sent {
             key: n.key.clone(),
+            about: n.about.clone(),
+            at: unix_now(),
             id,
             server: server.to_string(),
             screen: n.screen.clone(),
@@ -634,10 +770,13 @@ mod tests {
     use std::process::Child;
     use std::sync::Mutex;
 
+    use schema::quiet::Span;
+
     use super::*;
     use crate::alerts::Alerts;
     use crate::config::{Config, Retention};
     use crate::db::Db;
+    use crate::quiet::tests::ask as quiet_ask;
 
     const SOON: Duration = Duration::from_secs(5);
     /// Longer than several retries in `Rig::options`.
@@ -736,6 +875,7 @@ mod tests {
         mood: Arc<Mutex<Mood>>,
         asked: Arc<Mutex<u32>>,
         shown: Receiver<Shown>,
+        closed: Receiver<u32>,
     }
 
     impl Server {
@@ -746,6 +886,7 @@ mod tests {
             let mood = Arc::new(Mutex::new(Mood::Fine));
             let asked = Arc::new(Mutex::new(0));
             let (tx, shown) = mpsc::channel();
+            let (closes, closed) = mpsc::channel();
             let (c, m, a) = (conn.clone(), mood.clone(), asked.clone());
             thread::spawn(move || {
                 let mut next = first_id;
@@ -770,6 +911,11 @@ mod tests {
                     }
                     if member.as_str() == "GetCapabilities" {
                         c.reply(&header, &capabilities).unwrap();
+                        continue;
+                    }
+                    if member.as_str() == "CloseNotification" {
+                        c.reply(&header, &()).unwrap();
+                        let _ = closes.send(call.body().deserialize().unwrap());
                         continue;
                     }
                     type Args = (
@@ -808,6 +954,7 @@ mod tests {
                 mood,
                 asked,
                 shown,
+                closed,
             }
         }
 
@@ -872,6 +1019,16 @@ mod tests {
         }
 
         fn with(bus: &PrivateBus, open: Vec<Event>, kills: Vec<Event>, change: impl FnOnce(&mut Options)) -> Self {
+            Self::knowing(bus, open, kills, Arc::default(), change)
+        }
+
+        fn knowing(
+            bus: &PrivateBus,
+            open: Vec<Event>,
+            kills: Vec<Event>,
+            quiet: Arc<Quiet>,
+            change: impl FnOnce(&mut Options),
+        ) -> Self {
             let bin = bus.dir.path().join("sysman");
             std::fs::write(&bin, "").unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -879,7 +1036,7 @@ mod tests {
             let (launched_tx, launched) = mpsc::channel();
             let mut options = Self::options(&bus.address, bus.dir.path().to_path_buf(), launched_tx);
             change(&mut options);
-            let handle = spawn(tx, open, kills, options);
+            let handle = spawn(tx, open, kills, quiet, options);
             Self {
                 handle,
                 history,
@@ -903,6 +1060,7 @@ mod tests {
                 threshold: 90.0,
                 start: 1000.4,
                 ended,
+                quiet: false,
             },
             notify: true,
             title: format!("{rule} title"),
@@ -1319,7 +1477,8 @@ mod tests {
     #[test]
     fn without_a_session_bus_the_test_says_so() {
         let (tx, _history) = mpsc::sync_channel(8);
-        let e = spawn(tx, Vec::new(), Vec::new(), Options::no_bus()).test().unwrap_err();
+        let handle = spawn(tx, Vec::new(), Vec::new(), Arc::default(), Options::no_bus());
+        let e = handle.test().unwrap_err();
         assert!(e.starts_with("no session bus"), "{e}");
     }
 
@@ -1355,7 +1514,7 @@ mod tests {
         let mut run = |t: f64, pct: f64, expect_rows: usize| {
             let open = db.events("alert", 0).unwrap();
             let known = open.iter().filter_map(open_alert).collect();
-            let mut alerts = Alerts::new(&config, known, HashMap::new());
+            let mut alerts = Alerts::new(&config, known, HashMap::new(), Arc::default());
             let rig = Rig::with(&bus, open, Vec::new(), |_| {});
             let changes = alerts.observe(&full(t, pct));
             let changed = !changes.is_empty();
@@ -1396,5 +1555,137 @@ mod tests {
             Some(installed.join("sysman"))
         );
         assert_eq!(find_sysman(None, None), None);
+    }
+
+    fn silence(rig: &Rig, rule: &str, entity: Option<&str>, span: Span) {
+        rig.handle.quiet(quiet_ask(rule, entity, span)).unwrap();
+    }
+
+    #[test]
+    fn silencing_takes_what_is_shown_off_the_screen_and_nothing_else() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let mut feed = rig.handle.feed();
+        feed.send([fired("disk_space"), fired("drive_health")].concat());
+        let ids = [server.next(), server.next()].map(|s| (s.title, s.id));
+        assert_eq!(rig.handle.test(), Ok(()));
+        server.next();
+        silence(&rig, "disk_space", Some("/other"), Span::Good);
+        assert!(server.closed.recv_timeout(A_WHILE).is_err());
+        silence(&rig, "disk_space", Some("/"), Span::Today);
+        let id = ids.iter().find(|(title, _)| title == "disk_space title").unwrap().1;
+        assert_eq!(server.closed.recv_timeout(SOON), Ok(id));
+        silence(&rig, "disk_space", Some("/"), Span::Good);
+        assert!(server.closed.recv_timeout(A_WHILE).is_err(), "it is closed once");
+    }
+
+    #[test]
+    fn a_notification_is_closed_only_by_the_server_that_showed_it() {
+        // on the new server that number is some other program's notification
+        let Some(bus) = PrivateBus::start() else { return };
+        let old = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        let id = old.next().id;
+        old.conn.release_name(SERVER).unwrap();
+        let new = Server::start(&bus, &["actions"], 10);
+        silence(&rig, "disk_space", None, Span::Good);
+        assert_eq!(old.closed.recv_timeout(SOON), Ok(id));
+        assert!(new.closed.try_recv().is_err());
+    }
+
+    #[test]
+    fn what_broke_through_stays_on_the_screen_when_something_else_is_silenced() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        silence(&rig, "disk_space", Some("/"), Span::Today);
+        let worse = Change::Fired(alert("disk_space", Severity::Critical, None));
+        rig.handle.feed().send(vec![worse]);
+        assert_eq!(server.next().urgency, 2);
+        silence(&rig, "memory", None, Span::Good);
+        assert!(server.closed.recv_timeout(A_WHILE).is_err());
+    }
+
+    #[test]
+    fn what_waits_for_the_server_is_not_shown_once_it_is_quiet_and_its_row_says_so() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        server.mood(Mood::Refuses);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send([fired("disk_space"), fired("memory")].concat());
+        server.wait_until_asked(1);
+        silence(&rig, "disk_space", Some("/"), Span::Today);
+        let row = loop {
+            let row = rig.record()["events"][0].clone();
+            if row["data"]["quiet"] == true {
+                break row;
+            }
+        };
+        assert_eq!(row["data"]["rule"], "disk_space");
+        let open: Event = serde_json::from_value(row).unwrap();
+        assert!(open_alert(&open).unwrap().quiet, "known after a restart too");
+        server.mood(Mood::Fine);
+        assert_eq!(server.next().title, "memory title");
+        server.nothing_more();
+    }
+
+    #[test]
+    fn kills_and_ports_are_silenced_by_program_and_their_rows_say_so() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        silence(&rig, "oom", Some("chrome"), Span::Good);
+        silence(&rig, "new_port", Some("tcp:80:/usr/bin/web"), Span::Good);
+        let oom = |key: &str, comm: &str| {
+            let mut e = kill(key, 0, comm);
+            e.data = json!({"comm": comm});
+            e
+        };
+        let port = |key: &str| {
+            let mut e = kill(key, 0, key);
+            e.kind = "port".into();
+            e
+        };
+        let mut events = [
+            oom("1", "chrome"),
+            oom("2", "firefox"),
+            port("tcp:80:/usr/bin/web"),
+            port("tcp:80:/usr/bin/other"),
+        ];
+        events.iter_mut().for_each(|e| rig.handle.mark(e));
+        assert_eq!(
+            events.each_ref().map(|e| e.data["quiet"] == true),
+            [true, false, true, false]
+        );
+        events[..2].iter().for_each(|e| rig.handle.kill(e));
+        events[2..].iter().for_each(|e| rig.handle.port(e));
+        let titles = [server.next().title, server.next().title];
+        assert_eq!(titles, ["firefox", "tcp:80:/usr/bin/other"]);
+        server.nothing_more();
+
+        let mut old = oom("3", "chrome");
+        old.t -= 3600;
+        rig.handle.mark(&mut old);
+        assert_eq!(
+            old.data["quiet"],
+            Value::Null,
+            "read again, it was told before anyone said no"
+        );
+    }
+
+    #[test]
+    fn a_test_is_shown_whatever_is_quiet() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        for rule in ["disk_space", "memory", "oom", "drive_health", "drive_temp", "new_port"] {
+            silence(&rig, rule, None, Span::Good);
+        }
+        assert_eq!(rig.handle.test(), Ok(()));
+        assert_eq!(server.next().title, "Test alert");
+        silence(&rig, "memory", None, Span::Today);
+        assert!(server.closed.recv_timeout(A_WHILE).is_err());
     }
 }

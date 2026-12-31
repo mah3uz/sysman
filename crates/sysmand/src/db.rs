@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -290,6 +290,7 @@ const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
 const READ_FOR: Duration = Duration::from_millis(100);
+const SOON: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
 const FREE_PAGES: u64 = 2048;
@@ -300,6 +301,7 @@ const DETAIL_KEPT_S: i64 = 6 * HOUR;
 // counting bytes reads the whole database, which a hard disk takes seconds for
 const COUNT_EVERY_S: i64 = 6 * HOUR;
 const REDUCED: &str = "history/reduced";
+pub const QUIET: &str = "quiet";
 const COUNTED_TO: &str = "history/counted_to";
 const SIZES: &str = "history/sizes";
 
@@ -400,6 +402,14 @@ impl Db {
             .prepare("SELECT name, value FROM events_state")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Not only against a kill: the answer to the user promises it, so a power cut must not take it back.
+    pub fn keep_quiet(&self, list: &impl Serialize) -> Result<()> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        let kept = save(&self.conn, QUIET, list);
+        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        kept
     }
 
     /// The recorded events of one kind from `from` on, oldest first.
@@ -1693,6 +1703,19 @@ impl Shared {
 
     pub fn flush(&self) -> Result<()> {
         self.with(Db::flush)
+    }
+
+    /// For one that waits for an answer; a long step can hold the database.
+    pub fn soon(&self) -> Option<MutexGuard<'_, Db>> {
+        let started = Instant::now();
+        loop {
+            match self.0.try_lock() {
+                Ok(db) => return Some(db),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if started.elapsed() >= SOON => return None,
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 
     /// Where a delete asks the events thread to forget.
