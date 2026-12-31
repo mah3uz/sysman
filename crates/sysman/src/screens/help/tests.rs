@@ -412,6 +412,14 @@ fn every_way_in_asks_about_its_thing_at_its_time() {
 }
 
 // Anyone can write to the log, so a line must stay words to read and never become a search or a command.
+// A picture of the answer is what people show to others who help them.
+#[test]
+fn a_password_in_a_log_line_is_not_repeated_in_the_question() {
+    let link = entry("login with password=hunter2 failed", "webshop", None).into();
+    let (said, _) = of_link(&link, AT).unwrap();
+    assert!(said.contains("login with") && !said.contains("hunter2"), "{said}");
+}
+
 #[test]
 fn a_hostile_log_line_is_harmless() {
     let line = format!(

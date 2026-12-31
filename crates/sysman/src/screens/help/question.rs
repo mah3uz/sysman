@@ -35,7 +35,7 @@ pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
             let from: Vec<String> = from.into_iter().filter(|s| !s.is_empty()).collect();
             let said = format!(
                 "What does this mean: “{}” ({})",
-                quoted(message.as_str()),
+                quoted(&journal::redact::line(message.as_str())),
                 from.join(", ")
             );
             let start = Start::Line(AskedLine {
