@@ -232,9 +232,7 @@ pub(super) fn inspect(
     levels: usize,
     stop: &Stop,
 ) -> Result<Found, String> {
-    let own = Some(&held.name)
-        .filter(|_| levels > 0)
-        .and_then(|name| measure::kept(name));
+    let own = (levels > 0).then(|| measure::kept(&held.name)).flatten();
     if let Some(own) = own.filter(|own| !told.contains(*own)) {
         return Err(new_since(own));
     }
@@ -287,7 +285,7 @@ impl Look<'_> {
             if folder || stat.st_nlink == 1 {
                 self.bytes += bytes;
             } else {
-                let linked = self.linked.entry(stat.st_ino).or_insert((bytes, stat.st_nlink as u64));
+                let linked = self.linked.entry(stat.st_ino).or_insert((bytes, stat.st_nlink));
                 linked.1 = linked.1.saturating_sub(1);
             }
             if folder {
