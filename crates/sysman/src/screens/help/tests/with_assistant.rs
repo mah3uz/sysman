@@ -47,14 +47,15 @@ impl<'a> Scene<'a> {
 
     /// With the first message replaced by one that tells the fake assistant what to ask for.
     fn asks(manner: &'static str, call: impl FnOnce(&Path) -> serde_json::Value, cx: &'a mut TestAppContext) -> Self {
-        let scene = Self::new(manner, cx);
+        let mut scene = Self::new(manner, cx);
         click("help-continue", scene.cx);
         let first = call(&scene.folder).to_string();
         scene.assistant.update(scene.cx, |a, _| {
             let offer = a.offer.as_mut().unwrap();
             (offer.message, offer.also) = (first, String::new());
         });
-        click("help-send-first", scene.cx);
+        // a card may come at once, and no time may pass for it before it is looked at
+        scene.press("help-send-first");
         scene
     }
 
