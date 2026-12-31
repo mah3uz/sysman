@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use super::card::{Card, CardState, What};
 use super::run::{End, LONGEST, Outcome};
+use crate::agent::message::revealed;
 use crate::agent::{Held, Kind, Power, Step, Trouble};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +273,19 @@ pub fn answered(card: &Card) -> Option<String> {
             format!("You allowed this once, but nothing was changed. {why}")
         }
         CardState::Changed(_, Some(why)) => format!("You allowed this once, but only a part of it was done. {why}"),
+        CardState::TakingBack => "You are taking this back.".into(),
+        CardState::TakenBack(_, None) => match &*card.what {
+            What::Files(all) if all.len() > 1 => "You took this back. The files are as they were before.".into(),
+            What::Files(all) if all.iter().all(|file| file.before.is_none()) => {
+                "You took this back. The new file is gone again.".into()
+            }
+            _ => "You took this back. The file is as it was before.".into(),
+        },
+        CardState::TakenBack(files, Some(why)) if files.is_empty() => format!("This was not taken back. {why}"),
+        CardState::TakenBack(files, Some(why)) => {
+            let files = files.iter().map(|file| revealed(file)).collect::<Vec<_>>().join(", ");
+            format!("Only a part of this was taken back: {files}. {why}")
+        }
         CardState::Allowed => "You allowed this once.".into(),
         CardState::Refused => "You said no, so it was not done.".into(),
         CardState::YouDid => "You did it yourself in a terminal.".into(),

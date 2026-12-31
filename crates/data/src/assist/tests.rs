@@ -28,6 +28,7 @@ fn begin(manner: &str, state: &Path, own: Vec<PathBuf>) -> Begin {
     launch.own.clone_from(&own);
     let state = state.to_owned();
     Begin {
+        kept: kept_in(&state),
         name: "Fake".into(),
         reader: "Fake Labs".into(),
         needs_network: true,
@@ -36,6 +37,11 @@ fn begin(manner: &str, state: &Path, own: Vec<PathBuf>) -> Begin {
         open: Box::new(move || Talk::start_in(&launch, &state, PATIENCE)),
         longest: LONG,
     }
+}
+
+/// Beside the folders of the talks, which are counted.
+fn kept_in(state: &Path) -> PathBuf {
+    state.join("own-kept")
 }
 
 fn no_look(_: &Start, _: &AtomicBool) -> Answer {
@@ -302,6 +308,7 @@ fn no_card_is_made_of_a_question_that_was_withdrawn() {
         writable: vec![],
         around: run::Around::here(&[]),
         home: "/nowhere".into(),
+        kept: "/nowhere".into(),
     };
     let withdrawn = Stops::default();
     withdrawn.add(1);
@@ -572,7 +579,7 @@ fn a_file_is_changed_as_shown_unless_it_changed_since() {
         let mut scene = Scene::asks(edit);
         let file = scene.outside.path().join("a");
         let card = scene.card();
-        assert!(!card.can_take_back, "nothing keeps what was there");
+        assert!(card.can_take_back);
         if touched {
             fs::write(&file, "one\ntwo\nmine\n").unwrap();
         }
@@ -585,8 +592,118 @@ fn a_file_is_changed_as_shown_unless_it_changed_since() {
         if touched {
             assert_eq!((files.len(), text.as_str()), (0, "one\ntwo\nmine\n"));
             assert!(why.is_some() && scene.said().contains("could not do it"));
+            assert!(!cards(&scene.assist)[0].can_take_back, "nothing was changed");
+            assert_eq!(kept_texts(&scene).len(), 0);
         } else {
             assert_eq!((files.len(), why, text.as_str()), (1, None, "one\n2\n"));
+        }
+    }
+}
+
+fn kept_texts(scene: &Scene) -> Vec<PathBuf> {
+    let kept = fs::read_dir(kept_in(scene.state.path()))
+        .into_iter()
+        .flatten()
+        .flatten();
+    kept.map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+}
+
+fn with_a_secret(outside: &Path) -> Value {
+    fs::write(outside.join("a"), "password = hunter2\ntwo\n").unwrap();
+    json!({
+        "kind": "edit",
+        "rawInput": { "file_path": outside.canonicalize().unwrap().join("a"), "old_string": "two", "new_string": "2" },
+    })
+}
+
+#[test]
+fn a_change_is_taken_back_and_the_agent_hears_only_that() {
+    let mut scene = Scene::asks(with_a_secret);
+    let file = scene.outside.path().join("a");
+    let id = scene.card().id;
+    scene.assist.put_back(id);
+    assert_eq!(
+        scene.state_of_card(),
+        CardState::Open,
+        "there is nothing to take back yet"
+    );
+    scene.assist.allow(id);
+    scene.until(|a| idle(a) && a.items().len() > 4);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "password = hunter2\n2\n");
+    assert!(cards(&scene.assist)[0].can_take_back);
+    assert_eq!(kept_texts(&scene).len(), 1);
+    assert!(!format!("{:?}", scene.assist.kept).contains("hunter2"));
+
+    scene.assist.put_back(id);
+    scene.assist.put_back(id);
+    scene.until(|a| idle(a) && said(a).contains("took back"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "password = hunter2\ntwo\n");
+    let card = cards(&scene.assist)[0].clone();
+    assert!(matches!(&card.state, CardState::TakenBack(files, None) if files.len() == 1));
+    assert!(!card.can_take_back);
+    assert_eq!(kept_texts(&scene).len(), 0, "the file has it again");
+    let told = format!("{:?}", scene.assist.items);
+    assert!(!told.contains("hunter2"));
+    assert!(!scene.said().contains("own-kept"), "nor where the old text was");
+}
+
+#[test]
+fn a_change_can_be_taken_back_after_the_agent_has_ended() {
+    let mut scene = Scene::asks(with_a_secret);
+    let file = scene.outside.path().join("a");
+    let id = scene.card().id;
+    scene.assist.allow(id);
+    scene.until(|a| idle(a) && a.items().len() > 4);
+    scene.assist.close();
+    scene.until(Assist::over);
+    fs::write(&file, "mine").unwrap();
+    scene.assist.put_back(id);
+    assert!(!scene.assist.over(), "or nobody would hear how it went");
+    scene.until(Assist::over);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+    let card = cards(&scene.assist)[0].clone();
+    let kept = kept_texts(&scene).remove(0);
+    let says = answered(&card).unwrap();
+    assert!(
+        says.contains("changed or removed since") && says.contains(kept.to_str().unwrap()),
+        "{says}"
+    );
+
+    assert!(card.can_take_back);
+    fs::write(&file, "password = hunter2\n2\n").unwrap();
+    scene.assist.put_back(id);
+    scene.until(Assist::over);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "password = hunter2\ntwo\n");
+}
+
+#[test]
+fn a_file_is_only_changed_without_a_way_back_if_the_card_said_so() {
+    for said_so in [false, true] {
+        let (state, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let kept = kept_in(state.path());
+        if said_so {
+            fs::write(&kept, "").unwrap();
+        }
+        let mut call = with_a_secret(outside.path());
+        call["toolCallId"] = "t".into();
+        let begin = begin("asks as it is told", state.path(), vec![state.path().join("own")]);
+        let assist = started(begin, &call.to_string());
+        let mut scene = Scene { state, outside, assist };
+        let file = scene.outside.path().join("a");
+        let card = scene.card();
+        assert_eq!(card.can_take_back, !said_so);
+        if !said_so {
+            fs::remove_dir_all(&kept).unwrap();
+            fs::write(&kept, "").unwrap();
+        }
+        scene.assist.allow(card.id);
+        scene.until(|a| idle(a) && a.items().len() > 4);
+        let changed = fs::read_to_string(&file).unwrap() == "password = hunter2\n2\n";
+        assert_eq!(changed, said_so);
+        assert!(!cards(&scene.assist)[0].can_take_back);
+        if !said_so {
+            let says = answered(cards(&scene.assist)[0]).unwrap();
+            assert!(says.contains("could not keep the old text"), "{says}");
         }
     }
 }

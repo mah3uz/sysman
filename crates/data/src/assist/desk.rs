@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::back::{self, Back, Kept};
 use super::card::{Act, Card, FileChange, Ground, What, card, still_as_shown};
 use super::own::{self, OwnFiles};
 use super::run::{self, Around, Outcome, Running};
@@ -114,7 +115,8 @@ pub(super) enum News {
     Masked(u64, Option<String>, Box<What>),
     Running(u64, Running),
     Done(u64, Outcome),
-    Changed(u64, Vec<String>, Option<&'static str>),
+    Changed(u64, Vec<String>, Option<&'static str>, Option<Kept>),
+    TakenBack(u64, Back),
     Refused(Notice),
     TurnOver(Stop),
     TurnFailed(Notice),
@@ -164,10 +166,12 @@ pub(super) struct Begin {
     pub own: Vec<PathBuf>,
     pub open: Open,
     pub longest: Duration,
+    /// Where the text of a file is kept before it is changed.
+    pub kept: PathBuf,
 }
 
 /// Holds what a yes would do, so that the screen has nothing to run but the number of a card.
-pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
+pub(super) fn serve(begin: Begin, stops: Stops, one: Arc<Mutex<()>>, news: &SyncSender<News>) {
     let gone = |notice| News::Ended(Some(notice), true, OwnFiles::default());
     if begin.needs_network && !(begin.online)() {
         news.send(gone(words::no_network(&begin.name))).ok();
@@ -192,6 +196,7 @@ pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
         around: Around::here(&writable),
         writable,
         home: home.clone(),
+        kept: begin.kept,
     });
     if news.send(News::Started(talk)).is_err() {
         return;
@@ -221,7 +226,7 @@ pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
         open: HashMap::new(),
         done: vec![],
         runs: 0,
-        one: Arc::default(),
+        one,
         over: false,
         paragraph: 0,
         masker: Masker::default(),
@@ -267,7 +272,7 @@ pub(super) enum In {
     /// A command that was allowed has ended or did not start.
     Over(u64, Outcome),
     /// The files that were changed, and why no more were.
-    Changed(u64, Vec<String>, Option<&'static str>),
+    Changed(u64, Vec<String>, Option<&'static str>, Option<Kept>),
     /// No more events come.
     Last,
 }
@@ -375,13 +380,13 @@ impl Desk {
                 }
                 return Some(News::Done(id, outcome));
             }
-            In::Changed(id, changed, why) => {
+            In::Changed(id, changed, why, kept) => {
                 self.runs -= 1;
                 if why.is_some() {
                     self.done.retain(|(card, _)| *card != id);
                     self.compare();
                 }
-                return Some(News::Changed(id, changed, why));
+                return Some(News::Changed(id, changed, why, kept));
             }
             In::Last => {
                 self.over = true;
@@ -523,7 +528,7 @@ impl Desk {
                     over(Outcome::not_started(why));
                 });
             }
-            Act::Files(edits) => {
+            Act::Files { edits, keep } => {
                 let one = self.one.clone();
                 thread::spawn(move || {
                     let _one = one.lock().unwrap_or_else(PoisonError::into_inner);
@@ -532,6 +537,13 @@ impl Desk {
                     let checked = in_time(&stops, id, move || all.iter().find_map(|edit| edit.check().err()));
                     let mut why = checked.unwrap_or(Some("It could not be read."));
                     let mut changed = vec![];
+                    let mut kept = None;
+                    if keep && why.is_none() {
+                        match back::keep(&ground.kept, &edits) {
+                            Ok(new) => kept = Some(new),
+                            Err(_) => why = Some(back::NOT_KEPT),
+                        }
+                    }
                     for edit in edits.iter() {
                         if stops.has(id) {
                             why = Some("It was stopped before that.");
@@ -540,11 +552,17 @@ impl Desk {
                             break;
                         }
                         match edit.apply() {
-                            Ok(()) => changed.push(edit.path.to_string_lossy().into_owned()),
+                            Ok(wrote) => {
+                                changed.push(edit.path.to_string_lossy().into_owned());
+                                if let Some(kept) = &mut kept {
+                                    kept.wrote(wrote);
+                                }
+                            }
                             Err(e) => why = Some(e),
                         }
                     }
-                    inbox.send(In::Changed(id, changed, why)).ok();
+                    let kept = kept.and_then(Kept::used);
+                    inbox.send(In::Changed(id, changed, why, kept)).ok();
                 });
             }
         }
