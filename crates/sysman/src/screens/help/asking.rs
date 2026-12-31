@@ -9,7 +9,8 @@ use gpui::{Context, SharedString, Task};
 use super::assistant::Assistant;
 #[cfg(debug_assertions)]
 use super::picture;
-use super::{Asked, Fold, Next, POLL, Question, Reply, Tried};
+use super::{Asked, Fold, Keeping, Next, POLL, Question, Reply, Tried, moment};
+use crate::data::cases::{self, Case};
 use crate::data::cause::{self, Start};
 use crate::data::logs::now_us;
 
@@ -62,6 +63,8 @@ impl Assistant {
             done: false,
             before: next.before,
             tried: None,
+            like: vec![],
+            keeping: None,
             open: BTreeSet::new(),
         });
         talk.question = next
@@ -101,22 +104,31 @@ impl Assistant {
                     Question::Changes => Reply::Changes(cause::since_yesterday(&theirs)),
                     Question::Cause(start) => Reply::Cause(cause::find(&start, &theirs, &mut |answer| {
                         // nobody listens any more once another question was asked
-                        let _ = tell.send((Reply::Cause(answer.clone()), false));
+                        let _ = tell.send((Reply::Cause(answer.clone()), None));
                     })),
                 };
-                let _ = tell.send((last, true));
+                let like = match &last {
+                    Reply::Cause(answer) => cases::like(answer),
+                    Reply::Changes(_) => vec![],
+                };
+                let _ = tell.send((last, Some(like)));
             })
             .detach();
         let listen = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Some((reply, done)) = told.try_iter().last() else {
+                let Some((reply, like)) = told.try_iter().last() else {
                     continue;
                 };
+                let done = like.is_some();
                 let shown = this.update(cx, |this, cx| {
+                    // what was kept a moment ago is not news
+                    let kept: Vec<String> = this.talk.asked.iter().filter_map(Asked::case).collect();
                     if let Some(asked) = this.talk.asked.last_mut() {
                         asked.reply = Some(Rc::new(reply));
                         asked.done = done;
+                        asked.like = like.unwrap_or_default();
+                        asked.like.retain(|m| !kept.contains(&m.id));
                     }
                     if done {
                         this.answered_now(cx);
@@ -160,6 +172,57 @@ impl Assistant {
                 let running = (this.talk.asked.iter_mut()).filter_map(|a| a.tried.as_mut());
                 if let Some(t) = running.rev().find(|t| **t == tried) {
                     t.result = Some(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keeps an answer as a case. One that found nothing any more keeps what was wrong when the same was asked before.
+    pub fn keep(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(shown) = self.talk.asked.get(i) else { return };
+        if matches!(shown.keeping, Some(Keeping::Saving | Keeping::As(_))) {
+            return;
+        }
+        let same = || self.talk.asked[..=i].iter().filter(|a| a.question == shown.question);
+        let found = same().rev().find(|a| !a.causes().is_empty()).unwrap_or(shown);
+        let (Some(Reply::Cause(answer)), Question::Cause(start)) = (found.reply.as_deref(), &found.question) else {
+            return;
+        };
+        let title = same().next().unwrap_or(shown).said.to_string();
+        let (answer, about) = (answer.clone(), moment(start).unwrap_or(found.at_us));
+        let at_us = shown.at_us;
+        self.talk.asked[i].keeping = Some(Keeping::Saving);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let signs = cases::signs_of(&answer);
+            let mut things = vec![];
+            for s in &signs {
+                if !things.contains(&s.thing) {
+                    things.push(s.thing.clone());
+                }
+            }
+            cases::add(Case {
+                title,
+                opened_us: now_us(),
+                from_us: about,
+                to_us: about,
+                things,
+                signs,
+                evidence: cases::evidence_of(&answer),
+                ..Case::default()
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let kept = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(asked) = this.talk.asked.iter_mut().find(|a| a.at_us == at_us) {
+                    asked.keeping = Some(match kept {
+                        Ok(case) => Keeping::As(case.id),
+                        Err(why) => Keeping::Failed(why),
+                    });
                     cx.notify();
                 }
             })

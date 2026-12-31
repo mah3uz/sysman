@@ -111,8 +111,21 @@ fn past_day(us: u64, now_us: u64) -> Option<String> {
     match day(us) {
         d if d == day(now_us) => None,
         d if d == day(now_us.saturating_sub(DAY_US)) => Some("yesterday".into()),
-        _ => Some(clock((us / 1_000_000) as f64, "%b %-d")),
+        _ => Some(clock(
+            (us / 1_000_000) as f64,
+            if same_year(us, now_us) { "%b %-d" } else { "%b %-d, %Y" },
+        )),
     }
+}
+
+fn same_year(us: u64, now_us: u64) -> bool {
+    day(us)[..4] == day(now_us)[..4]
+}
+
+/// Short enough for a column, so an older year stands in place of the day.
+pub fn day_of(us: u64, now_us: u64) -> String {
+    let pattern = if same_year(us, now_us) { "%b %-d" } else { "%b %Y" };
+    clock((us / 1_000_000) as f64, pattern)
 }
 
 fn time(us: u64) -> String {

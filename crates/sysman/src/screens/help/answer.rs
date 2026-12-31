@@ -1,12 +1,13 @@
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
+use gpui_component::button::Button;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::question::{self, Said, Sign, compare, screen, split, when};
-use super::{Asked, Before, Fold, Help, Reply, Tried};
+use super::{Asked, Before, Fold, Help, Keeping, Reply, Tried};
 use crate::data::cause::{Action, Answer, Beside, Cause, Outcome, Source, Thing, Try};
 use crate::data::logs::now_us;
 use crate::data::units::Verb;
@@ -145,6 +146,7 @@ impl Help {
             .when(last && asked.done && known && !helped, |d| {
                 d.child(self.again(i, asked, cx))
             })
+            .when(asked.done && known, |d| d.child(self.keep(i, asked, cx)))
             .into_any_element()
     }
 
@@ -211,6 +213,7 @@ impl Help {
             waiting(text, cx)
         });
         stack()
+            .children(before(asked, cx))
             .children(compared)
             .children(cards)
             .children(rest)
@@ -397,7 +400,6 @@ impl Help {
     }
 
     fn again(&self, i: usize, asked: &Asked, cx: &mut Context<Self>) -> Div {
-        let t = theme(cx);
         let found = !asked.causes().is_empty();
         let (title, note) = if found {
             (
@@ -407,26 +409,77 @@ impl Help {
         } else {
             ("Is it still wrong?", "Some faults leave a sign only while they last.")
         };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(12.))
-            .px(t.panel_padding)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(body_said(title, cx).font_weight(t.weight_medium))
-                    .child(footnote_said(note, cx)),
-            )
-            .child(
-                button("help-again", "Check again", cx)
-                    .debug_selector(|| "help-again".into())
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx))),
-            )
+        let again = button("help-again", "Check again", cx)
+            .debug_selector(|| "help-again".into())
+            .icon(Icon::new(IconName::RefreshCw))
+            .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx)));
+        next(title, note, again, cx)
     }
+
+    fn keep(&self, i: usize, asked: &Asked, cx: &mut Context<Self>) -> Div {
+        if let Some(id) = asked.case() {
+            let show = show_case("help-kept", &id, cx);
+            return next(
+                format!("Kept as case {id}"),
+                "Note there what you try and what helped.",
+                show,
+                cx,
+            );
+        }
+        let (title, note) = match &asked.keeping {
+            Some(Keeping::Failed(why)) => ("It was not kept", why.as_str()),
+            _ => (
+                "Keep this for next time?",
+                "If it comes back, sysman shows what helped.",
+            ),
+        };
+        let keep = button("help-keep", "Keep as a case", cx)
+            .debug_selector(|| "help-keep".into())
+            .icon(Icon::new(IconName::Archive))
+            .loading(asked.keeping == Some(Keeping::Saving))
+            .on_click(cx.listener(move |this, _, _, cx| this.assistant.update(cx, |a, cx| a.keep(i, cx))));
+        next(title, note.to_owned(), keep, cx)
+    }
+}
+
+/// What can be done with an answer, in one line under it.
+fn next(title: impl Into<SharedString>, note: impl Into<SharedString>, button: impl IntoElement, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(12.))
+        .px(t.panel_padding)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(body_said(title, cx).font_weight(t.weight_medium))
+                .child(footnote_said(note, cx)),
+        )
+        .child(button)
+}
+
+fn show_case(id: impl Into<ElementId>, case: &str, cx: &App) -> Button {
+    let link = Link::from(Subject::Case(case.to_owned()));
+    button(id, "Show case", cx).on_click(move |_, _, cx| navigate(Tab::Help, View::Cases, link.clone(), cx))
+}
+
+pub(super) fn seen_before(asked: &Asked) -> Option<&str> {
+    asked.like.first().map(|m| m.said.as_str())
+}
+
+/// The older case that is most like this one.
+fn before(asked: &Asked, cx: &App) -> Option<Div> {
+    let first = asked.like.first()?;
+    let tint = Tone::Notice.colour(theme(cx));
+    let show = show_case("help-like", &first.id, cx).debug_selector(|| "help-like".into());
+    Some(
+        callout(IconName::Archive, tint, "Seen before", first.said.clone(), cx)
+            .items_center()
+            .child(show),
+    )
 }
 
 fn outside(label: &str, tips: &[String], cx: &App) -> Div {

@@ -61,6 +61,32 @@ pub fn title(
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    let name = div()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(said(name));
+    head(icon, name, detail.into(), on_close, cx)
+}
+
+/// [`title`] for a name that is a sentence, so it takes as many lines as it needs.
+pub fn title_whole(
+    icon: impl IntoElement,
+    name: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    head(icon, div().child(said(name)), detail.into(), on_close, cx)
+}
+
+fn head(
+    icon: impl IntoElement,
+    name: Div,
+    detail: SharedString,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let t = theme(cx);
     div()
         .flex()
@@ -73,15 +99,7 @@ pub fn title(
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_size(t.card_value)
-                        .font_weight(t.weight_semibold)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(said(name)),
-                )
+                .child(name.text_size(t.card_value).font_weight(t.weight_semibold))
                 .child(caption_said(detail, cx).font_features(t.numbers.clone())),
         )
         .child(div().flex_1())

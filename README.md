@@ -14,7 +14,7 @@ your machine is doing, and a native app that shows it live and as history.
 
 No root is needed for either. The app has eleven tabs: Dashboard, Processes
 (with Groups), Services, Logs, Network, Disk (with a Disk Map), Explorer,
-Ask (with Findings), GPU, Energy and Hardware.
+Ask (with Findings and Cases), GPU, Energy and Hardware.
 
 ## Hardware support
 

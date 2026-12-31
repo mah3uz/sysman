@@ -1,13 +1,15 @@
 use gpui::{AppContext, Entity, Modifiers, Role, TestAppContext, VisualTestContext};
+use gpui_component::WindowExt;
 use jiff::tz::TimeZone;
 use schema::history::{DeletionState, History, Kept};
 use schema::{Meta, Record};
 use serde_json::{Value, json};
 use sysman_config::{Connections, Retention};
 
+use super::cases::{Use, ask as cases_dialog};
 use super::eraser::words;
 use super::question::Question;
-use super::{DAY, Eraser, HOUR, ask, cut_short, since};
+use super::{DAY, Eraser, HOUR, Storage, ask, cut_short, since};
 use crate::data::deletion::days_ago;
 use crate::data::deletion::tests::{Fake, history, job};
 use crate::data::live::{Conn, Event, Live};
@@ -335,4 +337,59 @@ fn a_kind_that_begins_long_ago_needs_no_minute() {
     let now = now_s();
     assert!(since(now - HOUR, now).contains(':'));
     assert!(!since(now - 5 * DAY, now).contains(':'));
+}
+
+// Cases are the user's own and no part of the history, so they can go without the collector, and an open one never does.
+#[gpui::test]
+fn closed_cases_can_be_deleted_and_open_ones_stay(cx: &mut TestAppContext) {
+    use crate::data::cases::{self, Case};
+
+    let dir = tempfile::tempdir().unwrap();
+    cases::INSTEAD.set(dir.path().join("cases"));
+    let case = |title: &str, closed: Option<i64>| {
+        let closed_us = closed.map(|t| t as u64 * 1_000_000);
+        let title = title.into();
+        cases::add(Case {
+            title,
+            closed_us,
+            ..Case::default()
+        })
+        .unwrap();
+    };
+    let left = || -> Vec<String> { cases::list().unwrap().cases.into_iter().map(|c| c.title).collect() };
+    let now = now_s();
+    case("long ago", Some(now - 40 * DAY));
+    case("just now", Some(now - HOUR));
+    case("open", None);
+
+    let offered = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| open_at(Some(Target::Page(Tab::Storage)), cx));
+        settle(cx);
+        let offered = labels(cx).iter().any(|l| l == "Delete…");
+        cx.update(|window, cx| window.close_all_dialogs(cx));
+        settle(cx);
+        offered
+    };
+    let fake = Fake::new(none());
+    let (_, eraser, cx) = app(&fake, None, cx);
+    assert!(offered(cx), "also while the history cannot be deleted");
+    let storage = cx.update(|_, cx| cx.new(|cx| Storage::new(eraser, cx)));
+    let open = |cx: &mut VisualTestContext| {
+        let closed = Use::read().closed_us;
+        cx.update(|window, cx| storage.update(cx, |_, cx| cases_dialog(cx.weak_entity(), closed, window, cx)));
+        settle(cx);
+    };
+    open(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(left().len(), 3, "Enter is not a yes");
+    assert_eq!(nameless(&met(cx)), [""; 0]);
+    click("Delete 1 case", cx);
+    assert_eq!(left(), ["open", "just now"], "older than 30 days, as beside it");
+
+    open(cx);
+    click("All that are closed", cx);
+    click("Delete 1 case", cx);
+    assert_eq!(left(), ["open"]);
+    assert!(!offered(cx), "nothing is left to delete here");
 }

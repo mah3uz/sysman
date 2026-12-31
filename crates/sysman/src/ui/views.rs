@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use gpui::{App, Global, IntoElement, Styled};
 
-#[cfg(debug_assertions)]
-use crate::screens::help::picture;
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::widgets::segmented::segmented;
@@ -23,7 +21,6 @@ pub enum View {
     Security,
     Connections,
     Findings,
-    #[cfg(debug_assertions)]
     Cases,
 }
 
@@ -35,9 +32,7 @@ impl View {
             Tab::Services => &[Self::Main, Self::Scheduled, Self::Startup, Self::Boot],
             Tab::Logs => &[Self::Main, Self::Security],
             Tab::Network => &[Self::Main, Self::Connections],
-            #[cfg(debug_assertions)]
-            Tab::Help if picture::on() => &[Self::Main, Self::Findings, Self::Cases],
-            Tab::Help => &[Self::Main, Self::Findings],
+            Tab::Help => &[Self::Main, Self::Findings, Self::Cases],
             _ => &[Self::Main],
         }
     }
@@ -57,7 +52,6 @@ impl View {
             Self::Security => "Security",
             Self::Connections => "Connections",
             Self::Findings => "Findings",
-            #[cfg(debug_assertions)]
             Self::Cases => "Cases",
         }
     }
@@ -139,6 +133,6 @@ mod tests {
     #[test]
     fn a_release_offers_no_unbuilt_screen() {
         let views: usize = Tab::ALL.iter().map(|&t| View::of(t).len() - 1).sum();
-        assert_eq!((Tab::ALL.len(), views), (11, 11));
+        assert_eq!((Tab::ALL.len(), views), (11, 12));
     }
 }

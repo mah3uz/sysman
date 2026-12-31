@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, Background, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, prelude::FluentBuilder, px, relative,
+    AnyElement, App, Background, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div, prelude::FluentBuilder, px, relative,
 };
 use schema::history::{CRASH_LOG, History, KINDS, Kept};
 use sysman_config::{Connections, Retention};
@@ -17,6 +17,7 @@ use crate::ui::widgets::range::now_s;
 use crate::ui::widgets::state;
 use crate::ui::widgets::text::{caption_said, said};
 
+mod cases;
 mod eraser;
 mod question;
 #[cfg(test)]
@@ -128,6 +129,7 @@ pub struct Storage {
 struct Files {
     crash_log: Option<u64>,
     journal: Option<JournalUse>,
+    cases: cases::Use,
 }
 
 impl Storage {
@@ -156,6 +158,7 @@ impl Storage {
             Files {
                 crash_log: crash_log_bytes(&db_path()),
                 journal: journal_use(),
+                cases: cases::Use::read(),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -238,6 +241,7 @@ impl Storage {
             footnote(text, cx).into_any_element()
         }));
         out.extend(keeping);
+        out.extend(self.cases(cx));
         out.extend(self.journal(now, cx));
         out
     }
@@ -273,14 +277,7 @@ impl Storage {
     }
 
     fn journal(&self, now: i64, cx: &App) -> Vec<AnyElement> {
-        let t = theme(cx);
-        let value = |text: String| {
-            div()
-                .text_size(rem_px(ROW_LABEL))
-                .text_color(t.text_secondary)
-                .font_features(t.numbers.clone())
-                .child(said(text))
-        };
+        let value = |text: String| value(text, cx);
         let rows = match self.files.as_ref().map(|f| &f.journal) {
             None => vec![row("Size", value("Reading…".into()), cx)],
             Some(None) => vec![row("Size", value("No system log was found".into()), cx)],
@@ -311,6 +308,15 @@ impl Storage {
             .into_any_element(),
         ]
     }
+}
+
+fn value(text: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .text_size(rem_px(ROW_LABEL))
+        .text_color(t.text_secondary)
+        .font_features(t.numbers.clone())
+        .child(said(text))
 }
 
 fn bar(h: &History, parts: &[Part], cx: &App) -> AnyElement {
