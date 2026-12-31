@@ -276,12 +276,15 @@ pub fn allowed_sources(options: &Options) -> Listing {
     let mut walk = Walk::new(options);
     let real_var_log = walk.resolve(&var_log, LINKS).unwrap_or(var_log);
     let mut listing = s.finish();
-    listing
-        .sources
-        .retain(|source| match walk.resolve(&source.path, LINKS) {
+    let mut seen = HashSet::new();
+    listing.sources.retain(|source| {
+        // a file found both at its usual place and in another way is two logs to `finish`
+        let allowed = match walk.resolve(&source.path, LINKS) {
             Ok(real) => may_be_read(&real, &real_var_log, || (own.contains(&real), cut)).is_ok(),
             Err(_) => source.closed.is_some(),
-        });
+        };
+        allowed && seen.insert(source.path.clone())
+    });
     listing
 }
 
