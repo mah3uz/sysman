@@ -487,8 +487,8 @@ impl<'a> Look<'a> {
         };
         let mut about = self.told(&scope);
         if let Some(line) = scope.line {
-            let understood = scope.line_sign(line).is_some();
-            about.splice(0..0, scope.line_told(line, understood));
+            let doubt = !causes.is_empty() && scope.line_sign(line).is_none();
+            about.splice(0..0, scope.line_told(line, doubt));
         }
         let unread: Vec<Unread> = self
             .facts

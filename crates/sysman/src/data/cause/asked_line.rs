@@ -108,10 +108,10 @@ impl Scope<'_> {
         Some(sign)
     }
 
-    /// What is known of a line whether or not it is understood.
-    pub fn line_told(&self, line: &AskedLine, understood: bool) -> Vec<String> {
+    /// What is known of a line. `doubt`: causes stand beside it that do not explain it.
+    pub fn line_told(&self, line: &AskedLine, doubt: bool) -> Vec<String> {
         let mut out = Vec::new();
-        if !understood {
+        if doubt {
             out.push("sysman does not know what this message means. This is what it can tell about it.".into());
         }
         let unit = line
