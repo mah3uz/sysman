@@ -75,9 +75,11 @@ fn quoted(text: &str) -> String {
 }
 
 fn told(priority: u8) -> String {
-    (priority <= WARNING)
-        .then(|| format!(" {}", level(priority)))
-        .unwrap_or_default()
+    if priority <= WARNING {
+        format!(" {}", level(priority))
+    } else {
+        String::new()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -291,12 +293,6 @@ fn text(data: &Data) -> String {
             short(since)
         );
     }
-    let quoted = |q: &str| q.replace('"', "'");
-    let told = |priority: u8| {
-        (priority <= WARNING)
-            .then(|| format!(" {}", level(priority)))
-            .unwrap_or_default()
-    };
     for l in data.entries.iter().flatten() {
         let time = l.time.get(..19).unwrap_or(&l.time).replace('T', " ");
         let level = told(l.priority);
@@ -395,7 +391,7 @@ pub fn of_entries(typed: &str, entries: &[Entry], now_us: u64, limit: usize) -> 
         similar: true,
         limit,
     };
-    let mut newest = entries.to_vec().into_iter();
+    let mut newest = entries.iter().cloned();
     answer(&question, || Ok(newest.next()), Vec::new(), || false, now_us, &tz).expect("made up")
 }
 

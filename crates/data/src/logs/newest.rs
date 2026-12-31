@@ -94,8 +94,7 @@ fn matching(query: &Query, boots: &[Boot], entries: &[Entry]) -> Vec<u32> {
     index.chosen(query, hits.as_deref(), 0..entries.len() as u32)
 }
 
-/// Gives `each` what the query shows from `from_us` to `to_us`, the newest first. `next` steps the journal back
-/// from `to_us`. Returns how far back it got when `late` ended it before `from_us`.
+/// Gives `each` what the query shows, newest first; returns how far back it got if `late` ended it early.
 pub fn newest_first(
     query: &Query,
     boots: &[Boot],

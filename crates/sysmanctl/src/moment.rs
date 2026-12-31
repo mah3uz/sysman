@@ -286,11 +286,11 @@ fn report(ask: &Ask, options: &Options, log: impl FnOnce(&str, usize) -> Result<
 }
 
 /// The moment asked for in whole seconds, or what to say where it is still to come.
-fn moment(typed: &str, now_us: u64, tz: &TimeZone) -> Result<Result<u64, String>, String> {
+fn moment(typed: &str, now_us: u64, tz: &TimeZone) -> Result<Result<u64, (u64, String)>, String> {
     let bad = || format!("No time in {typed:?}; try 19:40, \"yesterday 22:10\", 2h or \"2026-12-01 14:00\".");
     let us = changes::when(typed, now_us, tz).ok_or_else(bad)? / SECOND * SECOND;
     let later = || format!("{} is still to come; nothing is known of it.", short(&rfc3339(us, tz)));
-    Ok(if us > now_us { Err(later()) } else { Ok(us) })
+    Ok(if us > now_us { Err((us, later())) } else { Ok(us) })
 }
 
 pub fn run(options: &Options) -> Result<Report, String> {
@@ -301,8 +301,9 @@ pub fn run(options: &Options) -> Result<Report, String> {
     }
     let t_us = match moment(&options.words.join(" "), now_us, &tz)? {
         Ok(us) => us,
-        Err(state) => {
+        Err((us, state)) => {
             let data = Data {
+                time: rfc3339(us, &tz),
                 state: Some(state.clone()),
                 ..Data::default()
             };
@@ -490,7 +491,7 @@ mod tests {
             "yesterday's, as today's is to come"
         );
         assert_eq!(at("yesterday 15:00"), ago(86_400));
-        assert!(at("today 19:40").unwrap().unwrap_err().contains("still to come"));
+        assert!(at("today 19:40").unwrap().unwrap_err().1.contains("still to come"));
         assert!(at("soon").is_err());
     }
 }
