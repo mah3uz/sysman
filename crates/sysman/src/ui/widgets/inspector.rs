@@ -8,6 +8,7 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::trend::TrendChart;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
@@ -85,11 +86,10 @@ pub fn title(
         )
         .child(div().flex_1())
         .child(
-            Button::new("inspector-close")
+            named(Button::new("inspector-close"), "Close (Esc)")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::X))
-                .tooltip("Close (Esc)")
                 .on_click(move |_, window, cx| on_close(window, cx)),
         )
 }
@@ -182,11 +182,10 @@ pub fn copyable(id: &'static str, label: &str, value: Option<String>, absent: &s
                 .child(div().flex_1())
                 .when_some(value.clone(), |d, value| {
                     d.child(
-                        Button::new(id)
+                        named(Button::new(id), format!("Copy {}", label.to_lowercase()))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip(format!("Copy {}", label.to_lowercase()))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
                             }),

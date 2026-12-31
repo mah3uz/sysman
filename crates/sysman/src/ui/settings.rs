@@ -20,6 +20,7 @@ use crate::data::prefs::prefs;
 use crate::data::systemd::{self, COLLECTOR, HELPER, Runner, Service, Unit};
 use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
 use crate::ui::theme::{self, Appearance, TextSize, rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::sheet;
@@ -443,11 +444,10 @@ impl Settings {
             .child(tabs)
             .child(div().flex_1())
             .child(
-                Button::new("settings-close")
+                named(Button::new("settings-close"), "Close")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
     }
@@ -470,6 +470,7 @@ impl Settings {
             })
             .child(
                 Switch::new(label)
+                    .accessibility_label(label)
                     .color(t.blue)
                     .checked(toggle.checked())
                     .disabled(!toggle.usable())

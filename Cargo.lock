@@ -7123,6 +7123,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "flate2",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

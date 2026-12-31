@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, SharedString, Stateful, Styled,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 
@@ -38,6 +38,8 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
     let t = theme(cx);
     div()
         .id(id)
+        .role(Role::Row)
+        .aria_selected(selected)
         .w_full()
         .h(rem_px(ROW))
         .flex()

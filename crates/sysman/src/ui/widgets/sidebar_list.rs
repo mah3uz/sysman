@@ -1,5 +1,5 @@
 use gpui::{
-    App, Div, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
+    App, Div, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder,
 };
 use gpui_component::{Icon, Sizable};
@@ -7,6 +7,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::chip::remove_button;
+use crate::ui::widgets::text::said;
 
 pub fn sidebar_list(id: &'static str, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
@@ -32,7 +33,7 @@ pub fn group(title: &str, cx: &App) -> Div {
         .text_size(t.small_caption)
         .font_weight(t.weight_semibold)
         .text_color(t.text_secondary)
-        .child(title.to_uppercase())
+        .child(said(title.to_uppercase()))
 }
 
 /// A [`group`] title that folds what is under it; `note` stands at its end.
@@ -43,8 +44,12 @@ pub fn fold(id: &'static str, title: &str, open: bool, note: Option<&'static str
     } else {
         IconName::ChevronRight
     };
+    let name = note.map_or_else(|| title.to_owned(), |note| format!("{title}, {note}"));
     group(title, cx)
         .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_expanded(open)
         .flex()
         .flex_row()
         .items_center()
@@ -59,15 +64,18 @@ pub fn fold(id: &'static str, title: &str, open: bool, note: Option<&'static str
 /// The line under a shortened list that shows the rest.
 pub fn more(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
+    let text = text.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(text.clone())
         .px(rem_px(8.))
         .py(rem_px(4.))
         .text_size(t.small_caption)
         .text_color(t.blue)
         .cursor_pointer()
         .hover(|d| d.underline())
-        .child(text.into())
+        .child(text)
 }
 
 pub fn item(
@@ -78,9 +86,11 @@ pub fn item(
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
+    let label = label.into();
     line(id, selected, cx)
+        .aria_label(label.clone())
         .child(Icon::new(icon).xsmall().text_color(t.text_secondary))
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 /// An [`item`] of a [`fold`]ed group, whose title says what it is; `hidden` strikes it out.
@@ -92,13 +102,19 @@ pub fn value_item(
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
-    line(id, selected, cx).pl(rem_px(24.)).child(
+    let label = label.into();
+    let name = if hidden {
+        format!("{label}, hidden")
+    } else {
+        label.to_string()
+    };
+    line(id, selected, cx).aria_label(name).pl(rem_px(24.)).child(
         div()
             .flex_1()
             .min_w_0()
             .truncate()
             .when(hidden, |d| d.line_through().text_color(t.text_secondary))
-            .child(label.into()),
+            .child(label),
     )
 }
 
@@ -106,6 +122,8 @@ fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> 
     let t = theme(cx);
     div()
         .id(gpui::ElementId::Name(id.into()))
+        .role(Role::ListBoxOption)
+        .aria_selected(selected)
         .flex_shrink_0()
         .h(rem_px(24.))
         .flex()
@@ -133,7 +151,7 @@ pub fn item_count(n: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(t.small_caption)
         .text_color(t.text_tertiary)
         .font_features(t.numbers.clone())
-        .child(n.into())
+        .child(said(n))
 }
 
 /// Under an [`item`] whose count alone would mislead, such as a zero that was never counted.

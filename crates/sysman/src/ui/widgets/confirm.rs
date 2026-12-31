@@ -4,6 +4,8 @@ use gpui::{App, SharedString, Window};
 use gpui_component::WindowExt;
 use gpui_component::button::ButtonVariant;
 
+use crate::ui::widgets::text::said;
+
 pub struct Confirm {
     pub title: SharedString,
     pub explain: SharedString,
@@ -17,8 +19,8 @@ impl Confirm {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let on_ok = on_ok.clone();
             alert
-                .title(self.title.clone())
-                .description(self.explain.clone())
+                .title(said(self.title.clone()))
+                .description(said(self.explain.clone()))
                 .ok_text(self.action)
                 .ok_variant(if self.danger {
                     ButtonVariant::Danger

@@ -21,6 +21,16 @@ impl Tone {
             Self::Quiet => t.text_tertiary,
         }
     }
+
+    /// The colour in words, for what says it by colour alone.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Bad => Some("Problem"),
+            Self::Warning => Some("Warning"),
+            Self::Notice => Some("Note"),
+            Self::Good | Self::Quiet => None,
+        }
+    }
 }
 
 pub fn dot(colour: Hsla, size: f32) -> Div {
