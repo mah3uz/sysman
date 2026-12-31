@@ -108,6 +108,15 @@ fn a_cut_name_is_known_only_where_one_look_begins_with_it() {
     let of = |comm: &str, cmdline: &str| index.program(Program::new(comm, cmdline));
     let cut = &"systemd-journald"[..KEPT];
     assert_eq!(card(&of(cut, "")), "sys-log", "the kernel kept 15 bytes of it");
+    let kept = cut_names(&[
+        ("own-name-of-an-editor", "editor", 1),
+        ("own-name-of-an-editor-helper", "editor", 1),
+        ("own-name-of-a-player", "player", 1),
+        ("own-name-of-a-painter", "painter", 1),
+        ("own-name-of-a-plotter", "player", 1),
+    ]);
+    assert!(kept["own-name-of-an-"].is_some(), "both look the same");
+    assert_eq!(kept["own-name-of-a-p"], None, "the same for cards");
     assert_eq!(of("picture-organiz", ""), icon("pictures"));
     assert_eq!(of("long-name-of-a-", ""), Shown::Nothing, "either would be a guess");
     assert_eq!(

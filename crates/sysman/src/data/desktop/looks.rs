@@ -66,9 +66,17 @@ struct Known {
 
 static KNOWN: LazyLock<Known> = LazyLock::new(|| {
     let names = |table: &[(&'static str, &str, u32)]| table.iter().map(|(name, ..)| (*name, OnceLock::new())).collect();
+    Known {
+        programs: names(&appmarks::PROGRAMS),
+        services: names(&appmarks::SERVICES),
+        cut: cut_names(&appmarks::PROGRAMS),
+    }
+});
+
+fn cut_names(programs: &[(&'static str, &'static str, u32)]) -> HashMap<&'static str, Option<&'static str>> {
     let mut cut = HashMap::new();
     let mut looks: HashMap<&str, (&str, u32)> = HashMap::new();
-    for (name, mark, colour) in appmarks::PROGRAMS {
+    for &(name, mark, colour) in programs {
         let Some(kept) = name.get(..KEPT) else { continue };
         match looks.entry(kept) {
             Entry::Vacant(entry) => {
@@ -81,12 +89,8 @@ static KNOWN: LazyLock<Known> = LazyLock::new(|| {
             Entry::Occupied(_) => {}
         }
     }
-    Known {
-        programs: names(&appmarks::PROGRAMS),
-        services: names(&appmarks::SERVICES),
-        cut,
-    }
-});
+    cut
+}
 
 /// The crate goes through its whole list for a name, so each is asked for once.
 fn look(name: &str) -> Option<Look> {
