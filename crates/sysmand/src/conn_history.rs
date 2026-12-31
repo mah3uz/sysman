@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::connections::{
     self, Cgroups, Listening, NLMSG_HDRLEN, SOCK_DIAG_BY_FAMILY, SYN_SENT, Sock, TcpInfo, process_unit,
 };
-use crate::daemon::unix_now;
+use crate::daemon::{unix_now, until_tick};
 use crate::listeners::{Instance, held, identity};
 use crate::sys::Sys;
 
@@ -218,7 +218,7 @@ fn run(mut history: History, sys: Sys) {
             if let Some(n) = sockets {
                 told.slow(n, cost, period);
             }
-            next = Instant::now() + period;
+            next = Instant::now() + until_tick(period);
             if sockets > Some(MANY) {
                 // SAFETY: malloc_trim has no preconditions.
                 unsafe { libc::malloc_trim(0) };

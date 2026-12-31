@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{self, Watch};
 use crate::crashes::{self, App, Crashes};
-use crate::daemon::unix_now;
+use crate::daemon::{unix_now, until_tick};
 use crate::db::Forget;
 use crate::notify::{Handle, POWER_LOSS};
 use crate::ports;
@@ -941,7 +941,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
                     libc::malloc_trim(0);
                 }
             }
-            change = src.j.wait(POLL)?;
+            change = src.j.wait(until_tick(POLL))?;
         }
     }
 }
