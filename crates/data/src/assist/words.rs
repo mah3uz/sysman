@@ -3,6 +3,7 @@ use std::time::Duration;
 use super::card::{Card, CardState, What};
 use super::run::{End, LONGEST, Outcome};
 use crate::agent::message::revealed;
+use crate::agent::need::sign_in;
 use crate::agent::{Held, Kind, Power, Step, Trouble};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct Notice {
     pub title: String,
     pub text: String,
     pub details: Option<String>,
+    /// To be run in a terminal by the user.
+    pub command: Option<&'static str>,
 }
 
 impl Notice {
@@ -30,6 +33,7 @@ impl Notice {
             title: title.into(),
             text: text.into(),
             details: None,
+            command: None,
         }
     }
 
@@ -66,14 +70,7 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
             ),
             said,
         ),
-        Trouble::NeedsLogin(said) => with(
-            Notice::new(
-                format!("You are not signed in to {name}"),
-                format!("Start {name} in a terminal once and sign in there. Then come back and try again."),
-            )
-            .about(Matter::SignIn),
-            said,
-        ),
+        Trouble::NeedsLogin(said) => with(not_signed_in(name, sign_in(name)), said),
         Trouble::NoNetwork(said) => with(no_network_now(name), said),
         Trouble::Failed(said) => with(
             Notice::new(
@@ -110,6 +107,15 @@ pub(super) fn notice(trouble: &Trouble, name: &str) -> Notice {
             ),
         ),
     }
+}
+
+pub(super) fn not_signed_in(name: &str, command: Option<&'static str>) -> Notice {
+    let how = match command {
+        Some(_) => "Run this in a terminal and sign in there. Then try again.".into(),
+        None => format!("Start {name} in a terminal once and sign in there. Then come back and try again."),
+    };
+    let notice = Notice::new(format!("You are not signed in to {name}"), how).about(Matter::SignIn);
+    Notice { command, ..notice }
 }
 
 fn no_network_now(name: &str) -> Notice {

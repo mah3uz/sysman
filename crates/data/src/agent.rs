@@ -5,14 +5,13 @@ pub mod keep;
 pub(super) mod limit;
 pub mod local;
 pub(super) mod message;
-pub mod setup;
+pub mod need;
 pub(super) mod step;
 pub(super) mod talk;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 pub(super) mod tree;
 
-pub(super) use find::oldest;
 pub use find::{Agent, Hosting, Launch, Missing, find, present};
 pub use limit::{Held, Power, held};
 pub(super) use message::{Content, Part};

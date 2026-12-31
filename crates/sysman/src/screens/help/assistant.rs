@@ -747,6 +747,7 @@ impl Assistant {
                 },
                 text: format!("A message can have {MOST_FILES} pictures and text files together."),
                 details: None,
+                command: None,
             });
         }
         let mut queue = vec![];
@@ -829,6 +830,7 @@ impl Assistant {
                         title: "The desktop has no window to pick files".into(),
                         text: "You can still drag a file in here.".into(),
                         details: Some(why.to_string()),
+                        command: None,
                     }];
                     cx.notify();
                 }

@@ -10,8 +10,9 @@
   source that is only the program's own word has `"program_checked": false` in JSON, and `logs` no longer gives `cursor`.
   `file:` reads any log sysman knows, in `/var/log`, your home folder, `/run/user` or a place you added on the Logs page,
   and refuses files that are no logs. `sysmanctl logs --files` lists those logs, without what is in them.
-- **`sysmanctl assistants`:** see, connect, check, update, remove and choose the assistants that Ask uses, from a
-  terminal. What is fetched, from whom and how large is said before it asks.
+- **Settings, Assistants** lists the assistants on this computer. **Connect** shows the one command that connects one, and
+  sysman notices by itself when it is done. It installs nothing. `sysmanctl assistants` shows the same in a terminal, and
+  `first NAME` chooses the one that Ask uses first.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   It says who wrote each text, and closing a case again keeps how it ended before.
@@ -87,19 +88,20 @@
 - **Processes at a past moment:** choose a time and see what ran then, step back and forward, and sort by what changed. Also from Explorer and from a line of the log.
 - **Crashes and power loss:** sysman tells you once when an app crashed, and when the computer went off without shutting down. It stays silent where the desktop already tells of crashes. Settings, Alerts has a switch for each, and a list of all that you silenced, with Undo.
 - **Without a mouse, and with a screen reader:** rows, cards and charts are read as one sentence, more is reached with Tab, arrows walk a chart and the process tree, Shift+F10 opens the menu of a row, and "Run now" and the startup actions are in Ctrl+K.
-- **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first, and each command or file change it asks for waits for your yes.
+- **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first, and each command or file change it asks for waits for your yes, also when you allowed it for always in that assistant before. Its own hooks and plugins do not run there.
 - **Take back** a change to files that you allowed in Ask, as long as the talk is open and nobody changed the file since. The old text is kept for 30 days in a private folder, and the card says before your yes when a change can't be taken back.
-- **Files and screenshots in Ask:** add them to a message to your assistant with the paper clip, by pasting or by dragging them in. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
+- **Files and screenshots in Ask:** add them to your question with the paper clip, by pasting or by dragging them in; they wait there until an assistant is connected. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
 - **Tab completes `sysman`, `sysmand` and `sysmanctl`** in bash, zsh and fish with what fits there: your services, running
   programs, cases, log files and search words of this computer, not only the options.
 - **Your conversations in Ask are kept,** in a sidebar you can fold away: open one to read it as it was, ask again, or go on
-  with it. Search them, rename or delete them. They stay on this computer for 30 days after the last question, without
-  passwords, and Settings, Storage deletes them all or turns this off.
+  with it. Search them, rename or delete them. They stay on this computer for 30 days after the last question. Passwords are
+  taken out as far as sysman recognises them, and of what a command printed only the first line is kept. Settings, Storage
+  deletes them all or turns this off.
 - **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.
 - Programs and services have their card in more places: Activity, the Dashboard, Startup, Scheduled, Boot Time, Ask, Free Up Space, Explorer, GPU, log details and the search of everything.
-- **sysmanctl**, a program for the terminal, also without a display: `about` this computer, what needs attention `now`, the `processes`, `services` and `connections` there are, who uses a file or what is open (`files`), how the last start went (`boot`, `--compare` with earlier ones), `why` a program runs or what is behind a fault, what `changes` were made, what the system log says (`logs`, searched as in Logs) and what went on at one time (`moment`), as text or `--json`. It keeps `case`s too: a problem, what was tried and what helped, and says so when the same signs come back. `sysmanctl mcp` gives what it reads as tools to AI agents that may not run programs. `agent setup` teaches the AI agents you have about this computer, after showing you each file, and `agent remove` takes it back. Apart from those two it only reads. It has a manual page and completion for bash, zsh and fish.
+- **sysmanctl**, a program for the terminal, also without a display: `about` this computer, what needs attention `now`, the `processes`, `services` and `connections` there are, who uses a file or what is open (`files`), how the last start went (`boot`, `--compare` with earlier ones), `why` a program runs or what is behind a fault, what `changes` were made, what the system log says (`logs`, searched as in Logs) and what went on at one time (`moment`), as text or `--json`. It keeps `case`s too: a problem, what was tried and what helped, and says so when the same signs come back. `sysmanctl mcp` gives what it reads as tools to AI agents that may not run programs. `agent setup` teaches the AI agents you have about this computer, after showing you each file, and `agent remove` takes it back. Apart from `case`, `agent` and choosing an assistant it only reads. It has a manual page.
 - **What sysman can see**, in Settings under Access: what sysman can read on this computer, what is missing and how to change it, what it keeps and for how long. A new installation is offered it once.
 - **Activity**, in Logs under Security: what a user, program, service, process or session did, on one time axis: sign-ins, administrator rights, programs, connections, accounts, crashes and packages. With a list, what started what, and starts per hour.
 - **Run and Measure**, in Processes: run a command and see how long it took and what it and everything it started used, beside earlier runs. Two runs can be compared side by side.

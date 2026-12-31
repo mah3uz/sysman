@@ -26,7 +26,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::permission::{note, notice};
 use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};
-use crate::ui::widgets::state::spinner;
+use crate::ui::widgets::state::{spinner, to_copy};
 use crate::ui::widgets::text::{body, body_said, caption_said, footnote_said};
 
 const FIELD_RADIUS: gpui::Rems = rem_px(8.);
@@ -279,6 +279,8 @@ impl Help {
             ),
         };
         let mut more = vec![];
+        let command = ending.notice.as_ref().and_then(|n| n.command);
+        more.extend(command.map(|command| to_copy(command, cx).into_any_element()));
         if !ending.gone {
             let text = "Something that it started may still be running. Processes shows what runs now.";
             more.push(note(IconName::TriangleAlert, Some(t.orange), text, cx).into_any_element());

@@ -64,13 +64,13 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   known", never "On" or "Off", and an optional part that is absent is grey.
 - A new installation is offered that page once, in a strip under the title bar
   (`data/first_start.rs`). It takes no focus and goes with either answer.
-- Settings, Assistants (`settings/assistants`) lists those on this computer, then
-  those that can be added: how each stands in a word or two, one button for the
-  next step and, before the click, what is fetched, from whom and how large it
-  is. Folders and parts open with the arrow. One is set up at a time.
-  `ui/assistants.rs` holds that for the whole program: closing Settings stops
-  nothing, closing sysman asks. "Remove" asks first and leaves the user's own
-  program and login. `SYSMAN_DEV_ASSISTANTS` shows made-up ones.
+- Settings, Assistants (`settings/assistants`) lists those on this computer as
+  "Connected" or "Not connected", and below, small, those that are not here with
+  the page of their maker. sysman installs nothing and starts nothing to connect
+  one: "Connect" opens the row with one sentence and the command to copy, and
+  while it is open sysman looks every two seconds for the file that the command
+  makes. Then the row closes and says so. Names, commands and pages are in
+  `data/agent/need.rs` only. `SYSMAN_DEV_ASSISTANTS` shows made-up ones.
 - Settings, Storage shows what the history takes and how far back it goes (one
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,
@@ -267,7 +267,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
-| The way to an assistant outside Settings | `assistants::line`: one sentence and its button, then the progress, then how it ended, all in the same place |
+| Connecting an assistant | `assistants::press` is the button, `assistants::steps` what it opens, and `Connecting` what one place shows of it and how long it is looked for. In Ask, `help/connect.rs` puts them under one sentence |
 | Asking before something is run or changed | `permission::permission`: a tinted card with a title, then `words` for what the asker says, `exact` for what will be done, `note`s, `warning`s and the `answers`. `notice` is the same frame for something that went wrong, with what can be done |
 | A command or the change of a file, line by line | `lines::lines` of `numbered` or `change`: long lines wrap, a line of one is not numbered, unchanged parts are counted instead of shown |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
@@ -794,7 +794,8 @@ it unless the user sends it to an assistant. `data/cause.rs` finds the answer, o
 Below sysman's own answer, never before it, the user can go on with an assistant
 that is installed here ("Continue with …"). It is called "assistant", by its
 name. None found is a calm sentence, not a fault. Where one only has to be
-connected, the button for it stands there, with its progress.
+connected, "Connect" stands there and opens the same as in Settings. When it
+needs a sign-in, the command for that is there to copy, with "Try again".
 
 - *Before sending* says who gets it, what is sent and what the assistant can do,
   with the whole first message to read and change. Nothing starts before "Send
