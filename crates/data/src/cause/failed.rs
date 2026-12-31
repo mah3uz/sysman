@@ -274,7 +274,7 @@ impl Scope<'_> {
             .partition(|t| matches!(t, Try::Look { .. }));
         let runs = u.active == "active";
         let mut out = Vec::new();
-        let search = "Search the web for its own message. The lines above, with the name of the service, find others who had it.";
+        let search = "Search the web for its own message, without names, addresses and file names. The lines above, with the name of the service, find others who had it.";
         if known {
             let repair = !first.is_empty() && !over;
             if !repair && !runs {
@@ -367,7 +367,7 @@ impl Scope<'_> {
         });
         out.tries.push(say(decide));
         if now.by.is_empty() {
-            out.tries.push(Try::Look {
+            out.tries.push(Try::Copy {
                 command: "sudo ss -ltnp".into(),
                 says: "Shows which program uses which port; it changes nothing.".into(),
             });

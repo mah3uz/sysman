@@ -3,13 +3,14 @@ use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use journal::Entry;
+use journal::categories::source_checked;
 use journal::reader::{Access, Boot, Fields, Journal, Seek};
 use serde::Serialize;
 use sysman_data::logs::files::{FileRead, Files};
 use sysman_data::logs::similar::Gather;
 use sysman_data::logs::{self, Query, Status};
 
-use crate::common::{self, More, NotRead, Options, Report, Stop, outside, rfc3339, short, word};
+use crate::common::{self, More, NotRead, Options, Report, Stop, named, outside, rfc3339, short, unit_named, word};
 
 pub const HELP: &str = "sysmanctl logs [QUERY] [--similar] [--limit N] [--json]
 The system log, searched as in the app. Without a time: the last hour. Newest last.
@@ -35,9 +36,10 @@ pub struct Line {
     pub level: &'static str,
     pub unit: Option<String>,
     pub program: Option<String>,
+    /// False where `program` is only the program's own word.
+    pub program_checked: bool,
     pub pid: Option<u32>,
     pub quoted: String,
-    pub cursor: Option<String>,
     #[serde(skip)]
     from: String,
     #[serde(skip)]
@@ -50,6 +52,7 @@ pub struct Group {
     pub first: String,
     pub last: String,
     pub program: String,
+    pub program_checked: bool,
     pub level: &'static str,
     pub quoted: String,
     #[serde(skip)]
@@ -62,12 +65,16 @@ impl Group {
             "{}x{} {}, {} to {}: \"{}\"",
             self.count,
             told(self.priority),
-            self.program,
+            source(&self.program, self.program_checked),
             short(&self.first),
             short(&self.last),
             quoted(&self.quoted)
         )
     }
+}
+
+fn source(name: &str, checked: bool) -> String {
+    if checked { unit_named(name) } else { named(name) }
 }
 
 fn quoted(text: &str) -> String {
@@ -144,10 +151,10 @@ fn line(e: &Entry, tz: &TimeZone) -> Line {
         level: level(priority),
         unit: journal::categories::unit_and_run(e).0.map(outside),
         program: field("SYSLOG_IDENTIFIER").or_else(|| field("_COMM")),
+        program_checked: source_checked(e),
         pid: e.get("_PID").and_then(|p| p.parse().ok()),
         quoted: outside(e.message()),
-        cursor: e.get("__CURSOR").map(str::to_owned),
-        from: outside(journal::categories::source(e)),
+        from: source(journal::categories::source(e), source_checked(e)),
         priority,
     }
 }
@@ -222,6 +229,7 @@ fn answer(
                 last: rfc3339(g.last_us, tz),
                 // the grouping's mark for a number is no unit name
                 program: outside(&g.source).replace("‹#›", "*"),
+                program_checked: !g.unchecked,
                 level: level(g.worst),
                 quoted: outside(&g.example),
                 priority: g.worst,
@@ -264,14 +272,15 @@ fn missing(status: &Status, journal: bool, failed: Option<String>, files: &[File
         }
     }
     for file in files {
-        let what = outside(&file.path.to_string_lossy());
+        let path = file.path.to_string_lossy();
+        let not_read = |why: String| NotRead::of_name("", &path, why, named);
         if let Some(why) = file.closed {
-            out.push(NotRead::new(&what, why.text()));
+            out.push(not_read(why.text().into()));
         } else if let Some(why) = &file.error {
-            out.push(NotRead::new(&what, outside(why)));
+            out.push(not_read(outside(why)));
         } else if let Some(us) = file.back_to_us {
             let why = format!("too long, only read back to {}", short(&rfc3339(us, tz)));
-            out.push(NotRead::new(&what, why));
+            out.push(not_read(why));
         }
     }
     out
@@ -404,6 +413,7 @@ pub fn of_entries(typed: &str, entries: &[Entry], now_us: u64, limit: usize) -> 
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use std::cell::Cell;
 
     use sysman_data::logs::fake::entry;
@@ -416,12 +426,7 @@ mod tests {
 
     fn logged(ago_s: u64, priority: u8, source: &str, message: &str) -> Entry {
         let unit = format!("{source}.service");
-        let cursor = format!("s=made-up;i={ago_s}");
-        let extra = [
-            ("_SYSTEMD_UNIT", unit.as_str()),
-            ("_PID", "7"),
-            ("__CURSOR", cursor.as_str()),
-        ];
+        let extra = [("_SYSTEMD_UNIT", unit.as_str()), ("_PID", "7"), ("__CURSOR", "s=1")];
         entry(NOW - ago_s * SECOND, priority, source, message, &extra)
     }
 
@@ -546,7 +551,8 @@ mod tests {
         assert_eq!(one["unit"], "web.service");
         assert_eq!(one["program"], "web");
         assert_eq!(one["pid"], 7);
-        assert_eq!(one["cursor"], "s=made-up;i=10");
+        assert_eq!(one["program_checked"], true);
+        assert!(one["cursor"].is_null(), "{one}");
         assert_eq!(json["matched"], 1);
         assert!(!json.to_string().contains("host"), "{json}");
         let out = shown(&data, Format::Text);
@@ -628,5 +634,45 @@ mod tests {
         };
         let denied = missing(&status(false, Access::Full), false, None, &[file], &tz);
         assert_eq!(denied[0].why, "not readable by this user");
+    }
+
+    #[test]
+    fn a_name_a_program_gave_itself_is_quoted_and_said_to_be_unchecked() {
+        let own = |source: &str, ago: u64| entry(NOW - ago * SECOND, 3, source, "hello", &[]);
+        let entries = [own("kernel", 1), own(HOSTILE, 2)];
+        let kernel = entry(NOW - 3 * SECOND, 3, "kernel", "real", &[("_TRANSPORT", "kernel")]);
+        let entries = [entries[0].clone(), entries[1].clone(), kernel];
+        for similar in [false, true] {
+            let data = asked("", &entries, similar, LIMIT, usize::MAX);
+            let text = shown(&data, Format::Text);
+            only_quoted(&text);
+            assert!(
+                text.contains(" err \"kernel\"") && text.contains(" err kernel"),
+                "{text}"
+            );
+            let json: serde_json::Value = serde_json::from_str(&shown(&data, Format::Json)).unwrap();
+            let list = json[if similar { "groups" } else { "entries" }].as_array().unwrap();
+            let checked: Vec<bool> = list.iter().map(|l| l["program_checked"].as_bool().unwrap()).collect();
+            assert_eq!(checked.iter().filter(|c| !**c).count(), 2, "{json}");
+            assert_eq!(checked.len(), 3, "{json}");
+        }
+        let file = FileRead {
+            path: HOSTILE.into(),
+            source: None,
+            closed: Some(journal::files::Why::Denied),
+            error: None,
+            newest_us: None,
+            back_to_us: None,
+        };
+        let status = Status {
+            access: Access::Full,
+            backend: None,
+            no_journal: false,
+            crash_reports: false,
+            unread_packages: None,
+        };
+        let mut out = String::new();
+        common::not_read_text(&mut out, &missing(&status, false, None, &[file], &TimeZone::UTC));
+        only_quoted(&out);
     }
 }

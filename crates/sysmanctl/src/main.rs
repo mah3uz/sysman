@@ -48,6 +48,7 @@ const HELP: &str = "sysmanctl - the state of this computer. It reads only, with 
 Options of every command that answers:
   --json       one JSON object instead of text
   --limit N    lines of each list
+Exit code: 0 answered, 1 could not be answered, 2 asked wrongly.
 sysmanctl <command> --help tells more. sysmanctl --version";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

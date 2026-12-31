@@ -12,7 +12,7 @@ use sysman_data::now::{Space, TIME_SERVICES, ejectable, spaces, watched};
 use sysman_data::socket::connect;
 use sysman_data::units::{self, Listed};
 
-use crate::common::{self, More, NotRead, Options, Report, outside};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, unit_named};
 use crate::here::{COLLECTOR_TAKES, Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl about [--limit N] [--json]
@@ -156,12 +156,7 @@ fn disks(
         .zip(spaces)
         .filter_map(|(mount, space)| {
             let space = space
-                .map_err(|e| {
-                    not_read.push(NotRead::new(
-                        &format!("disk {}", outside(&mount)),
-                        outside(&e.to_string()),
-                    ))
-                })
+                .map_err(|e| not_read.push(NotRead::of_name("disk ", &mount, outside(&e.to_string()), named)))
                 .ok()
                 .filter(|s| s.total > 0)?;
             let kind = mountinfo.lines().rev().find_map(|l| {
@@ -465,12 +460,15 @@ fn text(data: &Data) -> String {
     }
     for d in &data.disks {
         let room = format!("{} free of {}", size(d.free_bytes), size(d.total_bytes));
-        line("Disk", Some(format!("{} {}, {room}", d.mount, d.file_system)));
+        let file_system = unit_named(&d.file_system);
+        line("Disk", Some(format!("{} {file_system}, {room}", named(&d.mount))));
     }
     for i in &data.network {
         let state = i.state.as_ref().map_or_else(String::new, |s| format!(", {s}"));
         let which = match (&i.name, i.count) {
-            (Some(name), _) => format!(" {name}"),
+            // that one is this program's words
+            (Some(name), _) if name.ends_with("(address left out)") => format!(" {name}"),
+            (Some(name), _) => format!(" {}", unit_named(name)),
             (None, count) => format!(", {} of them", count.unwrap_or(1)),
         };
         line("Network", Some(format!("{}{which}{state}", i.kind)));
@@ -491,7 +489,10 @@ fn text(data: &Data) -> String {
     if !data.user_notes.is_empty() {
         out.push_str("Notes written by the user (notes.md):\n");
         for note in &data.user_notes {
-            let _ = writeln!(out, "  {note}");
+            let _ = match note.trim() {
+                "" => writeln!(out),
+                _ => writeln!(out, "  {}", named(note)),
+            };
         }
     }
     out
@@ -513,6 +514,7 @@ pub fn run(options: &Options) -> Report {
 mod tests {
     use super::*;
     use crate::common::Format;
+    use crate::common::tests::{HOSTILE, only_quoted};
 
     #[test]
     fn a_disk_that_does_not_answer_is_named_and_not_left_out() {
@@ -534,7 +536,8 @@ mod tests {
         let mut not_read = Vec::new();
         let disks = disks(&mounts, ask, &mut not_read);
         assert_eq!((disks.len(), disks[0].free_bytes), (1, 5));
-        assert_eq!(not_read, [NotRead::new("disk /data", "it took too long")]);
+        let missed = NotRead::of_name("disk ", "/data", "it took too long", named);
+        assert_eq!(not_read, [missed]);
     }
 
     fn made_up() -> Data {
@@ -594,14 +597,14 @@ mod tests {
     #[test]
     fn text_and_json_tell_the_same_and_the_users_words_are_marked_as_theirs() {
         let text = shown(Format::Text, 1);
-        assert!(text.contains("Disk: / ext4, 1.0 GB free of 2.0 GB\n"), "{text}");
+        assert!(text.contains("Disk: \"/\" ext4, 1.0 GB free of 2.0 GB\n"), "{text}");
         assert!(
             text.contains("1 more of the disks. Show all: sysmanctl about --limit 2"),
             "{text}"
         );
         assert!(text.contains("Not read:\n  services: no systemd"), "{text}");
         assert!(
-            text.ends_with("Notes written by the user (notes.md):\n  the backup disk is in the drawer"),
+            text.ends_with("Notes written by the user (notes.md):\n  \"the backup disk is in the drawer\""),
             "{text}"
         );
         let json: serde_json::Value = serde_json::from_str(&shown(Format::Json, 1)).unwrap();
@@ -666,5 +669,21 @@ mod tests {
     fn an_interface_named_after_its_address_does_not_give_it_away() {
         assert_eq!(interface_name("enx001122aabbcc"), "enx(address left out)");
         assert_eq!(interface_name("enp3s0"), "enp3s0");
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let mut data = made_up();
+        data.disks[0].mount = HOSTILE.into();
+        data.disks[0].file_system = HOSTILE.into();
+        data.network = vec![Interface {
+            name: Some(HOSTILE.into()),
+            kind: "virtual".into(),
+            state: None,
+            count: None,
+        }];
+        data.user_notes = vec![HOSTILE.into()];
+        data.not_read = vec![NotRead::of_name("disk ", HOSTILE, "it took too long", named)];
+        only_quoted(&text(&data));
     }
 }

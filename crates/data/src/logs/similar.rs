@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use journal::Entry;
-use journal::categories::{INDEX_FIELDS, source};
+use journal::categories::{INDEX_FIELDS, source, source_checked};
 use journal::patterns::{Part, Patterns, Template, TemplateId, new_since};
 use journal::reader::{Fields, Filter, Seek};
 
@@ -54,6 +54,8 @@ pub struct Group {
     pub source: String,
     /// Their identifier, which is what a filter calls a source, where they all have the same.
     pub from: Option<String>,
+    /// Some of them name their source only by their own word.
+    pub unchecked: bool,
     pub example: String,
     pub worst: u8,
     pub count: u64,
@@ -79,6 +81,7 @@ impl Group {
             marks,
             source: clean(&t.source),
             from: seen.and_then(|s| s.from.clone()),
+            unchecked: seen.is_some_and(|s| s.unchecked),
             example: plain(&t.example),
             worst: t.by_priority.iter().position(|n| *n > 0).unwrap_or(7) as u8,
             count: t.count,
@@ -92,6 +95,7 @@ impl Group {
         if self.from != more.from {
             self.from = None;
         }
+        self.unchecked |= more.unchecked;
         self.worst = self.worst.min(more.worst);
         self.count += more.count;
         self.first_us = self.first_us.min(more.first_us);
@@ -172,6 +176,7 @@ pub struct Groups {
 
 struct Seen {
     from: Option<String>,
+    unchecked: bool,
     bars: [Bucket; BARS],
 }
 
@@ -205,8 +210,10 @@ impl Grouping {
         let from = e.get("SYSLOG_IDENTIFIER");
         let seen = self.seen.entry(id).or_insert_with(|| Seen {
             from: from.map(str::to_string),
+            unchecked: false,
             bars: Default::default(),
         });
+        seen.unchecked |= !source_checked(e);
         seen.from.take_if(|s| Some(s.as_str()) != from);
         if let Some(b) = bucket_of(e.t_us, self.across.0, self.across.1, BARS) {
             seen.bars[b].add(priority);

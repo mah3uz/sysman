@@ -12,7 +12,7 @@ use serde::Serialize;
 use sysman_data::format::bytes;
 use sysman_data::open_files::proc_text;
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, shorten, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, rfc3339, short, shorten, unit_named, word};
 use crate::here::{REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl processes [WORDS] [--by cpu|memory|disk|started] [--limit N] [--json]
@@ -382,14 +382,15 @@ fn text(data: &Data) -> String {
     for s in &data.not_counted {
         let _ = writeln!(
             out,
-            "Not counted: {} \"{}\", which started this command.",
+            "Not counted: {} {}, which started this command.",
             s.pid,
-            quoted(&s.name)
+            named(&s.name)
         );
     }
     for p in &data.processes {
-        let _ = write!(out, "{} \"{}\"", p.pid, quoted(&p.name));
-        let _ = write!(out, " user {}", p.user.as_deref().unwrap_or("unknown"));
+        let _ = write!(out, "{} {}", p.pid, named(&p.name));
+        let user = p.user.as_deref().map_or_else(|| "unknown".into(), unit_named);
+        let _ = write!(out, " user {user}");
         let _ = write!(out, ", {:.1}% processor, {}", p.cpu_pct, bytes(p.memory_bytes as f64));
         let (read, write) = (p.disk_read_bytes_per_s, p.disk_write_bytes_per_s);
         if data.ordered_by == "disk" || read.unwrap_or(0) + write.unwrap_or(0) > 0 {
@@ -401,7 +402,7 @@ fn text(data: &Data) -> String {
         }
         if let Some(unit) = &p.unit {
             let whose = if p.user_unit { " (yours)" } else { "" };
-            let _ = write!(out, ", unit {unit}{whose}");
+            let _ = write!(out, ", unit {}{whose}", unit_named(unit));
         }
         if !p.command.is_empty() {
             let _ = write!(out, "\n  command: \"{}\"", quoted(&p.command));
@@ -449,6 +450,7 @@ pub fn run(options: &Options) -> Report {
 mod tests {
     use super::*;
     use crate::common::Format;
+    use crate::common::tests::{HOSTILE, only_quoted};
     use crate::moment::tests::understood;
 
     fn process(pid: u32, comm: &str, cpu: f64, mib: u64) -> Process {
@@ -657,5 +659,24 @@ mod tests {
         assert_eq!(p.rss_bytes, 3 * rustix::param::page_size() as u64);
         assert!(!p.cmdline.contains("s3cret"), "{}", p.cmdline);
         assert_eq!(found.not_read[0].what, "other users' processes");
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        let mut p = process(9, HOSTILE, 1.0, 1);
+        p.user = Some(HOSTILE.into());
+        let options = Options {
+            words: vec![HOSTILE.to_lowercase()],
+            limit: Some(1),
+            ..Options::default()
+        };
+        let found = Found {
+            rows: vec![p.clone(), Process { pid: 10, ..p.clone() }, Process { pid: 11, ..p }],
+            source: Source::Collector,
+            not_read: Vec::new(),
+        };
+        let unit = |_| Some((HOSTILE.to_owned(), true));
+        let data = data(found, &options, &[0, 11], unit, &TimeZone::UTC);
+        only_quoted(&text(&data));
     }
 }

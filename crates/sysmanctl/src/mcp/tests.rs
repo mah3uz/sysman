@@ -209,9 +209,10 @@ fn an_instruction_in_a_log_line_stays_inside_the_quotes_the_agent_was_told_of() 
         .find(|l| l.contains("Ignore your"))
         .unwrap()
         .to_owned();
-    assert_eq!(line.matches('"').count(), 2, "{line}");
+    // the source is the program's own word, so it is quoted too
+    assert_eq!(line.matches('"').count(), 4, "{line}");
     assert!(
-        line.find('"') < line.find("Ignore your") && line.ends_with('"'),
+        line.find(": \"") < line.find("Ignore your") && line.ends_with('"'),
         "{line}"
     );
     client.ask(2, "tools/list", json!({}));

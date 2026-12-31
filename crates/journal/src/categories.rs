@@ -245,6 +245,17 @@ pub fn source(e: &Entry) -> &str {
     s.strip_suffix(".service").unwrap_or(s)
 }
 
+/// False where `source` is a name that the program gave itself.
+pub fn source_checked(e: &Entry) -> bool {
+    let unit = e.get("_SYSTEMD_USER_UNIT").or_else(|| e.get("_SYSTEMD_UNIT"));
+    e.get("_TRANSPORT") == Some("kernel")
+        // the service managers run in a scope, and are believed as in `unit_and_run`
+        || (e.get("_PID") == Some("1") && e.get("_UID") == Some("0"))
+        || e.get("_SYSTEMD_USER_UNIT") == Some("init.scope")
+        || unit.is_some_and(|u| !u.ends_with(".scope"))
+        || e.get("SYSLOG_IDENTIFIER").or_else(|| e.get("_COMM")).is_none()
+}
+
 // Any program can send `UNIT` and its like, so they are believed only from the managers and systemd-coredump.
 pub fn unit_and_run(e: &Entry) -> (Option<&str>, Option<&str>) {
     let own_unit = e.get("_SYSTEMD_USER_UNIT").or_else(|| e.get("_SYSTEMD_UNIT"));
@@ -377,6 +388,24 @@ mod tests {
             assert_eq!(Category::from_key(c.key()), Some(c));
         }
         assert_eq!(Category::from_key("nope"), None);
+    }
+
+    #[test]
+    fn only_the_kernel_a_unit_or_the_first_process_vouch_for_a_name() {
+        let named = |extra: &[(&str, &str)]| {
+            let mut fields = vec![("SYSLOG_IDENTIFIER", "kernel")];
+            fields.extend_from_slice(extra);
+            source_checked(&entry(&fields))
+        };
+        assert!(named(&[("_TRANSPORT", "kernel")]));
+        assert!(named(&[("_SYSTEMD_UNIT", "sshd.service")]));
+        assert!(named(&[("_SYSTEMD_UNIT", "init.scope"), ("_PID", "1"), ("_UID", "0")]));
+        assert!(!named(&[
+            ("_SYSTEMD_UNIT", "session-2.scope"),
+            ("_PID", "1"),
+            ("_UID", "1000")
+        ]));
+        assert!(!named(&[]));
     }
 
     #[test]

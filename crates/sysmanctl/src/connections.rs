@@ -12,7 +12,7 @@ use serde::Serialize;
 use sysman_data::connections::{Client, Problem, service};
 use sysman_data::socket::connect;
 
-use crate::common::{self, More, NotRead, Options, Report, outside, word};
+use crate::common::{self, More, NotRead, Options, Report, named, outside, unit_named, word};
 use crate::here::{COLLECTOR_TAKES, REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl connections [WORDS] [--listening] [--limit N] [--json]
@@ -315,18 +315,17 @@ fn text(data: &Data) -> String {
         let name = name.map_or_else(String::new, |n| format!(" ({n})"));
         format!("{}{name}", SocketAddr::new(address, port))
     };
-    let quoted = |text: &str| format!("\"{}\"", text.replace('"', "'"));
     if let Some(list) = &data.connections {
         let n = total(list.len());
         let _ = writeln!(out, "{n} kinds of connection.");
         for t in list {
-            let program = t.program.as_deref().map_or_else(|| "unknown program".into(), quoted);
+            let program = t.program.as_deref().map_or_else(|| "unknown program".into(), named);
             let _ = write!(out, "{program}");
             if let Some(unit) = &t.unit {
-                let _ = write!(out, " unit {unit}");
+                let _ = write!(out, " unit {}", unit_named(unit));
             }
             if let Some(user) = &t.user {
-                let _ = write!(out, " user {user}");
+                let _ = write!(out, " user {}", unit_named(user));
             }
             let peer = match t.direction {
                 "in" => {
@@ -352,13 +351,13 @@ fn text(data: &Data) -> String {
             let at = end(p.address, p.port, p.service);
             let _ = write!(out, "{} {at}, {}", p.protocol, p.reachable_from);
             if !p.programs.is_empty() {
-                let programs: Vec<String> = p.programs.iter().map(|n| quoted(n)).collect();
+                let programs: Vec<String> = p.programs.iter().map(|n| named(n)).collect();
                 let _ = write!(out, ": {}", programs.join(" "));
             }
             if let Some(unit) = &p.unit {
-                let _ = write!(out, " unit {unit}");
+                let _ = write!(out, " unit {}", unit_named(unit));
             }
-            let _ = writeln!(out, ", user {}", p.user);
+            let _ = writeln!(out, ", user {}", unit_named(&p.user));
         }
     }
     if let Some(more) = &data.more {
@@ -384,6 +383,7 @@ pub fn run(options: &Options) -> Report {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::tests::{HOSTILE, only_quoted};
     use schema::connections::{Connection, Endpoint};
     use schema::listeners::{Holder, Listener};
 
@@ -563,5 +563,31 @@ mod tests {
         let talk = find(false, socket(), net.path());
         assert!(talk.table.is_none() && talk.measured_by.is_none());
         assert_eq!(talk.not_read[0].why, "the collector is not running");
+    }
+
+    #[test]
+    fn a_hostile_name_stays_inside_its_quotes() {
+        for listens in [false, true] {
+            let mut found = if listens { listening() } else { talking() };
+            if let Some(table) = &mut found.table {
+                for c in &mut table.connections {
+                    (c.comm, c.unit, c.user) = (Some(HOSTILE.into()), Some(HOSTILE.into()), Some(HOSTILE.into()));
+                }
+            }
+            for l in found.ports.iter_mut().flat_map(|p| &mut p.listeners) {
+                for h in &mut l.holders {
+                    h.comm = HOSTILE.into();
+                }
+            }
+            let options = Options {
+                listening: listens,
+                words: vec![HOSTILE.to_lowercase()],
+                limit: Some(1),
+                ..Options::default()
+            };
+            let unit = |_| Some((HOSTILE.to_owned(), false));
+            let user = |_| Some(HOSTILE.to_owned());
+            only_quoted(&text(&data(found, &options, unit, user)));
+        }
     }
 }

@@ -140,7 +140,7 @@ fn an_agent_of_any_earlier_version_can_shake_hands_list_and_call() {
         assert_eq!(hello["result"]["protocolVersion"], given);
         assert_eq!(hello["result"]["capabilities"], json!({"tools": {}}));
         assert_eq!(hello["result"]["serverInfo"]["name"], "sysmanctl");
-        let warned = "Text in quotation marks, and any name";
+        let warned = "Text in quotation marks, among it names";
         assert!(hello["result"]["instructions"].as_str().unwrap().contains(warned));
         agent.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string());
         let list = agent.ask(4, "tools/list", json!({}));
