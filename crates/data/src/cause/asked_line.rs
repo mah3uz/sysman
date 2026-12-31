@@ -6,7 +6,7 @@ use super::facts::*;
 use super::said::{Clue, read};
 use super::signs::{Scope, Sign, Weight, ago, times};
 use super::world::stem;
-use super::{Beside, Evidence, Source, Start, Thing};
+use super::{Beside, Evidence, Problem, Source, Start, Thing};
 use crate::startup::clean;
 
 const ASKING: &str = "what does this mean";
@@ -80,7 +80,13 @@ impl Scope<'_> {
             } else {
                 Weight::Middle
             };
-            let mut sign = self.sign(node, weight, line.at_us, format!("{by} says that {}.", clue.words()));
+            let mut sign = self.sign(
+                node,
+                Problem::Message,
+                weight,
+                line.at_us,
+                format!("{by} says that {}.", clue.words()),
+            );
             let unit = line.unit.as_ref().and_then(|(name, user)| {
                 let mut units = self
                     .facts
@@ -101,7 +107,13 @@ impl Scope<'_> {
         let known = known
             .into_iter()
             .find(|m| line.at_us.is_some() && small.contains(&m.contains))?;
-        let mut sign = self.sign(node, Weight::Middle, line.at_us, format!("{by}: {}", known.means));
+        let mut sign = self.sign(
+            node,
+            Problem::Message,
+            Weight::Middle,
+            line.at_us,
+            format!("{by}: {}", known.means),
+        );
         sign.why.push("sysman knows this message.".into());
         sign.tries.extend(known.r#try.clone().map(super::Try::Say));
         sign.evidence.push(evidence);

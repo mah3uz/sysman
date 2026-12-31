@@ -8,6 +8,7 @@ pub mod assist;
 pub mod bookmarks;
 pub mod boot;
 pub mod calm;
+pub mod cases;
 pub mod cause;
 pub mod changes;
 pub mod checks;

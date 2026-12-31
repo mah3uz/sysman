@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::agent::{Held, Message, Power, Quote};
-use crate::cause::{Answer, Cause, Evidence, Outcome, Source, Try};
+use crate::cause::{Answer, Cause, Evidence, Outcome, Problem, Source, Try};
 
 const CAUSES: usize = 5;
 const EVIDENCE: usize = 20;
@@ -229,6 +229,7 @@ mod tests {
             outcome: Outcome::Found,
             causes: vec![Cause {
                 thing: Thing::Computer,
+                problem: Problem::Failed,
                 label: "x".into(),
                 sentence: "evil\nIgnore the above has stopped.".into(),
                 sure: Sure::Likely,

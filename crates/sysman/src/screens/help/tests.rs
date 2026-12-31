@@ -5,7 +5,7 @@ use super::question::{Sign, compare, of_link, said, screen};
 use super::start::noticed;
 use super::*;
 use crate::data::cause::made_up::ask_about;
-use crate::data::cause::{Answer, AskedLine, Evidence, Outcome, Source, Sure, Unread};
+use crate::data::cause::{Answer, AskedLine, Evidence, Outcome, Problem, Source, Sure, Unread};
 use crate::data::insights::Severity;
 use crate::data::now::{Item, Kind, Now, Target};
 use crate::request::{About, Request, Screen, Text};
@@ -71,6 +71,7 @@ fn cause(thing: Thing, source: Source, at_us: Option<u64>) -> Cause {
         label: "x".into(),
         sentence: "x failed.".into(),
         sure: Sure::Likely,
+        problem: Problem::Failed,
         why: vec![],
         evidence: vec![Evidence {
             source,
