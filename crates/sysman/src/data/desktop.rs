@@ -306,23 +306,27 @@ mod tests {
         }
         fs::write(
             system.join("code.desktop"),
-            "[Desktop Entry]\nExec=/usr/share/code/code --unity %F\nIcon=vscode\n",
+            "[Desktop Entry]\nExec=/usr/share/own/own-editor --unity %F\nIcon=vscode\n",
         )
         .unwrap();
         fs::write(
             system.join("chat.desktop"),
-            "[Desktop Entry]\nExec=flatpak run org.chat\nIcon=chat\nStartupWMClass=Signal\n",
+            "[Desktop Entry]\nExec=flatpak run org.chat\nIcon=chat\nStartupWMClass=Own-Chat\n",
         )
         .unwrap();
-        fs::write(system.join("term.desktop"), "[Desktop Entry]\nExec=kitty\nIcon=kitty\n").unwrap();
+        fs::write(
+            system.join("term.desktop"),
+            "[Desktop Entry]\nExec=own-term\nIcon=kitty\n",
+        )
+        .unwrap();
         fs::write(
             user.join("term.desktop"),
-            "[Desktop Entry]\nExec=kitty\nIcon=/nonexistent.png\n",
+            "[Desktop Entry]\nExec=own-term\nIcon=/nonexistent.png\n",
         )
         .unwrap();
         fs::write(
             user.join("term2.desktop"),
-            "[Desktop Entry]\nExec=kitty -1\nIcon=kitty-custom\n",
+            "[Desktop Entry]\nExec=own-term -1\nIcon=kitty-custom\n",
         )
         .unwrap();
 
@@ -348,24 +352,36 @@ mod tests {
         }
         fs::write(theme.join("32x32/apps/kitty.png"), "").unwrap();
 
-        let icons = icon_files(&[dir.path().join("icons")], &["hicolor".into()]);
+        let mut icons = icon_files(&[dir.path().join("icons")], &["hicolor".into()]);
         assert_eq!(
             icons["vscode"],
             theme.join("scalable/apps/vscode.svg"),
             "scalable beats 16 px"
         );
+        let pixmaps = dir.path().join("pixmaps");
+        fs::create_dir_all(&pixmaps).unwrap();
+        for f in ["vscode.png", "own-app.png"] {
+            fs::write(pixmaps.join(f), "").unwrap();
+        }
+        add_icons(&pixmaps, &mut icons);
+        assert_eq!(icons["own-app"], pixmaps.join("own-app.png"));
+        assert_eq!(
+            icons["vscode"],
+            theme.join("scalable/apps/vscode.svg"),
+            "the theme's own comes first"
+        );
         let index = IconIndex::build(&[user, system], &icons);
         assert_eq!(
-            index.program(Program::new("code", "/usr/share/code/code --type=renderer")),
+            index.program(Program::new("own-editor", "/usr/share/own/own-editor --type=renderer")),
             Shown::Icon(theme.join("scalable/apps/vscode.svg"))
         );
         assert_eq!(
-            index.program(Program::new("signal", "")),
+            index.program(Program::new("own-chat", "")),
             Shown::Icon(theme.join("16x16/apps/chat.png")),
             "by StartupWMClass"
         );
         assert_eq!(
-            index.program(Program::new("kitty", "kitty")),
+            index.program(Program::new("own-term", "own-term")),
             Shown::Icon(theme.join("scalable/apps/kitty-custom.svg")),
             "a user entry whose icon is missing falls through to the next user entry, before the system one"
         );

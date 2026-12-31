@@ -55,7 +55,7 @@ fn an_app_run_by_a_runtime_is_the_app_and_a_script_is_the_runtime() {
         "Exec=python3 /opt/notes/main.py %U\nIcon=notes",
         "Exec=sh -c \"exec something\"\nIcon=wrong",
         "Exec=gimp %U\nIcon=themed-gimp",
-        "Exec=electron39 %u\nIcon=electron-itself",
+        "Exec=electron99 %u\nIcon=electron-itself",
     ]);
     let of = |comm: &str, cmdline: &str| index.program(Program::new(comm, cmdline));
     let electron = "/usr/lib/electron39/electron";
@@ -95,7 +95,7 @@ fn an_app_run_by_a_runtime_is_the_app_and_a_script_is_the_runtime() {
         "a line of code is not a file"
     );
     assert_eq!(card(&of("electron", electron)), "electron");
-    assert_eq!(of("electron39", "electron39"), icon("electron-itself"));
+    assert_eq!(of("electron99", "electron99"), icon("electron-itself"));
 }
 
 #[test]
