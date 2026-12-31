@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{
     Access, AtFlags, CWD, FileType, Gid, Mode, OFlags, RawMode, RenameFlags, ResolveFlags, accessat, fchmod, fchown,
-    flistxattr, fstat, openat, openat2, renameat_with, unlinkat,
+    flistxattr, fremovexattr, fstat, openat, openat2, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -17,7 +17,7 @@ const FILE_BYTES: usize = 1 << 20;
 
 pub(super) const CHANGED: &str = "The file has changed since you were asked, so it was left as it is.";
 const NOT_AS_SAID: &str = "The file does not hold what the request says is in it now.";
-const MOVED: &str = "The folder of this file has changed since you were asked, so nothing was done.";
+const MOVED: &str = "The folder of this file has changed since you were asked, so the file was left as it is.";
 const ANOTHER_WAY: &str = "The request says two different things about what would be in the file.";
 const NOT_FOUND: &str = "The folder of this file does not exist, or you may not open it.";
 const NOT_PLAIN: &str = "This is not an ordinary file.";
@@ -27,11 +27,18 @@ const TOO_LARGE: &str = "The file is too large to show what would change.";
 const NOT_TEXT: &str = "The file does not hold plain text.";
 const SHARED: &str = "The file has a second name or extra properties that would be lost.";
 const NO_CHANGE: &str = "This would change nothing.";
-const NOT_SAFELY: &str = "Files in this place can't be replaced safely, so nothing was done.";
+const NOT_SAFELY: &str = "Files in this place can't be replaced safely, so the file was left as it is.";
+const NOT_TAKEN: &str = "The disk did not take the new text, so the file was left as it is.";
+const DISK_FULL: &str = "The disk is full, so the file was left as it is.";
+const BOTH_KEPT: &str = "Another program changed the file in the same moment. Nothing was lost: one text is in the file \
+                         and the other beside it, under a name that begins with .sysman.";
+
+/// The list of who else may open a file, which a new one can get from its folder.
+const ACCESS_LIST: &str = "system.posix_acl_access";
 
 type Why = &'static str;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Was {
     text: String,
     mode: RawMode,
@@ -39,7 +46,7 @@ struct Was {
 }
 
 /// A change to one file as it was read by sysman itself, and not as the agent tells it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Edit {
     /// Without any link in it.
     pub path: PathBuf,
@@ -108,25 +115,30 @@ impl Edit {
 
     /// The file is either the old one or the new one at any moment, also when the computer loses power.
     pub fn apply(&self) -> Result<(), Why> {
-        self.apply_after(|| {})
+        self.apply_with(|_| {})
     }
 
-    fn apply_after(&self, just_before: impl FnOnce()) -> Result<(), Why> {
+    /// `before` is told of each of the two swaps.
+    fn apply_with(&self, mut before: impl FnMut(Swap)) -> Result<(), Why> {
         self.check()?;
         let folder = self.enter()?;
         let new = Beside::make(&folder, &self.name, self.was.is_some()).map_err(why)?;
         let mut file = &new.file;
         file.write_all(self.after.as_bytes())
-            .map_err(|_| "The disk did not take it, so nothing was done.")?;
+            .map_err(|e| Errno::from_io_error(&e).filter(is_full).map_or(NOT_TAKEN, why))?;
         if let Some(was) = &self.was {
             if fstat(file).map_err(why)?.st_gid != was.group {
                 fchown(file, None, Some(Gid::from_raw(was.group))).map_err(|_| SHARED)?;
             }
+            match fremovexattr(file, ACCESS_LIST) {
+                Ok(()) | Err(Errno::NODATA | Errno::OPNOTSUPP) => {}
+                Err(_) => return Err(SHARED),
+            }
             fchmod(file, Mode::from_raw_mode(was.mode)).map_err(why)?;
         }
         file.sync_all()
-            .map_err(|_| "The disk did not take it, so nothing was done.")?;
-        just_before();
+            .map_err(|e| Errno::from_io_error(&e).filter(is_full).map_or(NOT_TAKEN, why))?;
+        before(Swap::There);
         let swap = |how| renameat_with(&folder, &new.name, &folder, &self.name, how).map_err(why);
         if self.was.is_none() {
             swap(RenameFlags::NOREPLACE)?;
@@ -134,9 +146,11 @@ impl Edit {
             swap(RenameFlags::EXCHANGE)?;
             // What was there up to this very moment now has the other name, so nothing can slip in between.
             if look(&folder, &new.name) != Ok(self.was.clone()) {
-                if swap(RenameFlags::EXCHANGE).is_err() {
-                    // Under the other name is now what somebody else wrote, which must not be deleted.
+                before(Swap::Back);
+                // Under the other name can now be what somebody else wrote, which must not be deleted.
+                if swap(RenameFlags::EXCHANGE).is_err() || !new.is_ours() {
                     std::mem::forget(new);
+                    return Err(BOTH_KEPT);
                 }
                 return Err(CHANGED);
             }
@@ -147,11 +161,21 @@ impl Edit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    There,
+    Back,
+}
+
+fn is_full(error: &Errno) -> bool {
+    matches!(*error, Errno::NOSPC | Errno::DQUOT)
+}
+
 fn why(error: Errno) -> Why {
     match error {
         Errno::EXIST | Errno::NOENT => CHANGED,
         Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => NOT_SAFELY,
-        Errno::NOSPC | Errno::DQUOT => "The disk is full, so nothing was done.",
+        full if is_full(&full) => DISK_FULL,
         _ => READ_ONLY,
     }
 }
@@ -246,6 +270,12 @@ impl<'a> Beside<'a> {
         let file = File::from(openat(folder, &name, flags, mode)?);
         Ok(Self { folder, name, file })
     }
+
+    fn is_ours(&self) -> bool {
+        let there = statat(self.folder, &self.name, AtFlags::SYMLINK_NOFOLLOW);
+        let ours = fstat(&self.file);
+        matches!((there, ours), (Ok(a), Ok(b)) if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+    }
 }
 
 impl Drop for Beside<'_> {
@@ -337,14 +367,60 @@ mod tests {
         let scene = Scene::new();
         let edit = scene.edit("a", "two", "2").unwrap();
         let at = scene.at("a");
-        assert_eq!(edit.apply_after(|| fs::write(&at, "mine").unwrap()), Err(CHANGED));
+        assert_eq!(edit.apply_with(|_| fs::write(&at, "mine").unwrap()), Err(CHANGED));
         assert_eq!(scene.read("a"), "mine");
 
         let new = Edit::prepare(&[scene.wanted("new", None, "x", false)]).unwrap();
         let at = scene.at("new");
-        assert_eq!(new.apply_after(|| fs::write(&at, "mine").unwrap()), Err(CHANGED));
+        assert_eq!(new.apply_with(|_| fs::write(&at, "mine").unwrap()), Err(CHANGED));
         assert_eq!(scene.read("new"), "mine");
         assert_eq!(scene.names(), 2);
+    }
+
+    #[test]
+    fn two_changes_at_the_last_moment_are_both_kept() {
+        let scene = Scene::new();
+        let edit = scene.edit("a", "two", "2").unwrap();
+        let at = scene.at("a");
+        let done = edit.apply_with(|swap| {
+            let text = if swap == Swap::There { "first" } else { "second" };
+            fs::write(scene.at("new"), text).unwrap();
+            fs::rename(scene.at("new"), &at).unwrap();
+        });
+        assert_eq!(done, Err(BOTH_KEPT));
+        let mut left: Vec<_> = fs::read_dir(scene.home.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["first", "second"], "neither is ours to delete");
+    }
+
+    #[test]
+    fn a_change_opens_the_file_to_nobody_else() {
+        let scene = Scene::new();
+        fs::set_permissions(scene.at("a"), fs::Permissions::from_mode(0o640)).unwrap();
+        // For everything new in the folder: the owner, one other user, the group and the mask, all with every right.
+        let entry = |tag: u16, id: u32| [&tag.to_le_bytes()[..], &7u16.to_le_bytes(), &id.to_le_bytes()].concat();
+        let none = u32::MAX;
+        let entries = [(1, none), (2, 65534), (4, none), (16, none), (32, none)].map(|(tag, id)| entry(tag, id));
+        let list = [&2u32.to_le_bytes()[..], &entries.concat()].concat();
+        let set = rustix::fs::setxattr(
+            scene.home.path(),
+            "system.posix_acl_default",
+            &list,
+            rustix::fs::XattrFlags::empty(),
+        );
+        assert!(set.is_ok(), "this file system has no access lists: {set:?}");
+        fs::write(scene.at("other"), "").unwrap();
+        let listed = |name: &str| {
+            let file = File::open(scene.at(name)).unwrap();
+            has_properties(&file)
+        };
+        assert!(listed("other"), "or this shows nothing");
+        scene.edit("a", "two", "2").unwrap().apply().unwrap();
+        assert!(!listed("a"));
+        assert_eq!(fs::metadata(scene.at("a")).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
     #[test]
@@ -352,11 +428,14 @@ mod tests {
         let scene = Scene::new();
         fs::write(scene.at("other"), "one\ntwo\n").unwrap();
         let edit = scene.edit("a", "two", "2").unwrap();
-        let swap = || {
+        let swap = |at| {
+            if at == Swap::Back {
+                return;
+            }
             fs::remove_file(scene.at("a")).unwrap();
             symlink("other", scene.at("a")).unwrap();
         };
-        assert_eq!(edit.apply_after(swap), Err(CHANGED), "in the last moment");
+        assert_eq!(edit.apply_with(swap), Err(CHANGED), "in the last moment");
         assert!(edit.apply().is_err(), "before that");
         assert_eq!(
             scene.read("other"),
