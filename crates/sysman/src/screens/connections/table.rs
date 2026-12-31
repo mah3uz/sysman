@@ -12,14 +12,17 @@ use gpui_kit_assets::IconName;
 use jiff::Timestamp;
 use schema::connections::{Direction, Proto};
 
-use super::model::{Key, Line, Model, Named, Port, PortKey, Ports, Row, age, direction_label, endpoint};
+use super::model::{Key, Line, Model, Named, Phase, Port, PortKey, Ports, Row, age, direction_label, endpoint};
 pub use crate::charts::format::plural;
 use crate::charts::format::{Unit, bytes, thousands};
 use crate::charts::trend::clock;
 use crate::data::conn_history::Before;
 use crate::data::connections::service;
 use crate::data::desktop::IconIndex;
+use crate::data::open_files::started_at;
 use crate::data::why::unescape;
+use crate::ui::ask;
+use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::mark::count;
@@ -479,7 +482,11 @@ impl table::Rows for Talking {
             tabbed(&TALKING, &rows.iter().map(|r| talking_fields(r)).collect::<Vec<_>>())
         };
         let known = line.sum.remotes == 1 && !r.past.as_ref().is_some_and(|p| p.folded);
-        menu.when(known, |menu| {
+        let stuck = (r.phase == Phase::Connecting && !self.past).then(|| asked_of(r));
+        menu.when_some(stuck, |menu, subject| {
+            menu.item(ask::menu_item(subject, None)).separator()
+        })
+        .when(known, |menu| {
             menu.item(copy("Copy address", r.c.remote.addr.to_string()))
         })
         .item(copy("Copy name", r.name.to_string()))
@@ -488,6 +495,15 @@ impl table::Rows for Talking {
 
     fn empty(&self) -> &'static str {
         "No matching connections"
+    }
+}
+
+/// For a connection that has not been made.
+pub(super) fn asked_of(r: &Row) -> Subject {
+    Subject::Connection {
+        comm: r.name.to_string(),
+        instance: r.c.pid.zip(r.c.start_ticks.and_then(started_at)),
+        remote: endpoint(r.c.remote),
     }
 }
 
@@ -609,7 +625,11 @@ impl table::Rows for Listening {
                         div()
                             .id(("port-note", row))
                             .flex_shrink_0()
-                            .child(Icon::new(IconName::Info).size(rem_px(12.)).text_color(colour))
+                            .child(
+                                Icon::new(IconName::Info)
+                                    .size(rem_px(12.))
+                                    .text_color(theme(cx).ink(colour)),
+                            )
                             .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx)),
                     )
                 })

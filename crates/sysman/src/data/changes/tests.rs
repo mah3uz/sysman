@@ -67,6 +67,7 @@ fn alerts_and_crashes_join_the_list_but_packages_and_boots_are_not_told_twice() 
         kind,
         summary: "text".into(),
         alert: None,
+        port: None,
     };
     let kinds = [EventKind::Crash, EventKind::Packages, EventKind::Boot, EventKind::Alert];
     let found = from_events(kinds.map(event).into());

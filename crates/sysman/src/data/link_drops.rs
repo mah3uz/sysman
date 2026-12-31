@@ -233,6 +233,7 @@ impl LinkDrop {
             kind: Kind::LinkDrop,
             summary: self.told("\n").into(),
             alert: None,
+            port: None,
         }
     }
 }
@@ -350,6 +351,7 @@ mod tests {
             kind,
             summary: "".into(),
             alert: None,
+            port: None,
         };
         let drop = |t: u64| kernel(t, "igc 0000:0a:00.0 eth0: NIC Link is Down").unwrap();
         let events = [at(1000, Kind::Suspend), at(5000, Kind::Resume)];

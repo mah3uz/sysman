@@ -42,7 +42,7 @@ const TERMINALS: &[&str] = &[
     "tmux",
     "screen",
 ];
-const SHELLS: &[&str] = &[
+pub(crate) const SHELLS: &[&str] = &[
     "bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh",
 ];
 const CRON: &[&str] = &["cron", "crond", "anacron", "fcron"];
@@ -176,7 +176,7 @@ fn scope_id(comp: &str, prefixes: &[&str]) -> Option<String> {
 
 /// The `app-` unit's `[<launcher>-]<ApplicationID>` part with its random suffix removed, still escaped. systemd names
 /// scopes `app-[<launcher>-]<ID>-<RANDOM>.scope` and services `app-[<launcher>-]<ID>@<RANDOM>.service`.
-fn app_desktop_id(unit: &str) -> String {
+pub(crate) fn app_desktop_id(unit: &str) -> String {
     let stem = unit.strip_prefix("app-").unwrap_or(unit);
     let scope = stem.ends_with(".scope");
     let stem = stem
@@ -194,7 +194,7 @@ fn app_desktop_id(unit: &str) -> String {
 
 /// Desktop ids to try for an app unit's raw id: as is, and without a leading launcher segment. A real id's own dashes
 /// are escaped, so a bare dash separates the launcher.
-fn desktop_candidates(raw: &str) -> Vec<String> {
+pub(crate) fn desktop_candidates(raw: &str) -> Vec<String> {
     let mut out = vec![unescape(raw)];
     if let Some((_, rest)) = raw.split_once('-') {
         out.push(unescape(rest));
@@ -300,7 +300,7 @@ fn from_cgroup(path: &str, pid: u32) -> Shape {
     Shape::Cause(Cause::Service(unit))
 }
 
-fn is_terminal(comm: &str) -> bool {
+pub(crate) fn is_terminal(comm: &str) -> bool {
     TERMINALS
         .iter()
         .any(|t| comm == &t[..t.len().min(15)] || comm.starts_with("tmux"))
@@ -502,7 +502,7 @@ pub(crate) fn take<T: TryFrom<zbus::zvariant::OwnedValue>>(props: &mut Props, ke
     props.remove(key).and_then(|v| T::try_from(v).ok())
 }
 
-fn object_path(
+pub(crate) fn object_path(
     bus: &zbus::blocking::Connection,
     dest: &str,
     path: &str,
@@ -1026,7 +1026,7 @@ fn refine(cause: Cause, p: &UnitProps) -> Cause {
     }
 }
 
-fn desktop_name(text: &str) -> Option<String> {
+pub(crate) fn desktop_name(text: &str) -> Option<String> {
     let mut in_entry = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {

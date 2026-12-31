@@ -3,7 +3,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::ContextMenuExt;
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use journal::findings::FindingKind;
@@ -13,6 +13,7 @@ use super::export::report_item;
 use super::list::STALE;
 use super::toolbar::severity_colour;
 use super::{Card, Logs, model, now_us, recorded};
+use crate::ui::ask;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::state::spinner;
@@ -87,7 +88,7 @@ impl Logs {
                 .id("logs-findings-more")
                 .flex_shrink_0()
                 .text_size(t.caption)
-                .text_color(t.blue)
+                .text_color(t.ink(t.blue))
                 .cursor_pointer()
                 .hover(|d| d.underline())
                 .child(if self.findings_all {
@@ -147,7 +148,7 @@ impl Logs {
                 .child(
                     div()
                         .id("logs-findings-outside")
-                        .text_color(t.blue)
+                        .text_color(t.ink(t.blue))
                         .cursor_pointer()
                         .hover(|d| d.underline())
                         .child("Clear filters")
@@ -223,7 +224,7 @@ impl Logs {
                                 .child(Icon::new(kind_icon(card.kind)).xsmall().text_color(if selected {
                                     gpui::white()
                                 } else {
-                                    colour
+                                    t.ink(colour)
                                 })),
                         )
                         .child(
@@ -249,14 +250,32 @@ impl Logs {
                                     .text_size(t.caption)
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
-                                    .text_color(colour)
+                                    .text_color(t.ink(colour))
                                     .child(format!("×{}", card.count)),
                             )
                         })
                         .context_menu({
                             let (logs, members) = (cx.entity().downgrade(), card.members.clone());
+                            // the newest entry of the newest finding says what it was
+                            let newest = self
+                                .scan
+                                .index()
+                                .findings()
+                                .get(card.members[0])
+                                .and_then(|f| f.entries.iter().copied().max());
                             move |menu, _, _| {
                                 let (logs, members) = (logs.clone(), members.clone());
+                                let asked = logs.clone();
+                                let menu = match newest {
+                                    Some(row) => {
+                                        menu.item(PopupMenuItem::new(ask::LABEL).icon(Icon::new(ask::ICON)).on_click(
+                                            move |_, _, cx| {
+                                                asked.update(cx, |l, cx| l.ask_row(row as u32, cx)).ok();
+                                            },
+                                        ))
+                                    }
+                                    None => menu,
+                                };
                                 menu.item(report_item(move |window, cx| {
                                     logs.update(cx, |l, cx| l.report_finding(&members, window, cx)).ok();
                                 }))
@@ -316,7 +335,7 @@ impl Logs {
             .children(now.map(|now| {
                 div()
                     .flex_shrink_0()
-                    .text_color(now.tone.colour(t))
+                    .text_color(t.ink(now.tone.colour(t)))
                     .font_weight(t.weight_medium)
                     .child(now.text.clone())
             }))
@@ -386,7 +405,7 @@ impl Logs {
                                     .flex_row()
                                     .items_center()
                                     .gap(rem_px(7.))
-                                    .child(Icon::new(kind_icon(card.kind)).small().text_color(colour))
+                                    .child(Icon::new(kind_icon(card.kind)).small().text_color(t.ink(colour)))
                                     .child(
                                         div()
                                             .min_w_0()

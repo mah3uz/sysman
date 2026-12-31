@@ -684,8 +684,8 @@ impl Ink {
             font,
             text: t.text,
             secondary: t.text_secondary,
-            grid: t.text_secondary.opacity(0.15),
-            border: t.text_secondary.opacity(0.22),
+            grid: t.faint.opacity(0.22),
+            border: t.faint.opacity(0.33),
             tooltip: t.tooltip,
             axis: t.axis,
             caption: t.caption,
@@ -758,8 +758,15 @@ impl TrendChart {
                     Bounds::new(point(mark.x - px(0.5), below), size(px(1.), plot.bottom() - below)),
                     color.opacity(0.3),
                 ));
-                let count = (mark.events.len() > 1)
-                    .then(|| shape(window, &ink.font, mark.events.len().to_string().into(), ink.axis, color));
+                let count = (mark.events.len() > 1).then(|| {
+                    shape(
+                        window,
+                        &ink.font,
+                        mark.events.len().to_string().into(),
+                        ink.axis,
+                        theme(cx).ink(color),
+                    )
+                });
                 let count_w = count.as_ref().map_or(px(1.), |c| c.width + px(3.));
                 let Some(centre) = glyph_centre(mark.x, plot.left(), plot.right(), count_w) else {
                     continue;
@@ -808,7 +815,7 @@ impl TrendChart {
             paint_text(window, cx, &line, origin);
         }
         for (y, label, color) in &built.rule_labels {
-            let line = shape(window, &ink.font, label.clone(), ink.axis, *color);
+            let line = shape(window, &ink.font, label.clone(), ink.axis, theme(cx).ink(*color));
             paint_text(window, cx, &line, point(plot.left() + px(4.), *y - LABEL_LINE / 2.));
         }
     }

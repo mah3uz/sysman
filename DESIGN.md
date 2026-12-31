@@ -1006,8 +1006,10 @@ events_state (name PRIMARY KEY, value)
 ```
 
 - `kind`: `crash`, `oom`, `unit_failed`, `restart_loop`, `boot`,
-  `boot_end`, `suspend`, `resume`, `packages`, and `alert` (written by the
-  `alerts` thread, see Alerts, Recording). `boot_end` data: `clean`
+  `boot_end`, `suspend`, `resume`, `packages`, `account` (see Accounts and
+  keys), `port` (see Opened ports), and `alert` (written by the `alerts` thread,
+  see Alerts, Recording).
+  `boot_end` data: `clean`
   (true only for a clean end), `certainty` (`clean`, `confirmed`,
   `ended_while_suspended`, `unconfirmed`), `reset_reason` (the next boot's
   AMD reset reason, named, or null) and `suspended`. A boot whose start was
@@ -1060,6 +1062,62 @@ events_state (name PRIMARY KEY, value)
 - Without journal access the thread records only what the user's journal
   holds, and says so once in `errors`.
 
+### Accounts and keys
+
+The events thread looks at `/etc/passwd`, `/etc/group` and the daemon user's
+`~/.ssh/authorized_keys` once a minute, and reads them only when a
+modification time, change time, size or inode differs. What was last seen is
+the `accounts` row of `events_state`, written only when it changes and in one
+transaction with the events, so a change made while the daemon was off is
+found at its next start, once. The first run records nothing.
+
+- Recorded: a new account that can sign in, one gone, a second UID 0, a
+  changed login shell or UID, joining or leaving `wheel`, `sudo`, `admin`,
+  `docker`, `disk`, `libvirt`, `lxd` or `incus-admin` (by membership or
+  primary group), and a new or removed key. Keys are kept as SHA-256
+  fingerprint and comment, never the key.
+- Quiet: accounts with no login shell, and new or removed ones below UID 1000
+  (packages make them), unless they have UID 0 or an administrator group. A
+  system account that gains a login shell is recorded.
+- A file written within the last 2 s, or changed while read, is left for the
+  next minute. A `passwd` or `group` file without a final newline, with a line
+  short of fields or without `root`, a key file ending in half a key, and a
+  missing or unreadable file keep what was seen before. A key file that was
+  never there counts as no keys.
+- `t` is the file's modification or change time. Data: `change` (`added`,
+  `removed`, `uid0`, `changed`, `joined`, `left`, `key_added`,
+  `key_removed`), `account`, `severity` (`warning` for `uid0` and
+  `key_added`, else `normal`), and `groups`, `what`, `fingerprint` and
+  `comment` where they apply. A new account and its groups are one event.
+- `by` is set when the account tools' or `sudo`'s journal lines within a
+  minute of `t` name exactly one person.
+- Not seen: accounts only a directory service knows, `authorized_keys2`,
+  other users' key files, and a change undone before the next look.
+
+### Opened ports
+
+The events thread asks the kernel (`sock_diag`) once a minute for listening TCP
+and unconnected UDP sockets only, whether or not connections are recorded. A
+`port` event is made for a program and port that can be reached from the
+network and was not known, once two readings in a row have it.
+
+- Reachable means not bound to loopback, as the Checks screen judges it;
+  private and link-local addresses count. A firewall is not looked at.
+- The same thing is (program file, protocol, port); IPv4 and IPv6 are one.
+  Version numbers and AppImage mount names in the path are ignored. Another
+  account's file cannot be read, so its `.service` unit stands for it; with
+  neither, the port alone does.
+- Quiet: ports in `ip_local_port_range`; UDP on 68, 546, 1900, 3702, 5353,
+  5355 and 5357 or a multicast or broadcast address; anything gone within a
+  minute.
+- What is known is the `ports` row of `events_state`, written only when it
+  changes. A port unseen for 30 days is forgotten. The first run records
+  nothing.
+- Data: `proto`, `port`, `family`, `program` (path or null), `name`, `unit`,
+  `uid`, `user`, `severity`. Which package owns the program is not looked up.
+- The `new_port` alert rule, off by default, notifies each such event once;
+  Show opens Connections, Listening, filtered to the port.
+
 ## Alerts
 
 `sysmand` sends a desktop notification when something needs the user's
@@ -1069,7 +1127,7 @@ and Logs.
 
 ### Rules
 
-On by default. "Held" means every reading over that time met the condition.
+On by default except `new_port`. "Held" means every reading over that time met the condition.
 
 | Rule | Fires when | Clears when | Urgency |
 | --- | --- | --- | --- |
@@ -1078,6 +1136,7 @@ On by default. "Held" means every reading over that time met the condition.
 | `oom` | the events thread records an OOM kill | at once (it is an event) | normal |
 | `drive_health` | SMART `passed` is false or lists a warning other than `temperature`; `media_errors` or a btrfs error counter rises; a btrfs device is missing | the verdict is good again; a risen counter is an event | critical |
 | `drive_temp` | an `nvme` or `drivetemp` sensor is at or above its own `max`; held 60 s | 5 °C under it for 2 min | normal |
+| `new_port` (off by default) | the events thread records a `port` event | at once (it is an event) | normal |
 
 - Both disk conditions must hold: 90% of a 4 TB drive leaves 400 GB, and a
   small `/boot` is always under 20 GiB. Mounts under `/run/media` and `/media`
@@ -1110,6 +1169,7 @@ memory = true
 oom = true
 drive_health = true
 drive_temp = true
+new_port = false
 mute = ["/mnt/archive"]            # mount points or block devices
 
 [alerts.custom.cpu-hot]

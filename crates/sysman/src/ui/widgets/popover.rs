@@ -1,4 +1,7 @@
-use gpui::{App, Div, ElementId, InteractiveElement, Stateful, Styled, div, prelude::FluentBuilder};
+use gpui::{
+    App, Div, ElementId, InteractiveElement, Role, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
+};
 use gpui_component::popover::Popover;
 
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -21,6 +24,8 @@ pub fn option(id: impl Into<ElementId>, highlighted: bool, cx: &App) -> Stateful
     let t = theme(cx);
     div()
         .id(id)
+        .role(Role::ListBoxOption)
+        .aria_selected(highlighted)
         .h(rem_px(24.))
         .flex()
         .flex_row()

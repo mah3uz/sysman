@@ -200,10 +200,10 @@ impl Render for Form {
                         typed
                             .notes
                             .into_iter()
-                            .map(|n| div().text_color(Tone::Warning.colour(t)).child(n)),
+                            .map(|n| div().text_color(t.ink(Tone::Warning.colour(t))).child(n)),
                     )
             }
-            Err(why) => says.child(div().text_color(Tone::Bad.colour(t)).child(why)),
+            Err(why) => says.child(div().text_color(t.ink(Tone::Bad.colour(t))).child(why)),
         };
         div()
             .w(rem_px(WIDTH))

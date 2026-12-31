@@ -127,9 +127,14 @@ impl Kept {
                 controls.user = Some(*uid);
                 String::new()
             }
+            Some(Subject::Port(port)) => format!("port:{port}"),
             _ => return self,
         };
         Self {
+            show: match link.subject {
+                Some(Subject::Port(_)) => Show::Listening,
+                _ => Show::default(),
+            },
             text,
             controls,
             flat: self.flat,
@@ -597,7 +602,7 @@ impl Connections {
                 .flex_shrink_0()
                 .items_center()
                 .gap(rem_px(4.))
-                .child(Icon::new(icon).xsmall().text_color(colour))
+                .child(Icon::new(icon).xsmall().text_color(t.ink(colour)))
                 .child(v.unwrap_or_else(|| "–".into()))
         };
         div()

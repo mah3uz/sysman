@@ -1,3 +1,4 @@
+pub(crate) mod item;
 mod who;
 
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -22,7 +24,7 @@ use schema::series::escape;
 use schema::storage::{Drive, Smart, StorageMeta};
 
 use self::who::{AskPath, WORTH_TELLING};
-pub(crate) use self::who::{Question, WhoUses};
+pub(crate) use self::who::{Question, WhoUses, entered, pick};
 use crate::charts::format::{self, Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale};
@@ -34,9 +36,11 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
-use crate::ui::context::{Link, Subject};
+use crate::screens::find::{self, Find};
+use crate::ui::ask;
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::Tab;
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::card::card;
@@ -46,6 +50,7 @@ use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{action, actions};
 use crate::ui::widgets::legend::legend;
+use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::open_files::shown;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -312,6 +317,9 @@ pub struct Disk {
     sensors: Option<HwmonMeta>,
     /// Made on first visit, so the scan starts only when the map is wanted.
     map: Option<Entity<DiskMap>>,
+    /// There only while it is shown, so that leaving it ends its search.
+    pub(super) find: Option<Entity<Find>>,
+    found: Option<find::Kept>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,
     /// The filesystem the user picked; without one the largest on the disk is shown.
@@ -335,6 +343,7 @@ pub struct Kept {
     disk: Option<String>,
     mount: Option<String>,
     path: String,
+    found: Option<find::Kept>,
 }
 
 impl Keep for Disk {
@@ -345,6 +354,11 @@ impl Keep for Disk {
             disk: self.selected.clone(),
             mount: self.mount.clone(),
             path: places::text(self.ask.read(cx).text()),
+            found: self
+                .find
+                .as_ref()
+                .map(|find| find.read(cx).keep(cx))
+                .or_else(|| self.found.clone()),
         }
     }
 }
@@ -399,13 +413,44 @@ impl Disk {
             drives: None,
             sensors: None,
             map: None,
+            find: None,
+            found: kept.found,
             focus: match &link.subject {
                 Some(Subject::Mount(mount)) => Some(mount.clone()),
                 _ => None,
             },
         };
         this.refresh(cx);
+        if let Some(Subject::Folder(folder)) = &link.subject {
+            this.follow(folder, cx);
+        }
         this
+    }
+
+    /// Takes a folder to the view that is open.
+    pub fn follow(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        match views::current(Tab::Disk, cx) {
+            View::Find => self.finding(cx).update(cx, |find, cx| find.look_in(folder, cx)),
+            View::DiskMap => self.mapped(cx).update(cx, |map, cx| map.show_folder(folder, cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn mapped(&mut self, cx: &mut Context<Self>) -> Entity<DiskMap> {
+        let (live, feed) = (self.live.clone(), self.feed.clone());
+        let map = self
+            .map
+            .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
+        map.clone()
+    }
+
+    fn finding(&mut self, cx: &mut Context<Self>) -> Entity<Find> {
+        let (feed, kept) = (self.feed.clone(), &mut self.found);
+        let find = self
+            .find
+            .get_or_insert_with(|| cx.new(|cx| Find::new(feed, kept.take(), cx)));
+        find.clone()
     }
 
     /// Every module the screen shows is in, and the history read for the current disk and range has returned.
@@ -658,7 +703,7 @@ fn capsule(text: impl Into<SharedString>, color: Hsla, cx: &App) -> impl IntoEle
         .py(px(1.))
         .rounded_full()
         .bg(color.opacity(0.16))
-        .text_color(color)
+        .text_color(t.ink(color))
         .text_size(t.small_caption)
         .font_weight(t.weight_semibold)
         .child(text.into())
@@ -794,7 +839,7 @@ impl Disk {
                         cx,
                     ))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -916,7 +961,7 @@ impl Disk {
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(tint)
+                            .text_color(t.ink(tint))
                             .child(busy.map_or("–".into(), |b| format!("{b:.0}%"))),
                     )
                     .child(bar(busy.unwrap_or(0.) / 100., tint, cx).w(rem_px(80.))),
@@ -1067,7 +1112,12 @@ impl Disk {
                 .flex_row()
                 .gap(px(4.))
                 .child(div().text_color(t.text_tertiary).child(label))
-                .child(div().text_color(color).font_features(t.numbers.clone()).child(value))
+                .child(
+                    div()
+                        .text_color(t.ink(color))
+                        .font_features(t.numbers.clone())
+                        .child(value),
+                )
         };
         let medium = drive.map(|d| if d.rotational { "Rotational" } else { "Solid state" }.to_owned());
         let state_label = state.clone().unwrap_or_else(|| "–".into());
@@ -1166,7 +1216,7 @@ impl Disk {
             .items_center()
             .gap(rem_px(6.))
             .text_size(t.caption)
-            .child(Icon::new(IconName::CircleCheck).small().text_color(tint))
+            .child(Icon::new(IconName::CircleCheck).small().text_color(t.ink(tint)))
             .child(div().font_weight(t.weight_semibold).child(match &state {
                 Some(s) => format!("Controller {s}"),
                 None => "Controller state –".into(),
@@ -1312,6 +1362,24 @@ impl Disk {
                     .child(caption_label("SMART", cx))
                     .child(caption("No SMART reading for this drive", cx)),
             })
+            .children(disk.map(|disk| {
+                let (tab, link) = context::drive_logs(disk);
+                link_line(
+                    "drive-logs",
+                    IconName::FileText,
+                    t.blue,
+                    "Kernel messages about this drive",
+                    cx,
+                )
+                .mx(rem_px(-6.))
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+            }))
+            .children(disk.map(|disk| {
+                let subject = Subject::Device(format!("disk:{disk}"));
+                link_line("drive-ask", ask::ICON, t.blue, ask::LABEL, cx)
+                    .mx(rem_px(-6.))
+                    .on_click(move |_, _, cx| ask::ask_about(subject.clone(), None, cx))
+            }))
     }
 
     fn free_space_panel(&self, sample: Option<&Sample>, cx: &Context<Self>) -> impl IntoElement {
@@ -1339,6 +1407,7 @@ impl Disk {
                     .when(on_this, |d| d.bg(t.selection))
                     .when(!on_this, |d| d.hover(|d| d.bg(t.card_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_mount(pick.clone(), cx)));
+                let asked = Subject::Mount(mount.clone());
                 ring(row, t.blue)
                     .child(
                         div()
@@ -1369,6 +1438,7 @@ impl Disk {
                             ),
                     )
                     .child(bar(fraction, if on_this { t.blue } else { t.text_secondary }, cx))
+                    .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
                     .into_any_element()
             })
             .collect();
@@ -1459,10 +1529,13 @@ impl Disk {
         let top = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|(r, n)| (r.comm.clone(), Unit::BytesPerSec.format(n as f64)))
+            .map(|(r, n)| {
+                let instance = (r.pid, r.start_time);
+                (r.comm.clone(), Unit::BytesPerSec.format(n as f64), instance)
+            })
             .collect();
         section(IconName::List, "Top disk processes", cx)
-            .child(top_list(top, "No disk activity", cx))
+            .child(top_list("disk-top", top, "No disk activity", cx))
             .child(caption("Read plus write per process.", cx))
             .when(helper::missing(self.live.read(cx)), |d| {
                 d.child(helper_hint(
@@ -1717,18 +1790,18 @@ impl Disk {
 impl Render for Disk {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
-        let map = views::current(Tab::Disk, cx) == View::DiskMap;
-        let body = if map {
-            let (live, feed) = (self.live.clone(), self.feed.clone());
-            let map = self
-                .map
-                .get_or_insert_with(|| cx.new(|cx| DiskMap::new(live, feed, cx)));
-            // most samples change nothing on it, and a map of a whole disk is not drawn again for them
-            AnyView::from(map.clone())
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element()
-        } else {
-            self.overview(sample.as_deref(), cx).into_any_element()
+        let view = views::current(Tab::Disk, cx);
+        if view != View::Find
+            && let Some(find) = self.find.take()
+        {
+            self.found = Some(find.read(cx).keep(cx));
+        }
+        // most samples change nothing on these two, and a map of a whole disk is not drawn again for them
+        let whole = StyleRefinement::default().size_full();
+        let body = match view {
+            View::DiskMap => AnyView::from(self.mapped(cx)).cached(whole).into_any_element(),
+            View::Find => AnyView::from(self.finding(cx)).cached(whole).into_any_element(),
+            _ => self.overview(sample.as_deref(), cx).into_any_element(),
         };
         div().size_full().flex().flex_col().child(body)
     }

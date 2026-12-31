@@ -1,3 +1,4 @@
+mod calm;
 mod files;
 
 use std::cell::{Cell, RefCell};
@@ -29,11 +30,14 @@ use schema::listeners::{Holder, Listener, Listeners};
 use schema::processes::Process;
 use serde::{Deserialize, Serialize};
 
+use self::calm::{Calm, marks_of};
 use self::files::{Of, OpenFiles};
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
+use crate::data::about::{About, Target};
+use crate::data::calm::{self as calming, Kind, Mark};
 use crate::data::desktop::IconIndex;
 use crate::data::helper;
 use crate::data::history::{Bucket, History, ProcField, bucket_width, db_path};
@@ -45,11 +49,13 @@ use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
 use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
+use crate::ui::widgets;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::confirm::Confirm;
@@ -899,9 +905,31 @@ fn user_name(uid: u32) -> Option<String> {
     }
 }
 
+/// A paused process that saves its work on SIGTERM only does so once it continues; SIGKILL ends it as it stands.
+fn while_paused(signal: Signal, mark: &Mark) -> String {
+    match signal {
+        Signal::Term => format!(
+            "{} is paused. It continues first, so that it can save its work and exit.",
+            mark.name
+        ),
+        Signal::Kill if mark.pids.len() > 1 => format!("The rest of {} stays paused.", mark.name),
+        Signal::Kill => format!("{} is paused; it is ended all the same.", mark.name),
+    }
+}
+
 /// `returns` is the inspector's "If you end it" line when it says the process comes back.
-fn confirm(p: Process, signal: Signal, returns: Option<String>, window: &mut Window, cx: &mut App) {
+fn confirm(
+    p: Process,
+    signal: Signal,
+    returns: Option<String>,
+    paused: Option<Mark>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let mut explain = signal.explain(&p);
+    if let Some(mark) = &paused {
+        explain = format!("{explain}\n\n{}", while_paused(signal, mark));
+    }
     if let Some(returns) = returns {
         explain = format!("{explain}\n\n{returns}");
     }
@@ -913,15 +941,37 @@ fn confirm(p: Process, signal: Signal, returns: Option<String>, window: &mut Win
     }
     .ask(
         move |window, cx| {
-            let note = match send(&p, signal) {
-                Ok(()) => Notification::success(format!("Sent {} to {} ({})", signal_name(signal), p.comm, p.pid)),
-                Err(e) => Notification::error(format!("Could not end {} ({}): {e}", p.comm, p.pid)),
+            let Some(unit) = paused
+                .as_ref()
+                .filter(|_| signal == Signal::Term)
+                .map(|m| m.unit.clone())
+            else {
+                return window.push_notification(ended(&p, signal, send(&p, signal)), cx);
             };
-            window.push_notification(note, cx);
+            let of = p.clone();
+            let task = cx.background_executor().spawn(async move {
+                let desk = calming::Live::default();
+                calming::continue_to_end(&desk, &unit, || send(&of, signal))
+            });
+            let p = p.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    cx.update(|window, cx| window.push_notification(ended(&p, signal, result), cx))
+                        .ok();
+                })
+                .detach();
         },
         window,
         cx,
     );
+}
+
+fn ended(p: &Process, signal: Signal, result: Result<(), String>) -> Notification {
+    match result {
+        Ok(()) => Notification::success(format!("Sent {} to {} ({})", signal_name(signal), p.comm, p.pid)),
+        Err(e) => Notification::error(format!("Could not end {} ({}): {e}", p.comm, p.pid)),
+    }
 }
 
 fn signal_name(signal: Signal) -> &'static str {
@@ -938,9 +988,16 @@ pub struct ProcessRows {
     mem_total: Option<u64>,
     /// The inspected process's "If you end it" line, when it says the process comes back.
     comes_back: Option<(Key, String)>,
+    calm: Entity<Calm>,
+    marks: Rc<[Mark]>,
 }
 
 impl ProcessRows {
+    fn paused(&self, p: &Process) -> Option<Mark> {
+        let first = marks_of(&self.marks, p.pid).into_iter().next();
+        first.filter(|m| m.kind == Kind::Paused).cloned()
+    }
+
     fn returns(&self, p: &Process) -> Option<String> {
         let line = self.comes_back.as_ref().filter(|(k, _)| *k == key(p));
         line.map(|(_, line)| line.clone())
@@ -1018,6 +1075,11 @@ impl table::Rows for ProcessRows {
                             .whitespace_nowrap()
                             .child(p.comm.clone()),
                     )
+                    .children(
+                        marks_of(&self.marks, p.pid)
+                            .first()
+                            .map(|mark| calm::cell(row_ix, mark, &self.calm, cx)),
+                    )
                     .into_any_element()
             }
             Col::Command if p.cmdline.is_empty() => dash(),
@@ -1062,20 +1124,41 @@ impl table::Rows for ProcessRows {
         };
         let allowed = may_signal(&p, self.me.as_deref());
         let returns = self.returns(&p);
+        let paused = self.paused(&p);
+        let (marks, picked) = (marks_of(&self.marks, p.pid), key(&p));
+        let gentler = |kind: Kind, label: &'static str, act: fn(&mut Calm, Key, &mut Window, &mut Context<Calm>)| {
+            let (calm, mark) = (
+                self.calm.clone(),
+                marks.iter().find(|m| m.kind == kind).copied().cloned(),
+            );
+            PopupMenuItem::new(mark.as_ref().map_or(label, |m| m.kind.back()))
+                .disabled(!allowed)
+                .on_click(move |_, window, cx| {
+                    calm.update(cx, |c, cx| match &mark {
+                        Some(mark) => c.undo(mark, window, cx),
+                        None => act(c, picked, window, cx),
+                    })
+                })
+        };
         let copy = |label: &'static str, text: String| {
             PopupMenuItem::new(label)
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         };
         let end = |signal: Signal, p: Process| {
-            let returns = returns.clone();
+            let (returns, paused) = (returns.clone(), paused.clone());
             PopupMenuItem::new(signal.label())
                 .disabled(!allowed)
-                .on_click(move |_, window, cx| confirm(p.clone(), signal, returns.clone(), window, cx))
+                .on_click(move |_, window, cx| confirm(p.clone(), signal, returns.clone(), paused.clone(), window, cx))
         };
-        menu.item(copy("Copy name", p.comm.clone()))
+        menu.item(ask::menu_item(asked_of(&p), None))
+            .separator()
+            .item(copy("Copy name", p.comm.clone()))
             .item(copy("Copy PID", p.pid.to_string()))
             .item(copy("Copy command line", p.cmdline.clone()))
             .when_some(p.exe.clone(), |menu, exe| menu.item(copy("Copy path", exe)))
+            .separator()
+            .item(gentler(Kind::Paused, calm::PAUSE, Calm::ask_to_pause))
+            .item(gentler(Kind::Slowed, calm::SLOW, Calm::slow))
             .separator()
             .item(end(Signal::Term, p.clone()))
             .item(end(Signal::Kill, p))
@@ -1083,6 +1166,13 @@ impl table::Rows for ProcessRows {
 
     fn empty(&self) -> &'static str {
         "No matching processes"
+    }
+}
+
+fn asked_of(p: &Process) -> Subject {
+    Subject::Process {
+        comm: p.comm.clone(),
+        instance: Some((p.pid, p.start_time)),
     }
 }
 
@@ -1325,6 +1415,7 @@ pub struct Processes {
     why: Option<Explained>,
     why_pref: WhyPref,
     listening: Option<Listening>,
+    what: Option<(Key, Option<Arc<About>>)>,
     port_search: Option<PortSearch>,
     /// Counts edits of the search field, so only the last `port:` typed is asked.
     typed: u64,
@@ -1334,6 +1425,7 @@ pub struct Processes {
     rerun: Option<Key>,
     inspector: Entity<Sidebar>,
     files: Entity<OpenFiles>,
+    calm: Entity<Calm>,
     keys: FocusHandle,
     #[cfg(debug_assertions)]
     dev_select: Option<String>,
@@ -1419,6 +1511,13 @@ impl Processes {
             }
         })
         .detach();
+        let calm = cx.new(|_| Calm::new());
+        cx.observe(&calm, |this, calm, cx| {
+            let marks = calm.read(cx).marks();
+            this.with_rows(cx, |rows| rows.marks = marks);
+            cx.notify();
+        })
+        .detach();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
@@ -1430,18 +1529,22 @@ impl Processes {
                 me: current_user(),
                 mem_total: None,
                 comes_back: None,
+                calm: calm.clone(),
+                marks: Rc::from([]),
             }),
             columns,
             panel,
             why: None,
             why_pref,
             listening: None,
+            what: None,
             port_search: None,
             typed: 0,
             unit_action: None,
             rerun: None,
             inspector,
             files: cx.new(|_| OpenFiles::new()),
+            calm,
             keys: cx.focus_handle(),
             search: None,
             period: period(Scope::Processes, cx),
@@ -1563,6 +1666,7 @@ impl Processes {
             return;
         };
         self.with_rows(cx, |delegate| delegate.model.set_table(table.rows));
+        self.calm.update(cx, |calm, cx| calm.refresh(cx));
         self.select_wanted(cx);
         #[cfg(debug_assertions)]
         if let Some(name) = self.dev_select.take() {
@@ -1619,14 +1723,40 @@ impl Processes {
         self.sync_inspector(cx);
         self.explain(cx);
         self.listen(cx);
+        self.what_is(cx);
         let me = self.rows(cx).me.clone();
         let of = self.inspected.as_ref().map(|p| Of {
             key: key(p),
             comm: p.comm.clone(),
             theirs: p.user.is_none() || p.user != me,
         });
+        let mine = of.as_ref().filter(|of| !of.theirs).map(|of| of.key);
+        self.calm.update(cx, |calm, cx| calm.aim(mine, cx));
         self.files.update(cx, |files, cx| files.aim(of, cx));
         self.refresh(cx);
+    }
+
+    fn what_is(&mut self, cx: &mut Context<Self>) {
+        self.what = self.inspected.as_ref().map(|p| (key(p), None));
+        let Some(p) = &self.inspected else { return };
+        let selected = key(p);
+        let target = Target::Process {
+            pid: p.pid,
+            comm: p.comm.clone(),
+            exe: p.exe.clone(),
+            cmdline: p.cmdline.clone(),
+            kernel: p.pid == 2 || p.ppid == 2,
+        };
+        widgets::about::ask(
+            target,
+            move |this: &Self| this.what.as_ref().is_some_and(|w| w.0 == selected),
+            |this, answer| {
+                if let Some(w) = &mut this.what {
+                    w.1 = Some(answer);
+                }
+            },
+            cx,
+        );
     }
 
     /// Asks which sockets the inspected process listens on, once per instance.
@@ -1788,9 +1918,12 @@ impl Processes {
     fn run_unit(&mut self, selected: Key, verb: UnitVerb, unit: String, user: bool, cx: &mut Context<Self>) {
         self.unit_action = Some((selected, verb, None));
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { unit_action(&System, verb, &unit, user) });
+        let task = cx.background_executor().spawn(async move {
+            if user && verb != UnitVerb::Disable {
+                calming::wake(&calming::Live::default(), &unit)?;
+            }
+            unit_action(&System, verb, &unit, user)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1847,8 +1980,8 @@ impl Processes {
     fn ask_to_end(&mut self, signal: Signal, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(p) = rows.model.selected_process().cloned() {
-            let returns = rows.returns(&p);
-            confirm(p, signal, returns, window, cx);
+            let (returns, paused) = (rows.returns(&p), rows.paused(&p));
+            confirm(p, signal, returns, paused, window, cx);
         }
     }
 
@@ -2236,7 +2369,9 @@ impl Processes {
             .child(
                 caption(count.map_or(String::new(), |c| format!("{c} processes")), cx)
                     .font_features(t.numbers.clone())
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(t.orange).child(e))),
+                    .when_some(self.error.clone(), |d, e| {
+                        d.child(div().text_color(t.ink(t.orange)).child(e))
+                    }),
             )
     }
 
@@ -2512,6 +2647,11 @@ impl Processes {
         };
         let kv = |label: &'static str, value: String| fact(label, value, 64., cx);
         let why = self.why_section(running, this.clone(), cx);
+        let what = self
+            .what
+            .as_ref()
+            .filter(|w| w.0 == key(p))
+            .and_then(|w| w.1.as_deref());
         let details = facts_card(cx)
             .child(kv("User", p.user.clone().unwrap_or_else(|| "–".into())))
             .child(kv("Started", clock(p.start_time as f64, "%b %-d %H:%M:%S")))
@@ -2587,11 +2727,14 @@ impl Processes {
             },
             cx,
         ))
+        .child(widgets::about::what_is_it(what, None, cx))
         .children(why)
+        .child(actions().child(ask::action("process-ask", asked_of(p), None)))
+        .children((running && self.calm.read(cx).aimed()).then(|| self.calm.clone()))
         .child(details)
         .children(self.listening_section(p, cx))
         .child(self.files.clone())
-        .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.orange)))
+        .when_some(status, |d, s| d.child(caption(s, cx).text_color(t.ink(t.orange))))
         .child(div().flex().child(range_picker(Scope::Process)))
         .children(not_kept(Scope::Process, cx))
         .when(runs > 0, |d| {
@@ -2767,6 +2910,13 @@ impl Render for Processes {
                             Some((line, true)) => strip.child(helper_hint("port-enable", line.clone(), cx)),
                             Some((line, false)) => strip.child(caption(line.clone(), cx)),
                         }
+                    }))
+                    .children(calm::strip(&self.calm, cx).map(|strip| {
+                        strip
+                            .px(rem_px(12.))
+                            .py(rem_px(3.))
+                            .border_b_1()
+                            .border_color(t.hairline)
                     }))
                     .when(!helper_running, |d| {
                         d.child(

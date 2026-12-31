@@ -62,7 +62,7 @@ crates/sysman/src/
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map in Disk, Ask · Findings in Help. The switch stands first in the header, in place
+  Overview · Disk Map · Find in Disk, Ask · Findings in Help. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -117,8 +117,34 @@ Dark and light, with System following the desktop; every token lives in
 | panel fill | white 5% over window |
 | card fill / hover | white 5% / 8% |
 | hairline | white 8%, 0.5 px |
-| text / secondary / tertiary | white 92% / 60% / 38% |
+| selected row / picked item | `#0A5AD0` 34% / white 10% |
+| text / secondary / tertiary | white 92% / 72% / 58% |
+| faint | white 38% |
 | green orange red blue teal purple pink indigo | `30D158 FF9F0A FF453A 0A84FF 40C8E0 BF5AF2 FF375F 5E5CE6` |
+| the same as text | `41D565 FFA922 FF9382 7BBDFF 50CDE3 D899F7 FF8EA4 AAA9F2` |
+
+**Contrast.** Text and small icons have at least 4.5:1 on every surface they can
+stand on, in dark and light: window, panel, card, sidebar, popover, and a row that
+is hovered, selected or new. A test in `ui/theme.rs` works it out with the real
+blending and prints the table
+(`cargo test -p sysman --lib -- theme::tests::everything --nocapture`); a new
+surface or text colour goes into it.
+
+| On the panel (lowest anywhere) | Dark | Light |
+| --- | --- | --- |
+| text | 11.7 (8.6) | 16.6 (12.5) |
+| secondary | 7.8 (5.2) | 7.9 (6.3) |
+| tertiary | 5.6 (4.6) | 5.1 (4.7) |
+| accents as text | 6.2–7.2 (4.5) | 6.3–7.6 (4.5) |
+
+- An accent is a fill, a line or a dot. To write in it, or to draw a small icon in
+  it, use `t.ink(colour)`: darker on light, lighter on dark. Any other hue is
+  written in the nearest accent.
+- `faint` is for decoration, controls that are off and marks that are named beside
+  them. Nothing that has to be read uses it, and `opacity` is not a way to make
+  text quieter: secondary and tertiary are.
+- White on the accent blue of a selected segment is the exception: 3.7:1 on dark,
+  4.8:1 on light.
 
 Selected segments of every segmented control and range picker are filled with
 the accent blue.
@@ -175,6 +201,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
+| A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
 | Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
@@ -305,6 +332,35 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   cursor. Earlier runs of the same command (same name and command line,
   started before this one) are summed and drawn as dashed lines on the
   Memory, CPU and FD charts.
+- **Pause or slow down** (in the row's menu above End, and in the inspector
+  after Why it's running): Pause / Continue and "Give it less of the
+  processor" / "Back to normal". Both act on the program's own unit in the
+  user's service manager over the session bus (`FreezeUnit`, `ThawUnit`,
+  `SetUnitProperties` with `CPUWeight` 20), never on a system unit, so no
+  password is asked. Rules in `data/calm.rs`.
+  - A unit is paused whole, so the question names what it holds: the processes
+    the program started, or each name when it is a terminal or a mixed group.
+    Slowing asks nothing. PID, start time, unit and rules are checked again
+    right before.
+  - Refused with the reason, and whenever it can't be told: anything outside
+    `app.slice` and `background.slice`; what other units need or a socket
+    starts; services tied to a session target; helpers with a bus name and no
+    app in the menu; a group holding another user's process, sysman, what
+    sysman was started from, a screen locker or password prompt (`libpam`,
+    `libpolkit-agent-1`), a panel (`layer-shell`), a display, sound, keyring or
+    bus socket, a keyboard or mouse device, or a bus name the desktop calls.
+    A list of known desktop programs comes last.
+  - An app with a slice of its own is weighed on that slice, since a weight
+    counts only among neighbours. The share it had before is noted in
+    `$XDG_RUNTIME_DIR/sysman-weights.json`.
+  - The mark (a badge with the way back in the list, a line above it, and the
+    inspector) is read from the cgroups at every refresh and confirmed by the
+    unit's `FreezerState` and `CPUWeight`, so it also shows what was done with
+    `systemctl` or before sysman was closed.
+  - A service with a watchdog is not paused: before systemd 259 that would end it.
+  - End on a paused program continues it first. systemd 256 and newer neither
+    stops nor restarts a paused unit, so Stop and Restart continue it too, and
+    one left paused can hold up the log out.
 - **Why it's running**: one plain sentence naming the cause of the selected
   running process, the chain that leads to it, and what ending it would do.
   Worked out only for the selected process, once per selection (pid + start
@@ -504,7 +560,7 @@ that is turned off, and a past range reads those records in the same list.
   country column. Without a file there is no such column, and the inspector
   offers to choose one.
 
-### 6.6 Disk and Disk Map
+### 6.6 Disk, Disk Map and Find
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,
   Operations and latency (await, busy % with 60/90 tint, queue depth); Devices
   list (model, serial, firmware, state). Rail: Health (NVMe temperature from
@@ -520,8 +576,8 @@ that is turned off, and a past range reads those records in the same list.
   that, one line. An update leaves up to a few hundred MB of old libraries in
   running programs, which explain no full disk. It never offers to end a program.
 - **Who uses a file or folder**: a path that is typed or picked, and "Who uses
-  this…" for the item selected in Disk Map.
-- Overview / Disk Map view switch, first in the header of both.
+  this…" for the item selected in Disk Map or Find.
+- Overview / Disk Map / Find view switch, first in the header of each.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
   one filesystem, skips unreadable directories and counts them). Views Map /
   Blocks / Largest / Oldest / Kinds; the last one used is kept.
@@ -542,13 +598,28 @@ that is turned off, and a past range reads those records in the same list.
 - Keys: arrows move in the list, Enter or Right opens, Escape, Backspace or Left
   goes up, Ctrl+C copies the path. Back and Forward stand before the path.
 - A strip below has the selected item, else the open folder: size, share, items,
-  kind, age, path, and Open, Show in file manager, Who uses this…, Move to Trash
-  (freedesktop trash spec). Below 960 px it has icons only, and the list and
+  kind, age, path, and Open, Show in file manager, Find in this folder, Who uses
+  this…, Move to Trash (freedesktop trash spec). Below 960 px it has icons only, and the list and
   the bubbles take turns.
 - While a scan runs the same page grows with it, in grey, as kinds are known at
   its end.
 - **Blocks**: squarified treemap of all levels, one colour per file kind or age.
   Blocks and the three lists have the detail rail.
+
+- **Find**: Files, or Text in files, in one folder; the home folder at first,
+  another by typing, with the desktop's chooser, or from Disk Map. While nothing
+  is asked it offers three searches to begin with. A name is looked for a moment
+  after typing stops, text only on Enter or Find. Filters are menus that read as
+  words and are tinted when on; the rare ones are under More.
+- A new search empties the list before it starts, and leaving the view stops it:
+  coming back shows what there was, with its time. The list does not change
+  under the pointer or, while the search runs, under a selected row; "Show N
+  more" brings what waits.
+- Only the first 10,000 files by the sorted column are kept, and sorting by
+  another then searches again. The line at the foot has the count of all that
+  matched, says when a limit was reached, and opens what was not looked at.
+- A line that holds a password is kept only with the password hidden, so neither
+  the list nor Copy can give it.
 
 ### 6.7 Hardware
 Left outline: Overview, System (DMI, kernel, distro), Processor (topology, CCDs,

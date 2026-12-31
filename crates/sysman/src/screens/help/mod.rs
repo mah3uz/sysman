@@ -17,8 +17,10 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    accesskit::Live as Politeness, div,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -36,7 +38,7 @@ use crate::ui::places::{self, Keep};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::button::{button, labelled};
+use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::text::{body, caption};
 use crate::ui::widgets::toolbar::{field, toolbar};
@@ -47,6 +49,7 @@ const WHO: f32 = 64.;
 const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
 const KEPT_QUESTIONS: usize = 20;
+const FILLED: usize = 300;
 const CHANGES: &str = "What changed since yesterday?";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +126,8 @@ impl Drop for Search {
 pub struct Talk {
     asked: Vec<Asked>,
     typed: String,
+    /// The question asked about something, which stands in the field with what it is about.
+    about: Option<(String, Start)>,
 }
 
 pub struct Help {
@@ -218,7 +223,10 @@ impl Help {
         let Some((said, start)) = question::of_link(link, now_us()) else {
             return false;
         };
+        // the field takes one line
+        let about = (!said.contains('\n') && said.chars().count() <= FILLED).then(|| (said.clone(), start.clone()));
         self.ask(said, Question::Cause(start), None, cx);
+        self.talk.about = about;
         true
     }
 
@@ -226,6 +234,24 @@ impl Help {
         let text = text.trim();
         if text.is_empty() {
             return;
+        }
+        if let Some((said, start)) = self.talk.about.take() {
+            if said.trim() == text {
+                self.ask(said.clone(), Question::Cause(start.clone()), None, cx);
+                self.talk.about = Some((said, start));
+                return;
+            }
+            // edited, it is still about the same moment
+            let moment = match start {
+                Start::Thing { at_us, .. } => at_us,
+                Start::Moment(us) | Start::WordsAt(_, us) => Some(us),
+                Start::Words(_) => None,
+            };
+            if let Some(us) = moment.filter(|_| !only_changes(text)) {
+                let start = Start::WordsAt(text.to_owned(), us);
+                self.ask(text.to_owned(), Question::Cause(start), None, cx);
+                return;
+            }
         }
         let question = if only_changes(text) {
             Question::Changes
@@ -258,6 +284,7 @@ impl Help {
             tried: None,
             open: BTreeSet::new(),
         });
+        self.talk.about = None;
         self.show = Some(self.talk.asked.len() - 1);
         self.clear = true;
         self.search(cx);
@@ -372,9 +399,19 @@ impl Help {
         let input = self.input.get_or_insert_with(|| {
             let input = cx.new(|cx| InputState::new(window, cx).default_value(typed));
             cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let text = input.read(cx).value();
-                    this.ask_words(&text, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => {
+                        let text = input.read(cx).value();
+                        this.ask_words(&text, cx);
+                    }
+                    // an emptied field starts afresh
+                    InputEvent::Change => {
+                        if input.read(cx).value().is_empty() {
+                            this.talk.about = None;
+                        }
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             })
             .detach();
@@ -382,6 +419,7 @@ impl Help {
             input
         });
         let clear = std::mem::take(&mut self.clear);
+        let filled = self.talk.about.as_ref().map_or_else(String::new, |a| a.0.clone());
         let placeholder = if self.talk.asked.is_empty() {
             "In your own words, such as “no sound” or “it is slow”"
         } else {
@@ -389,7 +427,7 @@ impl Help {
         };
         input.update(cx, |s, cx| {
             if clear {
-                s.set_value("", window, cx);
+                s.set_value(filled, window, cx);
             }
             s.set_placeholder(placeholder, window, cx);
         });
@@ -399,7 +437,23 @@ impl Help {
     }
 
     fn field(&self, cx: &Context<Self>) -> Div {
-        field(IconName::Search, self.input.as_ref(), Vec::new(), None, cx)
+        // the input's own button to empty it has no name
+        let filled = self.input.as_ref().is_some_and(|i| !i.read(cx).value().is_empty());
+        let clear = filled.then(|| {
+            named(Button::new("help-clear"), "Clear the question")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::X))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(input) = &this.input {
+                        input.update(cx, |s, cx| s.set_value("", window, cx));
+                    }
+                    this.talk.about = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        field(IconName::Search, self.input.as_ref(), Vec::new(), clear, cx)
             .h(rem_px(40.))
             .max_w_full()
             .pr(rem_px(6.))
@@ -411,6 +465,44 @@ impl Help {
                     },
                 )),
             )
+    }
+
+    /// What a screen reader is told: that the search runs, then once what it found.
+    fn spoken(&self) -> Option<String> {
+        let asked = self.talk.asked.last()?;
+        let Some(reply) = asked.reply.as_deref().filter(|_| asked.done) else {
+            return Some("Looking at this computer…".into());
+        };
+        Some(match reply {
+            Reply::Changes(changes) => changed::title(changes),
+            Reply::Cause(answer) => match answer.causes.split_first() {
+                Some((first, rest)) => {
+                    let more = match rest.len() {
+                        0 => String::new(),
+                        1 => " One more possible cause.".into(),
+                        n => format!(" {n} more possible causes."),
+                    };
+                    format!("{} {}.{more}", first.sentence, first.sure.words())
+                }
+                None => question::said(answer).title,
+            },
+        })
+    }
+
+    /// A node of its own, since all inside a live region is read out piece by piece.
+    fn announcer(&self) -> Option<impl IntoElement + use<>> {
+        // an answer kept from an earlier visit is not news
+        let spoken = self.search.as_ref().and_then(|_| self.spoken())?;
+        Some(
+            div()
+                .id("help-announce")
+                .role(Role::Status)
+                .aria_label(spoken)
+                .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
+                .absolute()
+                .size_0()
+                .test_support(),
+        )
     }
 
     fn entry(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -447,6 +539,8 @@ impl Help {
         let you = who("You", true).child(
             body(asked.said.clone(), cx)
                 .id(("help-said", i))
+                .role(Role::Label)
+                .aria_value(format!("You asked: {}", asked.said))
                 .flex_1()
                 .min_w_0()
                 .max_h(rem_px(SAID))
@@ -493,6 +587,7 @@ impl Render for Help {
             .flex()
             .flex_col()
             .child(bar)
+            .children(self.announcer())
             .child(
                 div()
                     .relative()

@@ -12,7 +12,7 @@ pub fn app_icon(comm: &str, cmdline: &str, icons: &IconIndex, size: f32, cx: &Ap
     } else {
         IconName::AppWindow
     };
-    let color = theme(cx).text_tertiary;
+    let color = theme(cx).faint;
     let generic = move || {
         Icon::new(glyph)
             .size(px(size))

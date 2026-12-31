@@ -14,6 +14,7 @@ use crate::data::units::log::{Ending, LogError, Run, why};
 use crate::data::units::{Id, Verb, offered};
 use crate::data::why::unescape;
 use crate::screens::processes::{unit_logs_query, wall_clock};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
@@ -276,6 +277,20 @@ impl Scheduled {
                 .disabled(busy || running)
                 .on_click(cx.listener(move |this, _, window, cx| this.ask_to_run(&id, window, cx)))
         });
+        let failed = row.status() == Status::Failed;
+        let of_what = if t.unit.is_empty() { &t.name } else { &t.unit };
+        let (name, user) = (of_what.clone(), t.user);
+        let (asked, link) = match failed {
+            true => {
+                let at_us = t.last_us;
+                let subject = Subject::Failed { name, user };
+                (Some(ask::button("scheduled-ask", subject, at_us, cx)), None)
+            }
+            false => (
+                None,
+                Some(ask::action("scheduled-ask", Subject::Unit { name, user }, None)),
+            ),
+        };
         let open = |id: &'static str, icon, label, name: &str| {
             let subject = Subject::Unit {
                 name: name.to_owned(),
@@ -285,7 +300,9 @@ impl Scheduled {
                 .on_click(move |_, _, cx| navigate(Tab::Services, View::Main, subject.clone().into(), cx))
         };
         actions()
+            .children(asked)
             .children(run)
+            .children(link)
             .when(!t.unit.is_empty(), |d| {
                 d.child(to_logs(unit_logs_query(&t.unit))).child(open(
                     "scheduled-unit",

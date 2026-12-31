@@ -1,4 +1,8 @@
-use gpui::{AnyElement, App, Div, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder,
+};
+use gpui_base::TestSupportExt as _;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -6,7 +10,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::{tile, tinted};
 use crate::ui::widgets::inspector::{copyable, facts_card};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::text::{body, caption, footnote, mono};
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said, mono, said};
 
 pub enum Change {
     Command(&'static str),
@@ -39,7 +43,11 @@ pub fn permission(
     let tone = if p.take_back.is_ok() { Tone::Notice } else { Tone::Bad };
     let tint = tone.colour(t);
     tinted(tint, cx).child(tile(IconName::Hand, tint)).child(
+        // entering it says what is asked before the answers are reached
         div()
+            .id(p.id)
+            .role(Role::Group)
+            .aria_label(p.what)
             .flex_1()
             .min_w_0()
             .flex()
@@ -50,14 +58,14 @@ pub fn permission(
                     .flex()
                     .flex_col()
                     .gap(rem_px(3.))
-                    .child(caption(who, cx))
+                    .child(caption_said(who, cx))
                     .child(
                         div()
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
-                            .child(p.what),
+                            .child(said(p.what)),
                     )
-                    .child(footnote(p.why, cx)),
+                    .child(footnote_said(p.why, cx)),
             )
             .child(change(p, cx))
             .child(take_back(p, cx))
@@ -70,7 +78,8 @@ pub fn permission(
                     .justify_end()
                     .gap(rem_px(8.))
                     .children(answers),
-            ),
+            )
+            .test_support(),
     )
 }
 
@@ -90,8 +99,8 @@ pub fn change(p: &Permission, cx: &App) -> Div {
                     .px(rem_px(6.))
                     .rounded(rem_px(4.))
                     .bg(colour.opacity(0.12))
-                    .child(div().text_color(colour).child(sign))
-                    .child(div().min_w_0().child(text))
+                    .child(div().text_color(t.ink(colour)).child(sign))
+                    .child(div().min_w_0().child(said(text)))
             };
             facts_card(cx)
                 .child(
@@ -99,11 +108,28 @@ pub fn change(p: &Permission, cx: &App) -> Div {
                         .flex()
                         .flex_row()
                         .gap(rem_px(4.))
-                        .child(caption("What changes in", cx).flex_shrink_0())
-                        .child(mono(file, cx).text_size(t.small_caption).min_w_0().truncate()),
+                        .child(caption_said("What changes in", cx).flex_shrink_0())
+                        .child(
+                            div()
+                                .font_family(t.mono.clone())
+                                .child(said(file))
+                                .text_size(t.small_caption)
+                                .min_w_0()
+                                .truncate(),
+                        ),
                 )
-                .children(out.iter().map(|l| line("−", l, Tone::Bad)))
-                .children(put.iter().map(|l| line("+", l, Tone::Good)))
+                .children(out.iter().enumerate().map(|(i, l)| {
+                    line("−", l, Tone::Bad)
+                        .id(("out", i))
+                        .role(Role::Label)
+                        .aria_label(format!("Taken out: {l}"))
+                }))
+                .children(put.iter().enumerate().map(|(i, l)| {
+                    line("+", l, Tone::Good)
+                        .id(("put", i))
+                        .role(Role::Label)
+                        .aria_label(format!("Put in: {l}"))
+                }))
         }
     }
 }
@@ -123,11 +149,55 @@ fn take_back(p: &Permission, cx: &App) -> Div {
         .child(
             Icon::new(icon)
                 .small()
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .flex_shrink_0()
                 .mt(rem_px(3.)),
         )
-        .child(body(text, cx).min_w_0().when(p.take_back.is_err(), |d| {
-            d.text_color(colour).font_weight(t.weight_medium)
+        .child(body_said(text, cx).min_w_0().when(p.take_back.is_err(), |d| {
+            d.text_color(t.ink(colour)).font_weight(t.weight_medium)
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+    use gpui_component::button::Button;
+
+    use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
+    use crate::ui::widgets::met;
+
+    const ASKED: Permission = Permission {
+        id: "stop",
+        what: "Stop the print service",
+        why: "It uses all of one core.",
+        change: Change::Command("systemctl stop cups"),
+        take_back: Ok("Start it again."),
+    };
+
+    struct Card;
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let yes = Button::new("yes").label("Allow once").into_any_element();
+            permission(&ASKED, "sysman asks", [yes], cx)
+        }
+    }
+
+    #[gpui::test]
+    fn what_is_asked_is_heard_before_the_answer_can_be_given(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Card);
+        let all = met(cx);
+        let group = all.iter().find(|e| e.label() == Some(ASKED.what)).expect("named");
+        assert_eq!(group.role(), Some(Role::Group));
+        let yes = all.iter().find(|e| e.label() == Some("Allow once")).expect("an answer");
+        assert!(
+            yes.path().starts_with(group.path()),
+            "the answer is inside what says what is asked"
+        );
+    }
 }

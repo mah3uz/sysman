@@ -178,6 +178,9 @@ max_mb = 100            # the oldest is removed first beyond this size
 
 [modules.processes]     # every module also accepts `enabled` and `interval`
 top_n = 20
+
+[alerts]                # desktop notifications; also in Settings, Alerts
+new_port = false        # true: a program opened a port the network can reach
 ```
 
 ### Modules
@@ -341,6 +344,7 @@ checks; release builds ignore them:
 | `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
+| `SYSMAN_DEV_CALM=<prefix>` | the only units a debug build may pause or slow, by the start of their name; unset, none |
 | `SYSMAN_DEV_HIERARCHY=1` | start Processes in hierarchy mode |
 | `SYSMAN_DEV_EXPAND=<iface>` | expand that adapter in Network |
 | `SYSMAN_DEV_HELP=<scene>` | show the unfinished Help tab with made-up data, such as `noticed`, `sound` or `agent` |

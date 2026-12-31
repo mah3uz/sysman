@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::Sample;
@@ -31,9 +32,11 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
-use crate::ui::shell::{Paused, Tab, paused};
+use crate::ui::ask;
+use crate::ui::context::{self, Subject};
+use crate::ui::shell::{Paused, Tab, navigate, paused};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::views;
+use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
@@ -387,7 +390,7 @@ fn big_rate(label: &str, arrow: IconName, color: Hsla, value: String, cx: &App) 
                 .flex_row()
                 .items_center()
                 .gap(rem_px(5.))
-                .child(Icon::new(arrow).small().text_color(color))
+                .child(Icon::new(arrow).small().text_color(t.ink(color)))
                 .child(
                     div()
                         .text_size(HEADER_VALUE)
@@ -412,7 +415,7 @@ fn stat(label: &str, value: String, color: Hsla, cx: &App) -> impl IntoElement +
                 .text_size(t.panel_title)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -505,7 +508,7 @@ impl Network {
                     .children(views::switch(Tab::Network, cx))
                     .child(div().text_size(t.caption).text_color(t.text_secondary).child(summary))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.small_caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.small_caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(big_rate(
@@ -597,7 +600,7 @@ impl Network {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .child(Icon::new(arrow).xsmall().text_color(color))
+                    .child(Icon::new(arrow).xsmall().text_color(t.ink(color)))
                     .child(
                         div()
                             .font_features(t.numbers.clone())
@@ -619,8 +622,16 @@ impl Network {
                 .gap(rem_px(6.))
                 .text_size(t.caption)
                 .children(first)
-                .children(top.into_iter().map(|p| {
+                .children(top.into_iter().enumerate().map(|(i, p)| {
+                    let (tab, link) = context::app_connections(&p.comm, (p.pid, p.start_time));
                     row()
+                        .id(("app-traffic", i))
+                        .rounded(rem_px(4.))
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .hover(|d| d.bg(t.card_hover))
+                        .focus_visible(|d| d.bg(t.card_hover))
+                        .on_click(move |_, _, cx| navigate(tab, View::Connections, link.clone(), cx))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -730,7 +741,7 @@ impl Network {
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .child(Icon::new(arrow).xsmall().text_color(colour))
+                .child(Icon::new(arrow).xsmall().text_color(t.ink(colour)))
                 .child(value)
         };
         let right = div()
@@ -788,14 +799,14 @@ impl Network {
             .gap(rem_px(12.))
             .py(rem_px(9.))
             .cursor_pointer()
-            .when(!a.connected, |d| d.opacity(0.55))
+            .when(!a.connected, |d| d.text_color(t.text_secondary))
             .child(
                 div()
                     .w(rem_px(22.))
                     .pt(rem_px(2.))
                     .flex()
                     .justify_center()
-                    .child(Icon::new(glyph).small().text_color(glyph_colour)),
+                    .child(Icon::new(glyph).small().text_color(t.ink(glyph_colour))),
             )
             .child(
                 div()
@@ -841,6 +852,9 @@ impl Network {
             .on_click(move |_, _, cx| {
                 this.update(cx, |n: &mut Network, cx| n.toggle(name.clone(), cx)).ok();
             });
+
+        let asked = Subject::Device(format!("net:{}", a.name));
+        let summary = summary.context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)));
 
         div()
             .flex()

@@ -29,9 +29,10 @@ use crate::data::checks::Kind;
 use crate::data::connections::Network;
 use crate::data::logs::{self as journal_data, Part as Word, Scope, Status, booted_us, now_us, written};
 use crate::data::security::sessions::{Session, sessions};
-use crate::data::security::{Book, Field, Group, Outcome, Part, Reading, Short, Text};
+use crate::data::security::{Book, Field, Group, Outcome, Part, Reading, Short, Text, recorded};
 use crate::screens::logs::model::ticks;
 use crate::screens::logs::toolbar::JOIN_GROUP;
+use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::{rem_px, theme};
@@ -199,18 +200,57 @@ impl Keep for Security {
     }
 }
 
+impl Kept {
+    /// The changes to accounts around a moment; the shared range stays as it is.
+    fn accounts_at(self, at_us: u64) -> Self {
+        let at = (at_us / SECOND) as i64;
+        Self {
+            part: Part::Accounts,
+            since: Since::Exact(at - ABOUT_S, at + ABOUT_S),
+            seen: self.seen,
+            folded: self.folded,
+            ..Self::default()
+        }
+    }
+
+    /// The day's failed sign-ins; the shared range stays as it is.
+    fn failed_sign_ins(self) -> Self {
+        let failed = list::Filters {
+            conds: vec![list::Cond::Outcome(Outcome::Failed)],
+            window: None,
+        };
+        Self {
+            part: Part::SignIns,
+            since: Since::Day,
+            seen: self.seen,
+            filters: HashMap::from([(Part::SignIns, failed)]),
+            folded: self.folded,
+            ..Self::default()
+        }
+    }
+}
+
+/// How far either side of a change's time is shown when it is opened from elsewhere.
+const ABOUT_S: i64 = 3600;
+
 fn search_words(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_lowercase).collect()
 }
 
 impl Security {
-    pub fn new(kept: Option<Kept>, cx: &mut Context<Self>) -> Self {
+    pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         #[allow(unused_mut)]
         let mut kept = kept.unwrap_or_default();
         let shared = picked(range::Scope::Security, cx);
         if shared != kept.seen {
             (kept.seen, kept.since) = (shared, Since::following(shared));
             kept.filters.values_mut().for_each(|f| f.window = None);
+        }
+        if link.subject == Some(Subject::SignIns) {
+            kept = kept.failed_sign_ins();
+        }
+        if let (Some(Subject::Accounts), Some(at_us)) = (&link.subject, link.at_us) {
+            kept = kept.accounts_at(at_us);
         }
         #[cfg(debug_assertions)]
         {
@@ -304,13 +344,21 @@ impl Security {
     /// Reads the journal once; what was read before stays on screen until then.
     fn read(&mut self, cx: &mut Context<Self>) {
         let reading = Reading::default();
-        let (job, since) = (reading.job(self.since.scope()), self.since);
+        let (scope, since) = (self.since.scope(), self.since);
+        let job = reading.job(scope.clone());
         self.reading = Some(reading);
         self.asked += 1;
         let asked = self.asked;
-        let task = cx
-            .background_executor()
-            .spawn(async move { (journal_data::status(), job()) });
+        let task = cx.background_executor().spawn(async move {
+            let status = journal_data::status();
+            let got = job().map(|got| {
+                got.map(|mut book| {
+                    recorded::add(&mut book, &scope);
+                    book
+                })
+            });
+            (status, got)
+        });
         cx.spawn(async move |this, cx| {
             let (access, got) = task.await;
             this.update(cx, |this, cx| {

@@ -16,6 +16,8 @@
 - **`sysman ask`** opens the app with a question, a service (`--unit`), a process (`--pid`) or what a command says.
 - **The recorded history has a size limit:** 2% of the disk, at most 500 MB, or `[retention] max_mb`. The oldest detail goes
   first; alerts, crashes and power cuts stay. On a nearly full disk only 15-minute averages, events and alerts are recorded.
+- **Screen readers:** buttons, tabs and switches have names and states, Help's answers can be read and are announced when ready,
+  and Settings → Alerts can be used. The other screens' tables and charts are still to come.
 - **Back and Forward:** buttons in the title bar, Alt+Left and Alt+Right, and the mouse's side buttons.
 - **Logs, Processes and Explorer** keep the search, filters and selection when you leave them and come back.
 - **Settings:** Enter in a field no longer closes the dialog and loses unsaved changes.
@@ -64,6 +66,21 @@
   earlier map is still there as *Blocks*.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
+- **Easier to read:** grey and coloured text is stronger in dark and light, on every surface it stands on.
+- **A program that opens a port to the network** is recorded and shown in recent events. A notification for it can be switched on
+  in Settings → Alerts.
+- **Pause a program, or give it less of the processor,** instead of ending it. sysman says what else it reaches, marks it while it
+  lasts, and leaves the desktop itself alone.
+- **Find in Disk:** files by name, size, age and owner, or text inside files with passwords hidden. Each search can be copied as
+  a command.
+- **Changes to accounts, administrator groups and SSH keys** are recorded, also those made while the collector was off, and listed
+  in Security → Accounts.
+- **Ask about this:** on log entries, services, processes, disks, network adapters, connections and alerts. It opens the question
+  with its details and its time filled in.
+- **What is this, and do I need it?** The details of a process and a service say what it is, which package it came from, what
+  needs it, and whether the computer starts with it.
+- **Links between screens** open at the right moment: from Explorer, log entries, top processes, drives, app traffic, alerts and
+  failed sign-ins.
 - **Similar messages in Logs:** *Similar* shows messages that differ only in numbers, names and paths as one row. *New since*
   lists the kinds of warnings and errors that were not there before the previous boot, yesterday, the last update or a time
   you choose.

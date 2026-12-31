@@ -21,6 +21,16 @@ impl Tone {
             Self::Quiet => t.text_tertiary,
         }
     }
+
+    /// The colour in words, for what says it by colour alone.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Bad => Some("Problem"),
+            Self::Warning => Some("Warning"),
+            Self::Notice => Some("Note"),
+            Self::Good | Self::Quiet => None,
+        }
+    }
 }
 
 pub fn dot(colour: Hsla, size: f32) -> Div {
@@ -52,7 +62,7 @@ pub fn badge(text: impl Into<SharedString>, colour: Hsla, cx: &App) -> Div {
         .px(rem_px(6.))
         .rounded_full()
         .bg(colour.opacity(0.16))
-        .text_color(colour)
+        .text_color(t.ink(colour))
         .text_size(t.small_caption)
         .font_weight(t.weight_medium)
         .child(text.into())

@@ -561,7 +561,7 @@ impl table::Rows for StartupRows {
             Col::State => {
                 let (tone, word) = r.word();
                 status(tone.colour(t), word)
-                    .text_color(colour(tone, t))
+                    .text_color(t.ink(colour(tone, t)))
                     .into_any_element()
             }
             Col::Name => text(r.name(), if r.is(Show::Off) { t.text_secondary } else { t.text }),

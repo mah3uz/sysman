@@ -708,7 +708,7 @@ fn tally(n: impl Into<SharedString>, label: &str, color: Hsla, cx: &App) -> AnyE
         .items_center()
         .gap(rem_px(5.))
         .child(number(n, cx))
-        .child(caption(label.to_owned(), cx).text_color(color))
+        .child(caption(label.to_owned(), cx).text_color(theme(cx).ink(color)))
         .into_any_element()
 }
 

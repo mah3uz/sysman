@@ -1,6 +1,6 @@
 use gpui::{
-    App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    App, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder,
 };
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -40,6 +40,8 @@ pub fn chain(parts: &[Part], cx: &App) -> Div {
             let cell = hairline(
                 div()
                     .id(("chain", i))
+                    .role(if part.to.is_some() { Role::Button } else { Role::Label })
+                    .aria_label(format!("{}: {}", part.name, part.word))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -77,7 +79,7 @@ pub fn chain(parts: &[Part], cx: &App) -> Div {
                     .whitespace_nowrap()
                     .text_size(t.small_caption)
                     .text_color(t.text_secondary)
-                    .when(failing, |d| d.text_color(colour)),
+                    .when(failing, |d| d.text_color(t.ink(colour))),
             );
             next.map(IntoElement::into_any_element)
                 .into_iter()

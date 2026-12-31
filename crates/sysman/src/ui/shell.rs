@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString,
+    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea, div,
     prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, SelectAll};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -42,12 +43,13 @@ use crate::screens::processes::Processes;
 use crate::screens::security::Security;
 use crate::screens::services::{Boot, Scheduled, Services, Startup};
 use crate::ui::actions::{GoBack, GoForward};
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
 use crate::ui::settings;
 use crate::ui::theme::{self, Appearance, TextSize, Theme, rem_px, theme};
 use crate::ui::views::{self, View};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::range;
 use crate::ui::widgets::ring::ring;
@@ -407,6 +409,14 @@ pub struct Shell {
     frames: Option<(Instant, u32)>,
 }
 
+fn view_for(link: &Link, view: View) -> View {
+    match link.subject {
+        Some(Subject::SignIns | Subject::Accounts) => View::Security,
+        Some(Subject::Port(_)) => View::Connections,
+        _ => view,
+    }
+}
+
 impl Shell {
     pub fn new(open: Option<(Tab, Link)>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
@@ -426,7 +436,7 @@ impl Shell {
         let feed = cx.new(|_| ProcessFeed::default());
         let feed_interval = Interval::default();
         let (tab, link) = open.unzip();
-        let place = tab.map(|tab| (tab, View::Main));
+        let place = tab.map(|tab| (tab, link.as_ref().map_or(View::Main, |l| view_for(l, View::Main))));
         #[cfg(debug_assertions)]
         let place = place.or_else(|| {
             std::env::var("SYSMAN_DEV_TAB")
@@ -716,6 +726,8 @@ impl Shell {
     }
 
     fn show(&mut self, tab: Tab, view: View, link: &Link, cx: &mut Context<Self>) {
+        // the lines that lead here are shared by screens that open a tab's main view
+        let view = view_for(link, view);
         if tab == self.tab && view == views::current(tab, cx) && *link == Link::default() {
             return;
         }
@@ -748,8 +760,16 @@ impl Shell {
             range::arrive(to.tab, to.view, times, cx);
         }
         self.tab = to.tab;
-        // Disk draws both its views itself, so going back to the overview keeps the map as it was
-        if !(same_tab && to.tab == Tab::Disk && *link == Link::default()) {
+        // Disk draws its views itself, so going from one to another keeps the map as it was
+        let stays = same_tab
+            && match (&link.subject, self.screen::<Disk>()) {
+                (Some(Subject::Folder(folder)), Some(disk)) => {
+                    disk.update(cx, |disk, cx| disk.follow(folder, cx));
+                    true
+                }
+                (_, disk) => disk.is_some() && *link == Link::default(),
+            };
+        if !stays {
             self.feed_eager = true;
             self.sync_feed(cx);
             self.active = mount(to.tab, to.kept.as_ref(), link, &self.live, &self.feed, cx);
@@ -766,10 +786,8 @@ impl Shell {
         let t = theme(cx);
         let rem = window.rem_size();
         let compact = strip_width(window, t) > window.viewport_size().width - SIDE_WIDTH.to_pixels(rem) * 2.;
-        let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t)
-            .w(CONTROL_HEIGHT)
-            .tooltip("Settings")
-            .on_click(|_, _, cx| settings::open(cx));
+        let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t).w(CONTROL_HEIGHT);
+        let gear = named(gear, "Settings").on_click(|_, _, cx| settings::open(cx));
         let setting = self.drag;
         let drag = move |id: &'static str| {
             div()
@@ -793,10 +811,9 @@ impl Shell {
                 })
         };
         let way = |id: &'static str, icon, tooltip: &'static str, direction| {
-            pill(Button::new(id).ghost().icon(Icon::new(icon)), t)
+            named(pill(Button::new(id).ghost().icon(Icon::new(icon)), t), tooltip)
                 .w(CONTROL_HEIGHT)
                 .disabled(!self.places.has(direction))
-                .tooltip(tooltip)
                 .on_click(move |_, _, cx| step(direction, cx))
         };
         let ways = title_controls("title-ways")
@@ -846,6 +863,9 @@ impl Shell {
         let active = Tab::ALL.iter().position(|&tab| tab == self.tab).unwrap_or(0);
         hairline(
             div()
+                .id("tabs")
+                .role(Role::TabList)
+                .aria_label("Screens")
                 .flex()
                 .flex_row()
                 .items_center()
@@ -870,6 +890,9 @@ impl Shell {
                 .child(
                     div()
                         .id(("tab", i))
+                        .role(Role::Tab)
+                        .aria_label(tab.label())
+                        .aria_selected(selected)
                         .h(rem_px(30.))
                         .min_w(if compact { rem_px(38.) } else { TAB_MIN_WIDTH })
                         .px(if compact { rem_px(11.) } else { TAB_PADDING_X })
@@ -894,7 +917,8 @@ impl Shell {
                         })
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             shell.show(tab, views::current(tab, cx), &Link::default(), cx)
-                        })),
+                        }))
+                        .test_support(),
                 )
         }))
     }
@@ -913,6 +937,7 @@ impl Shell {
             t,
         )
         .px(rem_px(12.))
+        .accessibility_label(format!("Redraw interval: {}", current.label()))
         .tooltip("Redraw interval")
         .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
             for choice in Refresh::CHOICES {
@@ -1023,12 +1048,12 @@ fn mount(
 ) -> Mounted {
     let (live, feed) = (live.clone(), feed.clone());
     match views::current(tab, cx) {
-        View::Main | View::DiskMap => {}
+        View::Main | View::DiskMap | View::Find => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Startup => return keeping(kept, cx, Startup::new),
         View::Boot => return keeping(kept, cx, |kept, cx| Boot::new(kept, link, cx)),
-        View::Security => return keeping(kept, cx, Security::new),
+        View::Security => return keeping(kept, cx, |kept, cx| Security::new(kept, link, cx)),
         View::Connections => return keeping(kept, cx, |kept, cx| Connections::new(kept, link, cx)),
         View::Findings => return Mounted::plain(cx.new(|cx| Insights::new(live, feed, cx))),
         #[cfg(debug_assertions)]

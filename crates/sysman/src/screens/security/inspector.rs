@@ -4,7 +4,7 @@ use gpui_kit_assets::IconName;
 
 use super::Security;
 use super::list::{
-    Cond, Key, Line, details, exactly, field_label, network_label, open_logs, outcome_label, tone, when,
+    Cond, Key, Line, details, exactly, field_label, network_label, open_logs, outcome_label, tone, when, worth_a_look,
 };
 use super::signins::{idle, place, plural, screen};
 use crate::charts::format::duration;
@@ -154,7 +154,10 @@ impl Security {
         sections()
             .child(self.head(icon, name, detail, cx))
             .child(state_line(
-                tone(line.outcome).colour(t),
+                match worth_a_look(line) {
+                    true => Tone::Warning.colour(t),
+                    false => tone(line.outcome).colour(t),
+                },
                 outcome_label(line.outcome, part),
                 times,
                 when(line.last_us),

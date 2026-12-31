@@ -368,13 +368,7 @@ struct Tracker {
 
 impl Tracker {
     fn new(sys: Sys, notices: bool) -> Self {
-        let ephemeral = sys
-            .read_opt("/proc/sys/net/ipv4/ip_local_port_range")
-            .and_then(|s| {
-                let mut ports = s.split_whitespace().map(|n| n.parse().ok());
-                Some((ports.next()??, ports.next()??))
-            })
-            .unwrap_or((32768, 60999));
+        let ephemeral = crate::ports::ephemeral(&sys);
         Self {
             sys,
             notices,

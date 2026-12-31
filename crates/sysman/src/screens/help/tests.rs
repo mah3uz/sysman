@@ -1,4 +1,5 @@
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, Role, TestAppContext, VisualTestContext};
+use gpui_base::test_support::ElementSnapshot;
 
 use super::question::{Sign, compare, of_link, said, screen};
 use super::start::noticed;
@@ -9,10 +10,12 @@ use crate::data::insights::Severity;
 use crate::data::now::{Item, Kind, Now, Target};
 use crate::request::{About, Request, Screen, Text};
 use crate::running::Message;
+use crate::ui::ask;
 use crate::ui::context::Subject;
 use crate::ui::requests::carry_out;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::{met, nameless};
 
 macro_rules! machine {
     ($name:literal) => {
@@ -288,6 +291,184 @@ fn a_link_asks_about_the_very_thing_it_names() {
     assert_eq!(start(Link::default()), None, "a plain visit asks nothing");
 }
 
+const AT: u64 = 1_790_000_000_000_000;
+
+fn entry(message: &str, source: &str, unit: Option<&str>) -> Subject {
+    Subject::Entry {
+        message: message.to_owned().into(),
+        source: source.to_owned().into(),
+        unit: unit.map(|u| (u.into(), false)),
+        pid: Some(712),
+    }
+}
+
+// Each way in has to take the thing and its time along, or the answer is about something else or about now.
+#[test]
+fn every_way_in_asks_about_its_thing_at_its_time() {
+    let service = || "bluetooth.service".to_owned();
+    let bluetooth = || Thing::Unit {
+        name: service(),
+        user: false,
+    };
+    let thing = |thing, at_us| Start::Thing { thing, at_us };
+    let time = question::when(AT, AT);
+    let device = |id: &str| Subject::Device(id.into());
+    let table: Vec<(Subject, Option<u64>, String, Start)> = vec![
+        (
+            entry("Failed to set mode\n  at main", "bluetoothd", Some("bluetooth.service")),
+            Some(AT),
+            format!("What does this mean: “Failed to set mode” (bluetoothd[712], at {time})"),
+            thing(bluetooth(), Some(AT)),
+        ),
+        (
+            entry("a device went away", "kernel", None),
+            Some(AT),
+            format!("What does this mean: “a device went away” (kernel[712], at {time})"),
+            Start::Moment(AT),
+        ),
+        (
+            Subject::Failed {
+                name: service(),
+                user: false,
+            },
+            Some(AT),
+            format!("Why did bluetooth.service fail at {time}?"),
+            thing(bluetooth(), Some(AT)),
+        ),
+        (
+            Subject::Unit {
+                name: service(),
+                user: false,
+            },
+            None,
+            "What is wrong with bluetooth?".into(),
+            thing(bluetooth(), None),
+        ),
+        (
+            Subject::Process {
+                comm: "game".into(),
+                instance: Some((7, 99)),
+            },
+            None,
+            "What is wrong with game?".into(),
+            thing(Thing::Process { pid: 7, start_time: 99 }, None),
+        ),
+        (
+            device("disk:sda"),
+            None,
+            "What is wrong with sda?".into(),
+            thing(Thing::Device("disk:sda".into()), None),
+        ),
+        (
+            device("net:wlan0"),
+            None,
+            "What is wrong with wlan0?".into(),
+            thing(Thing::Device("net:wlan0".into()), None),
+        ),
+        (
+            Subject::Mount("/home".into()),
+            None,
+            "What is wrong with /home?".into(),
+            thing(Thing::Mount("/home".into()), None),
+        ),
+        (
+            Subject::Connection {
+                comm: "game".into(),
+                instance: Some((7, 99)),
+                remote: "192.0.2.1:443".into(),
+            },
+            None,
+            "Why is game not connecting to 192.0.2.1:443?".into(),
+            thing(Thing::Process { pid: 7, start_time: 99 }, None),
+        ),
+        (
+            Subject::Event("Memory is above 90%".to_owned().into()),
+            Some(AT),
+            format!("What happened at {time}: Memory is above 90%?"),
+            Start::Moment(AT),
+        ),
+        (
+            Subject::Event("Disk writes are unusually high".to_owned().into()),
+            None,
+            "What is behind this: Disk writes are unusually high?".into(),
+            thing(Thing::Computer, None),
+        ),
+    ];
+    for (subject, at_us, said, start) in table {
+        let link = Link {
+            at_us,
+            ..subject.into()
+        };
+        assert_eq!(of_link(&link, AT), Some((said, start)), "{link:?}");
+    }
+}
+
+// Anyone can write to the log, so a line must stay words to read and never become a search or a command.
+#[test]
+fn a_hostile_log_line_is_harmless() {
+    let line = format!(
+        "unit:kernel /(a+)+$/ since:yesterday \"\u{1b}[31m\u{202e}\u{7}{}",
+        "x".repeat(100_000)
+    );
+    let link = Link {
+        at_us: Some(AT),
+        ..entry(&line, &line, None).into()
+    };
+    let (said, start) = of_link(&link, AT).unwrap();
+    assert!(said.chars().count() < 400, "{}", said.len());
+    assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}'), "{said:?}");
+    assert_eq!(start, Start::Moment(AT), "the line is never read as words");
+    let Some(Subject::Entry { message, .. }) = link.subject else {
+        panic!()
+    };
+    assert!(message.as_str().len() <= crate::request::TEXT_MAX);
+}
+
+// A request comes from any program of the user, so it may not carry what only a click in sysman takes along.
+#[test]
+fn another_program_cannot_bring_a_log_entry_or_a_time() {
+    for text in [
+        r#"{"ask":{"entry":{"message":"x","source":"y"}}}"#,
+        r#"{"ask":{"failed":{"name":"a.service","user":false}}}"#,
+        r#"{"ask":{"unit":{"name":"a.service","user":false,"at_us":1}}}"#,
+    ] {
+        assert!(serde_json::from_str::<Request>(text).is_err(), "{text}");
+    }
+    let request: Request = serde_json::from_str(r#"{"ask":{"question":"x"}}"#).unwrap();
+    assert_eq!(request.destination().unwrap().1.at_us, None);
+}
+
+#[gpui::test]
+fn an_edited_question_is_still_about_the_same_moment_and_back_returns(cx: &mut TestAppContext) {
+    ask_about(&[WELL]);
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| navigate(Tab::Services, View::Main, Link::default(), cx));
+    settle(cx);
+    cx.update(|_, cx| ask::ask_about(entry("no sound", "game", None), Some(AT), cx));
+    wait(cx);
+    let first = asked(&shell, cx);
+    assert_eq!(first[0].question, Question::Cause(Start::Moment(AT)));
+    let field = |cx: &mut VisualTestContext| {
+        let help = help(&shell, cx);
+        help.read_with(cx, |help, cx| help.input.as_ref().unwrap().read(cx).value().to_string())
+    };
+    assert_eq!(field(cx), first[0].said.as_ref(), "it stands there to be edited");
+
+    help(&shell, cx).update(cx, |help, cx| help.ask_words("why is there no sound", cx));
+    wait(cx);
+    assert_eq!(
+        asked(&shell, cx)[1].question,
+        Question::Cause(Start::WordsAt("why is there no sound".into(), AT))
+    );
+    assert_eq!(field(cx), "");
+
+    cx.update(|_, cx| crate::ui::shell::step(gpui::NavigationDirection::Back, cx));
+    settle(cx);
+    assert!(shell.read_with(cx, |shell, _| {
+        shell.screen::<crate::screens::services::Services>().is_some()
+    }));
+}
+
 #[test]
 fn what_sysman_noticed_leads_to_an_answer_or_to_the_screen_that_has_it() {
     let item = |kind, target| Item {
@@ -317,5 +498,91 @@ fn a_thing_opens_where_the_app_shows_it() {
     assert_eq!(
         (device("disk:sda"), device("net:eth0"), device("usb:1-1")),
         (Tab::Disk, Tab::Network, Tab::Hardware)
+    );
+}
+
+fn names(all: &[ElementSnapshot], role: Role) -> Vec<String> {
+    let of = all.iter().filter(|e| e.role() == Some(role));
+    of.filter_map(|e| e.label().map(str::to_owned)).collect()
+}
+
+fn announced(all: &[ElementSnapshot]) -> Vec<String> {
+    names(all, Role::Status)
+}
+
+#[gpui::test]
+fn whoever_cannot_see_the_screen_can_tell_what_every_button_does(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let empty = met(cx);
+    assert_eq!(nameless(&empty), Vec::<String>::new());
+    let buttons = names(&empty, Role::Button);
+    for needed in [
+        "Ask",
+        "No sound",
+        "It just happened",
+        CHANGES,
+        "Settings",
+        "Back (Alt+Left)",
+    ] {
+        assert!(
+            buttons.iter().any(|b| b == needed),
+            "{needed:?} is not among {buttons:?}"
+        );
+    }
+
+    open(question("there is no sound"), cx);
+    let answered = met(cx);
+    assert_eq!(nameless(&answered), Vec::<String>::new());
+    let buttons = names(&answered, Role::Button);
+    for needed in ["New question", "Restart", "Check again", "Details"] {
+        assert!(
+            buttons.iter().any(|b| b == needed),
+            "{needed:?} is not among {buttons:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_tab_that_is_open_says_so(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let tabs: Vec<(String, Option<bool>)> = met(cx)
+        .iter()
+        .filter(|e| e.role() == Some(Role::Tab))
+        .map(|e| (e.label().unwrap_or_default().to_owned(), e.selected()))
+        .collect();
+    assert_eq!(tabs.len(), Tab::ALL.len());
+    let selected: Vec<&str> = tabs
+        .iter()
+        .filter(|(_, s)| *s == Some(true))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(selected, ["Help"]);
+}
+
+#[gpui::test]
+fn a_finished_answer_is_told_once_with_how_sure_it_is(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| navigate(Tab::Help, View::Main, question("there is no sound"), cx));
+    assert_eq!(announced(&met(cx)), ["Looking at this computer…"]);
+    wait(cx);
+    let cause = asked(&shell, cx)[0].causes()[0].clone();
+    let told = announced(&met(cx));
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains(&cause.sentence) && told[0].contains(cause.sure.words()),
+        "{told:?}"
+    );
+
+    cx.update(|_, cx| navigate(Tab::Services, View::Main, Link::default(), cx));
+    settle(cx);
+    open(Link::default(), cx);
+    assert_eq!(
+        announced(&met(cx)),
+        Vec::<String>::new(),
+        "an old answer is not read out again"
     );
 }

@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::processes::Process;
@@ -28,7 +29,8 @@ use crate::data::now::{Now, Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::screens::processes::Icons;
-use crate::ui::context::{Link, Subject};
+use crate::ui::ask;
+use crate::ui::context::{self, Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};
@@ -591,6 +593,10 @@ impl Insights {
         let t = theme(cx);
         let tint = insight.severity.tone().colour(t);
         let (tab, link) = destination(insight);
+        let asked = match link.subject.clone() {
+            Some(subject @ Subject::Process { .. }) => subject,
+            _ => Subject::Event(insight.title.clone().into()),
+        };
         callout(
             kind_icon(insight.kind),
             tint,
@@ -608,9 +614,10 @@ impl Insights {
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(tint)
+                .text_color(t.ink(tint))
                 .child(insight.value.clone()),
         )
+        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)))
         .into_any_element()
     }
 
@@ -692,14 +699,17 @@ impl Insights {
                     } else {
                         IconName::Activity
                     };
+                    let asked = Subject::Event(format!("Memory pressure rose to {}", band_label(e.band)).into());
+                    let at_us = (e.t.max(0.) * 1e6) as u64;
                     div()
+                        .id(("pressure-event", i))
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(rem_px(12.))
                         .py(rem_px(8.))
                         .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
-                        .child(Icon::new(icon).small().text_color(colour))
+                        .child(Icon::new(icon).small().text_color(t.ink(colour)))
                         .child(
                             div()
                                 .flex_1()
@@ -738,6 +748,7 @@ impl Insights {
                                         .child(format!("{} ago", short_duration((now - e.t).max(0.)))),
                                 ),
                         )
+                        .context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), Some(at_us))))
                 }))
                 .into_any_element()
         };
@@ -959,10 +970,7 @@ impl Insights {
     fn consumer_row(&self, i: usize, c: &Consumer, fraction: f64, metric: Metric, cx: &App) -> AnyElement {
         let t = theme(cx);
         let growing = self.board.iter().any(|g| g.comm == c.comm);
-        let link = Link::from(Subject::Process {
-            comm: c.comm.clone(),
-            instance: None,
-        });
+        let (feed, comm) = (self.feed.clone(), c.comm.clone());
         div()
             .id(("consumer", i))
             .flex()
@@ -973,7 +981,14 @@ impl Insights {
             .cursor_pointer()
             .when(i > 0, |d| d.border_t_1().border_color(t.hairline))
             .hover(|d| d.bg(t.card))
-            .on_click(move |_, _, cx| navigate(Tab::Processes, View::Main, link.clone(), cx))
+            .on_click(move |_, _, cx| {
+                let running = feed
+                    .read(cx)
+                    .table()
+                    .is_some_and(|t| t.rows.iter().any(|p| p.comm == comm));
+                let (tab, link) = context::process(&comm, None, running);
+                navigate(tab, View::Main, link, cx)
+            })
             .child(
                 div()
                     .w(rem_px(22.))
@@ -1014,7 +1029,7 @@ impl Insights {
                                     .child(c.comm.clone()),
                             )
                             .when(growing, |d| {
-                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.orange))
+                                d.child(Icon::new(IconName::TrendingUp).xsmall().text_color(t.ink(t.orange)))
                             })
                             .child(div().flex_1())
                             .child(

@@ -10,15 +10,18 @@ use super::list::{self, Kind, display_name, noun, word};
 use super::{Id, Inspected, Services};
 use crate::charts::format::{Unit as Figure, bytes, duration};
 use crate::charts::trend::{TrendChart, YScale, clock};
+use crate::data::about::units_line;
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
 use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
 use crate::data::why::unescape;
 use crate::screens::processes::{cpu_time, unit_logs_query, wall_clock};
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::about::what_is_it;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
@@ -436,7 +439,10 @@ impl Services {
         };
         let u = &u;
         let (tone, word) = word(u);
+        let needed = i.about.as_ref().and_then(|a| a.as_ref().ok());
+        let needed = needed.and_then(|a| units_line(&a.wanted_by));
         body.child(head)
+            .child(what_is_it(i.what.as_deref(), needed, cx))
             .child(
                 div()
                     .flex()
@@ -511,7 +517,14 @@ impl Services {
                 navigate(Tab::Processes, View::Main, subject.into(), cx)
             })
         });
+        let (subject, at_us) = list::asked_of(u);
+        let failed = matches!(subject, Subject::Failed { .. });
+        let (asked, link) = match failed {
+            true => (Some(ask::button("services-ask", subject, at_us, cx)), None),
+            false => (None, Some(ask::action("services-ask", subject, at_us))),
+        };
         let links = actions()
+            .children(link)
             .child(logs("services-logs", "Logs", unit_logs_query(&u.name)))
             .children(
                 u.invocation
@@ -532,6 +545,7 @@ impl Services {
             .flex()
             .flex_col()
             .gap(rem_px(4.))
+            .children(asked.map(|b| div().flex().child(b)))
             .child(verbs)
             .child(links)
             .children(withheld)
@@ -710,7 +724,7 @@ impl Services {
                     .id(("services-relation", n))
                     .max_w_full()
                     .truncate()
-                    .text_color(t.blue)
+                    .text_color(t.ink(t.blue))
                     .cursor_pointer()
                     .hover(|d| d.underline())
                     .child(unescape(name))

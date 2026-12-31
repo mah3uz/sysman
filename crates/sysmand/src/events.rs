@@ -1,5 +1,4 @@
-//! The events thread: crashes, OOM kills, failed units, restart loops, boots, sleep and package transactions, read
-//! from the journal and the package logs into `history.db`.
+//! The events thread: what the journal, package logs and account files tell, written to `history.db`.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -22,9 +21,12 @@ use journal::reader::{self, Access, Boot, Change, Fields, Filter, Journal, Seek}
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::accounts::{self, Watch};
 use crate::daemon::unix_now;
 use crate::db::NO_TIME;
 use crate::notify::Handle;
+use crate::ports;
+use crate::sys::Sys;
 
 const STREAM_IDS: &[&str] = &[
     ids::COREDUMP,
@@ -46,6 +48,11 @@ const DAY_US: u64 = 86_400_000_000;
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
 const ROTATED_MARGIN: Duration = Duration::from_secs(600);
 const FILES_EVERY: Duration = Duration::from_secs(60);
+const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
+// two readings this far apart, so a port open for less than about a minute says nothing
+const PORTS_EVERY: Duration = Duration::from_secs(60);
+const AROUND_US: u64 = 60_000_000;
+const AROUND_MOST: usize = 2000;
 const KERNEL_HEAD: usize = 8;
 const JOURNALD_WARNINGS: usize = 200;
 const KERNEL_BOOT_LINES: usize = 5000;
@@ -74,6 +81,9 @@ pub struct State {
     boot_us: Option<u64>,
     /// The start of the newest package transaction recorded.
     packages_us: Option<u64>,
+    /// The accounts and keys last seen.
+    accounts: Option<String>,
+    ports: Option<String>,
 }
 
 impl State {
@@ -84,6 +94,8 @@ impl State {
             since_us: us("since_us"),
             boot_us: us("boot_us"),
             packages_us: us("packages_us"),
+            accounts: rows.get("accounts").cloned(),
+            ports: rows.get("ports").cloned(),
         }
     }
 
@@ -96,12 +108,19 @@ impl State {
 
     fn rows(&self) -> Value {
         let us = |v: Option<u64>| v.map(|v| v.to_string());
-        json!({
+        let mut rows = json!({
             "cursor": self.cursor,
             "since_us": us(self.since_us),
             "boot_us": us(self.boot_us),
             "packages_us": us(self.packages_us),
-        })
+        });
+        // a null would delete the row
+        for (name, kept) in [("accounts", &self.accounts), ("ports", &self.ports)] {
+            if let Some(kept) = kept {
+                rows[name] = kept.as_str().into();
+            }
+        }
+        rows
     }
 }
 
@@ -292,6 +311,33 @@ fn read_boot_end(src: &mut impl Source, boot: &Boot, next: &Boot) -> Result<Boot
         f.next_reset_reason.is_none() && e.t_us <= next.first_us + RESET_REASON_US
     })?;
     Ok(f)
+}
+
+/// The sign-in and account lines within a minute of `t_us`.
+fn lines_around(src: &mut impl Source, t_us: u64) -> Result<Vec<Entry>> {
+    src.set_filter(&Filter::default().any(["4", "10"].map(|f| ("SYSLOG_FACILITY", f))))?;
+    src.seek(Seek::Realtime(t_us.saturating_sub(AROUND_US)))?;
+    let mut out = Vec::new();
+    while out.len() < AROUND_MOST
+        && let Some(e) = src.next()?
+        && e.t_us <= t_us + AROUND_US
+    {
+        out.push(e);
+    }
+    Ok(out)
+}
+
+fn say_who(events: &mut [Event], saved: Option<&str>) {
+    for e in events {
+        let t_us = e.t.max(0) as u64 * 1_000_000;
+        // who did it is extra: without it the change is still recorded
+        let Ok(lines) =
+            Live::open_growing(t_us.saturating_sub(AROUND_US)).and_then(|mut src| lines_around(&mut src, t_us))
+        else {
+            continue;
+        };
+        accounts::say_who(e, &lines, |uid| accounts::name_of(saved, uid));
+    }
 }
 
 /// Gives up to `max` entries passing `filter`, oldest first, to `each` until it returns false.
@@ -612,6 +658,7 @@ struct Out {
     said_own_only: bool,
     /// Where new OOM kills are announced.
     kills: Option<Handle>,
+    opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
     forget: Arc<AtomicI64>,
 }
@@ -622,11 +669,24 @@ impl Out {
         if events.is_empty() && *state == self.saved && error.is_none() {
             return Ok(());
         }
+        let mut r = record(&events, state, error);
+        // far larger than the rest, so written only when they changed
+        if let Some(rows) = r["state"].as_object_mut() {
+            if state.accounts == self.saved.accounts {
+                rows.remove("accounts");
+            }
+            if state.ports == self.saved.ports {
+                rows.remove("ports");
+            }
+        }
         self.tx
-            .send(record(&events, state, error))
+            .send(r)
             .map_err(|_| anyhow!("the database writer has stopped"))?;
         for kill in events.iter().filter(|e| e.kind == "oom") {
             self.kills.iter().for_each(|h| h.kill(kill));
+        }
+        for port in events.iter().filter(|e| e.kind == "port") {
+            self.opened.iter().for_each(|h| h.port(port));
         }
         self.saved = state.clone();
         Ok(())
@@ -638,6 +698,7 @@ pub fn spawn(
     state: State,
     events_days: u32,
     kills: Option<Handle>,
+    opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
     forget: Arc<AtomicI64>,
 ) {
@@ -646,6 +707,7 @@ pub fn spawn(
         saved: state,
         said_own_only: false,
         kills,
+        opened,
         kernel_error,
         forget,
     };
@@ -712,6 +774,12 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     rec.start(&mut src, from_us)?;
     let mut packages = Packages::new(log_dir);
     let mut packages_due = Instant::now();
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let mut watch = Watch::new(Path::new("/"), &home, unsafe { libc::geteuid() });
+    let mut accounts_due = Instant::now();
+    let mut ports = ports::Watch::new(Sys::host());
+    let mut ports_due = Instant::now();
     // Set once caught up and following on a handle restricted to the files that can still grow.
     let mut following: Option<Vec<(PathBuf, u64)>> = None;
     let dirs = journal_dirs();
@@ -746,6 +814,19 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
         if Instant::now() >= packages_due {
             events.extend(packages.poll(&mut rec.state, from_us));
             packages_due = Instant::now() + PACKAGES_EVERY;
+        }
+        if Instant::now() >= accounts_due {
+            let mut found = watch.poll(&mut rec.state.accounts, SystemTime::now());
+            say_who(&mut found, rec.state.accounts.as_deref());
+            events.extend(found);
+            accounts_due = Instant::now() + ACCOUNTS_EVERY;
+        }
+        if Instant::now() >= ports_due {
+            let accounts = rec.state.accounts.as_deref();
+            events.extend(ports.read(&mut rec.state.ports, unix_now() as i64, |uid| {
+                accounts::name_of(accounts, uid)
+            }));
+            ports_due = Instant::now() + PORTS_EVERY;
         }
         out.send(events, &rec.state, None)?;
         change = Change::Nothing;
@@ -943,6 +1024,65 @@ mod tests {
             .unwrap();
         run(&mut db, &mut src, 10_000);
         assert_eq!(rows(&db), first);
+    }
+
+    #[test]
+    fn what_was_last_seen_survives_a_restart_and_is_written_only_when_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            kills: None,
+            opened: None,
+            kernel_error: Arc::default(),
+        };
+        let state = State {
+            accounts: Some("{}".into()),
+            ports: Some("[]".into()),
+            ..State::default()
+        };
+        let change = Event {
+            t: 100,
+            kind: "account".into(),
+            key: "added:bo:".into(),
+            boot_id: None,
+            summary: "New account bo".into(),
+            data: json!({}),
+        };
+        out.send(vec![change], &state, None).unwrap();
+        let first = rx.recv().unwrap();
+        db.write(&first).unwrap();
+        let later = State {
+            cursor: Some("c1".into()),
+            ..state.clone()
+        };
+        out.send(Vec::new(), &later, None).unwrap();
+        let second = rx.recv().unwrap();
+        assert_eq!(second["state"].get("accounts"), None, "not written again");
+        assert_eq!(second["state"].get("ports"), None);
+        db.write(&second).unwrap();
+        db.write(&first).unwrap();
+        assert_eq!(
+            State::from_rows(&db.events_state().unwrap()).accounts,
+            state.accounts,
+            "and not deleted"
+        );
+        assert_eq!(State::from_rows(&db.events_state().unwrap()).ports, state.ports);
+        assert_eq!(db.events("account", 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn who_did_it_is_looked_for_within_a_minute_of_the_change() {
+        let mut src = Fake::default();
+        for t in [30, 150, 300] {
+            src.add(t, &[("SYSLOG_FACILITY", "10")]);
+        }
+        src.add(150, &[("SYSLOG_FACILITY", "3")]);
+        let lines = lines_around(&mut src, 200 * S).unwrap();
+        assert_eq!(lines.iter().map(|e| e.t_us / S).collect::<Vec<_>>(), [150]);
     }
 
     #[test]

@@ -43,6 +43,10 @@ pub struct Listener {
     pub holders: Vec<Holder>,
 }
 
+pub fn reachable(address: IpAddr) -> bool {
+    !address.to_canonical().is_loopback()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     pub pid: u32,

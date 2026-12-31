@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Params, params};
 use serde_json::Value;
 
 use crate::data::history::History;
-use crate::ui::context::Link;
+use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 use crate::ui::theme::Theme;
 
@@ -20,8 +20,12 @@ pub enum Kind {
     UncleanEnd,
     Oom,
     Alert,
+    /// A second account with UID 0, or a new SSH key.
+    AccountRisk,
     RestartLoop,
     UnitFailed,
+    Port,
+    Account,
     Packages,
     /// Read from the journal and the adapters' counters for the Network screen, never stored.
     LinkDrop,
@@ -41,6 +45,9 @@ impl Kind {
             "unit_failed" => Self::UnitFailed,
             "restart_loop" => Self::RestartLoop,
             "packages" => Self::Packages,
+            "account" if data["severity"] == "warning" => Self::AccountRisk,
+            "account" => Self::Account,
+            "port" => Self::Port,
             "boot" => Self::Boot,
             "boot_end" if data["clean"].as_bool() == Some(false) => Self::UncleanEnd,
             "boot_end" => Self::Shutdown,
@@ -64,6 +71,8 @@ impl Kind {
             Self::RestartLoop => IconName::RefreshCw,
             Self::UnitFailed => IconName::CircleX,
             Self::Packages => IconName::Blocks,
+            Self::Port => IconName::Radio,
+            Self::Account | Self::AccountRisk => IconName::UserCog,
             Self::LinkDrop => IconName::Unplug,
             Self::Boot => IconName::Play,
             Self::Shutdown | Self::Suspend | Self::Resume => IconName::Pause,
@@ -73,8 +82,13 @@ impl Kind {
     pub fn color(self, t: &Theme) -> Hsla {
         match self {
             Self::CriticalAlert | Self::Crash | Self::Oom => t.red,
-            Self::Alert | Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed | Self::LinkDrop => t.orange,
-            Self::Packages => t.blue,
+            Self::Alert
+            | Self::AccountRisk
+            | Self::UncleanEnd
+            | Self::RestartLoop
+            | Self::UnitFailed
+            | Self::LinkDrop => t.orange,
+            Self::Port | Self::Account | Self::Packages => t.blue,
             _ => t.text_secondary,
         }
     }
@@ -86,6 +100,7 @@ pub struct Event {
     pub kind: Kind,
     pub summary: SharedString,
     pub alert: Option<Alert>,
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,12 +123,23 @@ impl Event {
         self.alert.as_ref().is_some_and(|a| !a.active)
     }
 
-    /// Where clicking it leads: the screen for an alert's rule, else the log entry.
+    /// Where clicking it leads: a full disk where it can be cleared, the rest at its time.
     pub fn screen(&self) -> (Tab, Link) {
+        if matches!(self.kind, Kind::Account | Kind::AccountRisk) {
+            return (Tab::Logs, Link::about(Subject::Accounts, self.t_us()));
+        }
+        if let Some(port) = self.port {
+            return (Tab::Network, Subject::Port(port).into());
+        }
+        let charted = |chart: &str| {
+            let subject = Subject::Series(chart.into());
+            (Tab::Explorer, Link::about(subject, self.t_us()))
+        };
         match self.alert.as_ref().map(|a| a.rule.as_str()) {
-            Some("disk_space" | "drive_health" | "drive_temp") => (Tab::Disk, Link::default()),
-            Some("memory") => (Tab::Processes, Link::default()),
-            Some(rule) if rule.starts_with("custom.") => (Tab::Explorer, Link::default()),
+            Some("memory") => charted("memory_used"),
+            Some("drive_temp") => charted("storage_temps"),
+            Some("disk_space") if self.active() => (Tab::Disk, Link::default()),
+            Some(rule) if rule == "disk_space" || rule.starts_with("custom.") => (Tab::Explorer, Link::at(self.t_us())),
             _ => (Tab::Logs, Link::at(self.t_us())),
         }
     }
@@ -126,6 +152,16 @@ pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event
         "SELECT t, kind, summary, data FROM events WHERE t >= ?1 AND t < ?2 ORDER BY t, kind",
         params![from, to],
     )
+}
+
+/// The data of each account or key change in `[from, to)`, with its time.
+pub fn account_changes(history: &History, from: i64, to: i64) -> Result<Vec<(i64, Value)>> {
+    let mut stmt = history
+        .conn()
+        .prepare_cached("SELECT t, data FROM events WHERE kind = 'account' AND t >= ?1 AND t < ?2 ORDER BY t")?;
+    let rows = stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    let parsed = |(t, data): (i64, String)| (t, serde_json::from_str(&data).unwrap_or(Value::Null));
+    Ok(rows.map(|row| row.map(parsed)).collect::<rusqlite::Result<_>>()?)
 }
 
 /// Alerts not yet ended, however long ago they fired.
@@ -179,6 +215,10 @@ fn query(history: &History, sql: &str, params: impl Params) -> Result<Option<Vec
                 kind,
                 summary: summary.into(),
                 alert,
+                port: data["port"]
+                    .as_u64()
+                    .filter(|_| kind == Kind::Port)
+                    .and_then(|p| p.try_into().ok()),
             });
         }
     }
@@ -264,6 +304,7 @@ mod tests {
             kind,
             summary: SharedString::default(),
             alert: None,
+            port: None,
         };
         let events = [
             e(1, Kind::Packages),
@@ -332,12 +373,43 @@ mod tests {
     }
 
     #[test]
+    fn a_new_key_outranks_an_ordinary_account_change_and_both_open_the_accounts_view() {
+        let (_dir, h) = history(&format!(
+            r#"{}INSERT INTO events VALUES
+                (9, 'account', 'a', NULL, 'New account bo', '{{"severity":"normal"}}'),
+                (5, 'account', 'b', NULL, 'New SSH key for ana: x', '{{"severity":"warning"}}')"#,
+            schema::db::SCHEMA
+        ));
+        let events = between(&h, 0, 10).unwrap().unwrap();
+        let rows = worst(&events, &[], 2);
+        assert_eq!(titles(&rows), ["New SSH key for ana: x", "New account bo"]);
+        for row in rows {
+            let (tab, link) = row.screen();
+            assert_eq!((tab, link.subject), (Tab::Logs, Some(Subject::Accounts)));
+        }
+    }
+
+    #[test]
+    fn an_opened_port_is_listed_and_leads_to_that_port_where_it_listens() {
+        let (_dir, h) = history(&format!(
+            r#"{}INSERT INTO events VALUES
+                (5, 'port', 'tcp:8080:x', NULL, 'web opened TCP port 8080 to the network', '{{"port":8080}}')"#,
+            schema::db::SCHEMA
+        ));
+        let events = between(&h, 0, 10).unwrap().unwrap();
+        let rows = worst(&events, &[], 2);
+        assert_eq!(titles(&rows), ["web opened TCP port 8080 to the network"]);
+        let (tab, link) = rows[0].screen();
+        assert_eq!((tab, link.subject), (Tab::Network, Some(Subject::Port(8080))));
+    }
+
+    #[test]
     fn an_alert_opens_the_screen_for_its_rule() {
         for (rule, tab) in [
             ("disk_space", Tab::Disk),
-            ("drive_health", Tab::Disk),
-            ("drive_temp", Tab::Disk),
-            ("memory", Tab::Processes),
+            ("drive_health", Tab::Logs),
+            ("drive_temp", Tab::Explorer),
+            ("memory", Tab::Explorer),
             ("custom.cpu-hot", Tab::Explorer),
         ] {
             let (_dir, h) = alert_rows(&format!(
@@ -345,6 +417,13 @@ mod tests {
             ));
             assert_eq!(active_alerts(&h).unwrap()[0].screen().0, tab, "{rule}");
         }
+    }
+
+    #[test]
+    fn a_disk_that_was_full_opens_at_that_time_and_one_that_is_full_where_it_can_be_cleared() {
+        let (_dir, h) = alert_rows(r#"(1, 'alert', 'a', 'b', 't', '{"rule":"disk_space","ended":5}')"#);
+        let (tab, link) = between(&h, 0, 10).unwrap().unwrap()[0].screen();
+        assert_eq!((tab, link.at_us), (Tab::Explorer, Some(1_000_000)));
     }
 
     #[test]

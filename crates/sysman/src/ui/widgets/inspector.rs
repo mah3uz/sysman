@@ -8,6 +8,7 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::trend::TrendChart;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::heading;
@@ -85,11 +86,10 @@ pub fn title(
         )
         .child(div().flex_1())
         .child(
-            Button::new("inspector-close")
+            named(Button::new("inspector-close"), "Close (Esc)")
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::X))
-                .tooltip("Close (Esc)")
                 .on_click(move |_, window, cx| on_close(window, cx)),
         )
 }
@@ -113,7 +113,7 @@ pub fn state_line(
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .font_weight(t.weight_semibold)
                 .child(word.into()),
         )
@@ -182,11 +182,10 @@ pub fn copyable(id: &'static str, label: &str, value: Option<String>, absent: &s
                 .child(div().flex_1())
                 .when_some(value.clone(), |d, value| {
                     d.child(
-                        Button::new(id)
+                        named(Button::new(id), format!("Copy {}", label.to_lowercase()))
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Copy))
-                            .tooltip(format!("Copy {}", label.to_lowercase()))
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.clone()))
                             }),
@@ -249,14 +248,19 @@ pub fn outcome(outcome: Outcome, cx: &App) -> Div {
     match outcome {
         Outcome::Running(text) => line.text_color(t.text_secondary).child(text),
         Outcome::Done(text) => line
-            .text_color(t.green)
+            .text_color(t.ink(t.green))
             .child(Icon::new(IconName::Check).xsmall())
             .child(text),
         Outcome::Failed { title, error } => line
             .flex_col()
             .items_start()
             .gap(rem_px(2.))
-            .child(div().text_color(t.red).font_weight(t.weight_semibold).child(title))
+            .child(
+                div()
+                    .text_color(t.ink(t.red))
+                    .font_weight(t.weight_semibold)
+                    .child(title),
+            )
             .child(caption(error, cx)),
         Outcome::NoAgent { title, command } => line
             .flex_col()

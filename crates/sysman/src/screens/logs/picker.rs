@@ -301,9 +301,9 @@ impl Logs {
             Some(Ok(p)) => says.child(p.reads_as).children(
                 p.notes
                     .into_iter()
-                    .map(|n| div().text_color(Tone::Warning.colour(t)).child(n)),
+                    .map(|n| div().text_color(t.ink(Tone::Warning.colour(t))).child(n)),
             ),
-            Some(Err(why)) => says.child(div().text_color(Tone::Bad.colour(t)).child(why)),
+            Some(Err(why)) => says.child(div().text_color(t.ink(Tone::Bad.colour(t))).child(why)),
             None => says,
         };
         panel

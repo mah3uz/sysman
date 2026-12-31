@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 
 pub mod actions;
+pub mod ask;
 pub mod context;
 pub mod keys_sheet;
 pub mod palette;
@@ -131,6 +132,7 @@ gpui_kit_assets::icon_assets!(
         Archive,
         FileCode,
         ScrollText,
+        MessageCircleQuestionMark,
     ]
 );
 

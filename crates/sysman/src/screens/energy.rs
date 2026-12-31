@@ -1011,7 +1011,7 @@ fn reading_row(
                 .flex()
                 .justify_end()
                 .font_features(t.numbers.clone())
-                .text_color(colour)
+                .text_color(t.ink(colour))
                 .child(value.into()),
         )
 }
@@ -1077,7 +1077,7 @@ impl Energy {
                     )
                     .child(caption(subtitle, cx))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -1581,7 +1581,7 @@ impl Energy {
                             .child(div().text_color(t.text_secondary).child("Charge"))
                             .child(div().flex_1())
                             .when(a.charging, |d| {
-                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.green))
+                                d.child(Icon::new(IconName::Zap).xsmall().text_color(t.ink(t.green)))
                             })
                             .child(
                                 Icon::new(if a.charging {
@@ -1590,7 +1590,7 @@ impl Energy {
                                     a.level.map_or(IconName::Battery, Level::icon)
                                 })
                                 .small()
-                                .text_color(colour),
+                                .text_color(t.ink(colour)),
                             )
                             .child(
                                 div()
@@ -1643,7 +1643,7 @@ impl Energy {
                             .text_size(rem_px(22.))
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(colour)
+                            .text_color(t.ink(colour))
                             .child(health.map_or("–".into(), |h| format!("{h:.0}%"))),
                     )
                     .child(caption("max capacity", cx)),

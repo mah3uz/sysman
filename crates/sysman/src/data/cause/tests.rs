@@ -633,3 +633,23 @@ fn only_devices_that_are_useless_without_a_driver_are_said_to_lack_one() {
         "no command lifts a hardware switch: {radio:?}"
     );
 }
+
+#[test]
+fn words_about_a_moment_are_answered_from_that_time_and_not_from_now() {
+    let asked = fixture("what_is_wrong_with_this_computer_when_a_service_began_to_fail_today");
+    let started = asked.unit.iter().filter_map(|u| u.since_us).max().unwrap();
+    let world = Arc::new(on(asked));
+    let blamed = |start: Start| {
+        let answer = find_with(
+            world.clone(),
+            &Areas::built_in(),
+            &start,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        answer.causes.iter().any(|c| c.label == "night-copy.service")
+    };
+    let words = "something is wrong".to_owned();
+    assert!(blamed(Start::Words(words.clone())));
+    assert!(!blamed(Start::WordsAt(words, started - 5 * 86_400_000_000)));
+}

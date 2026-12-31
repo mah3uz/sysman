@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, accesskit::Toggled, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::Selectable;
 
 use crate::ui::theme::{rem_px, theme};
@@ -89,6 +90,7 @@ fn build<T: Clone + PartialEq + 'static>(
     let t = theme(cx);
     div()
         .id(id.clone())
+        .when(tab_stop, |d| d.role(Role::RadioGroup))
         .flex()
         .flex_row()
         .p(px(2.))
@@ -99,8 +101,14 @@ fn build<T: Clone + PartialEq + 'static>(
         .children(options.into_iter().enumerate().map(|(i, (value, label))| {
             let on_select = on_select.clone();
             let selected = value == *current;
+            let label: SharedString = label.into();
+            // a lone segment only opens a popover, so it is a button and no choice among others
+            let role = if tab_stop { Role::RadioButton } else { Role::Button };
             div()
                 .id(ElementId::NamedInteger(format!("{id}").into(), i as u64))
+                .role(role)
+                .aria_label(label.clone())
+                .aria_toggled(if selected { Toggled::True } else { Toggled::False })
                 .h(rem_px(20.))
                 .px(rem_px(8.))
                 .flex()
@@ -113,7 +121,47 @@ fn build<T: Clone + PartialEq + 'static>(
                     d.text_color(t.text_secondary).hover(|d| d.text_color(t.text))
                 })
                 .when(tab_stop, |d| ring(d, if selected { t.text } else { t.blue }))
-                .child(label.into())
+                .child(label)
                 .on_click(move |_, window, cx| on_select(value.clone(), window, cx))
+                .test_support()
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, TestAppContext};
+
+    use super::*;
+    use crate::ui::theme::{Appearance, TextSize, install};
+    use crate::ui::widgets::met;
+
+    struct Switch;
+
+    impl gpui::Render for Switch {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            segmented("side", [(false, "Above"), (true, "Below")], &true, |_, _, _| {}, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn the_chosen_segment_says_so_and_not_only_by_its_fill(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Switch);
+        let mut told: Vec<(String, Option<Role>, Option<bool>)> = met(cx)
+            .iter()
+            .map(|e| (e.label().unwrap_or_default().to_owned(), e.role(), e.checked()))
+            .collect();
+        told.sort_by(|a, b| a.0.cmp(&b.0));
+        let radio = Some(Role::RadioButton);
+        assert_eq!(
+            told,
+            [
+                ("Above".to_owned(), radio, Some(false)),
+                ("Below".to_owned(), radio, Some(true)),
+            ]
+        );
+    }
 }

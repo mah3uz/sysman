@@ -373,7 +373,12 @@ impl Explorer {
                     .child(stepper("goto-plus", IconName::ChevronUp, 1)),
             )
             .when(!valid, |d| {
-                d.child(div().text_size(t.small_caption).text_color(t.red).child("Use HH:MM"))
+                d.child(
+                    div()
+                        .text_size(t.small_caption)
+                        .text_color(t.ink(t.red))
+                        .child("Use HH:MM"),
+                )
             });
 
         let target = goto.at().and_then(|at| timestamp(at, &tz));

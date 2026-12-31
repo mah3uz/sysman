@@ -1,7 +1,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use gpui::{ClipboardItem, Context, IntoElement, ParentElement, Styled, Task, Window, div};
+use gpui::{AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, Task, Window, div};
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_kit_assets::IconName;
@@ -10,11 +10,16 @@ use journal::categories::source;
 use journal::findings::FindingKind;
 
 use super::export::{self, fields_json, text_line};
-use super::{Inspected, Logs, inspector, model};
+use super::{Inspected, Logs, inspector, model, read_entry};
+use crate::data::open_files::start_time;
 #[cfg(test)]
 use crate::data::systemd::Ran;
 use crate::data::systemd::{Runner, System};
+use crate::ui::ask;
+use crate::ui::context::{self, Link, Subject};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::views::View;
 use crate::ui::widgets::inspector::{Outcome, action, actions, outcome, outcome_box};
 use crate::ui::widgets::text_sheet::{self, Head};
 
@@ -113,6 +118,20 @@ pub(super) fn restart_target(kind: Option<FindingKind>, e: &Entry, uid: u32) -> 
     restartable_unit(&target.unit).then_some(target)
 }
 
+/// The service an entry is from or about, unless it is another user's own, which Services cannot show.
+fn service_of(e: &Entry, me: u32) -> Option<(String, bool)> {
+    let manager = e.get("_PID") == Some("1");
+    let named = [
+        (e.get("USER_UNIT"), true),
+        (e.get("UNIT").filter(|_| manager), false),
+        (e.get("_SYSTEMD_USER_UNIT"), true),
+        (e.get("_SYSTEMD_UNIT"), false),
+    ];
+    let (name, user) = named.into_iter().find_map(|(name, user)| Some((name?, user)))?;
+    let other = user && e.get("_UID").and_then(|u| u.parse().ok()) != Some(me);
+    (name.ends_with(".service") && !other).then(|| (name.to_string(), user))
+}
+
 pub(super) fn sudo_restart(unit: &str) -> String {
     format!("sudo systemctl restart {unit}")
 }
@@ -187,7 +206,53 @@ pub(super) fn is_crash(e: &Entry) -> bool {
     e.get("COREDUMP_PID").is_some()
 }
 
+/// What a question about an entry takes with it.
+pub(crate) fn entry_subject(e: &Entry, message: &str, me: u32) -> Subject {
+    // the handler's unit is named after the one dump
+    let handler = e.get("SYSLOG_IDENTIFIER").filter(|_| is_crash(e));
+    let from = handler.map_or_else(|| source(e).to_string(), str::to_owned);
+    Subject::Entry {
+        message: message.to_owned().into(),
+        source: from.to_string().into(),
+        // a crash is logged by the dump's handler, which is not what failed
+        unit: service_of(e, me).filter(|_| !is_crash(e)),
+        pid: e.get("_PID").and_then(|p| p.parse().ok()),
+    }
+}
+
 impl Logs {
+    pub(super) fn ask_row(&mut self, row: u32, cx: &mut Context<Self>) {
+        let Some((t_us, from)) = self
+            .scan
+            .index()
+            .row(row)
+            .map(|r| (r.t_us, self.scan.index().name(r.source).to_string()))
+        else {
+            return;
+        };
+        let (scan, fetcher, stop) = (self.scan.clone(), self.fetcher.clone(), self.stop.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_entry(scan, &fetcher, row, &stop) });
+        cx.spawn(async move |_, cx| {
+            let read = task.await;
+            let message = inspector::full_message(&read);
+            let subject = match (&read.entry, &read.transaction) {
+                (Some(e), _) => Some(entry_subject(e, &message, unsafe { libc::getuid() })),
+                (None, Some(_)) => Some(Subject::Entry {
+                    message: message.into(),
+                    source: from.into(),
+                    unit: None,
+                    pid: None,
+                }),
+                // gone from the journal, its time is still worth asking about
+                (None, None) => None,
+            };
+            cx.update(|cx| ask::ask_about(subject, Some(t_us), cx));
+        })
+        .detach();
+    }
+
     /// The inspector's actions for the selected entry, under its message.
     pub(super) fn actions(&self, i: &Inspected, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -221,8 +286,14 @@ impl Logs {
             .as_deref()
             .and_then(|e| restart_target(kind, e, unsafe { libc::getuid() }));
         let crash = i.entry.as_deref().filter(|e| is_crash(e)).cloned();
+        let links = i.entry.as_deref().map(|e| self.entry_links(e));
         let restarting = self.restart.as_ref().filter(|(r, _)| *r == row).map(|(_, s)| s.clone());
         let buttons = actions()
+            .child(
+                action("logs-ask", ask::ICON, ask::LABEL)
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_row(row, cx))),
+            )
+            .children(links.into_iter().flatten())
             .child(copy("logs-copy", "Copy", IconName::Copy, text, cx))
             .children(
                 i.entry
@@ -310,6 +381,35 @@ impl Logs {
         div().flex().flex_col().gap(rem_px(6.)).child(buttons).children(status)
     }
 
+    /// The buttons to what an entry is about.
+    fn entry_links(&self, e: &Entry) -> Vec<AnyElement> {
+        let t_us = e.t_us;
+        let go = |id: &'static str, icon: IconName, label: &'static str, to: (Tab, Link)| {
+            let (tab, link) = to;
+            action(id, icon, label)
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                .into_any_element()
+        };
+        let mut out = Vec::new();
+        if let Some(pid) = e.get("_PID").and_then(|p| p.parse::<u32>().ok()) {
+            let comm = e.get("_COMM").unwrap_or_default().to_string();
+            let button = action("logs-process", IconName::List, "Process").on_click(move |_, _, cx| {
+                let (tab, link) = context::logged_process(&comm, pid, t_us, start_time(pid));
+                navigate(tab, View::Main, link, cx)
+            });
+            out.push(button.into_any_element());
+        }
+        if let Some((name, user)) = service_of(e, unsafe { libc::getuid() }) {
+            let to = context::logged_unit(&name, user, t_us);
+            out.push(go("logs-service", IconName::Layers, "Service", to));
+        }
+        if let Some(uid) = e.get("_UID").and_then(|u| u.parse().ok()) {
+            let to = context::logged_user(&self.person(uid), t_us);
+            out.push(go("logs-user", IconName::User, "This user", to));
+        }
+        out
+    }
+
     fn copied_feedback(&mut self, row: u32, which: &'static str, cx: &mut Context<Self>) {
         self.copied = Some((row, which));
         cx.notify();
@@ -391,6 +491,27 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    #[test]
+    fn a_question_about_an_entry_takes_its_writer_along() {
+        let e = entry(&[
+            ("_SYSTEMD_UNIT", "bluetooth.service"),
+            ("SYSLOG_IDENTIFIER", "bluetoothd"),
+            ("_PID", "712"),
+        ]);
+        let expected = Subject::Entry {
+            message: "Failed to set mode".to_owned().into(),
+            source: "bluetooth".to_owned().into(),
+            unit: Some(("bluetooth.service".into(), false)),
+            pid: Some(712),
+        };
+        assert_eq!(entry_subject(&e, "Failed to set mode", 1000), expected);
+        let dumped = entry(&[("_SYSTEMD_UNIT", "systemd-coredump@1.service"), ("COREDUMP_PID", "7")]);
+        let Subject::Entry { unit, .. } = entry_subject(&dumped, "dumped core", 1000) else {
+            panic!()
+        };
+        assert_eq!(unit, None, "the handler of the dump is not what crashed");
     }
 
     #[test]
@@ -549,5 +670,24 @@ mod tests {
         let e = entry(&[("MESSAGE", "boom"), ("_PID", "7")]);
         let json: BTreeMap<String, String> = serde_json::from_str(&fields_json(&e)).unwrap();
         assert_eq!(json["_PID"], "7");
+    }
+
+    #[test]
+    fn an_entry_leads_to_the_service_it_is_from_or_about_and_to_no_other_users() {
+        let of = |fields: &[(&str, &str)]| service_of(&entry(fields), 1000);
+        let named = |name: &str, user| Some((name.to_string(), user));
+        let ran = [("_PID", "9"), ("_UID", "0"), ("_SYSTEMD_UNIT", "cups.service")];
+        assert_eq!(of(&ran), named("cups.service", false));
+        let about = [("_PID", "1"), ("UNIT", "cups.service"), ("_SYSTEMD_UNIT", "init.scope")];
+        assert_eq!(of(&about), named("cups.service", false));
+        let mine = [
+            ("_UID", "1000"),
+            ("_SYSTEMD_USER_UNIT", "pipewire.service"),
+            ("_SYSTEMD_UNIT", "user@1000.service"),
+        ];
+        assert_eq!(of(&mine), named("pipewire.service", true));
+        let theirs = [("_UID", "1001"), ("_SYSTEMD_USER_UNIT", "pipewire.service")];
+        assert_eq!(of(&theirs), None);
+        assert_eq!(of(&[("_SYSTEMD_UNIT", "session-1.scope")]), None);
     }
 }

@@ -1,5 +1,6 @@
 //! The `alerts` thread: records alerts in `history.db` and shows them as desktop notifications.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fmt::Display;
@@ -63,6 +64,7 @@ enum Msg {
     /// What one record changed, written in one transaction so a counter is never saved without its alert.
     Changes(Vec<Change>),
     Kill(Event),
+    Port(Event),
     Test(SyncSender<Result<(), String>>),
     Signal(Message),
 }
@@ -78,6 +80,12 @@ impl Handle {
     pub fn kill(&self, kill: &Event) {
         if unix_now() as i64 - kill.t <= KILL_FRESH_S && self.tx.try_send(Msg::Kill(kill.clone())).is_err() {
             eprintln!("alerts: busy; not announcing: {}", kill.summary);
+        }
+    }
+
+    pub fn port(&self, opened: &Event) {
+        if self.tx.try_send(Msg::Port(opened.clone())).is_err() {
+            eprintln!("alerts: busy; not announcing: {}", opened.summary);
         }
     }
 
@@ -184,7 +192,7 @@ struct Notification {
     body: String,
     urgency: u8,
     /// What Show opens; without one there is no button.
-    screen: Option<&'static str>,
+    screen: Option<Cow<'static, str>>,
     until: Option<Instant>,
 }
 
@@ -193,7 +201,7 @@ struct Sent {
     id: u32,
     /// The unique bus name of the server that gave the id; another server's ids mean other notifications.
     server: String,
-    screen: Option<&'static str>,
+    screen: Option<Cow<'static, str>>,
     token: Option<String>,
 }
 
@@ -301,6 +309,7 @@ impl Worker {
         match msg {
             Msg::Changes(changes) => self.changes(changes),
             Msg::Kill(kill) => self.kill(kill),
+            Msg::Port(opened) => self.port(opened),
             Msg::Test(reply) => {
                 let outcome = self.send(&Notification {
                     key: "test".into(),
@@ -338,7 +347,7 @@ impl Worker {
                                 Severity::Normal => 1,
                                 Severity::Critical => 2,
                             },
-                            screen: Some(screen(&n.alert.rule)),
+                            screen: Some(screen(&n.alert.rule).into()),
                             until: over.then(|| Instant::now() + self.options.one_shot),
                         });
                     }
@@ -370,10 +379,28 @@ impl Worker {
                 title: kill.summary,
                 body: "There was not enough memory for it to keep running.".into(),
                 urgency: 1,
-                screen: Some("logs"),
+                screen: Some("logs".into()),
                 until: Some(Instant::now() + self.options.one_shot),
             });
         }
+    }
+
+    fn port(&mut self, opened: Event) {
+        let text = |k: &str| opened.data[k].as_str().unwrap_or_default();
+        let port = opened.data["port"].as_u64().unwrap_or_default();
+        self.queue(Notification {
+            key: format!("port:{}", opened.key),
+            body: format!(
+                "{} over {}, run by {}. It can be reached from the network unless a firewall stops it.",
+                text("proto").to_uppercase(),
+                text("family"),
+                text("user"),
+            ),
+            title: opened.summary,
+            urgency: 1,
+            screen: Some(format!("port:{port}").into()),
+            until: Some(Instant::now() + self.options.one_shot),
+        });
     }
 
     fn queue(&mut self, n: Notification) {
@@ -470,7 +497,7 @@ impl Worker {
             true => escape(&n.body),
             false => n.body.clone(),
         };
-        let actions: &[&str] = match n.screen {
+        let actions: &[&str] = match &n.screen {
             Some(_) if can("actions") => &["default", "Show", "show", "Show"],
             _ => &[],
         };
@@ -508,7 +535,7 @@ impl Worker {
             key: n.key.clone(),
             id,
             server: server.to_string(),
-            screen: n.screen,
+            screen: n.screen.clone(),
             token: None,
         });
         if self.sent.len() > SENT_KEPT {
@@ -529,7 +556,10 @@ impl Worker {
             sent.token = Some(text);
             return None;
         }
-        let screen = sent.screen.filter(|_| matches!(text.as_str(), "default" | "show"))?;
+        let screen = sent
+            .screen
+            .clone()
+            .filter(|_| matches!(text.as_str(), "default" | "show"))?;
         let token = sent.token.take();
         let owner = self.bus.as_ref()?.call_method(
             Some("org.freedesktop.DBus"),
@@ -542,7 +572,7 @@ impl Worker {
             return None;
         }
         match find_sysman(self.options.exe_dir.as_deref(), std::env::var_os("PATH").as_deref()) {
-            Some(sysman) => (self.options.launch)(show(&sysman, screen, token.as_deref())),
+            Some(sysman) => (self.options.launch)(show(&sysman, &screen, token.as_deref())),
             None => eprintln!("alerts: cannot open the app: no sysman beside sysmand or in PATH"),
         }
         Some(())
@@ -1177,6 +1207,26 @@ mod tests {
             rig.launched.recv_timeout(A_WHILE).is_err(),
             "other actions and ids open nothing"
         );
+    }
+
+    #[test]
+    fn an_opened_port_says_who_and_what_it_means_and_shows_that_port() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let mut opened = kill("tcp:8080:/usr/bin/web", 0, "web opened TCP port 8080 to the network");
+        opened.kind = "port".into();
+        opened.data = json!({"proto": "tcp", "port": 8080, "family": "IPv4", "user": "ana"});
+        rig.handle.port(&opened);
+        let shown = server.next();
+        assert_eq!(shown.title, "web opened TCP port 8080 to the network");
+        assert_eq!(
+            shown.body,
+            "TCP over IPv4, run by ana. It can be reached from the network unless a firewall stops it."
+        );
+        emit(&server.conn, None, "ActionInvoked", shown.id, "show");
+        let argv = rig.launched.recv_timeout(SOON).unwrap();
+        assert_eq!(argv[argv.len() - 2..], ["--open", "port:8080"]);
     }
 
     #[test]

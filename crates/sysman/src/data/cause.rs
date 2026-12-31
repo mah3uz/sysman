@@ -56,9 +56,14 @@ pub enum Thing {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
-    Thing { thing: Thing, at_us: Option<u64> },
+    Thing {
+        thing: Thing,
+        at_us: Option<u64>,
+    },
     Moment(u64),
     Words(String),
+    /// The user's words about a moment.
+    WordsAt(String, u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -299,6 +304,7 @@ fn find_with(
     let moment = match start {
         Start::Moment(t) => Some(*t),
         Start::Thing { at_us, .. } => *at_us,
+        Start::WordsAt(_, t) => Some(*t),
         Start::Words(_) => None,
     };
     let mut gather = Gather::start(machine, moment);
@@ -356,7 +362,7 @@ impl<'a> Look<'a> {
         let mut asked: Vec<usize> = match start {
             Start::Moment(_) => vec![0],
             Start::Thing { thing, .. } => of_thing(&world, thing).into_iter().collect(),
-            Start::Words(text) => {
+            Start::Words(text) | Start::WordsAt(text, _) => {
                 words = words::understand(text, &world, areas);
                 // the small word list is the narrower one: "wifi" is not about a cable
                 let area = words
@@ -388,7 +394,7 @@ impl<'a> Look<'a> {
             }
         };
         let symptom = |s| words.symptoms.contains(&s);
-        if matches!(start, Start::Words(_))
+        if matches!(start, Start::Words(_) | Start::WordsAt(..))
             && (symptom(Symptom::StartUp)
                 || symptom(Symptom::Hot)
                 || (asked.is_empty() && (words.whole || !words.symptoms.is_empty())))
