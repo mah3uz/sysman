@@ -102,7 +102,6 @@ impl Logs {
             )
     }
 
-    /// Over the list, as it says what the list shows.
     pub(super) fn view_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         segmented(

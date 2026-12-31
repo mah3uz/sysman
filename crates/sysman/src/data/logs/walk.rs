@@ -323,7 +323,7 @@ mod tests {
         let around = set_back(&rows);
         assert_eq!(
             around,
-            [2..6],
+            vec![2..6],
             "from the first that is too late to the last that is too early"
         );
         assert_eq!(

@@ -106,7 +106,6 @@ impl Col for Column {
     }
 }
 
-/// What the groups on screen were read for.
 #[derive(Debug, Clone, PartialEq)]
 struct Ask {
     scan: u64,
@@ -127,7 +126,6 @@ enum Line {
     Rest,
 }
 
-/// Stops being read when nothing waits for it.
 struct Reading(Arc<Progress>);
 
 impl Drop for Reading {
@@ -136,7 +134,6 @@ impl Drop for Reading {
     }
 }
 
-/// The filter a group was opened with, and the text to go back to.
 struct Opened {
     pattern: String,
     before: String,
@@ -144,13 +141,11 @@ struct Opened {
 
 pub(super) struct Similar {
     pub on: bool,
-    /// Only the warnings and errors that were not there before the range.
     pub new: bool,
     asked: Option<Ask>,
     reading: Option<Reading>,
     found: Option<Result<Found, String>>,
     stopped: bool,
-    /// How many entries the filter showed when they were read.
     entries: u64,
     since_us: u64,
     sort: (Column, bool),
@@ -458,7 +453,6 @@ impl Logs {
         }
     }
 
-    /// Whether the key did something here.
     pub(super) fn similar_key(&mut self, key: ListKey, cx: &mut Context<Self>) -> bool {
         let at = self.similar.at();
         match (key, at) {
@@ -628,7 +622,6 @@ impl Logs {
         out
     }
 
-    /// What was compared, and with what.
     fn compared_words(&self) -> Option<String> {
         let Some(Ok(Found::New(Some(new)))) = &self.similar.found else {
             return None;
@@ -985,7 +978,6 @@ impl Logs {
             .into_any_element()
     }
 
-    /// One of the messages, and what the row may have had no room for.
     fn group_tip(&self, g: &Group) -> [SharedString; 2] {
         let at = |us| self.at_time(us);
         let facts = match g.count {

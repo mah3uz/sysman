@@ -296,7 +296,6 @@ impl Logs {
     }
 }
 
-/// A line across the list that says what happened between two rows, in red when it is bad.
 pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
     let t = theme(cx);
     let colour = if bad { t.red } else { t.text_tertiary };

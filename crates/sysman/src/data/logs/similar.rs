@@ -22,7 +22,6 @@ const PUBLISH_EVERY: Duration = Duration::from_millis(250);
 const CHUNK: u32 = 4096;
 const CHECK_EVERY: u64 = 256;
 const TEXT_LIMIT: usize = 64 * 1024;
-/// The newest warnings before the time asked about; an older one is not compared with.
 const EARLIER_MAX: u64 = 200_000;
 const DAY_US: u64 = 86_400 * 1_000_000;
 const UPDATES_US: u64 = 90 * DAY_US;
@@ -37,7 +36,6 @@ const STARTS: &str = r"^\s*";
 const ENDS: &str = r"\s*(\n|$)";
 /// As much as the example is sure to hold.
 const PATTERN_WORDS: usize = 20;
-/// How the parts of a [`Group::pattern`] read, in the order to look for them.
 pub const READS: [(&str, &str); 8] = [
     (STARTS, ""),
     (ENDS, ""),
@@ -49,17 +47,14 @@ pub const READS: [(&str, &str); 8] = [
     (WORDS, "…"),
 ];
 
-/// Messages that differ only in their numbers, names and paths.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub text: String,
-    /// What stands in `text` for the parts that differ.
     pub marks: Vec<Range<usize>>,
     pub source: String,
     /// Their identifier, which is what a filter calls a source, where they all have the same.
     pub from: Option<String>,
     pub example: String,
-    /// The lowest priority number among them.
     pub worst: u8,
     pub count: u64,
     pub first_us: u64,
@@ -106,7 +101,6 @@ impl Group {
         }
     }
 
-    /// The filter that finds these messages in the list.
     pub fn pattern(&self) -> String {
         // A number can be a whole date, more can follow the last mark, and a trace is known by its first line and last.
         let ways = [
@@ -172,7 +166,6 @@ pub struct Groups {
     /// Messages of more kinds than are told apart.
     pub rest: u64,
     pub messages: u64,
-    /// Those that left the journal after the list was read.
     pub gone: u64,
     pub oldest_us: u64,
 }
@@ -254,7 +247,6 @@ impl Grouping {
     }
 }
 
-/// What is known of a reading while it goes on, and the way to stop it.
 #[derive(Default)]
 pub struct Progress {
     pub stop: Stop,
@@ -268,7 +260,6 @@ impl Progress {
         self.done.load(Ordering::Relaxed)
     }
 
-    /// Whether it has come to what was before.
     pub fn is_earlier(&self) -> bool {
         self.earlier.load(Ordering::Relaxed)
     }
@@ -278,7 +269,6 @@ impl Progress {
     }
 }
 
-/// The rows of an index in parts, the newest first.
 pub fn newest_first(len: u32) -> Vec<Range<u32>> {
     let parts = len.div_ceil(CHUNK);
     (0..parts)
@@ -315,7 +305,6 @@ struct Earlier {
     patterns: Patterns,
     entries: u64,
     from_us: u64,
-    /// It goes back to where the journal starts.
     whole: bool,
 }
 
@@ -356,7 +345,6 @@ fn earlier(us: u64, p: &Progress) -> Result<Option<Earlier>> {
     Ok(Some(out))
 }
 
-/// The warnings and errors of kinds that were not there before.
 #[derive(Debug, Default)]
 pub struct New {
     pub groups: Groups,
@@ -365,7 +353,6 @@ pub struct New {
     pub to_journal_start: bool,
     /// Some kinds could not be told apart, so there may be more that are new.
     pub incomplete: bool,
-    /// Every package change from a week before to the end.
     pub updates: Vec<Update>,
 }
 
@@ -397,7 +384,6 @@ fn compared(now: &Grouping, before: Earlier) -> New {
     }
 }
 
-/// Packages changed together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub from_us: u64,

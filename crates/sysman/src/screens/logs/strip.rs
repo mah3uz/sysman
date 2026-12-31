@@ -79,7 +79,6 @@ fn places(before: &[Option<String>; PARTS], now: &[&str]) -> [Option<usize>; PAR
     out
 }
 
-/// How far a reading is, along the bottom of what is above its results.
 pub(super) fn progress_line(fraction: f32, t: &Theme) -> Div {
     div()
         .absolute()
