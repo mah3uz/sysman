@@ -10,6 +10,8 @@ use journal::packages::{Action, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::charts::format;
+pub use crate::data::logs::plain;
+use crate::data::logs::similar::READS;
 use crate::data::logs::{BootEnd, BootSummary, Moment, Query, Scope, Visible};
 use crate::data::why::unescape;
 use crate::ui::widgets::range::Range;
@@ -386,23 +388,6 @@ pub fn transaction_line(t: &Transaction) -> String {
     line
 }
 
-/// The message without terminal colour codes, which some programs write into the journal.
-pub fn plain(message: &str) -> String {
-    let mut out = String::with_capacity(message.len());
-    let mut chars = message.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                while chars.next().is_some_and(|c| !c.is_ascii_alphabetic()) {}
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 const ALIKE_WORDS: usize = 14;
 const ANY_WORD: &str = r"\S+";
 
@@ -424,17 +409,17 @@ pub fn alike(line: &str) -> Option<String> {
     Some(format!("/{}/", words.iter().map(word).collect::<Vec<_>>().join(r"\s+")))
 }
 
-/// How a pattern from [`alike`] reads; any other is left as it was typed.
+/// How a pattern from [`alike`] or of a group of messages reads; any other is left as it was typed.
 pub fn pattern_words(pattern: &str) -> String {
     let inner = pattern.strip_prefix('/').and_then(|p| p.strip_suffix('/'));
-    let Some(inner) = inner.filter(|p| p.contains(r"\s+") || p.contains(ANY_WORD)) else {
+    let made = |p: &&str| p.contains(r"\s+") || p.contains(ANY_WORD) || p.starts_with(r"^\s*");
+    let Some(inner) = inner.filter(made) else {
         return pattern.to_string();
     };
-    let words = inner.split(r"\s+").map(|w| match w {
-        ANY_WORD => "…".to_string(),
-        w => w.replace('\\', ""),
-    });
-    format!("“{}”", words.collect::<Vec<_>>().join(" "))
+    let words = READS
+        .iter()
+        .fold(inner.to_string(), |s, (part, reads)| s.replace(part, reads));
+    format!("“{}”", words.replace('\\', "").trim())
 }
 
 pub fn clock(us: u64, pattern: &str, tz: &TimeZone) -> String {

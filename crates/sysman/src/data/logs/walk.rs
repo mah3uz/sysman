@@ -15,6 +15,16 @@ const READ_ON: usize = 256;
 const READ_ON_CLI: usize = 20_000;
 const STRANGERS: usize = 2000;
 const VALUE_LIMIT: usize = 1 << 20;
+const NAMED: &[&str] = &[
+    "_TRANSPORT",
+    "_SYSTEMD_USER_UNIT",
+    "_SYSTEMD_UNIT",
+    "SYSLOG_IDENTIFIER",
+    "_COMM",
+    "_PID",
+    "MESSAGE",
+    "MESSAGE_ID",
+];
 
 /// The entries a query shows among some rows of a scan, folded repeats included, read in the order of the list.
 pub struct Chosen {
@@ -25,7 +35,7 @@ pub struct Chosen {
 }
 
 pub enum Of {
-    /// Only what names the entry and its message, unless every field was asked for.
+    /// Only what names the entry, its message and what kind it is, unless every field was asked for.
     Entry(Entry),
     Package(Transaction),
     /// It has left the journal since the list was read.
@@ -69,13 +79,19 @@ impl Chosen {
             whole,
             at: None,
             ahead: None,
+            set_back: None,
         };
+        let mut last = 0;
         for ids in self.parts() {
             let ids = self.scan.index().chosen(&self.query, self.hits.as_deref(), ids);
             for id in ids {
                 if stop.is_set() {
                     return Ok(());
                 }
+                if id < last {
+                    walk.ahead = None;
+                }
+                last = id;
                 if let Some(read) = walk.read(id)? {
                     f(read)?;
                 }
@@ -126,6 +142,28 @@ struct Walk<'a> {
     at: Option<usize>,
     /// An entry read while looking for a row that was gone.
     ahead: Option<(usize, Entry)>,
+    set_back: Option<Vec<Range<usize>>>,
+}
+
+/// The rows around each time the clock was set back, whose times alone do not say where in the journal they are.
+fn set_back(rows: &[Row]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = vec![];
+    let mut latest = 0;
+    for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.in_journal()) {
+        if r.t_us < latest && out.last().is_none_or(|o| o.end <= i) {
+            let before = rows[..i].iter().rev().take_while(|b| b.t_us > r.t_us).count();
+            let after = rows[i..].iter().take_while(|a| a.t_us <= latest).count();
+            out.push(i - before..i + after);
+        }
+        latest = latest.max(r.t_us);
+    }
+    out
+}
+
+/// The row to seek to for this one: itself, or the last one before the clock was set back.
+fn seek_from(set_back: &[Range<usize>], id: usize) -> usize {
+    let around = set_back.iter().rev().filter(|r| r.start > 0);
+    around.fold(id, |at, r| if r.contains(&at) { r.start - 1 } else { at })
 }
 
 impl Walk<'_> {
@@ -149,12 +187,12 @@ impl Walk<'_> {
             (Some(entry), _) => Of::Entry(entry),
             (_, Some(t)) => Of::Package(t),
             _ if !row.in_journal() => Of::Gone,
-            _ => self.entry(id as usize, row.t_us)?.map_or(Of::Gone, Of::Entry),
+            _ => self.entry(id as usize)?.map_or(Of::Gone, Of::Entry),
         };
         Ok(Some(read))
     }
 
-    fn entry(&mut self, id: usize, t_us: u64) -> Result<Option<Entry>> {
+    fn entry(&mut self, id: usize) -> Result<Option<Entry>> {
         if self.journal.is_none() {
             let mut journal = super::open_journal().context("The journal could not be opened")?;
             journal.set_filter(&self.scan.scope().filter())?;
@@ -178,17 +216,16 @@ impl Walk<'_> {
         let mut at = match self.at.filter(near) {
             Some(at) => at,
             None => {
-                journal.seek(Seek::Realtime(t_us))?;
                 let index = self.scan.index();
+                let set_back = self.set_back.get_or_insert_with(|| set_back(index.rows()));
+                let from = seek_from(set_back, id);
+                let t_us = index.rows()[from].t_us;
+                journal.seek(Seek::Realtime(t_us))?;
                 let same = |r: &&Row| r.t_us == t_us;
-                id - index.rows()[..id].iter().rev().take_while(same).count()
+                from - index.rows()[..from].iter().rev().take_while(same).count()
             }
         };
-        let fields = if self.whole {
-            Fields::All
-        } else {
-            Fields::Only(IDENTITY_FIELDS)
-        };
+        let fields = if self.whole { Fields::All } else { Fields::Only(NAMED) };
         let mut strangers = 0;
         while strangers < STRANGERS
             && let Some(e) = journal.next(fields)?
