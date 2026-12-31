@@ -1398,9 +1398,12 @@ What `entity` is, which must match exactly:
   `now`, which the scheduler asks when an alert fires, never over any I/O. Whether
   something is critical is noted under the same lock as the decision, so a click
   and an escalation at the same moment have an order.
-- A button on a notification has what it needs in `Sent.about`; `Worker::signal`
-  has already checked the sender, and after a `Quiet::add` the thread's loop
-  closes the notification.
+- **Don't tell me again** on a notification is such an entry for `today`, since
+  a click is easily made by mistake. `Worker::signal` makes it from `Sent.about`,
+  the thread's loop closes the notification, and a quiet one says so with
+  **Undo** as its only button, which removes that entry. When it is refused, the
+  reason is told once. A kill of a program with no name has no such button: it
+  would silence every kill.
 
 ### Delivery
 
@@ -1420,13 +1423,20 @@ What `entity` is, which must match exactly:
   until it changes or a send works. An alert recorded but not yet sent when the
   daemon stops is not sent by the next run, except for a
   [crash](#crashed-apps) and a [power loss](#went-off).
-- One button, **Show**, also the action for clicking the notification. It opens
-  the app on the screen for the rule: Disk for disk and drive rules, Processes
-  for `memory`, Logs for `oom`, `app_crash` and `power_loss`, Explorer for a
-  custom rule. There is no Mute button, since an alert notifies once; muting is
-  in Settings. When the server has no `actions` capability the button is not
-  sent, so the text always stands alone: "/ is almost full. 4.2 GiB left (97% used)."
-- Show runs `sysman --open <screen>` through `systemd-run --user --collect`.
+- Buttons, in the order of use, as some desktops show only the first: **Ask**,
+  **Show**, **Don't tell me again**. Clicking the notification itself is Show,
+  which opens the app on the screen for the rule: Disk for disk and drive rules,
+  Processes for `memory`, Logs for `oom`, Explorer for a custom rule, and Logs
+  at the time for `app_crash` (of the last crash) and `power_loss` (last on).
+  When the server has no `actions` capability no button is sent, so the text
+  always stands alone: "/ is almost full. 4.2 GiB left (97% used)." The test
+  notification has none. Each button acts once.
+- Ask runs `sysman ask --event <kind> <key>`, the row's in `events`, the same
+  way as Show. Nothing of the notification's text is in the arguments; the app
+  reads the row itself. A key of more than 200 bytes or with control characters
+  gets no button, and a `$` in one is doubled, as `systemd-run` would read it as
+  a variable.
+- Show runs `sysman --open <screen>` (`logs:<unix seconds>` for a time) through `systemd-run --user --collect`.
   The app then is not in `sysmand`'s cgroup, so restarting the collector does
   not close it, and it gets the session's display variables, which `sysmand`
   may have started too early to have. The `ActivationToken` signal's token is
