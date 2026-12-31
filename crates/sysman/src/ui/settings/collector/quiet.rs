@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use toml_edit::Item;
 
-use super::super::note_row;
+use super::super::{note_row, revealed};
 use super::CollectorForm;
 use crate::data::live::{self, Conn, Live};
 use crate::ui::theme::{rem_px, theme};
@@ -317,19 +317,19 @@ impl CollectorForm {
         let now = Timestamp::now().as_second();
         let tz = TimeZone::system();
         let t = theme(cx);
-        let rows: Vec<AnyElement> =
-            shown(entries, now)
-                .into_iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    let title = SharedString::from(&e.title);
-                    let undo = e.id.map(|id| {
-                        let list = list.clone();
-                        button(("unquiet", id), "Undo", cx)
-                            .accessibility_label(format!("Undo: {title}"))
-                            .disabled(state.undoing.contains(&id))
-                            .on_click(move |_, _, cx| list.update(cx, |list, cx| list.undo(id, cx)))
-                    });
+        let rows: Vec<AnyElement> = shown(entries, now)
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let title = SharedString::from(&e.title);
+                let undo = e.id.map(|id| {
+                    let list = list.clone();
+                    button(("unquiet", id), "Undo", cx)
+                        .accessibility_label(format!("Undo: {title}"))
+                        .disabled(state.undoing.contains(&id))
+                        .on_click(move |_, _, cx| list.update(cx, |list, cx| list.undo(id, cx)))
+                });
+                let block =
                     div()
                         .id(("quiet", i))
                         .role(Role::Group)
@@ -359,10 +359,10 @@ impl CollectorForm {
                                     div().text_size(t.caption).text_color(t.ink(t.red)).child(line(error))
                                 })),
                         )
-                        .children(undo)
-                        .into_any_element()
-                })
-                .collect();
+                        .children(undo);
+                revealed(format!("quiet-{i}"), block)
+            })
+            .collect();
         if rows.is_empty() {
             return vec![quiet_note(EMPTY.into(), cx)];
         }

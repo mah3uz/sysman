@@ -17,7 +17,7 @@ use sysman_config::modules::{MODULES, Module};
 use sysman_config::{Connections, General, Retention};
 use toml_edit::{Item, Value};
 
-use super::{ROW_LABEL, error_row, footnote, group, group_title, row};
+use super::{ROW_LABEL, error_row, footnote, group, group_title, revealed, row};
 use crate::charts::format::bytes;
 use crate::data::history::{History, db_path};
 use crate::data::live::Live;
@@ -434,7 +434,8 @@ impl CollectorForm {
                     .child(text_field(&state, 150., off, label, cx)),
             )
             .into_any_element();
-        with_error(body, self.invalid.get(&key).cloned(), cx)
+        let body = with_error(body, self.invalid.get(&key).cloned(), cx);
+        revealed(key, body)
     }
 
     /// The Storage tab's editable part: how long each kind is kept, and the limit of them all.
@@ -583,7 +584,9 @@ impl CollectorForm {
         ];
         for module in MODULES {
             out.push(group_title(module_label(module.name), cx).into_any_element());
-            out.push(group(self.module_rows(module, window, cx), cx).into_any_element());
+            // every module has an "Enabled" row, and rows are told apart by their parent's id
+            let rows = group(self.module_rows(module, window, cx), cx);
+            out.push(div().id(module.name).child(rows).into_any_element());
         }
         out
     }

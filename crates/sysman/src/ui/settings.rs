@@ -8,6 +8,7 @@ use gpui::{
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
@@ -484,6 +485,7 @@ impl Settings {
                         this.tab = tab;
                         cx.notify();
                     }))
+                    .test_support()
             }));
         div()
             .flex_shrink_0()
@@ -869,6 +871,12 @@ fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> A
     Revealed { id: label, content }.into_any_element()
 }
 
+/// For a block with controls that is not a [`row`], so it too comes into sight when one of them takes the keys.
+fn revealed(id: impl Into<SharedString>, block: impl IntoElement) -> AnyElement {
+    let content = div().child(block);
+    Revealed { id: id.into(), content }.into_any_element()
+}
+
 fn error_row(text: SharedString, cx: &App) -> AnyElement {
     let t = theme(cx);
     div()
@@ -1009,5 +1017,67 @@ mod reach_tests {
             cx.update(|_, cx| cx.global::<Scrolled>().0.offset().y < px(0.))
         });
         assert!(moved, "a control that has the keys out of sight helps nobody");
+    }
+
+    #[gpui::test]
+    fn what_is_not_a_plain_row_comes_into_sight_too(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        let tab = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("Alerts"))
+            .expect("the tab");
+        cx.simulate_click(tab.bounds().center(), gpui::Modifiers::default());
+        settle(cx);
+        for name in ["The computer went off without shutting down", "Add a rule"] {
+            let view = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| cx.global::<Scrolled>().0.bounds());
+            let seen = (0..80).find_map(|_| {
+                cx.simulate_keystrokes("tab");
+                settle(cx);
+                let all = met(cx);
+                let held = all
+                    .iter()
+                    .find(|e| e.label() == Some(name) && e.focused() == Some(true));
+                held.map(|e| e.bounds())
+            });
+            let (seen, view) = (seen.unwrap_or_else(|| panic!("Tab never reaches {name}")), view(cx));
+            assert!(
+                seen.top() >= view.top() && seen.bottom() <= view.bottom(),
+                "{name} has the keys out of sight: {seen:?} in {view:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn rows_of_the_same_name_do_not_pull_the_page_to_each_other(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.simulate_resize(size(px(860.), px(360.)));
+        cx.update(|_, cx| open(cx));
+        settle(cx);
+        let tab = met(cx)
+            .into_iter()
+            .find(|e| e.label() == Some("Modules"))
+            .expect("the tab");
+        cx.simulate_click(tab.bounds().center(), gpui::Modifiers::default());
+        settle(cx);
+        let mut met_switches = 0;
+        for _ in 0..80 {
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            let view = cx.update(|_, cx| cx.global::<Scrolled>().0.bounds());
+            let all = met(cx);
+            let mut switches = all.iter().filter(|e| e.label() == Some("Enabled"));
+            if let Some(held) = switches.find(|e| e.focused() == Some(true)) {
+                met_switches += 1;
+                let seen = held.bounds();
+                assert!(
+                    seen.top() >= view.top() && seen.bottom() <= view.bottom(),
+                    "a module's switch has the keys out of sight: {seen:?} in {view:?}"
+                );
+            }
+        }
+        assert!(met_switches > 1, "{met_switches}");
     }
 }
