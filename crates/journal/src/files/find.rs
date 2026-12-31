@@ -267,7 +267,7 @@ pub fn sources(options: &Options) -> Listing {
     everywhere(options).finish()
 }
 
-/// `sources` without those that `only_logs` would refuse.
+/// `sources` without those that `only_logs` would refuse, each path once.
 pub fn allowed_sources(options: &Options) -> Listing {
     let mut s = everywhere(options);
     s.siblings();

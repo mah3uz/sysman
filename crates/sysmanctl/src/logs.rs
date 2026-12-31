@@ -1019,11 +1019,12 @@ mod tests {
             "home/alex/.xsession-errors",
             "srv/my jobs/run.log",
             "var/log/shut.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
         ] {
             made.file(path, LOG);
         }
         let shut = made.at("var/log/shut.log");
-        fs::set_permissions(&shut, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
         made.link("home/alex/.cache/x/a.log", KEY);
         made.link("home/alex/shop/storage/logs/b.log", PLAIN);
         made.link("var/log/out.log", "etc/passwd");
@@ -1031,6 +1032,8 @@ mod tests {
         fs::create_dir_all(made.at("home/alex/.cache/y")).unwrap();
         fs::hard_link(made.at("home/alex/.ssh/other"), made.at("home/alex/.cache/y/c.log")).unwrap();
         made.writes(8, 1, PLAIN);
+        // found twice: at its usual place and open in a program
+        made.writes(9, 1, "run/user/1000/hypr/a_1/hyprland.log");
         made.added = vec![made.at("srv/my jobs")];
         let list = |words: &[&str], limit| {
             let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -1045,6 +1048,7 @@ mod tests {
             "home/alex/.local/state/player/player.log",
             "home/alex/.xsession-errors",
             "srv/my jobs/run.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
         ]
         .map(|p| made.at(p).display().to_string());
         good.sort();
