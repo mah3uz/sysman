@@ -4,18 +4,21 @@ use std::net::IpAddr;
 use rusqlite::types::ValueRef;
 
 use super::subject::Who;
-use super::{Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, US, Why, called, has, number};
+use super::{
+    Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, UNNAMED, US, Why, called, has, number,
+};
 use crate::charts::format::{bytes, plural};
 use crate::data::conn_history::{HOUR, MINUTES_S};
+use crate::data::desktop::Behind;
 use crate::data::history::History;
 
 const CHECK_EVERY: u64 = 4096;
 
 struct Owner {
     uid: Option<u32>,
-    /// Its name and its file.
-    program: Option<(String, String)>,
+    program: Option<String>,
     unit: Option<String>,
+    behind: Option<Behind>,
 }
 
 pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Problem> {
@@ -60,11 +63,7 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
         let port: u16 = r.get(4)?;
         let (dir, rx, tx): (String, u64, u64) = (r.get(2)?, number(r, 7)?, number(r, 8)?);
         gather.add(t * US, count, failed, || {
-            let name = owner
-                .program
-                .as_ref()
-                .map(|(name, _)| name.as_str())
-                .or(owner.unit.as_deref());
+            let name = owner.program.as_deref().or(owner.unit.as_deref());
             let other = remote.map_or_else(|| "several addresses".into(), |a| a.to_string());
             let way = if dir == "in" { "from" } else { "to" };
             Mark {
@@ -76,9 +75,9 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
                         remote,
                         port,
                         uid: owner.uid,
-                        program: owner.program.as_ref().map(|(name, _)| name.clone()),
+                        program: owner.program.clone(),
                     }),
-                    program: owner.program.clone(),
+                    behind: owner.behind.clone(),
                     unit: owner.unit.clone(),
                     ..Leads::default()
                 },
@@ -129,8 +128,23 @@ fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> 
             Subject::Process { .. } => false,
         };
         if is {
-            let program = program.map(|(exe, comm)| (called(&comm, &exe).to_owned(), exe));
-            owners.insert(r.get(0)?, Owner { uid, program, unit });
+            let behind = match &program {
+                Some((exe, comm)) => (called(comm, exe) != UNNAMED).then(|| Behind::Program {
+                    name: called(comm, exe).to_owned(),
+                    exe: exe.clone(),
+                }),
+                None => unit.clone().map(Behind::Unit),
+            };
+            let program = program.map(|(exe, comm)| called(&comm, &exe).to_owned());
+            owners.insert(
+                r.get(0)?,
+                Owner {
+                    uid,
+                    program,
+                    unit,
+                    behind,
+                },
+            );
         }
     }
     Ok(owners)

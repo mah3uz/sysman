@@ -39,6 +39,7 @@ use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
 use crate::screens::find::{self, Find};
 use crate::screens::free_space::FreeSpace;
+use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject, free_space};
 use crate::ui::places::{self, Keep};
@@ -381,6 +382,7 @@ impl Disk {
         cx: &mut Context<Self>,
     ) -> Self {
         let kept = kept.unwrap_or_default();
+        Icons::want(cx);
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
@@ -1576,10 +1578,7 @@ impl Disk {
         let top = by_io
             .into_iter()
             .take(TOP_ROWS)
-            .map(|(r, n)| {
-                let instance = (r.pid, r.start_time);
-                (r.comm.clone(), Unit::BytesPerSec.format(n as f64), instance)
-            })
+            .map(|(r, n)| (r, Unit::BytesPerSec.format(n as f64)))
             .collect();
         section(IconName::List, "Top disk processes", cx)
             .child(top_list("disk-top", top, "No disk activity", cx))

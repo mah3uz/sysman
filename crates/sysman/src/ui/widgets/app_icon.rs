@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use appmarks::{CARD_RADIUS_OVER_H, CARD_W_OVER_H, Look, card_svg_of};
 use gpui::{
-    AnyElement, App, Asset, DevicePixels, IntoElement, ParentElement, RenderImage, RenderOnce, Styled, SvgRenderer,
-    SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
+    AnyElement, App, Asset, DevicePixels, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce,
+    Styled, SvgRenderer, SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
 };
 use gpui_component::Icon;
 use gpui_kit_assets::IconName;
@@ -69,6 +69,12 @@ pub fn who_icon(who: Option<Who>, icons: &IconIndex, height: f32) -> AnyElement 
     }
 }
 
+/// Beside an icon that tells a state, where a card with only a glyph on it would say nothing.
+pub fn known_icon(who: Who, icons: &IconIndex, height: f32) -> Option<AnyElement> {
+    let look = icons.who(who);
+    (look != Shown::Nothing).then(|| card(look, IconName::AppWindow, height))
+}
+
 /// Where there is no program or it isn't known.
 pub fn no_app_icon(glyph: IconName, height: f32) -> AnyElement {
     card(Shown::Nothing, glyph, height)
@@ -100,11 +106,12 @@ impl RenderOnce for AppIcon {
         let width = (height * CARD_W_OVER_H).round();
         let inner = (height * ICON).round();
         let place = |w: f32, h: f32| div().flex_shrink_0().w(px(w / scale)).h(px(h / scale));
+        let card = || place(width, height).debug_selector(|| "card".into());
         let mut draw = |what, w, h| window.use_asset::<Drawn>(&Drawing(what, [w as u32, h as u32]), cx);
         let inside = match self.shown {
             Shown::Card(look) => {
                 let drawn = draw(What::Card(look), width, height).flatten();
-                return place(width, height).children(drawn.map(|drawn| img(drawn).size_full()));
+                return card().children(drawn.map(|drawn| img(drawn).size_full()));
             }
             Shown::Icon(path) => match draw(What::Icon(path), inner, inner) {
                 Some(None) => None,
@@ -119,7 +126,7 @@ impl RenderOnce for AppIcon {
                 .text_color(t.faint)
                 .into_any_element()
         };
-        place(width, height)
+        card()
             .flex()
             .items_center()
             .justify_center()

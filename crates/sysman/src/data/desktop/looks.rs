@@ -5,6 +5,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use appmarks::Look;
 use schema::processes::Process;
+use serde_json::Value;
 
 use super::{IconIndex, file_name};
 use crate::data::about::{Runs, is_interpreter, script};
@@ -67,6 +68,39 @@ impl<'a> From<&'a Process> for Program<'a> {
 pub enum Who<'a> {
     Program(Program<'a>),
     Unit(&'a str),
+}
+
+/// The program or the service something happened to or came from, kept with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Behind {
+    /// `exe` is empty where only the name is known.
+    Program {
+        name: String,
+        exe: String,
+    },
+    Unit(String),
+}
+
+impl Behind {
+    pub fn who(&self) -> Who<'_> {
+        match self {
+            Self::Program { name, exe } => Who::Program(Program::file(name, exe)),
+            Self::Unit(name) => Who::Unit(name),
+        }
+    }
+
+    /// As an event of the collector's has it.
+    pub fn of(data: &Value) -> Option<Self> {
+        let text = |name: &str| data[name].as_str().filter(|text| !text.is_empty());
+        let exe = text("exe").or(text("program"));
+        match text("comm").or(exe.map(file_name)) {
+            Some(name) => Some(Self::Program {
+                name: name.to_owned(),
+                exe: exe.unwrap_or_default().to_owned(),
+            }),
+            None => text("unit").map(|unit| Self::Unit(unit.to_owned())),
+        }
+    }
 }
 
 struct Known {

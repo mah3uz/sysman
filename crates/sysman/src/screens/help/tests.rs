@@ -497,7 +497,11 @@ fn what_sysman_noticed_leads_to_an_answer_or_to_the_screen_that_has_it() {
         text: "x".into(),
         target,
     };
-    let times = || Target::Times { from_us: 1, to_us: 2 };
+    let times = || Target::Times {
+        from_us: 1,
+        to_us: 2,
+        behind: None,
+    };
     let now = Now {
         items: vec![
             item(Kind::Crashes, times()),

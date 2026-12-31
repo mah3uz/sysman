@@ -4,7 +4,7 @@ use std::process::Command;
 
 mod looks;
 
-pub use looks::{Program, Shown, Who};
+pub use looks::{Behind, Program, Shown, Who};
 
 const ICON_SIZE: u32 = 32;
 const ICON_EXTENSIONS: [&str; 2] = ["png", "svg"];

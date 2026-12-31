@@ -16,7 +16,7 @@ use schema::activity::{Activity as Recording, Lost};
 use schema::startup::clean;
 
 use crate::data::conn_history::Problem;
-use crate::data::desktop::{Program, Who};
+use crate::data::desktop::{Behind, Program, Who};
 use crate::data::history::History;
 use crate::data::logs::{self, Stop};
 
@@ -110,8 +110,8 @@ impl Ended {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leads {
-    /// Its name and its file, where the title is a sentence about it.
-    pub program: Option<(String, String)>,
+    /// Whose name the title has where it is a sentence, `None` where nobody knows.
+    pub behind: Option<Behind>,
     pub line: Option<String>,
     /// PID and the second it was seen to start, as `Subject::Process` takes them.
     pub process: Option<(u32, i64)>,
@@ -424,13 +424,9 @@ fn base(path: &str) -> &str {
 
 /// Whose name a mark has, `None` where that isn't known or it is of something else.
 pub fn who(kind: LaneKind, m: &Mark) -> Option<Who<'_>> {
-    match (kind, &m.leads.program, &m.leads.unit) {
-        (LaneKind::Programs, ..) => ran(&m.title, &m.detail).map(Who::Program),
-        (LaneKind::Connections | LaneKind::Crashes, Some((name, exe)), _) => {
-            (name != UNNAMED).then(|| Who::Program(Program::file(name, exe)))
-        }
-        (LaneKind::Connections | LaneKind::Crashes, None, Some(unit)) => Some(Who::Unit(unit)),
-        _ => None,
+    match kind {
+        LaneKind::Programs => ran(&m.title, &m.detail).map(Who::Program),
+        _ => m.leads.behind.as_ref().map(Behind::who),
     }
 }
 

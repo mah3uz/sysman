@@ -223,6 +223,7 @@ mod tests {
             summary,
             alert,
             port: None,
+            behind: None,
         }
         .screen()
     }
@@ -245,7 +246,11 @@ mod tests {
             kind: NowKind::FailedSignIns,
             severity: Severity::Advisory,
             text: String::new(),
-            target: Target::Times { from_us: 1, to_us: US },
+            target: Target::Times {
+                from_us: 1,
+                to_us: US,
+                behind: None,
+            },
         };
         let table: Vec<Row> = vec![
             (

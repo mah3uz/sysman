@@ -6,15 +6,19 @@ use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Item, Now, Verdict};
+use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{Link, free_space};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::inspector::action;
-use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::link_line::{glyph, link_line_of};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::footnote_said;
+
+const CARD: f32 = 16.;
 
 pub fn verdict(verdict: Verdict) -> (IconName, Tone, &'static str) {
     match verdict {
@@ -30,7 +34,9 @@ pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx:
     let name = tone
         .word()
         .map_or_else(|| item.text.clone(), |word| format!("{word}: {}", item.text));
-    link_line(id, item.kind.icon(), tone.colour(theme(cx)), item.text.clone(), cx)
+    let state = glyph(item.kind.icon(), tone.colour(theme(cx)), cx);
+    let card = item.who().and_then(|who| known_icon(who, &Icons::index(cx), CARD));
+    link_line_of(id, [state].into_iter().chain(card), item.text.clone(), cx)
         .aria_label(name)
         .on_click(move |_, _, cx| ask::follow((tab, link.clone()), cx))
 }
@@ -99,4 +105,60 @@ pub fn reading(cx: &App) -> Div {
         .gap(rem_px(8.))
         .child(spinner(cx))
         .child(footnote_said("Reading what needs attention…", cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext, Window, px};
+
+    use super::*;
+    use crate::data::insights::Severity;
+    use crate::data::now::{Kind, Target};
+    use crate::ui::theme::{Appearance, TextSize, install};
+    use crate::ui::widgets::{met, nameless};
+
+    struct One(Item);
+
+    impl Render for One {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().child(line("line", &self.0, (Tab::Services, Link::default()), cx).test_support())
+        }
+    }
+
+    #[gpui::test]
+    fn the_card_of_a_service_does_not_take_the_place_of_what_tells_that_it_failed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let of = |name: &str| {
+            One(Item {
+                kind: Kind::FailedUnit,
+                severity: Severity::Warning,
+                text: format!("{name} has failed"),
+                target: Target::Unit {
+                    name: name.to_owned(),
+                    user: false,
+                },
+            })
+        };
+        let (view, cx) = cx.add_window_view(|_, _| of("docker.service"));
+        cx.run_until_parked();
+        let state = cx.debug_bounds("state").expect("the state is told by its icon");
+        let card = cx.debug_bounds("card").expect("and the service by its card");
+        assert!(state.right() < card.left() && card.size.height == px(16.));
+        let all = met(cx);
+        assert_eq!(nameless(&all), [] as [String; 0]);
+        assert!(
+            all.iter()
+                .any(|e| e.label() == Some("Warning: docker.service has failed"))
+        );
+
+        view.update(cx, |one, cx| {
+            *one = of("made-up.service");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("state").is_some() && cx.debug_bounds("card").is_none());
+    }
 }

@@ -204,6 +204,7 @@ mod tests {
             summary: "/ is almost full".into(),
             alert: None,
             port: None,
+            behind: None,
         };
         let watch = cx.update(shared);
         watch.update(cx, |watch, cx| watch.ask(EVERY, cx));
