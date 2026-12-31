@@ -10,12 +10,14 @@ use rustix::fs::{
     flistxattr, fremovexattr, fstat, openat, openat2, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
+use sha2::{Digest, Sha256};
 
 use super::act::Wanted;
 
 const FILE_BYTES: usize = 1 << 20;
 
 pub(super) const CHANGED: &str = "The file has changed since you were asked, so it was left as it is.";
+pub(super) const CHANGED_SINCE: &str = "It was changed or removed since then, so it was left as it is.";
 const NOT_AS_SAID: &str = "The file does not hold what the request says is in it now.";
 const MOVED: &str = "The folder of this file has changed since you were asked, so the file was left as it is.";
 const ANOTHER_WAY: &str = "The request says two different things about what would be in the file.";
@@ -43,6 +45,62 @@ struct Was {
     text: String,
     mode: RawMode,
     group: u32,
+}
+
+impl Was {
+    fn mark(&self) -> Mark {
+        Mark {
+            sum: sum(&self.text),
+            mode: self.mode,
+            group: self.group,
+        }
+    }
+}
+
+/// To know a file again without keeping what it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    sum: [u8; 32],
+    mode: RawMode,
+    group: u32,
+}
+
+pub(super) fn sum(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+/// A file that sysman has written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Wrote {
+    pub path: PathBuf,
+    folder: PathBuf,
+    name: OsString,
+    place: (u64, u64),
+    mark: Mark,
+}
+
+impl Wrote {
+    /// The change back to the `old` text, as long as the file is still as it was written.
+    pub fn back(&self, old: String) -> Result<Edit, Why> {
+        let (open, place) = enter(&self.folder).ok_or(MOVED)?;
+        if place != self.place {
+            return Err(MOVED);
+        }
+        let was = match look(&open, &self.name) {
+            Ok(Some(was)) if was.mark() == self.mark => was,
+            Err(SHARED) => return Err(SHARED),
+            _ => return Err(CHANGED_SINCE),
+        };
+        accessat(&open, ".", Access::WRITE_OK, AtFlags::empty()).map_err(|_| READ_ONLY)?;
+        Ok(Edit {
+            path: self.path.clone(),
+            folder: self.folder.clone(),
+            name: self.name.clone(),
+            place,
+            was: Some(was),
+            after: old,
+        })
+    }
 }
 
 /// A change to one file as it was read by sysman itself, and not as the agent tells it.
@@ -114,12 +172,12 @@ impl Edit {
     }
 
     /// The file is either the old one or the new one at any moment, also when the computer loses power.
-    pub fn apply(&self) -> Result<(), Why> {
+    pub fn apply(&self) -> Result<Wrote, Why> {
         self.apply_with(|_| {})
     }
 
     /// `before` is told of each of the two swaps.
-    fn apply_with(&self, mut before: impl FnMut(Swap)) -> Result<(), Why> {
+    fn apply_with(&self, mut before: impl FnMut(Swap)) -> Result<Wrote, Why> {
         self.check()?;
         let folder = self.enter()?;
         let new = Beside::make(&folder, &self.name, self.was.is_some()).map_err(why)?;
@@ -138,6 +196,7 @@ impl Edit {
         }
         file.sync_all()
             .map_err(|e| Errno::from_io_error(&e).filter(is_full).map_or(NOT_TAKEN, why))?;
+        let written = fstat(file).map_err(why)?;
         before(Swap::There);
         let swap = |how| renameat_with(&folder, &new.name, &folder, &self.name, how).map_err(why);
         if self.was.is_none() {
@@ -156,6 +215,38 @@ impl Edit {
             }
         }
         drop(new);
+        File::from(folder).sync_all().ok();
+        Ok(Wrote {
+            path: self.path.clone(),
+            folder: self.folder.clone(),
+            name: self.name.clone(),
+            place: self.place,
+            mark: Mark {
+                sum: sum(&self.after),
+                mode: written.st_mode & 0o7777,
+                group: written.st_gid,
+            },
+        })
+    }
+
+    /// Takes the file away instead, if it is still as it was read.
+    pub fn remove(&self) -> Result<(), Why> {
+        self.remove_with(|_| {})
+    }
+
+    fn remove_with(&self, mut before: impl FnMut(Swap)) -> Result<(), Why> {
+        self.check()?;
+        let folder = self.enter()?;
+        let aside = passing(&self.name);
+        let go =
+            |from: &OsStr, to: &OsStr| renameat_with(&folder, from, &folder, to, RenameFlags::NOREPLACE).map_err(why);
+        before(Swap::There);
+        go(&self.name, &aside)?;
+        // Under its own name it could still become another one between the look and the end.
+        if look(&folder, &aside) != Ok(self.was.clone()) || unlinkat(&folder, &aside, AtFlags::empty()).is_err() {
+            before(Swap::Back);
+            return Err(go(&aside, &self.name).map_or(BOTH_KEPT, |()| CHANGED));
+        }
         File::from(folder).sync_all().ok();
         Ok(())
     }
@@ -252,6 +343,14 @@ fn result(wanted: &Wanted, now: Option<&str>) -> Result<String, Why> {
     }
 }
 
+fn passing(of: &OsStr) -> OsString {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let mut name = OsString::from(".sysman-");
+    name.push(format!("{}-{}-", std::process::id(), now.as_nanos()));
+    name.push(if of.len() < 128 { of } else { OsStr::new("new") });
+    name
+}
+
 /// A file under a passing name in the same folder. It goes when this is dropped.
 struct Beside<'a> {
     folder: &'a OwnedFd,
@@ -261,10 +360,7 @@ struct Beside<'a> {
 
 impl<'a> Beside<'a> {
     fn make(folder: &'a OwnedFd, of: &OsStr, private: bool) -> Result<Self, Errno> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let mut name = OsString::from(".sysman-");
-        name.push(format!("{}-{}-", std::process::id(), now.as_nanos()));
-        name.push(if of.len() < 128 { of } else { OsStr::new("new") });
+        let name = passing(of);
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mode = Mode::from_raw_mode(if private { 0o600 } else { 0o666 });
         let file = File::from(openat(folder, &name, flags, mode)?);
@@ -394,6 +490,33 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["first", "second"], "neither is ours to delete");
+    }
+
+    #[test]
+    fn going_back_loses_nothing_that_came_in_the_last_moment() {
+        let scene = Scene::new();
+        let new = Edit::prepare(&[scene.wanted("new", None, "x", false)]).unwrap();
+        let back = new.apply().unwrap().back(String::new()).unwrap();
+        let at = scene.at("new");
+        let first = |swap| {
+            if swap == Swap::There {
+                fs::write(&at, "mine").unwrap();
+            }
+        };
+        assert_eq!(back.remove_with(first), Err(CHANGED));
+        assert_eq!(scene.read("new"), "mine", "it is there again under its name");
+
+        fs::write(&at, "x").unwrap();
+        let both = back.remove_with(|swap| {
+            if swap == Swap::There {
+                fs::write(&at, "first").unwrap();
+            } else {
+                fs::write(&at, "second").unwrap();
+            }
+        });
+        assert_eq!(both, Err(BOTH_KEPT));
+        assert_eq!(scene.read("new"), "second");
+        assert_eq!(scene.names(), 3, "and the first beside it");
     }
 
     #[test]

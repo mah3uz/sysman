@@ -582,6 +582,7 @@ mod tests {
                 held: true,
             },
             home: home.into(),
+            kept: "/nowhere".into(),
         }
     }
 

@@ -392,28 +392,7 @@ impl Assistant {
         self.talking = Some(talking);
         self.revision += 1;
         self.show_files(cx);
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let goes_on = this.update(cx, |this, cx| {
-                    let Some(talking) = &mut this.talking else { return false };
-                    let fresh = talking.tick();
-                    let goes_on = !talking.assist.over();
-                    if let Some(sees) = talking.assist.takes_pictures() {
-                        this.sees.insert(talking.choice.name, sees);
-                    }
-                    if fresh {
-                        this.revision += 1;
-                        this.take_back(cx);
-                        cx.notify();
-                    }
-                    goes_on
-                });
-                if !goes_on.unwrap_or(false) {
-                    return;
-                }
-            }
-        }));
+        self.listen(cx);
         self._meter = Some(cx.spawn(async move |this, cx| {
             let mut before: Option<(Use, Instant)> = None;
             loop {
@@ -438,6 +417,31 @@ impl Assistant {
                     }
                 });
                 if told.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let Some(talking) = &mut this.talking else { return false };
+                    let fresh = talking.tick();
+                    let goes_on = !talking.assist.over();
+                    if let Some(sees) = talking.assist.takes_pictures() {
+                        this.sees.insert(talking.choice.name, sees);
+                    }
+                    if fresh {
+                        this.revision += 1;
+                        this.take_back(cx);
+                        cx.notify();
+                    }
+                    goes_on
+                });
+                if !goes_on.unwrap_or(false) {
                     return;
                 }
             }
@@ -722,6 +726,12 @@ impl Assistant {
             self.take_back(cx);
             cx.notify();
         }
+    }
+
+    /// Puts the files of a card back. That works after the end too, when nobody listens any more.
+    pub fn put_back(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.change(|assist| assist.put_back(id), cx);
+        self.listen(cx);
     }
 
     /// Back to what is sent first, to be read again: nothing starts by itself.

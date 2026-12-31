@@ -1,6 +1,7 @@
 mod act;
 mod address;
 mod attach;
+mod back;
 mod card;
 mod desk;
 mod edit;
@@ -22,9 +23,9 @@ mod text;
 mod words;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -33,6 +34,7 @@ use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote,
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use attach::{Attachment, Attachments, MOST_FILES};
+use back::Kept;
 use card::Mask;
 pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
 pub use desk::StepItem;
@@ -201,7 +203,11 @@ impl Item {
 }
 
 fn is_active(state: &CardState) -> bool {
-    matches!(state, CardState::Open | CardState::Taking | CardState::Running(_))
+    matches!(state, CardState::Open) || is_under_way(state)
+}
+
+fn is_under_way(state: &CardState) -> bool {
+    matches!(state, CardState::Taking | CardState::Running(_) | CardState::TakingBack)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +269,10 @@ pub struct Assist {
     /// For its next message.
     untold: Vec<(String, Vec<Quote>)>,
     runs: HashMap<u64, Running>,
+    /// The way back from changes to files, by the number of the card.
+    kept: HashMap<u64, Kept>,
+    /// Two changes at once could meet at one file.
+    one: Arc<Mutex<()>>,
     stops: Stops,
     /// Steps that were asked about in a card.
     carded: HashSet<String>,
@@ -284,6 +294,7 @@ impl Assist {
             own: launch.own.clone(),
             open: Box::new(move || Talk::start(&launch)),
             longest: run::LONGEST,
+            kept: back::folder(),
         };
         let look: Look = |about, cancel| cause::find(about, cancel, &mut |_| {});
         Ok(Self::begin(begin, first, about, look))
@@ -336,6 +347,8 @@ impl Assist {
             stopped: false,
             untold: vec![],
             runs: HashMap::new(),
+            kept: HashMap::new(),
+            one: Arc::default(),
             stops: Stops::default(),
             carded: HashSet::new(),
             about,
@@ -343,8 +356,8 @@ impl Assist {
             looking: None,
         };
         assist.hand_over(first, true, draft);
-        let stops = assist.stops.clone();
-        thread::spawn(move || desk::serve(begin, stops, &teller));
+        let (stops, one) = (assist.stops.clone(), assist.one.clone());
+        thread::spawn(move || desk::serve(begin, stops, one, &teller));
         assist
     }
 
@@ -489,6 +502,7 @@ impl Assist {
         };
         talk.answer(id, Reply::No);
         card.state = CardState::Refused;
+        card.can_take_back = false;
         mask(card, &self.teller);
         if let Way::Nobody(why) = card.way {
             let text = format!("sysman can't do what you asked for: {why} Ask for it in another way, or explain it.");
@@ -506,6 +520,20 @@ impl Assist {
         if let Some(run) = self.runs.get(&id) {
             run.stop();
         }
+    }
+
+    /// Puts the files of this card back as they were before. Also after the end: then poll again until [`Assist::over`].
+    pub fn put_back(&mut self, id: u64) {
+        let (Some(card), Some(kept)) = (card_of(&mut self.items, id), self.kept.remove(&id)) else {
+            return;
+        };
+        card.can_take_back = false;
+        card.state = CardState::TakingBack;
+        let (one, teller) = (self.one.clone(), self.teller.clone());
+        thread::spawn(move || {
+            let _one = one.lock().unwrap_or_else(PoisonError::into_inner);
+            teller.send(News::TakenBack(id, kept.take_back())).ok();
+        });
     }
 
     /// Also before it runs. What waits comes back; a command that was allowed goes on, see [`Assist::stop_command`].
@@ -605,9 +633,10 @@ impl Assist {
     /// Tells the assistant how it went, once nothing is on its way any more.
     fn go_on(&mut self) {
         let waits = self.looking.is_some()
-            || self.items.iter().any(
-                |item| matches!(&item.body, Body::Card(c) if matches!(c.state, CardState::Taking | CardState::Running(_))),
-            );
+            || self
+                .items
+                .iter()
+                .any(|item| matches!(&item.body, Body::Card(card) if is_under_way(&card.state)));
         if self.state == State::Idle && !self.stopped && !waits && !self.untold.is_empty() {
             self.send(None, Attachments::default());
         }
@@ -705,7 +734,7 @@ impl Assist {
                 };
                 self.finish(id, CardState::Done(outcome), text, Some(output));
             }
-            News::Changed(id, files, why) => {
+            News::Changed(id, files, why, kept) => {
                 let text = match why {
                     None => {
                         "The user allowed it, and sysman did it once: what you asked for is in the file now. You were \
@@ -722,6 +751,22 @@ impl Assist {
                     text: files.join("\n"),
                 };
                 self.finish(id, CardState::Changed(files, why), text, Some(changed));
+                self.keep(id, kept);
+            }
+            News::TakenBack(id, back) => {
+                if self.talk.is_some() && !back.files.is_empty() {
+                    let text = "The user took back a change that sysman had made for you. These files are as they were \
+                                before it. Do not make the change again unless the user asks for it.";
+                    let files = Quote {
+                        from: "the list of files that were put back".to_owned(),
+                        text: back.files.join("\n"),
+                    };
+                    self.untold.push((text.to_owned(), vec![files]));
+                }
+                if let Some(card) = card_of(&mut self.items, id) {
+                    card.state = CardState::TakenBack(back.files, back.why);
+                }
+                self.keep(id, back.rest);
             }
             News::Refused(notice) => self.push(Body::Notice(notice)),
             News::TurnOver(stop) => {
@@ -793,6 +838,13 @@ impl Assist {
         }
     }
 
+    fn keep(&mut self, id: u64, kept: Option<Kept>) {
+        if let Some(card) = card_of(&mut self.items, id) {
+            card.can_take_back = kept.is_some();
+            self.kept.extend(kept.map(|kept| (id, kept)));
+        }
+    }
+
     /// The question is gone. What was not begun by now is not done any more.
     fn close_card(&mut self, id: u64) {
         let Some(card) = card_of(&mut self.items, id) else {
@@ -809,6 +861,7 @@ impl Assist {
             (CardState::Taking, ..) => return self.user_did(id),
             _ => return,
         };
+        card.can_take_back = false;
         mask(card, &self.teller);
     }
 

@@ -25,6 +25,8 @@ pub const SCENES: &[&str] = &[
     "warnings",
     "command",
     "file",
+    "changed",
+    "not-taken-back",
     "you",
     "nobody",
     "long",
@@ -284,7 +286,13 @@ fn waiting(scene: &str) -> Vec<Card> {
         }],
         ..command(text, Some(note), &[])
     };
-    let speakers = |name: &str| SPEAKERS.replace("NAME", name);
+    let change = || {
+        let speakers = |name: &str| SPEAKERS.replace("NAME", name);
+        file(
+            Some(speakers("alsa_output.pci-0000_00_1f.3.analog-stereo")),
+            speakers("alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink"),
+        )
+    };
     match scene {
         "command" => vec![command(
             COPIES,
@@ -296,10 +304,19 @@ fn waiting(scene: &str) -> Vec<Card> {
             Some("Makes the sound program start with your desktop again."),
             &[OTHERS, "This runs by itself later, each time you log in."],
         )],
-        "file" => vec![file(
-            Some(speakers("alsa_output.pci-0000_00_1f.3.analog-stereo")),
-            speakers("alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink"),
-        )],
+        "file" => vec![change()],
+        "changed" => vec![Card {
+            state: CardState::Changed(vec![String::new()], None),
+            ..change()
+        }],
+        "not-taken-back" => {
+            let why = "It was changed or removed since then, so it was left as it is. The old text is kept in \
+                       /home/ada/.local/share/sysman/before-changes/1798745900000000.";
+            vec![Card {
+                state: CardState::TakenBack(vec![], Some(why.into())),
+                ..change()
+            }]
+        }
         "large" => {
             let old: String = (0..3000).map(|n| format!("rule {n} = keep\n")).collect();
             vec![file(Some(old.clone()), old.replace("7 = keep", "7 = drop"))]
@@ -362,6 +379,8 @@ fn assist(items: Vec<Body>, state: State) -> Assist {
         stopped: false,
         untold: vec![],
         runs: HashMap::new(),
+        kept: HashMap::new(),
+        one: Arc::default(),
         stops: Stops::default(),
         carded: HashSet::new(),
         about: Start::Words(String::new()),
@@ -443,9 +462,17 @@ fn file(before: Option<String>, after: String) -> Card {
             before,
             after,
         }])),
+        can_take_back: true,
         facts: vec![
             fact(About::Open, "Close programs that have this file open."),
-            fact(About::Undo, "sysman can't put the old text back for you."),
+            fact(
+                About::Undo,
+                "You can take this back while this talk is shown, as long as the file is not changed again.",
+            ),
+            fact(
+                About::Undo,
+                "The old text stays on this computer for 30 days, in /home/ada/.local/share/sysman/before-changes.",
+            ),
         ],
         ..command(
             "",

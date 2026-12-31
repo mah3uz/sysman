@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::act::{self, Command, Line, TOO_LONG, UNCLEAR, Wanted, Wish};
+use super::back;
 use super::edit::Edit;
 use super::programs::{self, Starts};
 use super::rights::{self, Beyond, Reach};
@@ -16,6 +17,7 @@ use super::words::minutes;
 use super::{address, later, sight};
 use crate::agent::message::{masked, masked_settings, revealed, unseen};
 use crate::agent::{Ask, Kind, Step};
+use crate::draft;
 
 const CHANGES_BYTES: usize = 2 << 20;
 /// Written out, characters that can't be seen are several times as long.
@@ -187,7 +189,7 @@ pub enum About {
     Time,
     /// Programs that have the file open.
     Open,
-    /// That sysman can't undo it.
+    /// Whether sysman can undo it.
     Undo,
     /// The assistant learns nothing of how it went.
     NotSeen,
@@ -202,6 +204,10 @@ pub enum CardState {
     Done(Outcome),
     /// The files that were changed, and why no more were.
     Changed(Vec<String>, Option<&'static str>),
+    /// The files are being put back as they were before.
+    TakingBack,
+    /// The files that are as they were before, and why no more are.
+    TakenBack(Vec<String>, Option<String>),
     /// The agent was allowed to do it itself, this once.
     Allowed,
     Refused,
@@ -219,7 +225,7 @@ pub struct Card {
     /// Whole until the answer, since a mask could hide a part of what runs. Soon after it, without passwords.
     pub what: Arc<What>,
     pub way: Way,
-    /// Never yet: no copy is made of what was there.
+    /// Before the answer, whether sysman could keep what is there now. After it, whether it did.
     pub can_take_back: bool,
     /// To be read before the answer.
     pub warnings: Vec<String>,
@@ -263,14 +269,18 @@ pub(super) enum Act {
         blind: bool,
         starts: Starts,
     },
-    Files(Vec<Edit>),
+    Files {
+        edits: Vec<Edit>,
+        /// Only if the old text can be kept. Without this, the card says that there is no way back.
+        keep: bool,
+    },
 }
 
 impl Act {
     pub fn bytes(&self) -> usize {
         match self {
             Self::Command { command, .. } => command.line.text().len(),
-            Self::Files(edits) => edits.iter().map(edit_bytes).sum(),
+            Self::Files { edits, .. } => edits.iter().map(edit_bytes).sum(),
         }
     }
 
@@ -279,7 +289,7 @@ impl Act {
         let mut hasher = DefaultHasher::new();
         match self {
             Self::Command { command, reach, .. } => (command, reach).hash(&mut hasher),
-            Self::Files(edits) => edits.hash(&mut hasher),
+            Self::Files { edits, .. } => edits.hash(&mut hasher),
         }
         hasher.finish()
     }
@@ -293,7 +303,8 @@ impl Act {
                     command: c, reach: r, ..
                 },
             ) => command == c && reach == r,
-            _ => self == other,
+            (Self::Files { edits, .. }, Self::Files { edits: e, .. }) => edits == e,
+            _ => false,
         }
     }
 }
@@ -313,6 +324,8 @@ pub(super) struct Ground {
     pub writable: Vec<PathBuf>,
     pub around: Around,
     pub home: PathBuf,
+    /// Where the text of a file is kept before it is changed.
+    pub kept: PathBuf,
 }
 
 impl Ground {
@@ -371,10 +384,7 @@ fn facts(card: &Card, ground: &Ground) -> Vec<Fact> {
     match (&card.way, &*card.what) {
         (Way::Sysman, What::Files(changes)) => {
             let these = if changes.len() == 1 { "this file" } else { "these files" };
-            vec![
-                fact(About::Open, format!("Close programs that have {these} open.")),
-                fact(About::Undo, "sysman can't put the old text back for you.".into()),
-            ]
+            vec![fact(About::Open, format!("Close programs that have {these} open."))]
         }
         (Way::Sysman, _) => vec![
             fact(About::Sent, format!("What it prints is sent to {reader}.")),
@@ -552,7 +562,38 @@ fn files_card(card: &mut Card, wanted: &[Wanted], ground: &Ground) -> Option<Act
     card.warnings.retain(|warning| seen.insert(warning.clone()));
     card.what = Arc::new(what);
     card.way = Way::Sysman;
-    Some(Act::Files(edits))
+    let room = back::room(&ground.kept, &edits);
+    card.can_take_back = room.is_ok();
+    match room {
+        Ok(()) => card.facts.extend(can_go_back(&edits, &ground.kept)),
+        Err(e) => card.warnings.insert(
+            0,
+            format!(
+                "This can't be taken back. sysman can't keep the old text: {}.",
+                draft::why(&e)
+            ),
+        ),
+    }
+    let keep = card.can_take_back;
+    Some(Act::Files { edits, keep })
+}
+
+fn can_go_back(edits: &[Edit], kept: &Path) -> impl Iterator<Item = Fact> {
+    let again = if edits.len() == 1 {
+        "the file is not"
+    } else {
+        "no file is"
+    };
+    let here = format!("You can take this back while this talk is shown, as long as {again} changed again.");
+    let old = edits.iter().any(|edit| edit.before().is_some());
+    let old = old.then(|| {
+        let kept = revealed(&kept.to_string_lossy());
+        format!("The old text stays on this computer for 30 days, in {kept}.")
+    });
+    [Some(here), old].into_iter().flatten().map(|text| Fact {
+        about: About::Undo,
+        text,
+    })
 }
 
 #[cfg(test)]
@@ -595,6 +636,7 @@ mod tests {
                 writable: vec![at(".agent"), at("talk/work")],
                 around: around(vec![at("bin")]),
                 home: at(""),
+                kept: at("kept"),
             };
             Self { home, ground }
         }
@@ -737,6 +779,7 @@ mod tests {
             writable: vec![],
             around: around(vec![]),
             home: scene.at("home").into(),
+            kept: scene.at("kept").into(),
         };
         let line = format!("sh --rcfile={}", scene.at("talk/work/x"));
         let asked = ask(&json!({ "kind": "execute", "rawInput": { "command": line } }));
@@ -1261,8 +1304,10 @@ mod tests {
             after: "x".into(),
         };
         assert_eq!(*card.what, What::Files(vec![change]));
-        assert!(card.way == Way::Sysman && act.is_some());
-        assert!(!card.can_take_back, "nothing keeps what was there");
+        assert_eq!(card.way, Way::Sysman);
+        assert!(card.can_take_back);
+        let keeps = |act| matches!(act, Some(Act::Files { keep: true, .. }));
+        assert!(keeps(act));
         assert!(matches!(new("/etc/passwd").0.way, Way::Nobody(_)));
         let twice = json!([
             { "type": "diff", "path": scene.at("new"), "newText": "x" },
@@ -1270,11 +1315,16 @@ mod tests {
         ]);
         let (card, act) = scene.card(&json!({ "kind": "edit", "content": twice }));
         assert!(matches!(card.way, Way::Nobody(_)) && act.is_none());
-        assert_eq!(scene.home.path().read_dir().unwrap().count(), 5);
+        assert_eq!(scene.home.path().read_dir().unwrap().count(), 6);
+        assert_eq!(
+            scene.ground.kept.read_dir().unwrap().count(),
+            0,
+            "nothing is kept before the yes"
+        );
     }
 
     #[test]
-    fn each_card_says_who_gets_what_comes_out_and_that_nothing_is_undone() {
+    fn each_card_says_who_gets_what_comes_out_and_what_can_be_undone() {
         let scene = Scene::new();
         let texts = |card: Card| card.facts.into_iter().map(|fact| fact.text).collect::<Vec<_>>();
         assert_eq!(
@@ -1295,11 +1345,34 @@ mod tests {
             texts(scene.card(&change).0),
             [
                 "Close programs that have this file open.",
-                "sysman can't put the old text back for you."
+                "You can take this back while this talk is shown, as long as the file is not changed again.",
+                &format!(
+                    "The old text stays on this computer for 30 days, in {}.",
+                    scene.at("kept")
+                ),
             ]
         );
         let read = json!({ "kind": "read", "title": "Read", "rawInput": { "file_path": "/a" } });
         assert_eq!(texts(scene.card(&read).0), ["What Fake reads is sent to Fake Labs."]);
+    }
+
+    #[test]
+    fn a_change_that_can_not_be_taken_back_says_so_before_the_yes() {
+        let mut scene = Scene::new();
+        fs::write(scene.at("a"), "1").unwrap();
+        fs::write(scene.at("in the way"), "").unwrap();
+        scene.ground.kept = scene.at("in the way/kept").into();
+        let change = |file: &str| {
+            let input = json!({ "file_path": scene.at(file), "content": "2" });
+            scene.card(&json!({ "kind": "edit", "rawInput": input }))
+        };
+        let (card, act) = change("a");
+        assert!(card.warnings[0].starts_with("This can't be taken back."), "{card:?}");
+        assert!(!card.can_take_back && card.facts.iter().all(|fact| fact.about != About::Undo));
+        assert!(matches!(act, Some(Act::Files { keep: false, .. })));
+        let (card, _) = change("new");
+        assert!(card.can_take_back, "there is no old text that would need a place");
+        assert_eq!(card.warnings, [""; 0]);
     }
 
     #[test]

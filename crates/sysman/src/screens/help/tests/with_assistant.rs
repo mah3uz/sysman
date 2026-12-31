@@ -325,6 +325,34 @@ fn a_long_command_is_read_to_its_end_before_a_yes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_change_to_a_file_can_still_be_taken_back_when_the_talk_is_over(cx: &mut TestAppContext) {
+    let edit = |folder: &Path| {
+        let file = folder.join("a");
+        fs::write(&file, "old").unwrap();
+        json!({ "toolCallId": "t", "kind": "edit", "rawInput": { "file_path": file, "content": "new" } })
+    };
+    let mut scene = Scene::asks(TELLS, edit, cx);
+    scene.until(|a| a.open_card().is_some());
+    let file = scene.folder.join("a");
+    let back = |scene: &mut Scene| scene.cx.debug_bounds("card-back").is_some();
+    scene.pass(REST * 2);
+    assert!(!back(&mut scene), "nothing was changed yet");
+    scene.press("card-allow");
+    scene.until(|a| a.unfinished().is_none());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+    scene
+        .assistant
+        .update(scene.cx, |a, cx| a.change(|assist| assist.close(), cx));
+    scene.until(|a| a.talking.as_ref().unwrap().assist.over());
+    scene.pass(LONGEST);
+    scene.press("card-back");
+    scene.until(|a| a.talking.as_ref().unwrap().assist.over());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+    assert!(matches!(&scene.cards()[..], [CardState::TakenBack(_, None)]));
+    assert!(!back(&mut scene), "it was taken back once");
+}
+
+#[gpui::test]
 fn no_works_at_once_and_nothing_runs(cx: &mut TestAppContext) {
     let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(80));
     let mut scene = Scene::command(&long, cx);
