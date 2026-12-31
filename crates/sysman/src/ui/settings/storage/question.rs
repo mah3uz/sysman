@@ -1,16 +1,17 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 use schema::history::{CRASH_LOG, History};
 
-use super::eraser::{Eraser, moment, problem, progress};
+use super::eraser::{Eraser, moment, problem, progress, words};
 use super::name;
 use crate::charts::format::bytes;
 use crate::data::deletion::{Plan, Problem, Room, all_kinds, days_ago};
@@ -28,7 +29,6 @@ const WIDTH: f32 = 540.;
 const HEIGHT: f32 = 520.;
 const FOOTER: f32 = 44.;
 const DAYS: u32 = 30;
-const FINAL: &str = "This cannot be undone.";
 const STAYS: [&str; 3] = [
     "Open alerts and the names of programs that are running stay.",
     "The system’s own log is not touched.",
@@ -54,6 +54,7 @@ pub struct Question {
     sending: bool,
     taken: bool,
     pub refused: Option<Problem>,
+    scroll: ScrollHandle,
 }
 
 pub fn ask(eraser: Entity<Eraser>, span: Option<(i64, i64)>, window: &mut Window, cx: &mut App) -> Entity<Question> {
@@ -61,7 +62,7 @@ pub fn ask(eraser: Entity<Eraser>, span: Option<(i64, i64)>, window: &mut Window
     let question = cx.new(|cx| Question::new(eraser, span, window, cx));
     let shown = question.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        // Enter anywhere but on the button itself deletes nothing
+        // the library takes Enter for a yes, wherever the focus is
         titled(dialog, "Delete recorded history", shown.clone(), WIDTH, window, cx).on_ok(|_, _, _| false)
     });
     question
@@ -95,6 +96,7 @@ impl Question {
             sending: false,
             taken: false,
             refused: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -267,21 +269,10 @@ impl Question {
 
     fn facts(&self, plan: &Plan, history: Option<&History>, now: i64, cx: &App) -> Div {
         let t = theme(cx);
-        let red = t.ink(Tone::Bad.colour(t));
         div()
             .flex()
             .flex_col()
             .gap(rem_px(5.))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(rem_px(7.))
-                    .text_color(red)
-                    .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
-                    .child(body_said(FINAL, cx).font_weight(t.weight_semibold)),
-            )
             .child(footnote_said(comes_back(plan, history, now), cx).text_color(t.text))
             .children(sentences(plan).map(|text| footnote_said(text, cx)))
     }
@@ -294,6 +285,7 @@ impl Question {
             .flex_shrink_0()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(rem_px(8.));
@@ -305,7 +297,21 @@ impl Question {
             .loading(self.sending)
             .disabled(plan.is_none() || self.sending)
             .on_click(cx.listener(|this, _, _, cx| this.send(cx)));
-        line.child(close("Cancel")).child(delete)
+        let t = theme(cx);
+        let warning = div()
+            .flex_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(rem_px(7.))
+            .text_color(t.ink(Tone::Bad.colour(t)))
+            .child(Icon::new(IconName::TriangleAlert).small().flex_shrink_0())
+            .child(
+                body_said("This cannot be undone.", cx)
+                    .flex_shrink_0()
+                    .font_weight(t.weight_semibold),
+            );
+        line.child(warning).child(close("Cancel")).child(delete)
     }
 }
 
@@ -335,8 +341,9 @@ fn comes_back(plan: &Plan, history: Option<&History>, now: i64) -> String {
         }
         Room::Same => "No space comes back: the crash log keeps its size.".into(),
         Room::About(n) => format!("About {} comes back.{crash_log}", bytes(n as f64)),
-        Room::AtMost(n) => format!(
-            "At most {} comes back; how much exactly is known only afterwards.{crash_log}",
+        Room::Within(n) => format!(
+            "How much space comes back is known only afterwards. When last counted, all that is recorded of these kinds \
+             took {}.{crash_log}",
             bytes(n as f64)
         ),
     }
@@ -362,9 +369,17 @@ impl Render for Question {
         let history = history.as_deref();
         let job = eraser.last.as_ref().filter(|_| self.taken || eraser.running());
         let job = job.map(|job| progress(job, now, cx));
+        let red = {
+            let t = theme(cx);
+            t.ink(Tone::Bad.colour(t))
+        };
         let body: Vec<AnyElement> = if self.taken || blocked.is_some() {
             let blocked = blocked.as_ref().filter(|_| !self.taken || job.is_none());
+            let lost = (self.taken && job.is_none() && blocked.is_none()).then_some(
+                "The collector took the request, but does not say how it is going. The sizes change once it is done.",
+            );
             job.into_iter()
+                .chain(lost.map(|text| footnote_said(text, cx)))
                 .chain(blocked.map(|p| problem(p, cx)))
                 .map(IntoElement::into_any_element)
                 .collect()
@@ -390,10 +405,6 @@ impl Render for Question {
                 },
                 cx,
             );
-            let red = {
-                let t = theme(cx);
-                t.ink(Tone::Bad.colour(t))
-            };
             let empty = |input: &Entity<InputState>| input.read(cx).value().trim().is_empty();
             let untouched = self.which == Which::Between && empty(&self.from) && empty(&self.to);
             let wrong = planned.as_ref().err().map(|e| match untouched {
@@ -406,28 +417,40 @@ impl Render for Question {
                 Some(self.kinds(plan, history, now, cx)),
                 wrong,
                 plan.map(|plan| self.facts(plan, history, now, cx)),
-                self.refused.as_ref().map(|p| problem(p, cx)),
             ];
             parts.into_iter().flatten().map(IntoElement::into_any_element).collect()
         };
         let plan = planned.ok().map(|(plan, _)| plan);
         let footer = self.footer(plan.as_ref(), history, now, cx);
         self.shown = plan;
+        let more = self.scroll.max_offset().y > px(0.);
+        let refused = self.refused.as_ref().filter(|_| blocked.is_none());
+        let refused = refused.map(|p| footnote_said(words(p).0, cx).text_color(red));
         div()
             .flex()
             .flex_col()
             .gap(rem_px(12.))
+            .pb(rem_px(4.))
             .child(
                 div()
-                    .id("storage-question")
-                    .max_h(room(HEIGHT, FOOTER, window))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(rem_px(12.))
-                    .children(body),
+                    .relative()
+                    .child(
+                        div()
+                            .id("storage-question")
+                            .max_h(room(HEIGHT, FOOTER, window))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(rem_px(12.))
+                            .children(body),
+                    )
+                    .vertical_scrollbar(&self.scroll),
             )
-            .child(footer)
+            .children(refused)
+            .child(footer.when(more, |d| {
+                d.pt(rem_px(10.)).border_t_1().border_color(theme(cx).hairline)
+            }))
     }
 }
 
@@ -470,7 +493,11 @@ mod tests {
         let says = |plan: Plan, h| comes_back(&plan, h, NOW);
         assert!(says(plan(&["minutes"], None, None), None).contains("is not known"));
         assert!(says(plan(&["minutes"], None, None), Some(&h)).starts_with("About 8.0 MB"));
-        assert!(says(plan(&["minutes"], None, Some(NOW - 60)), Some(&h)).starts_with("At most 8.0 MB"));
+        let part = says(plan(&["minutes"], None, Some(NOW - 60)), Some(&h));
+        assert!(
+            part.contains("only afterwards") && part.contains("took 8.0 MB"),
+            "the count can be hours old: {part}"
+        );
         assert!(says(plan(&[CRASH_LOG], None, None), Some(&h)).starts_with("No space"));
         assert!(says(plan(&["minutes"], None, Some(NOW - 90000)), Some(&h)).contains("nothing of this time"));
     }

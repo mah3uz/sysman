@@ -186,7 +186,7 @@ pub fn problem(problem: &Problem, cx: &App) -> Div {
 pub fn progress(job: &Deletion, now: i64, cx: &App) -> Div {
     let t = theme(cx);
     let (tone, icon, title, detail) = told(job, now);
-    let busy = matches!(job.state, DeletionState::Deleting | DeletionState::Rewriting);
+    let busy = tone == Tone::Notice;
     callout(icon, tone.colour(t), title, detail, cx).children(busy.then(|| state::spinner(cx)))
 }
 
@@ -199,7 +199,7 @@ fn told(job: &Deletion, now: i64) -> (Tone, IconName, SharedString, SharedString
                 0 => "The files did not get smaller.".to_owned(),
                 n => format!("{} came back.", bytes(n as f64)),
             };
-            let when = moment(job.asked, now);
+            let when = moment(job.asked - job.asked.rem_euclid(60), now);
             let detail = format!("{}. Asked for on {when}. {freed}", what(job, now));
             (Tone::Good, IconName::CircleCheck, "Deleted", detail)
         }

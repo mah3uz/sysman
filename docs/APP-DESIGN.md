@@ -53,6 +53,16 @@ crates/sysman/src/
   title bar still drags floating windows and shows no shadow or inset when tiled.
 - Settings opens as a modal dialog over the window (collector and helper
   services, refresh interval, alert rules), never as a tab.
+- Settings, Storage shows what the history takes and how far back it goes (one
+  bar, one row for each kind), how long each kind is kept, and the size of the
+  system's own log, which sysman only reads. Sizes come from the collector,
+  which counts them every few hours, so an old count is never given as a limit.
+- Deleting history is asked in `settings/storage/question.rs`, also from "Delete
+  this range…" in Explorer when its window is not live. It shows the times each
+  kind really loses, sends exactly what the last frame showed, and Enter never
+  sends it. `Eraser` lives as long as the app: it finds a delete that is still
+  running, and once the readings are gone it empties the live rings of them and
+  has the open screen read again.
 - Side panes (Explorer, Hardware, Groups, Services, Logs, Disk Map rail, the
   process inspector) are resizable by dragging their edge and collapsible;
   widths and collapsed state are remembered.

@@ -437,13 +437,14 @@ impl CollectorForm {
             return broken;
         }
         let (r, c) = (Retention::default(), Connections::default());
-        let history = self.live.read(cx).meta.as_ref().and_then(|m| m.history.as_ref());
-        let by_disk = history
-            .filter(|h| !h.limit_set)
-            .map(|h| (h.limit_bytes >> 20).to_string());
-        let limit = by_disk.unwrap_or_else(|| "Automatic".into());
         let rows = [
-            ("Size limit (MB)", "retention", "max_mb", limit, Retention::LEAST_MB),
+            (
+                "Size limit (MB)",
+                "retention",
+                "max_mb",
+                "Automatic".into(),
+                Retention::LEAST_MB,
+            ),
             (
                 "Details of the last days (hours)",
                 "retention",
@@ -492,9 +493,9 @@ impl CollectorForm {
             group_title("How long it is kept", cx).into_any_element(),
             group(rows, cx).into_any_element(),
             footnote(
-                "An empty field uses the value shown. At the size limit the oldest details go first, so a kind can \
-                 reach less far back than set here. Without a limit of your own it is a fiftieth of the disk, and at \
-                 most 500 MB. A crash log of another size keeps the newest readings that fit.",
+                "An empty field uses the value shown. An automatic limit is a fiftieth of the disk, and at most 500 MB. \
+                 At the limit the oldest details go first, so a kind can reach less far back than set here. A crash \
+                 log of another size keeps the newest readings that fit.",
                 cx,
             )
             .into_any_element(),

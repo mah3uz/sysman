@@ -109,7 +109,7 @@ pub enum Room {
     /// Only the crash log goes, and it keeps its size.
     Same,
     About(u64),
-    AtMost(u64),
+    Within(u64),
 }
 
 impl Plan {
@@ -173,7 +173,7 @@ impl Plan {
         match (any, whole) {
             (false, _) => Room::Nothing,
             (true, true) => Room::About(bytes),
-            (true, false) => Room::AtMost(bytes),
+            (true, false) => Room::Within(bytes),
         }
     }
 
@@ -421,7 +421,7 @@ pub(crate) mod tests {
             Room::About(1),
             "from before all of it"
         );
-        assert_eq!(room(plan(&every(), None, Some(700))), Room::AtMost(51));
+        assert_eq!(room(plan(&every(), None, Some(700))), Room::Within(51));
         assert_eq!(room(plan(&["points"], None, Some(700))), Room::Nothing);
         assert_eq!(room(plan(&["crash_log"], None, None)), Room::Same);
         assert_eq!(plan(&["events"], None, None).room(None), Room::Unknown);

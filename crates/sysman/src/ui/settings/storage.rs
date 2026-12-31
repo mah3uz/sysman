@@ -233,13 +233,10 @@ impl Storage {
             recorded.push(self.delete_row(now, cx));
         }
         let mut out = vec![group(recorded, cx).into_any_element()];
-        out.push(
-            footnote(
-                "Everything here is on this computer only. Sizes are counted every few hours.",
-                cx,
-            )
-            .into_any_element(),
-        );
+        out.extend(history.is_some().then(|| {
+            let text = "Everything here is on this computer only. Sizes are counted every few hours.";
+            footnote(text, cx).into_any_element()
+        }));
         out.extend(keeping);
         out.extend(self.journal(now, cx));
         out
@@ -338,8 +335,6 @@ fn bar(h: &History, parts: &[Part], cx: &App) -> AnyElement {
     let notes = [
         h.reduced
             .then_some("The disk is nearly full, so only quarter hours, events and alerts are recorded just now."),
-        h.converting
-            .then_some("The history of an older version is being converted. Until that is done the sizes change."),
         h.kinds
             .is_empty()
             .then_some("The parts are being counted. That takes a few minutes after the collector starts."),
