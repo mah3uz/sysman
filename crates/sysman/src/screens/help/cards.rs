@@ -180,6 +180,14 @@ pub fn title(card: &Card, name: &str) -> (IconName, String) {
     }
 }
 
+pub fn more_after(open: usize) -> Option<String> {
+    match open.saturating_sub(1) {
+        0 => None,
+        1 => Some("1 more question comes after this one.".into()),
+        n => Some(format!("{n} more questions come after this one.")),
+    }
+}
+
 impl Help {
     /// Before the drawing, since a large change takes a while to be compared.
     pub(super) fn prepare(&mut self, cx: &mut Context<Self>) {
@@ -242,15 +250,11 @@ impl Help {
         let (guard, now) = (self.guard.borrow(), cx.background_executor().now());
         let (read, allows) = (guard.is_read(mark), guard.allows(mark, now));
         drop(guard);
-        let more = self.assistant.read(cx).open_cards().saturating_sub(1);
+        let more = more_after(self.assistant.read(cx).open_cards());
         let hint = if !read {
             Some(note(IconName::ArrowDown, Some(t.blue), "There is more below. Read it to its end first.", cx))
         } else {
-            match more {
-                0 => None,
-                1 => Some(footnote_said("1 more question comes after this one.", cx)),
-                n => Some(footnote_said(format!("{n} more questions come after this one."), cx)),
-            }
+            more.map(|text| footnote_said(text, cx))
         };
         let no = button(("card-no", id), "No", cx)
             .debug_selector(|| "card-no".into())

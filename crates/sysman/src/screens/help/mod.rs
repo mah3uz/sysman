@@ -537,8 +537,15 @@ impl Help {
 
     /// Before the first drawing there is no field yet; it takes the keys when it is made.
     pub fn focus_field(&self, window: &mut Window, cx: &mut App) {
-        let writing = self.writing.as_ref().map(|w| w.focus_handle(cx));
-        let handle = writing.or_else(|| Some(self.input.as_ref()?.focus_handle(cx)));
+        let assistant = self.assistant.read(cx);
+        let talks = assistant.talking.as_ref().is_some_and(|t| t.ending().is_none());
+        let handle = if assistant.offer.is_some() {
+            self.boxes.as_ref().map(|b| b.message.focus_handle(cx))
+        } else if talks {
+            self.writing.as_ref().map(|w| w.focus_handle(cx))
+        } else {
+            self.input.as_ref().map(|i| i.focus_handle(cx))
+        };
         if let Some(handle) = handle {
             handle.focus(window, cx);
         }
@@ -585,6 +592,14 @@ impl Help {
         self.ensure_writing(window, cx);
         if !std::mem::replace(&mut self.guards_closing, true) {
             window.defer(cx, ask_before_closing);
+            // what had the keys is gone, such as the button of a card that was answered
+            cx.on_focus_lost(window, |this, window, cx| {
+                let assistant = this.assistant.read(cx);
+                if assistant.talking.is_some() || assistant.offer.is_some() {
+                    this.focus_field(window, cx);
+                }
+            })
+            .detach();
         }
         self.agree(window, cx);
     }

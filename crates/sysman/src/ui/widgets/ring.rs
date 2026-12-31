@@ -3,6 +3,8 @@ use gpui::{
     div, prelude::FluentBuilder, px, transparent_black,
 };
 
+use gpui_component::input::{IndentInline, OutdentInline};
+
 use crate::ui::theme::theme;
 
 /// Makes `control` a stop of Tab, with a ring while it was reached by keyboard. The ring takes no room.
@@ -36,4 +38,17 @@ impl<T: Focusable + 'static> RenderOnce for FieldRing<T> {
             .rounded(self.radius)
             .when(typing, |d| d.border_1().border_color(theme(cx).blue))
     }
+}
+
+/// A field of more lines would write a tab instead, and nobody without a mouse gets out of it.
+pub fn tab_leaves(field: Div) -> Div {
+    field
+        .capture_action(|_: &IndentInline, window, cx| {
+            window.focus_next(cx);
+            cx.stop_propagation();
+        })
+        .capture_action(|_: &OutdentInline, window, cx| {
+            window.focus_prev(cx);
+            cx.stop_propagation();
+        })
 }

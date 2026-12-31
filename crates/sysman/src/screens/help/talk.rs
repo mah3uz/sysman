@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AppContext, Context, Div, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
@@ -10,7 +10,7 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::cards::{Part, detail, title};
+use super::cards::{more_after, Part, detail, title};
 use super::page::Row;
 use super::{Help, Open, question};
 use crate::charts::format;
@@ -21,7 +21,7 @@ use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::inspector::{action, facts_card};
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::permission::{note, notice};
-use crate::ui::widgets::ring::{field_ring, ring};
+use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::{body, body_said, caption_said, footnote_said};
 
@@ -276,6 +276,11 @@ impl Help {
             let text = "A card was still waiting for you. It was closed, so that was not done.";
             more.push(note(IconName::Hand, None, text, cx).into_any_element());
         }
+        let unsent = self.writing.as_ref().map(|w| w.read(cx).value().to_string());
+        if let Some(unsent) = unsent.filter(|text| !text.trim().is_empty()) {
+            let text = format!("Not sent, and in the field again after a new start: {unsent}");
+            more.push(note(IconName::Pencil, None, text, cx).into_any_element());
+        }
         more.extend(ending.notice.as_ref().and_then(|n| self.last_words(n, &name, Open::Said, cx)));
         more.extend(self.own_files(&ending.own, &name, cx));
         let mut buttons = vec![];
@@ -417,7 +422,7 @@ impl Help {
                 let all = back.into_iter().chain((!typed.trim().is_empty()).then_some(typed));
                 s.set_value(all.collect::<Vec<_>>().join("\n\n"), window, cx);
             });
-            writing.focus_handle(cx).focus(window, cx);
+            self.focus_field(window, cx);
         }
     }
 
@@ -464,7 +469,7 @@ impl Help {
             .border_color(t.control_border)
             .child(Icon::new(IconName::Pencil).small().flex_shrink_0().text_color(t.text_secondary))
             .child(
-                div().flex_1().min_w_0().debug_selector(|| "help-write".into()).child(
+                tab_leaves(div()).flex_1().min_w_0().debug_selector(|| "help-write".into()).child(
                     Textarea::new(field)
                         .appearance(false)
                         .small()
@@ -489,6 +494,8 @@ impl Help {
         let name = &talking.assist.name;
         if let Some(card) = assistant.open_card() {
             let said = [title(card, name).1].into_iter().chain(card.warnings.iter().cloned());
+            // the same title twice would not be read again without how many are left
+            let said = said.chain(more_after(assistant.open_cards()));
             return Some(said.collect::<Vec<_>>().join(". "));
         }
         Some(match talking.assist.state() {

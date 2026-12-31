@@ -17,6 +17,8 @@ use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
 use crate::ui::widgets::{met, nameless};
 
+mod with_assistant;
+
 macro_rules! machine {
     ($name:literal) => {
         include_str!(concat!("../../data/cause/cases/", $name, ".toml"))

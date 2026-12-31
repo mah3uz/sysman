@@ -20,7 +20,7 @@ use crate::ui::widgets::inspector::facts_card;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::{answers, note};
-use crate::ui::widgets::ring::field_ring;
+use crate::ui::widgets::ring::{field_ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
@@ -207,7 +207,7 @@ impl Help {
             format!("Also sent: what sysman found, {log}and sysman's rules for {name}")
         };
         let field = |state: &Entity<TextareaState>, id: &'static str, name: &'static str| {
-            div()
+            tab_leaves(div())
                 .relative()
                 .py(rem_px(4.))
                 .px(rem_px(4.))
