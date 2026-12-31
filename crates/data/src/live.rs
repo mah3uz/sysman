@@ -221,6 +221,26 @@ impl Live {
         (self.latest.as_ref()?.t - t <= 3. * interval.max(t - before)).then_some(v)
     }
 
+    /// The collector's seconds between samples on battery while nobody looks, where that is longer than usual.
+    pub fn battery_interval_s(&self) -> Option<u64> {
+        let modules = self.meta.iter().flat_map(|m| m.modules.values());
+        modules.filter_map(|m| m.battery_interval_s).min()
+    }
+
+    /// How far apart two points of `module` in buckets of `width_s` are when nothing was recorded between them: a bucket
+    /// and a half, or a few of the longest steps the collector takes, which are longer on battery.
+    pub fn gap_s(&self, module: &str, width_s: f64) -> f64 {
+        let step = match self.meta.as_ref().and_then(|m| m.modules.get(module)) {
+            Some(m) => m.battery_interval_s.unwrap_or(m.interval_s),
+            None => sysman_config::modules::MODULES
+                .iter()
+                .find(|m| m.name == module)
+                .map_or(0, |m| m.default_interval)
+                .max(sysman_config::General::default().battery_interval),
+        };
+        (width_s * 1.5).max(step as f64 * 2.5)
+    }
+
     /// Drops the readings from `from` until before `to`, which are deleted from the history as well.
     pub fn forget(&mut self, from: Option<i64>, to: i64) {
         // the collector stores a reading under its nearest second
@@ -272,6 +292,12 @@ mod tests {
     fn meta_line() -> String {
         json!({"type": "meta", "schema": 3, "t": 1.0, "time": "x", "config": {},
                "modules": {"cpu": {"interval_s": 2, "info": null}}, "failed_modules": {}})
+        .to_string()
+    }
+
+    fn meta(modules: Value) -> String {
+        json!({"type": "meta", "schema": 3, "t": 1.0, "time": "x", "config": {}, "modules": modules,
+               "failed_modules": {}})
         .to_string()
     }
 
@@ -350,11 +376,6 @@ mod tests {
         let gpu = |live: &Live| live.awaits("gpu", |s| s.gpu.is_some());
         let mut live = Live::default();
         assert!(gpu(&live), "nothing heard from the daemon yet");
-        let meta = |modules: Value| {
-            json!({"type": "meta", "schema": 3, "t": 1.0, "time": "x", "config": {}, "modules": modules,
-                   "failed_modules": {}})
-            .to_string()
-        };
         live.apply(parse(&meta(json!({"gpu": {"interval_s": 2, "info": null}}))));
         live.apply(parse(&sample_line(2., 40.)));
         assert!(gpu(&live), "another module's sample says nothing about GPUs");
@@ -452,5 +473,30 @@ mod tests {
             "a module absent from later ticks keeps its last value"
         );
         assert_eq!(latest.t, 1998.);
+    }
+
+    #[test]
+    fn slow_readings_on_battery_are_no_gap_and_a_pause_still_is() {
+        let mut live = Live::default();
+        assert!(
+            live.gap_s("cpu", 2.) > 6.,
+            "no collector to ask, and the history can be a laptop's"
+        );
+        assert_eq!(live.gap_s("processes", 2.), 25.);
+        live.apply(parse(&meta(json!({
+            "cpu": {"interval_s": 2, "battery_interval_s": 5, "info": null},
+            "processes": {"interval_s": 10, "info": null}
+        }))));
+        // readings 5 s apart are up to 6 s apart in buckets of 2 s
+        assert_eq!(live.gap_s("cpu", 2.), 12.5);
+        assert_eq!(live.gap_s("processes", 2.), 25.);
+        assert_eq!(live.gap_s("cpu", 60.), 90.);
+        assert_eq!(live.battery_interval_s(), Some(5));
+        live.apply(parse(&meta(json!({"cpu": {"interval_s": 2, "info": null}}))));
+        assert_eq!(
+            (live.gap_s("cpu", 2.), live.battery_interval_s()),
+            (5., None),
+            "a desktop"
+        );
     }
 }

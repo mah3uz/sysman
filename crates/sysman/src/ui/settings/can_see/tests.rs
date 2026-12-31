@@ -80,12 +80,24 @@ fn nothing_is_on_before_it_was_looked_at() {
         gpu_error: None,
         gpu_awaited: false,
         history: None,
+        on_battery: None,
         read: None,
     };
     for row in rows(&facts) {
         assert!(matches!(row.state, State::Checking | State::Unknown), "{row:?}");
     }
     assert_eq!(kept(&facts), None, "no times are said that were not read");
+}
+
+#[test]
+fn how_often_the_collector_reads_is_true_on_battery_too() {
+    let about = |f: &dyn Fn(&mut Facts)| row(&with(f), "Collector").about;
+    assert!(!about(&|_| ()).contains("battery"), "a desktop has none");
+    let laptop = about(&|f| f.on_battery = Some(5));
+    assert!(
+        laptop.contains("every 2 seconds (5 on battery while sysman is closed)"),
+        "{laptop}"
+    );
 }
 
 #[test]

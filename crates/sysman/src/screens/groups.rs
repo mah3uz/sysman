@@ -52,8 +52,6 @@ const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const LIST: Widths = Widths::new(340., 280., 480.);
 const CHART_HEIGHT: f32 = 190.;
-/// The daemon records processes every 10 s.
-const RECORD_INTERVAL_S: f64 = 10.;
 const SUGGESTED_UNITS: usize = 5;
 /// Command names a unit preset lists, so a busy session unit does not make a rule of fifty rows.
 const PRESET_NAMES: usize = 8;
@@ -671,7 +669,7 @@ impl Groups {
             .get(i)
             .map(|m| m.0.clone())
             .unwrap_or_else(|| Rc::from(Vec::new()));
-        let gap = (self.width_s as f64 * 1.5).max(RECORD_INTERVAL_S * 2.5);
+        let gap = self.live.read(cx).gap_s("processes", self.width_s as f64);
         let peak = reduce(&rss, self.span, self.width_s as f64, Lens::Peak);
         let mut spark = Sparkline::new(("group-spark", i), rss, tint, self.span, self.width_s as f64, gap);
         if let Some(peak) = peak {
@@ -1029,7 +1027,7 @@ impl Groups {
                         "Processes running now",
                     )),
             );
-        let gap = (width * 1.5).max(RECORD_INTERVAL_S * 2.5);
+        let gap = self.live.read(cx).gap_s("processes", width);
         let (data, unit, label) = match self.metric {
             Metric::Memory => (rss, Unit::Bytes, "Memory"),
             Metric::Cpu => (cpu, Unit::Percent, "CPU"),

@@ -1558,12 +1558,8 @@ impl Explorer {
         let (from, to) = self.view.range(now);
         let width = self.width_s();
         let is_process = matches!(def.scope, Scope::Processes(_));
-        let interval = if is_process {
-            PROCESS_INTERVAL_S
-        } else {
-            MACHINE_INTERVAL_S
-        };
-        let gap = (width as f64 * 1.5).max(interval * 2.5);
+        let module = if is_process { "processes" } else { "cpu" };
+        let gap = self.live.read(cx).gap_s(module, width as f64);
         let lines = self.lines.get(id);
         let empty = lines.is_none_or(|l| l.iter().all(|l| l.data.is_empty()));
         let mut chart = TrendChart::new(self.state(id), self.version, (from, to), width as f64, gap)

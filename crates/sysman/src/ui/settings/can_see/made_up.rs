@@ -114,6 +114,7 @@ pub fn all() -> Facts {
             converting: false,
             kinds: sizes.map(|(kind, mb)| (kind.to_owned(), kept(mb))).into(),
         }),
+        on_battery: None,
         read: Some(read()),
     }
 }

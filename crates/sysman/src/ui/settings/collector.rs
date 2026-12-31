@@ -549,13 +549,18 @@ impl CollectorForm {
             self.toggle("Record connections", p("connections", "enabled"), c.enabled, cx),
             row("Stored", stored, cx),
         ];
+        let on_battery = self.live.read(cx).battery_interval_s().map_or(String::new(), |n| {
+            format!(" On battery, while sysman is closed and all is calm, it is {n} seconds.")
+        });
         let mut out = vec![
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
             footnote(
-                "Every module samples on a multiple of this interval. The crash log is forced to disk \
-             every 30 seconds, and at every reading while something looks risky, so a power cut loses \
-             little. An empty field uses the default shown.",
+                format!(
+                    "Every module samples on a multiple of this interval.{on_battery} The crash log is forced to disk \
+                     every 30 seconds, and at every reading while something looks risky, so a power cut loses \
+                     little. An empty field uses the default shown."
+                ),
                 cx,
             )
             .into_any_element(),

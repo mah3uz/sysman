@@ -1724,8 +1724,7 @@ impl Hardware {
         let to = now as i64;
         let from = to - CHART_SPAN_S as i64;
         let width = bucket_width(from, to, CHART_BUCKETS);
-        let interval = meta.and_then(|m| m.modules.get("hwmon")).map_or(2, |m| m.interval_s) as f64;
-        let gap = (width as f64 * 1.5).max(interval * 2.5);
+        let gap = live.gap_s("hwmon", width as f64);
         let mut domains: Vec<(Domain, Vec<&Sensor>)> = Vec::new();
         for s in &sensors {
             match domains.last_mut() {

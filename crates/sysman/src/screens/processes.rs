@@ -105,8 +105,6 @@ const TOOLBAR_HEIGHT: f32 = 46.;
 const TOOLBAR_LABELS: f32 = 35.;
 const CHART_HEIGHT: f32 = 110.;
 const TRAIL_S: f64 = 30. * 60.;
-/// The daemon records processes every 10 s.
-const RECORD_INTERVAL_S: f64 = 10.;
 const FIELDS: [ProcField; 5] = [
     ProcField::Rss,
     ProcField::Cpu,
@@ -1557,8 +1555,10 @@ pub struct Processes {
     fields: HashMap<ProcField, Rc<[Bucket]>>,
     span: (f64, f64),
     width_s: i64,
+    gap_s: f64,
     proc_span: (f64, f64),
     proc_width_s: i64,
+    proc_gap_s: f64,
     version: u64,
     charts: [Rc<RefCell<ChartState>>; 4],
     cpu_meta: Option<CpuMeta>,
@@ -1721,8 +1721,10 @@ impl Processes {
             fields: HashMap::new(),
             span: (0., 0.),
             width_s: 1,
+            gap_s: 0.,
             proc_span: (0., 0.),
             proc_width_s: 1,
+            proc_gap_s: 0.,
             version: 0,
             charts: std::array::from_fn(|_| ChartState::with_cursor(cursor.clone())),
             cpu_meta: None,
@@ -2346,6 +2348,7 @@ impl Processes {
         }
         let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
+        self.gap_s = live.gap_s("cpu", self.width_s as f64);
         let stored = self.cards_stored.as_ref().filter(|s| s.period == self.period);
         for card in Card::ALL {
             let history = stored.and_then(|s| s.cards.get(&card)).map_or(&[][..], Vec::as_slice);
@@ -2355,6 +2358,7 @@ impl Processes {
         self.span = self.period.span(now);
         let (from, to) = self.proc_period.bounds(now);
         self.proc_width_s = bucket_width(from, to, BUCKETS);
+        self.proc_gap_s = live.gap_s("processes", self.proc_width_s as f64);
         let selected = self.inspected.as_ref().map(key);
         let stored = self
             .stored
@@ -2388,14 +2392,13 @@ impl Processes {
     }
 
     fn spark(&self, card: Card, color: Hsla) -> Sparkline {
-        let gap = (self.width_s as f64 * 1.5).max(5.);
         Sparkline::new(
             ("processes-spark", card as usize),
             Self::data(&self.cards, card),
             color,
             self.span,
             self.width_s as f64,
-            gap,
+            self.gap_s,
         )
     }
 }
@@ -2715,13 +2718,12 @@ impl Processes {
     }
 
     fn chart(&self, i: usize) -> TrendChart {
-        let gap = (self.proc_width_s as f64 * 1.5).max(RECORD_INTERVAL_S * 2.5);
         TrendChart::new(
             self.charts[i].clone(),
             self.version,
             self.proc_span,
             self.proc_width_s as f64,
-            gap,
+            self.proc_gap_s,
         )
         .picks(Scope::Process)
         .reading(self.loading)

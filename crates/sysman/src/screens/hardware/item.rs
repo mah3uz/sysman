@@ -379,12 +379,7 @@ impl Hardware {
         }
         let live = self.live.read(cx);
         let module = spec.lines[0].0.split('/').nth(1).unwrap_or("");
-        let interval = live
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get(module))
-            .map_or(2, |m| m.interval_s) as f64;
-        let gap = (self.view.width_s as f64 * 1.5).max(interval * 2.5);
+        let gap = live.gap_s(module, self.view.width_s as f64);
         let state = self
             .view
             .charts
