@@ -102,7 +102,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 21] = [
+const PLACES: [(&str, &str, Tab); 22] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -126,6 +126,11 @@ const PLACES: [(&str, &str, Tab); 21] = [
     (
         "Delete recorded history",
         "storage clear erase remove privacy",
+        Tab::Storage,
+    ),
+    (
+        "Conversations in Ask",
+        "storage history keep clear erase remove privacy",
         Tab::Storage,
     ),
     (
