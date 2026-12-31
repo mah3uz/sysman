@@ -10,6 +10,7 @@ use std::time::Duration;
 use journal::Entry;
 use journal::categories::ids;
 use journal::findings::trusted_manager_entry;
+use journal::patterns::Patterns;
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::processes::Process;
 use schema::series::escape;
@@ -19,9 +20,11 @@ use super::facts::*;
 use crate::data::changes::{self, Changes};
 use crate::data::history::{History, ProcField, db_path};
 use crate::data::live::socket_path;
-use crate::data::startup::clean;
+use crate::data::startup::{self, clean};
+use crate::data::systemd::System;
+use crate::data::units::log::{self, Failed, LogError};
 use crate::data::units::{self, Id, Manager, Unit};
-use crate::data::{boot, hardware, logs, now, open_files, process, why};
+use crate::data::{boot, connections, hardware, logs, now, open_files, process, why};
 
 const DAY_S: i64 = 86_400;
 const USUAL_S: i64 = 14 * DAY_S;
@@ -36,11 +39,18 @@ const STARTS_COMPARED_LEAST: usize = 3;
 const STARTING_US: u64 = 180_000_000;
 const ASK_SOUND: Duration = Duration::from_secs(3);
 const MAX_FIELD: usize = 4 * 1024;
+const COMMON_MOST: usize = 20_000;
+const COMMON_TIME: Duration = Duration::from_millis(1_500);
+const COMMON_US: u64 = 30 * DAY_S as u64 * 1_000_000;
+const BESIDE_BEFORE: usize = 3;
+const BESIDE_AFTER: usize = 2;
+const BESIDE_US: u64 = 60_000_000;
 const NO_HISTORY: &str = "sysmand has not recorded any history yet";
 const RUNTIMES: &[&str] = &[
     "python", "node", "bash", "dash", "zsh", "sh", "perl", "ruby", "java", "electron", "bwrap", "busybox", "wine",
 ];
 
+type Command = (String, Vec<String>, bool, u64, u64, u64, u64, u32, i32, i32);
 type Connected = Result<Box<dyn Manager>, String>;
 
 #[derive(Default)]
@@ -110,6 +120,7 @@ fn fact(u: Unit) -> UnitFact {
         result: u.result,
         main_pid: u.main_pid,
         triggered_by: u.triggered_by,
+        files: u.fragment.into_iter().chain(u.drop_ins).collect(),
         ..UnitFact::default()
     }
 }
@@ -574,11 +585,32 @@ impl Machine for Live {
         let linking = |n: &String| [".service", ".socket", ".mount"].iter().any(|k| n.ends_with(k)) && n != "-.mount";
         let text = |key: &str| units::get::<String>(&props, key).unwrap_or_default();
         let tried = units::get::<u64>(&props, "ConditionTimestamp").is_some_and(|t| t > 0);
+        let commands = units::get::<Vec<Command>>(&props, "ExecStart").unwrap_or_default();
+        let settings = units::get::<Vec<(String, bool)>>(&props, "EnvironmentFiles").unwrap_or_default();
+        let named = commands
+            .iter()
+            .flat_map(|c| &c.1)
+            .skip(1)
+            .filter(|a| a.starts_with('/'));
+        let named = named.chain(settings.iter().map(|s| &s.0)).cloned();
+        let pid = units::get::<u32>(&props, "ExecMainPID").filter(|p| *p > 0);
+        let main = unit.invocation.clone().zip(pid);
+        let known = fact(unit);
         Ok(UnitFact {
             needs: needs.into_iter().filter(linking).collect(),
             one_shot: text("Type") == "oneshot",
             skipped: tried && units::get::<bool>(&props, "ConditionResult") == Some(false),
-            ..fact(unit)
+            needed_by: ["RequiredBy", "RequisiteOf", "BoundBy"]
+                .into_iter()
+                .flat_map(list)
+                .collect(),
+            runs_as: text("User"),
+            program: commands.first().map(|c| c.0.clone()),
+            folder: Some(text("WorkingDirectory")).filter(|f| f.starts_with('/')),
+            files: known.files.iter().cloned().chain(named).collect(),
+            guarded: !["", "no"].contains(&text("ProtectSystem").as_str()),
+            main,
+            ..known
         })
     }
 
@@ -900,4 +932,160 @@ impl Machine for Live {
             .chain(why.facts)
             .collect()
     }
+
+    fn failed_run(&self, unit: &UnitFact, at_us: Option<u64>) -> Read<Option<Failed>> {
+        let id = Id {
+            name: unit.name.clone(),
+            user: unit.user,
+        };
+        let main = unit.main.as_ref().map(|(run, pid)| (run.as_str(), *pid));
+        log::failed(&id, me(), main, at_us).map_err(|e| match e {
+            LogError::NotPermitted => "Only your own journal can be read".into(),
+            LogError::Failed(e) => format!("The journal could not be read ({e})"),
+        })
+    }
+
+    fn path(&self, path: &str) -> PathFact {
+        let mut fact = PathFact {
+            path: path.to_owned(),
+            ..PathFact::default()
+        };
+        match fs::metadata(path) {
+            Ok(m) => {
+                fact.there = Some(true);
+                fact.mode = m.mode() & 0o7777;
+                fact.owner = logs::user_name(m.uid()).unwrap_or_else(|| m.uid().to_string());
+            }
+            Err(e) if [libc::ENOENT, libc::ENOTDIR].contains(&e.raw_os_error().unwrap_or(0)) => {
+                fact.there = Some(false);
+                fact.package = self.package_of(path);
+                fact.again = install_again();
+            }
+            Err(_) => {}
+        }
+        let above = Path::new(path).ancestors().find(|p| p.exists());
+        fact.read_only = above.and_then(|p| p.to_str()).is_some_and(is_read_only);
+        fact
+    }
+
+    fn port(&self, port: u16) -> Read<PortFact> {
+        let asked = socket_path()
+            .ok_or_else(|| "no session folder".to_owned())
+            .and_then(|p| process::listeners(&p).map_err(|e| e.to_string()));
+        let all = asked.map(|l| l.listeners).or_else(|_| {
+            schema::listeners::read_net(Path::new("/proc/net")).map_err(|e| format!("Ports could not be read ({e})"))
+        })?;
+        let own: Vec<_> = all.into_iter().filter(|l| l.port == port).collect();
+        let mut by: Vec<Holder> = Vec::new();
+        for h in own.iter().flat_map(|l| &l.holders) {
+            if !by.iter().any(|b| b.name == h.comm) {
+                by.push(Holder {
+                    pid: h.pid,
+                    name: h.comm.clone(),
+                });
+            }
+        }
+        Ok(PortFact {
+            port,
+            open: !own.is_empty(),
+            by,
+            usual: connections::service(schema::connections::Proto::Tcp, port).map(str::to_owned),
+        })
+    }
+
+    fn package_of(&self, path: &str) -> Option<String> {
+        startup::owner(Path::new("/"), &System, Path::new(path)).ok().flatten()
+    }
+
+    fn common(&self, line: &AskedLine, stop: Stop) -> Read<Common> {
+        let failed = |e: anyhow::Error| format!("The journal could not be read ({e})");
+        let from = |name: &str| match &line.unit {
+            _ if name == "kernel" => vec![("_TRANSPORT", name.to_owned())],
+            Some((unit, false)) => vec![("_SYSTEMD_UNIT", unit.clone()), ("UNIT", unit.clone())],
+            Some((unit, true)) => vec![("_SYSTEMD_USER_UNIT", unit.clone()), ("USER_UNIT", unit.clone())],
+            None => vec![
+                ("SYSLOG_IDENTIFIER", name.to_owned()),
+                ("_COMM", name.to_owned()),
+                ("_SYSTEMD_UNIT", format!("{name}.service")),
+            ],
+        };
+        let filter = Filter::default().any(from(&line.source));
+        let mut journal = logs::open_journal().map_err(failed)?;
+        journal
+            .set_data_threshold(MAX_FIELD)
+            .and_then(|()| journal.set_filter(&filter))
+            .map_err(failed)?;
+        let mut out = Common::default();
+        if let Some(at) = line.at_us {
+            let mut take = |forward: bool, most: usize| {
+                let from = if forward { at.saturating_add(1) } else { at };
+                journal.seek(Seek::Realtime(from)).map_err(failed)?;
+                let mut found = Vec::new();
+                while found.len() < most {
+                    let next = if forward {
+                        journal.next(Fields::All)
+                    } else {
+                        journal.previous(Fields::All)
+                    };
+                    match next.map_err(failed)? {
+                        Some(e) if e.t_us.abs_diff(at) <= BESIDE_US => found.extend(line_of(&e, me())),
+                        _ => break,
+                    }
+                }
+                Ok::<_, String>(found)
+            };
+            out.beside = take(false, BESIDE_BEFORE + 1)?;
+            out.beside.reverse();
+            out.beside.extend(take(true, BESIDE_AFTER)?);
+        }
+        let now = logs::now_us();
+        let (began, mut patterns) = (std::time::Instant::now(), Patterns::default());
+        let asked = patterns.add(&line.source, None, &line.text, 6, line.at_us.unwrap_or(now));
+        out.read_from_us = now.saturating_sub(COMMON_US);
+        journal.seek(Seek::Tail).map_err(failed)?;
+        let mut read = 0;
+        while let Some(e) = journal
+            .previous(Fields::Only(&[
+                "MESSAGE",
+                "PRIORITY",
+                "SYSLOG_IDENTIFIER",
+                "_COMM",
+                "_TRANSPORT",
+                "_SYSTEMD_UNIT",
+                "_SYSTEMD_USER_UNIT",
+            ]))
+            .map_err(failed)?
+        {
+            if e.t_us < out.read_from_us {
+                break;
+            }
+            read += 1;
+            if read > COMMON_MOST || began.elapsed() > COMMON_TIME || stop.now() {
+                out.read_from_us = e.t_us;
+                break;
+            }
+            patterns.add(&line.source, None, e.message(), 6, e.t_us);
+        }
+        let like = patterns.get(asked);
+        (out.count, out.first_us) = (like.count.saturating_sub(1), like.first_us);
+        Ok(out)
+    }
+}
+
+fn is_read_only(path: &str) -> bool {
+    let Ok(path) = CString::new(path) else { return false };
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `path` is NUL-terminated and `s` is a valid place for the result, which was zeroed before.
+    unsafe { libc::statvfs(path.as_ptr(), s.as_mut_ptr()) == 0 && s.assume_init().f_flag & libc::ST_RDONLY != 0 }
+}
+
+fn install_again() -> Option<String> {
+    let managers = [
+        ("/var/lib/pacman/local", "sudo pacman -S"),
+        ("/var/lib/dpkg/info", "sudo apt install --reinstall"),
+        ("/usr/bin/zypper", "sudo zypper install --force"),
+        ("/usr/bin/dnf", "sudo dnf reinstall"),
+    ];
+    let own = managers.iter().find(|(sign, _)| Path::new(sign).exists());
+    own.map(|(_, command)| (*command).to_owned())
 }

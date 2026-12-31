@@ -1,0 +1,21 @@
+machine = "server"
+thing = "system:cups.service"
+unit = [{ name = "cups.service", description = "CUPS Scheduler", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "3m" }]
+path = [{ path = "/etc/cups/cups-files.conf", there = false, package = "cups", again = "sudo pacman -S" }]
+[[run]]
+of = "system:cups.service"
+[run.ended]
+start_ago = "3m"
+end_ago = "3m"
+first_ago = "3m"
+result = "exit-code"
+status = 1
+in_a_row = 1
+said = [{ t_ago = "3m", priority = 3, text = "Unable to open \"/etc/cups/cups-files.conf\": No such file or directory" }]
+[expect]
+thing = "system:cups.service"
+sure = "likely"
+says = ["/etc/cups/cups-files.conf was not there"]
+why = ["still missing", "package cups"]
+first_try = "sudo pacman -S cups"
+at_most = 1

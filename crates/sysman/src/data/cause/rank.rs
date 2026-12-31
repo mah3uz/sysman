@@ -11,13 +11,23 @@ const MOST_WEAK: usize = 1;
 const SLACK_US: u64 = 60_000_000;
 const CLOSE_US: u64 = 3 * 60_000_000;
 
-fn sure(scope: &Scope, sign: &Sign, links: u8) -> Option<Sure> {
-    let near = links <= 1;
+fn sure(scope: &Scope, sign: &Sign, links: Option<u8>) -> Option<Sure> {
+    let near = links.unwrap_or(1) <= 1;
     let standing = match sign.weight {
         Weight::Strong if near => Sure::Likely,
         Weight::Strong => Sure::Possible,
         Weight::Middle if near => Sure::Possible,
         Weight::Middle | Weight::Weak => Sure::Weak,
+    };
+    // what went wrong elsewhere at that time may be mere coincidence
+    let elsewhere = match scope.line {
+        Some(_) => links != Some(0) || (sign.node == 0 && !sign.of_line),
+        None => scope.moment.is_some() && !scope.broad && links.is_none(),
+    };
+    let standing = if elsewhere {
+        standing.max(Sure::Possible)
+    } else {
+        standing
     };
     let Some(moment) = scope.moment else {
         return Some(standing);
@@ -54,16 +64,21 @@ pub fn causes(scope: &Scope, signs: Vec<Sign>, reached: &BTreeMap<usize, u8>) ->
     let links = |s: &Sign| reached.get(&s.node).copied().unwrap_or(1);
     let mut judged: Vec<(Sure, Sign)> = signs
         .into_iter()
-        .filter_map(|s| Some((sure(scope, &s, links(&s))?, s)))
+        .filter_map(|s| Some((sure(scope, &s, reached.get(&s.node).copied())?, s)))
         .collect();
-    judged.sort_by_key(|(sure, s)| (*sure, Reverse(s.weight), links(s), Reverse(s.at_us)));
+    judged.sort_by_key(|(sure, s)| (!s.of_line, *sure, Reverse(s.weight), links(s), Reverse(s.at_us)));
 
     let mut merged: Vec<(Sure, Sign)> = Vec::new();
     for (sure, s) in judged {
-        match merged.iter_mut().find(|(_, m)| m.node == s.node) {
+        match merged
+            .iter_mut()
+            .find(|(_, m)| m.node == s.node && !(m.of_line && m.node == 0))
+        {
             Some((_, m)) if s.weight > Weight::Weak => {
+                let known: Vec<String> = m.evidence.iter().map(|e| e.text.clone()).collect();
                 m.why.push(s.says);
-                m.evidence.extend(s.evidence);
+                m.evidence
+                    .extend(s.evidence.into_iter().filter(|e| !known.contains(&e.text)));
             }
             Some(_) => {}
             None => merged.push((sure, s)),

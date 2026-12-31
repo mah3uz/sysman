@@ -244,6 +244,7 @@ impl Help {
             // edited, it is still about the same moment
             let moment = match start {
                 Start::Thing { at_us, .. } => at_us,
+                Start::Line(line) => line.at_us,
                 Start::Moment(us) | Start::WordsAt(_, us) => Some(us),
                 Start::Words(_) => None,
             };

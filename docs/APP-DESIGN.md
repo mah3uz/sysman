@@ -673,14 +673,18 @@ it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
   "All is well" in green only when everything could be read; questions often
   asked; "It just happened" and "What changed since yesterday?".
 - *An answer* reads from plain to exact: what is wrong in one sentence with how
-  sure that is in words, why, what to try, then a fold with how the things are
-  connected, the log lines, what was read and commands that only look. Each of
-  them opens its screen. The first cause is open, a second and third are one
+  sure that is in words, why, the few lines of the log that say most, what to
+  try, then a fold with how the things are connected, what was read and commands
+  that only look. Each of them opens its screen. The first cause is open, a second and third are one
   sentence until asked for. An earlier answer shrinks to one line.
 - *While reading*: the answer so far, marked "so far", with what is still read.
 - *Nothing found* is an answer too: what was looked at, what could not be read,
   and what to try outside the computer. It is green only when all that matters
   was read. A name nothing has is said to be unknown, with questions to pick.
+- *A line of the log* is somebody else's text: it is never read as the user's
+  words and never becomes part of a command. When sysman does not know what it
+  means it says so, with who wrote it, how often, since when and what the log
+  held around that moment.
 - *What to try*: a click does only what needs no administrator and harms
   nothing, starting or restarting a service of the user's own, after the usual
   question. All else is a command to copy, or words.

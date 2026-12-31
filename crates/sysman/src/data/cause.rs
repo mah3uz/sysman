@@ -1,10 +1,13 @@
 mod areas;
+mod asked_line;
 mod facts;
+mod failed;
 mod gather;
 mod live;
 #[cfg(any(test, debug_assertions))]
 pub mod made_up;
 mod rank;
+mod said;
 mod signs;
 mod words;
 mod world;
@@ -15,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub use areas::{Area, Areas};
-pub use facts::Machine;
 use facts::Stop;
+pub use facts::{AskedLine, Machine};
 pub use live::Live;
 
 use super::changes::{self, Change, Changes, Kind as ChangeKind};
@@ -64,6 +67,8 @@ pub enum Start {
     Words(String),
     /// The user's words about a moment.
     WordsAt(String, u64),
+    /// A line of the log. It stays somebody else's text, never words of the user.
+    Line(AskedLine),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -96,6 +101,8 @@ pub enum Source {
     Changes,
     StartUp,
     Holders,
+    Files,
+    Ports,
 }
 
 impl Source {
@@ -118,6 +125,8 @@ impl Source {
             Self::Changes => "Changes",
             Self::StartUp => "Start-up times",
             Self::Holders => "Programs using the device",
+            Self::Files => "Files and packages",
+            Self::Ports => "Open ports",
         }
     }
 }
@@ -189,6 +198,16 @@ pub enum Outcome {
     NotPresent(String),
     NotRead(String),
     NotKnown(String),
+    /// A line of the log that sysman does not understand.
+    NotExplained,
+}
+
+/// A line that stands near the one that was asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Beside {
+    pub at_us: u64,
+    pub by: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -201,6 +220,7 @@ pub struct Answer {
     pub unread: Vec<Unread>,
     pub reading: Vec<Source>,
     pub outside: Vec<String>,
+    pub beside: Vec<Beside>,
 }
 
 // Blocks, for up to `LATE`: call it off the UI thread. `partial` gets each fuller answer as sources come in.
@@ -305,9 +325,18 @@ fn find_with(
         Start::Moment(t) => Some(*t),
         Start::Thing { at_us, .. } => *at_us,
         Start::WordsAt(_, t) => Some(*t),
+        Start::Line(line) => line.at_us,
         Start::Words(_) => None,
     };
+    let line = asked_line::of(start);
+    let start = &line.clone().map_or_else(|| start.clone(), Start::Line);
     let mut gather = Gather::start(machine, moment);
+    if let Some(line) = &line {
+        gather.ask_line(line);
+        if let Some(clue) = asked_line::clue(line) {
+            gather.look_at(&clue);
+        }
+    }
     let mut answer = Answer::default();
     loop {
         let any = gather.next();
@@ -361,6 +390,10 @@ impl<'a> Look<'a> {
         let mut words = Asked::default();
         let mut asked: Vec<usize> = match start {
             Start::Moment(_) => vec![0],
+            Start::Line(line) => {
+                let unit = line.unit.as_ref().and_then(|(name, user)| world.unit(name, *user));
+                vec![unit.unwrap_or(0)]
+            }
             Start::Thing { thing, .. } => of_thing(&world, thing).into_iter().collect(),
             Start::Words(text) | Start::WordsAt(text, _) => {
                 words = words::understand(text, &world, areas);
@@ -401,7 +434,7 @@ impl<'a> Look<'a> {
         {
             asked.insert(0, 0);
         }
-        let broad = asked == [0];
+        let broad = asked == [0] && !matches!(start, Start::Line(AskedLine { at_us: None, .. }));
         let mut reached = world.distances(&asked);
         if broad {
             reached = (0..world.nodes.len())
@@ -424,6 +457,7 @@ impl<'a> Look<'a> {
     fn about(&self, start: &Start) -> bool {
         match start {
             Start::Thing { thing, .. } => !matches!(thing, Thing::Computer),
+            Start::Line(_) => false,
             _ => self.words.symptoms.contains(&Symptom::About),
         }
     }
@@ -438,6 +472,10 @@ impl<'a> Look<'a> {
             asked: &self.asked,
             broad: self.broad,
             absent: self.absent().is_some(),
+            line: match start {
+                Start::Line(line) => Some(line),
+                _ => None,
+            },
         };
         let only_told = [Symptom::Changed, Symptom::Traffic]
             .iter()
@@ -447,6 +485,11 @@ impl<'a> Look<'a> {
         } else {
             rank::causes(&scope, scope.signs(&self.reached), &self.reached)
         };
+        let mut about = self.told(&scope);
+        if let Some(line) = scope.line {
+            let doubt = !causes.is_empty() && scope.line_sign(line).is_none();
+            about.splice(0..0, scope.line_told(line, doubt));
+        }
         let unread: Vec<Unread> = self
             .facts
             .unread()
@@ -458,7 +501,8 @@ impl<'a> Look<'a> {
             .collect();
         Answer {
             outcome: self.outcome(start, &causes),
-            about: self.told(&scope),
+            about,
+            beside: scope.line.map_or_else(Vec::new, |l| scope.line_beside(l)),
             looked_at: self.looked_at(),
             read: self.read(),
             unread,
@@ -471,6 +515,9 @@ impl<'a> Look<'a> {
     fn outcome(&self, start: &Start, causes: &[Cause]) -> Outcome {
         if !causes.is_empty() {
             return Outcome::Found;
+        }
+        if matches!(start, Start::Line(_)) {
+            return Outcome::NotExplained;
         }
         if let Start::Thing { thing, .. } = start
             && self.asked.is_empty()
@@ -613,6 +660,8 @@ impl<'a> Look<'a> {
             (Source::Changes, f.changes.is_some()),
             (Source::StartUp, matches!(f.start_up, Some(Ok(_)))),
             (Source::Holders, f.holders.values().any(Result::is_ok)),
+            (Source::Files, !f.paths.is_empty()),
+            (Source::Ports, f.ports.values().any(Result::is_ok)),
         ];
         ok.into_iter().filter(|(_, ok)| *ok).map(|(s, _)| s).collect()
     }

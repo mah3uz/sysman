@@ -6,6 +6,7 @@ use toml::{Table, Value};
 use super::facts::*;
 use super::*;
 use crate::data::changes::{self, Change, Changes, Kind, PackageChange, Role, When};
+use crate::data::units::log::Failed;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +36,34 @@ pub struct Case {
     pub no_program_traffic: bool,
     #[serde(default)]
     pub unread: BTreeMap<String, String>,
+    #[serde(default)]
+    pub run: Vec<FixtureRun>,
+    #[serde(default)]
+    pub path: Vec<PathFact>,
+    #[serde(default)]
+    pub port: Vec<PortFact>,
+    /// The package each file comes from.
+    #[serde(default)]
+    pub package: BTreeMap<String, String>,
+    pub line: Option<FixtureLine>,
+    #[serde(default)]
+    pub common: Common,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureRun {
+    of: String,
+    pub ended: Failed,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureLine {
+    pub text: String,
+    source: String,
+    unit: Option<String>,
+    at_us: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +87,8 @@ pub struct FixtureChange {
     role: Option<String>,
     device: Option<String>,
     unit: Option<String>,
+    path: Option<String>,
+    package: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -187,7 +218,16 @@ impl Case {
     }
 
     pub fn start(&self) -> Start {
-        let at = |thing| Start::Thing { thing, at_us: None };
+        if let Some(l) = &self.line {
+            return Start::Line(AskedLine {
+                text: l.text.clone(),
+                source: l.source.clone(),
+                unit: l.unit.clone().map(|u| (u, false)),
+                at_us: l.at_us,
+            });
+        }
+        let at_us = self.moment_us;
+        let at = |thing| Start::Thing { thing, at_us };
         match (&self.words, &self.thing, &self.program, self.moment_us) {
             (Some(words), ..) => Start::Words(words.clone()),
             (_, Some(t), ..) => at(thing(t)),
@@ -258,7 +298,9 @@ fn touches(c: &FixtureChange) -> Vec<changes::Thing> {
         name: u.clone(),
         user: false,
     });
-    device.chain(unit).collect()
+    let path = c.path.iter().map(|p| changes::Thing::Path(p.into()));
+    let package = c.package.iter().map(|p| changes::Thing::Package(p.clone()));
+    device.chain(unit).chain(path).chain(package).collect()
 }
 
 pub struct Fixture {
@@ -412,5 +454,38 @@ impl Machine for Fixture {
 
     fn about(&self, _: u32, _: u64) -> Vec<String> {
         self.case.about.clone()
+    }
+
+    fn failed_run(&self, unit: &UnitFact, _: Option<u64>) -> Read<Option<Failed>> {
+        let id = format!("{}:{}", if unit.user { "user" } else { "system" }, unit.name);
+        let run = self.case.run.iter().find(|r| r.of == id).map(|r| r.ended.clone());
+        self.case.read("log", run)
+    }
+
+    fn path(&self, path: &str) -> PathFact {
+        let known = self.case.path.iter().find(|p| p.path == path).cloned();
+        known.unwrap_or_else(|| PathFact {
+            path: path.to_owned(),
+            ..PathFact::default()
+        })
+    }
+
+    fn port(&self, port: u16) -> Read<PortFact> {
+        let known = self.case.port.iter().find(|p| p.port == port).cloned();
+        self.case.read(
+            "ports",
+            known.unwrap_or_else(|| PortFact {
+                port,
+                ..PortFact::default()
+            }),
+        )
+    }
+
+    fn package_of(&self, path: &str) -> Option<String> {
+        self.case.package.get(path).cloned()
+    }
+
+    fn common(&self, _: &AskedLine, _: Stop) -> Read<Common> {
+        self.case.read("log", self.case.common.clone())
     }
 }
