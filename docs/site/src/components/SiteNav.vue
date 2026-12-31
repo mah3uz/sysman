@@ -39,13 +39,23 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
         <li v-for="l in links" :key="l.href">
           <a :href="l.href" class="rounded-md px-2 py-1.5 whitespace-nowrap transition xl:px-3 hover:bg-line hover:text-ink">{{ l.label }}</a>
         </li>
+        <li>
+          <a
+            href="/manual"
+            :aria-current="manual ? 'page' : undefined"
+            class="rounded-md px-2 py-1.5 whitespace-nowrap transition xl:px-3 hover:bg-line hover:text-ink"
+            :class="{ 'font-medium text-ink': manual }"
+          >
+            Manual
+          </a>
+        </li>
       </ul>
       <div class="ml-auto flex items-center gap-1.5 sm:gap-2">
         <ThemeToggle />
         <a
           href="/manual"
           :aria-current="manual ? 'page' : undefined"
-          class="inline-flex h-9 items-center rounded-lg px-2 text-sm transition hover:bg-line hover:text-ink sm:px-2.5"
+          class="inline-flex h-9 items-center rounded-lg px-2 text-sm transition hover:bg-line hover:text-ink sm:px-2.5 lg:hidden"
           :class="manual ? 'font-medium text-ink' : 'text-muted'"
         >
           Manual
