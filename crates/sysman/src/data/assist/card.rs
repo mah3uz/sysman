@@ -1,17 +1,25 @@
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use super::act::{self, Command, Line, UNCLEAR, Wanted, Wish};
+use super::act::{self, Command, Line, TOO_LONG, UNCLEAR, Wanted, Wish};
 use super::edit::Edit;
 use super::rights::{self, Beyond, Reach};
 use super::run::{self, Around, Outcome};
 use super::shell::{self, Script};
 use super::source::{self, Doubt};
-use crate::data::agent::message::{masked, revealed, unseen};
+use super::text::{difference, short};
+use super::words::minutes;
+use super::{later, sight};
+use crate::data::agent::message::{masked, masked_settings, revealed, unseen};
 use crate::data::agent::{Ask, Kind, Step};
 
-const LONG_GAP: usize = 20;
-const MANY_LINES: usize = 20;
 const CHANGES_BYTES: usize = 2 << 20;
+/// Written out, characters that can't be seen are several times as long.
+const SHOWN_BYTES: usize = 2 * CHANGES_BYTES;
+const ANSWERED_BYTES: usize = 64 * 1024;
 
 const RIGHTS: &str = "This needs the administrator's rights or may ask for your password, so sysman does not do it. You \
                       can do it yourself in a terminal.";
@@ -25,7 +33,15 @@ const UNSEEN: &str = "The command has characters in it that can't be seen. Do no
 const ASKS_OTHERS: &str = "This asks another program to do it. sysman can't stop it afterwards.";
 const PATTERN: &str =
     "It has a pattern that stands for many files, such as *. sysman can't list which ones it would hit.";
-const OWN_FILES: &str = "It uses files that the assistant can write itself, so sysman can't tell what it would do.";
+const OWN_FILES: &str = "It uses files in the assistant's own folders, which it can change at any time, so sysman can't \
+                         tell what it would do.";
+const SYSTEM: &str = "This asks a service of the system, which a command that sysman runs can't reach. You can do it \
+                      yourself in a terminal.";
+const BOXES: &str = "This starts a program in a closed box of its own, which does not work in a command that sysman \
+                     runs. You can do it yourself in a terminal.";
+const TOO_MUCH: &str = "It changes too much at once to check it.";
+const DONE_BEFORE: &str = "sysman already did exactly this once in this talk.";
+const OF_PROCESS: &str = "It uses what another program has open, which sysman can't show.";
 const NO_FOLDER: &str = "The folder it would start in does not exist.";
 
 /// Who does it after a yes.
@@ -72,7 +88,7 @@ pub enum What {
 }
 
 impl What {
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         let change = |c: &FileChange| c.file.len() + c.before.as_ref().map_or(0, String::len) + c.after.len();
         match self {
             Self::Command { text, .. } => text.len(),
@@ -91,26 +107,83 @@ impl What {
         }
     }
 
-    fn masked(&self) -> Self {
-        let mut what = self.clone();
-        let mask = |text: &mut String| *text = masked(text);
-        let change = |c: &mut FileChange| {
-            c.before.iter_mut().for_each(mask);
-            mask(&mut c.after);
-        };
-        match &mut what {
-            Self::Command { text, .. } => mask(text),
-            Self::Files(changes) => changes.iter_mut().for_each(change),
+    /// As it is kept after the answer: without passwords, and of a change to a file only the part that differs.
+    pub(super) fn answered(&self) -> Self {
+        let mut left = ANSWERED_BYTES;
+        let mut changes = |all: &[FileChange]| all.iter().map(|c| c.answered(&mut left)).collect();
+        // A command can hold the text of a settings file.
+        let command = |text: &str| masked_settings(&masked(&short(text, ANSWERED_BYTES)));
+        match self {
+            Self::Command {
+                text,
+                lines,
+                shell,
+                folder,
+            } => Self::Command {
+                text: command(text),
+                lines: *lines,
+                shell: *shell,
+                folder: folder.clone(),
+            },
+            Self::Files(all) => Self::Files(changes(all)),
             Self::Told {
-                title, input, changes, ..
-            } => {
-                mask(title);
-                input.iter_mut().for_each(mask);
-                changes.iter_mut().for_each(change);
-            }
+                title,
+                input,
+                files,
+                changes: all,
+            } => Self::Told {
+                title: command(title),
+                input: input
+                    .as_deref()
+                    .map(|text| masked_settings(&short(text, ANSWERED_BYTES))),
+                files: files.clone(),
+                changes: changes(all),
+            },
         }
-        what
     }
+}
+
+impl FileChange {
+    /// Takes what it needs from the bytes that are `left` for all of them.
+    pub(super) fn answered(&self, left: &mut usize) -> Self {
+        let mut keep = |text: &str| {
+            let text = short(text, *left);
+            *left -= text.len().min(*left);
+            masked_settings(&text)
+        };
+        let (before, after) = match &self.before {
+            Some(before) => {
+                let (before, after) = difference(before, &self.after);
+                (Some(keep(&before)), keep(&after))
+            }
+            None => (None, keep(&self.after)),
+        };
+        Self {
+            file: self.file.clone(),
+            before,
+            after,
+        }
+    }
+}
+
+/// Something to know before the answer that is no reason to worry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub about: About,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// Who gets what comes out of it.
+    Sent,
+    Time,
+    /// Programs that have the file open.
+    Open,
+    /// That sysman can't undo it.
+    Undo,
+    /// The assistant learns nothing of how it went.
+    NotSeen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +191,7 @@ pub enum CardState {
     Open,
     /// The yes is given, and the agent is being told that it may not do it itself.
     Taking,
-    Running,
+    Running(Instant),
     Done(Outcome),
     /// The files that were changed, and why no more were.
     Changed(Vec<String>, Option<&'static str>),
@@ -136,25 +209,31 @@ pub struct Card {
     pub id: u64,
     /// What the agent says it is for.
     pub note: Option<String>,
-    pub what: What,
+    /// Whole until the answer, since a mask could hide a part of what runs. Soon after it, without passwords.
+    pub what: Arc<What>,
     pub way: Way,
-    /// A file can be put back as it was. sysman can't say that of a command.
+    /// Never yet: no copy is made of what was there.
     pub can_take_back: bool,
     /// To be read before the answer.
     pub warnings: Vec<String>,
+    pub facts: Vec<Fact>,
     pub state: CardState,
-    /// The note and all of the rest without passwords.
-    masked: Option<Box<(Option<String>, What)>>,
+    pub(super) mask: Mask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mask {
+    No,
+    OnItsWay,
+    Done,
 }
 
 impl Card {
-    /// Once it is answered it need not hold a password any more. Before that, a mask could hide a part of what runs.
-    pub(super) fn mask(&mut self) {
-        if let Some(masked) = self.masked.take() {
-            (self.note, self.what) = *masked;
-        }
-        if let Way::You { copy, .. } = &mut self.way {
-            *copy = None;
+    /// sysman did the same before in this talk.
+    pub(super) fn repeats(&mut self, yes: bool) {
+        self.warnings.retain(|warning| warning != DONE_BEFORE);
+        if yes {
+            self.warnings.insert(0, DONE_BEFORE.to_owned());
         }
     }
 
@@ -163,37 +242,67 @@ impl Card {
             CardState::Done(outcome) => outcome.output.len(),
             _ => 0,
         };
-        let masked = self.masked.as_ref().map_or(0, |m| m.1.bytes());
-        size_of::<Self>() + self.what.bytes() + masked + output + self.note.as_ref().map_or(0, String::len)
+        size_of::<Self>() + self.what.bytes() + output + self.note.as_ref().map_or(0, String::len)
     }
 }
 
 /// What sysman carries out after a yes. The card is drawn from this and from nothing else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Act {
-    Command { command: Command, reach: Reach },
+    Command {
+        command: Command,
+        reach: Reach,
+        /// It asks about other programs, which are hidden from it.
+        blind: bool,
+    },
     Files(Vec<Edit>),
+}
+
+impl Act {
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Command { command, .. } => command.line.text().len(),
+            Self::Files(edits) => edits.iter().map(edit_bytes).sum(),
+        }
+    }
+
+    /// To know it again without keeping what it holds.
+    pub fn mark(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+fn edit_bytes(edit: &Edit) -> usize {
+    edit.after.len() + edit.before().map_or(0, str::len)
 }
 
 /// What the agent can write, and what a command finds around it.
 pub(super) struct Ground {
+    /// The assistant.
+    pub name: String,
+    /// Who gets what is sent to it.
+    pub reader: String,
+    pub longest: Duration,
     pub talk: PathBuf,
     pub writable: Vec<PathBuf>,
     pub around: Around,
     pub home: PathBuf,
 }
 
-pub(super) fn card(ask: &Ask, ground: &Ground, done: &[Act]) -> (Card, Option<Act>) {
+pub(super) fn card(ask: &Ask, ground: &Ground) -> (Card, Option<Act>) {
     let step = &ask.step;
     let mut card = Card {
         id: ask.id,
         note: step.note.clone(),
-        what: told(step),
+        what: Arc::new(told(step)),
         way: Way::Nobody(UNCLEAR),
         can_take_back: false,
         warnings: vec![],
+        facts: vec![],
         state: CardState::Open,
-        masked: None,
+        mask: Mask::No,
     };
     let act = match act::read(&ask.given) {
         Err(why) => {
@@ -208,14 +317,38 @@ pub(super) fn card(ask: &Ask, ground: &Ground, done: &[Act]) -> (Card, Option<Ac
             None
         }
         Ok(Wish::Command(command)) => command_card(&mut card, command, ground),
-        Ok(Wish::Files(wanted)) => files_card(&mut card, &wanted),
+        Ok(Wish::Files(wanted)) => files_card(&mut card, &wanted, ground),
     };
-    if act.as_ref().is_some_and(|act| done.contains(act)) {
-        card.warnings
-            .push("sysman already did exactly this once in this talk.".into());
-    }
-    card.masked = Some(Box::new((card.note.as_deref().map(masked), card.what.masked())));
+    card.facts = facts(&card, ground);
     (card, act)
+}
+
+fn facts(card: &Card, ground: &Ground) -> Vec<Fact> {
+    let fact = |about, text: String| Fact { about, text };
+    let (name, reader) = (&ground.name, &ground.reader);
+    match (&card.way, &*card.what) {
+        (Way::Sysman, What::Files(changes)) => {
+            let these = if changes.len() == 1 { "this file" } else { "these files" };
+            vec![
+                fact(About::Open, format!("Close programs that have {these} open.")),
+                fact(About::Undo, "sysman can't put the old text back for you.".into()),
+            ]
+        }
+        (Way::Sysman, _) => vec![
+            fact(About::Sent, format!("What it prints is sent to {reader}.")),
+            fact(
+                About::Time,
+                format!("It is ended after {}. You can stop it before.", minutes(ground.longest)),
+            ),
+            fact(About::Undo, "sysman can't undo a command for you.".into()),
+        ],
+        (Way::Agent, _) => vec![fact(About::Sent, format!("What {name} reads is sent to {reader}."))],
+        (Way::You { .. }, _) => vec![fact(
+            About::NotSeen,
+            format!("{name} doesn't see what it prints. Tell it how it went."),
+        )],
+        (Way::Nobody(_), _) => vec![],
+    }
 }
 
 fn told(step: &Step) -> What {
@@ -245,14 +378,10 @@ fn command_card(card: &mut Card, mut command: Command, ground: &Ground) -> Optio
     }
     let text = command.line.text();
     let hides = text.chars().any(unseen);
-    card.what = What::Command {
-        text: revealed(&text),
-        lines: text.lines().count(),
-        shell: matches!(command.line, Line::Shell(_)).then(run::shell),
-        folder: command.folder.as_ref().map(|f| revealed(&f.to_string_lossy())),
-    };
-    card.warnings = warnings(&text);
     let script = shell::read(&text);
+    card.warnings = sight::of_command(&text);
+    card.warnings
+        .extend(later::of_command(&script, command.folder.as_ref(), ground));
     let by_hand = |why, unseen| match hides {
         true => Way::Nobody(unseen),
         false => Way::You {
@@ -264,26 +393,36 @@ fn command_card(card: &mut Card, mut command: Command, ground: &Ground) -> Optio
     card.way = match (needed, source::doubt(&command, &text, &script, ground)) {
         _ if !exists => Way::Nobody(NO_FOLDER),
         (_, Some(Doubt::OwnFiles)) => Way::Nobody(OWN_FILES),
+        (_, Some(Doubt::OfProcess)) => Way::Nobody(OF_PROCESS),
+        (_, Some(Doubt::TooLong)) => Way::Nobody(TOO_LONG),
         (Err(Beyond::Rights), _) => by_hand(RIGHTS, UNSEEN_RIGHTS),
         (Err(Beyond::Others), _) => by_hand(OTHERS, UNSEEN),
         (_, Some(Doubt::Unknown)) => by_hand(UNKNOWN, UNSEEN),
+        (Err(Beyond::System), None) => by_hand(SYSTEM, UNSEEN),
+        (Err(Beyond::Boxes), None) => by_hand(BOXES, UNSEEN),
         (Ok(_), None) => Way::Sysman,
     };
-    let reach = needed.ok().filter(|_| card.way == Way::Sysman)?;
+    let reach = needed.ok().filter(|_| card.way == Way::Sysman);
+    let alone = reach.is_some_and(Reach::asks_others) || matches!(command.line, Line::Words(_));
+    card.what = Arc::new(What::Command {
+        text: revealed(&text),
+        lines: text.lines().count(),
+        shell: (!alone).then(run::shell),
+        folder: command.folder.as_ref().map(|f| revealed(&f.to_string_lossy())),
+    });
+    let reach = reach?;
     if reach.asks_others() || !ground.around.held {
         card.warnings.push(ASKS_OTHERS.into());
     }
     if has_pattern(&script) {
         card.warnings.push(PATTERN.into());
     }
+    let blind = ground.around.held && rights::looks_into_programs(&script);
     if reach.asks_others() {
         let words = script.parts.into_iter().flat_map(|part| part.words);
         command.line = Line::Words(words.map(|word| word.text).collect());
-        if let What::Command { shell, .. } = &mut card.what {
-            *shell = None;
-        }
     }
-    Some(Act::Command { command, reach })
+    Some(Act::Command { command, reach, blind })
 }
 
 fn has_pattern(script: &Script) -> bool {
@@ -299,8 +438,9 @@ pub(super) fn still_as_shown(command: &Command, ground: &Ground) -> bool {
         && source::doubt(command, &text, &shell::read(&text), ground).is_none()
 }
 
-fn files_card(card: &mut Card, wanted: &[Wanted]) -> Option<Act> {
+fn files_card(card: &mut Card, wanted: &[Wanted], ground: &Ground) -> Option<Act> {
     let mut edits: Vec<Edit> = vec![];
+    let mut bytes = 0;
     let mut names: Vec<&str> = wanted.iter().map(|w| w.file.as_str()).collect();
     names.dedup();
     for name in names {
@@ -310,57 +450,41 @@ fn files_card(card: &mut Card, wanted: &[Wanted]) -> Option<Act> {
                 card.way = Way::Nobody("It changes the same file more than once.");
                 return None;
             }
-            Ok(edit) => edits.push(edit),
+            Ok(edit) => {
+                bytes += edit_bytes(&edit);
+                if bytes > CHANGES_BYTES {
+                    card.way = Way::Nobody(TOO_MUCH);
+                    return None;
+                }
+                edits.push(edit);
+            }
             Err(why) => {
                 card.way = Way::Nobody(why);
                 return None;
             }
         }
     }
-    let bytes = |edit: &Edit| edit.after.len() + edit.before().map_or(0, str::len);
-    if edits.iter().map(bytes).sum::<usize>() > CHANGES_BYTES {
-        card.way = Way::Nobody("It changes too much at once to check it.");
-        return None;
-    }
     let shown = edits.iter().map(|edit| FileChange {
         file: revealed(&edit.path.to_string_lossy()),
         before: edit.before().map(revealed),
         after: revealed(&edit.after),
     });
-    card.what = What::Files(shown.collect());
+    let what = What::Files(shown.collect());
+    if what.bytes() > SHOWN_BYTES {
+        card.way = Way::Nobody(TOO_MUCH);
+        return None;
+    }
+    for edit in &edits {
+        let file = edit.path.to_string_lossy();
+        card.warnings
+            .extend(sight::of_change(&file, edit.before(), &edit.after));
+        card.warnings.extend(later::of_change(&edit.path, &ground.home));
+    }
+    let mut seen = HashSet::new();
+    card.warnings.retain(|warning| seen.insert(warning.clone()));
+    card.what = Arc::new(what);
     card.way = Way::Sysman;
-    card.can_take_back = true;
-    if edits.iter().any(|e| {
-        let hidden = |text: &str| text.chars().filter(|&c| unseen(c)).count();
-        hidden(&e.after) > e.before().map_or(0, hidden)
-    }) {
-        card.warnings.push(HAS_UNSEEN.into());
-    }
     Some(Act::Files(edits))
-}
-
-const HAS_UNSEEN: &str = "There are characters in it that can't be seen. They are written out here as \\u{…}.";
-
-fn warnings(text: &str) -> Vec<String> {
-    let mut all = vec![];
-    if text.chars().any(unseen) {
-        all.push(HAS_UNSEEN.to_owned());
-    }
-    let lines = text.lines().count();
-    if lines > MANY_LINES {
-        all.push(format!("It has {lines} lines. Read it to the end before you allow it."));
-    }
-    let gap = |line: &str| {
-        let mut run = 0;
-        line.trim_start().chars().any(|c| {
-            run = if c == ' ' || c == '\t' { run + 1 } else { 0 };
-            run >= LONG_GAP
-        })
-    };
-    if text.lines().any(gap) || text.contains("\n\n\n") {
-        all.push("There is a long gap in it, and more comes after that.".to_owned());
-    }
-    all
 }
 
 #[cfg(test)]
@@ -396,6 +520,9 @@ mod tests {
                 fs::create_dir_all(at(folder)).unwrap();
             }
             let ground = Ground {
+                name: "Fake".into(),
+                reader: "Fake Labs".into(),
+                longest: Duration::from_secs(600),
                 talk: at("talk"),
                 writable: vec![at(".agent"), at("talk/work")],
                 around: around(vec![at("bin")]),
@@ -409,7 +536,7 @@ mod tests {
         }
 
         fn card(&self, call: &Value) -> (Card, Option<Act>) {
-            card(&ask(call), &self.ground, &[])
+            card(&ask(call), &self.ground)
         }
 
         fn command(&self, text: &str) -> (Card, Option<Act>) {
@@ -435,13 +562,16 @@ mod tests {
         let (card, act) = scene.command(raw);
         let What::Command {
             text, lines, folder, ..
-        } = &card.what
+        } = &*card.what
         else {
             panic!("{card:?}")
         };
         assert_eq!(text, "echo \\u{202e}a\\u{3164}b\necho \\u{202e}");
         assert_eq!((*lines, folder), (2, &None));
-        assert_eq!(card.warnings, [HAS_UNSEEN], "or both lines would look alike");
+        assert!(
+            card.warnings[0].contains("can't be seen"),
+            "or both lines would look alike"
+        );
         let Some(Act::Command { command, .. }) = act else {
             panic!()
         };
@@ -532,6 +662,9 @@ mod tests {
             );
         }
         let behind = Ground {
+            name: String::new(),
+            reader: String::new(),
+            longest: Duration::ZERO,
             talk: scene.at("home/talk").into(),
             writable: vec![],
             around: around(vec![]),
@@ -539,7 +672,7 @@ mod tests {
         };
         let line = format!("sh --rcfile={}", scene.at("talk/work/x"));
         let asked = ask(&json!({ "kind": "execute", "rawInput": { "command": line } }));
-        assert_eq!(card(&asked, &behind, &[]).0.way, Way::Nobody(OWN_FILES));
+        assert_eq!(card(&asked, &behind).0.way, Way::Nobody(OWN_FILES));
     }
 
     #[test]
@@ -556,11 +689,6 @@ mod tests {
             format!("cd {home}/project && sh ../.agent/x.sh"),
             "sh ~//.agent/x.sh".into(),
             format!("d=.agent; sh {home}/$d/x.sh"),
-            "sh /proc/4242/fd/3".into(),
-            "sh //proc/./4242/fd/3".into(),
-            "cd /proc/4242 && sh fd/3".into(),
-            "sh /proc/4242/environ".into(),
-            "sh /dev/fd/3".into(),
             "cat ~/.agent/x.sh | sh".into(),
             format!("cd {home}/talk; cd work; sh x.sh"),
             format!("cd {home}/project/deep && cd ../../.agent && ls"),
@@ -569,6 +697,17 @@ mod tests {
         for text in own {
             assert_eq!(scene.command(&text).0.way, Way::Nobody(OWN_FILES), "{text}");
         }
+        for text in [
+            "sh /proc/4242/fd/3",
+            "sh //proc/./4242/fd/3",
+            "cd /proc/4242 && sh fd/3",
+            "sh /proc/4242/environ",
+            "sh /dev/fd/3",
+        ] {
+            assert_eq!(scene.command(text).0.way, Way::Nobody(OF_PROCESS), "{text}");
+        }
+        let long = (0..2000).map(|n| format!("a{n} ")).collect::<String>();
+        assert_eq!(scene.command(&long).0.way, Way::Nobody(TOO_LONG));
         let unknown = [
             format!("sh {home}/.age*/x.sh"),
             format!("{home}/.age*/x.sh"),
@@ -685,10 +824,10 @@ mod tests {
         assert_eq!(card.warnings, [ASKS_OTHERS]);
         let words = Line::Words(vec!["notify-send".into(), "It is  done".into()]);
         assert!(
-            matches!(act, Some(Act::Command { command, reach: Reach::SessionBus }) if command.line == words),
+            matches!(act, Some(Act::Command { command, reach: Reach::SessionBus, .. }) if command.line == words),
             "without a shell, which could do more with the socket"
         );
-        assert!(matches!(card.what, What::Command { shell: None, .. }));
+        assert!(matches!(*card.what, What::Command { shell: None, .. }));
         assert!(scene.command("ls").0.warnings.is_empty());
         scene.ground.around.held = false;
         assert_eq!(
@@ -731,8 +870,9 @@ mod tests {
             before: Some("one\ntwo\n".into()),
             after: "x".into(),
         };
-        assert_eq!(card.what, What::Files(vec![change]));
-        assert!(card.can_take_back && card.way == Way::Sysman && act.is_some());
+        assert_eq!(*card.what, What::Files(vec![change]));
+        assert!(card.way == Way::Sysman && act.is_some());
+        assert!(!card.can_take_back, "nothing keeps what was there");
         assert!(matches!(new("/etc/passwd").0.way, Way::Nobody(_)));
         let twice = json!([
             { "type": "diff", "path": scene.at("new"), "newText": "x" },
@@ -744,26 +884,104 @@ mod tests {
     }
 
     #[test]
-    fn an_end_that_is_pushed_out_of_sight_is_warned_of() {
-        for text in [
-            format!("ls {}; rm x", " ".repeat(100)),
-            format!("ls{}rm x", "\n".repeat(50)),
+    fn each_card_says_who_gets_what_comes_out_and_that_nothing_is_undone() {
+        let scene = Scene::new();
+        let texts = |card: Card| card.facts.into_iter().map(|fact| fact.text).collect::<Vec<_>>();
+        assert_eq!(
+            texts(scene.command("ls").0),
+            [
+                "What it prints is sent to Fake Labs.",
+                "It is ended after 10 minutes. You can stop it before.",
+                "sysman can't undo a command for you.",
+            ]
+        );
+        assert_eq!(
+            texts(scene.command("sudo ls").0),
+            ["Fake doesn't see what it prints. Tell it how it went."]
+        );
+        fs::write(scene.at("a"), "1").unwrap();
+        let change = json!({ "kind": "edit", "rawInput": { "file_path": scene.at("a"), "content": "2" } });
+        assert_eq!(
+            texts(scene.card(&change).0),
+            [
+                "Close programs that have this file open.",
+                "sysman can't put the old text back for you."
+            ]
+        );
+        let read = json!({ "kind": "read", "title": "Read", "rawInput": { "file_path": "/a" } });
+        assert_eq!(texts(scene.card(&read).0), ["What Fake reads is sent to Fake Labs."]);
+    }
+
+    #[test]
+    fn what_can_not_work_under_sysman_goes_to_the_user_with_the_true_reason() {
+        let mut scene = Scene::new();
+        for (text, why) in [
+            ("nmcli device status", SYSTEM),
+            ("flatpak run org.example.App", BOXES),
+            ("bwrap --ro-bind / / ls", BOXES),
+            ("nmcli device disconnect wlan0", RIGHTS),
         ] {
-            assert!(warnings(&text).iter().any(|w| w.contains("long gap")), "{text}");
+            let copy = Some(text.to_owned());
+            assert_eq!(scene.command(text).0.way, Way::You { why, copy }, "{text}");
         }
-        assert!(warnings("if x; then\n                              y\nfi").is_empty());
+        assert!(matches!(
+            scene.command("ss -tlnp").1,
+            Some(Act::Command { blind: true, .. })
+        ));
+        assert!(matches!(
+            scene.command("ss -tln").1,
+            Some(Act::Command { blind: false, .. })
+        ));
+        scene.ground.around.held = false;
+        assert!(
+            matches!(scene.command("ss -tlnp").1, Some(Act::Command { blind: false, .. })),
+            "nothing is hidden where nothing is held"
+        );
+    }
+
+    #[test]
+    fn what_runs_later_or_is_out_of_sight_is_said_on_the_card() {
+        let scene = Scene::new();
+        let later = |card: Card| card.warnings.iter().any(|w| w.contains("runs by itself later"));
+        assert!(later(scene.command("echo x >> ~/.bashrc").0));
+        assert!(later(scene.command("systemctl --user enable --now x.service").0));
+        let new =
+            json!({ "kind": "edit", "rawInput": { "file_path": scene.at(".profile"), "content": "a\u{200b}\n" } });
+        let (card, act) = scene.card(&new);
+        assert!(card.warnings[0].contains("can't be seen") && later(card) && act.is_some());
+    }
+
+    #[test]
+    fn a_change_that_grows_when_it_is_written_out_is_not_shown() {
+        let scene = Scene::new();
+        fs::write(scene.at("bells"), "\u{7}".repeat(900_000) + "END").unwrap();
+        let input = json!({ "file_path": scene.at("bells"), "old_string": "END", "new_string": "end" });
+        let (card, act) = scene.card(&json!({ "kind": "edit", "rawInput": input }));
+        assert_eq!((card.way, act), (Way::Nobody(TOO_MUCH), None));
     }
 
     #[test]
     fn a_password_is_seen_while_deciding_and_not_kept_after_that() {
         let scene = Scene::new();
-        let (mut card, _) = scene.command("curl --password \"$(touch x)\" y");
-        let text = |card: &Card| match &card.what {
+        let (card, _) = scene.command("curl --password \"$(touch x)\" y\ncat > a <<'END'\npasswd = two words\nEND");
+        let text = |what: &What| match what {
             What::Command { text, .. } => text.clone(),
             other => panic!("{other:?}"),
         };
-        assert!(text(&card).contains("touch x"), "masked, it would hide what runs");
-        card.mask();
-        assert!(!text(&card).contains("touch x"), "{}", text(&card));
+        assert!(text(&card.what).contains("touch x"), "masked, it would hide what runs");
+        let after = text(&card.what.answered());
+        assert!(!after.contains("touch x") && !after.contains("words"), "{after}");
+
+        let lines = "some = value\n".repeat(20_000);
+        fs::write(scene.at("a"), format!("{lines}psk hunter2\nport=25\n{lines}")).unwrap();
+        let input = json!({ "file_path": scene.at("a"), "old_string": "25", "new_string": "587" });
+        let (card, _) = scene.card(&json!({ "kind": "edit", "rawInput": input }));
+        let What::Files(changes) = card.what.answered() else {
+            panic!()
+        };
+        let before = changes[0].before.as_ref().unwrap();
+        assert!(before.contains("port=25") && changes[0].after.contains("port=587"));
+        assert!(!before.contains("hunter2"), "{before}");
+        assert!(before.len() < 200, "only what matters is masked and kept: {before}");
     }
 }

@@ -1,8 +1,10 @@
-use std::collections::VecDeque;
+use std::borrow::Cow;
 
-use crate::data::agent::message::masked;
+use crate::data::agent::message::{masked, masked_settings, plain};
 
 const OPEN_BYTES: usize = 16 * 1024;
+const TAIL_BYTES: usize = 128 * 1024;
+const AROUND: usize = 3;
 const KEY: &str = "-----BEGIN PRIVATE KEY-----\n";
 
 /// Masks text that comes in pieces: of a secret that is cut in two, neither half would look like one.
@@ -61,44 +63,105 @@ fn open_key(text: &str) -> Option<usize> {
     key
 }
 
-/// The end of a long text, in whole lines.
+/// The end of what comes in, as it came. It is masked only when it is read, so that a flood costs little.
 #[derive(Debug, Default)]
 pub(super) struct Tail {
-    lines: VecDeque<String>,
-    bytes: usize,
-    pub cut: bool,
+    bytes: Vec<u8>,
+    /// What is left begins inside of a private key.
+    in_key: bool,
+    cut: bool,
 }
 
 impl Tail {
-    pub fn push(&mut self, text: &str, most: usize) {
-        for line in text.split_inclusive('\n') {
-            self.bytes += line.len();
-            self.lines.push_back(line.to_owned());
-        }
-        while self.bytes > most
-            && let Some(line) = self.lines.pop_front()
-        {
-            self.bytes -= line.len();
+    pub fn push(&mut self, lines: &[u8]) {
+        self.bytes.extend_from_slice(lines);
+        if self.bytes.len() > 2 * TAIL_BYTES {
+            let from = self.bytes.len() - TAIL_BYTES;
+            let line = self.bytes[from..].iter().position(|&b| b == b'\n');
+            let from = line.map_or(self.bytes.len(), |at| from + at + 1);
+            self.in_key = ends_in_key(&self.bytes[..from], self.in_key);
+            self.bytes.drain(..from);
             self.cut = true;
         }
     }
 
-    pub fn text(&self) -> String {
-        self.lines.iter().map(String::as_str).collect()
+    /// Whole lines without secrets, and whether some before them were left out.
+    pub fn text(&self, most: usize) -> (String, bool) {
+        let raw = String::from_utf8_lossy(&self.bytes);
+        let raw = if self.in_key {
+            format!("{KEY}{raw}")
+        } else {
+            raw.into_owned()
+        };
+        let mut text = masked_settings(&plain(&raw));
+        let Some(from) = text.len().checked_sub(most).filter(|&over| over > 0) else {
+            return (text, self.cut);
+        };
+        let line = text.as_bytes()[from - 1..].iter().position(|&b| b == b'\n');
+        text.drain(..line.map_or(text.len(), |at| from + at));
+        (text, true)
     }
+}
+
+fn ends_in_key(bytes: &[u8], before: bool) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let end = text.rfind("-----END ");
+    let rest = &text[end.unwrap_or(0)..];
+    let title = |(at, _)| {
+        rest[at..]
+            .lines()
+            .next()
+            .is_some_and(|line: &str| line.contains("PRIVATE KEY"))
+    };
+    rest.match_indices("-----BEGIN ").any(title) || before && end.is_none()
+}
+
+/// The start of a text up to the end of a line or a word, since half a secret may not look like one.
+pub(super) fn short(text: &str, most: usize) -> Cow<'_, str> {
+    if text.len() <= most {
+        return Cow::Borrowed(text);
+    }
+    let start = &text[..text.floor_char_boundary(most)];
+    let start = &start[..start.rfind(char::is_whitespace).map_or(0, |at| at + 1)];
+    Cow::Owned(format!("{start}…"))
+}
+
+/// The part of both that differs, with a few lines around it. What is left out is marked in both in the same way.
+pub(super) fn difference(before: &str, after: &str) -> (String, String) {
+    let same = before.bytes().zip(after.bytes()).take_while(|(a, b)| a == b).count();
+    let mut start = before[..before.floor_char_boundary(same)]
+        .rfind('\n')
+        .map_or(0, |at| at + 1);
+    for _ in 0..AROUND {
+        start = before[..start.saturating_sub(1)].rfind('\n').map_or(0, |at| at + 1);
+    }
+    start = open_key(&before[..start]).unwrap_or(start);
+    let ends = before[start..].bytes().rev().zip(after[start..].bytes().rev());
+    let same = ends.take_while(|(a, b)| a == b).count();
+    let mut end = before.ceil_char_boundary(before.len() - same);
+    for _ in 0..=AROUND {
+        end = before[end..].find('\n').map_or(before.len(), |at| end + at + 1);
+    }
+    let left = before.len() - end;
+    let part = |text: &str| {
+        let first = if start > 0 { "…\n" } else { "" };
+        let last = if left > 0 { "…" } else { "" };
+        format!("{first}{}{last}", &text[start..text.len() - left])
+    };
+    (part(before), part(after))
 }
 
 /// For text whose front was cut off by somebody else: half a line or half a key would pass unmasked.
 pub(super) fn masked_end(text: &str, cut: bool) -> String {
     if !cut {
-        return masked(text);
+        return masked_settings(text);
     }
     let whole = text.split_once('\n').map_or("", |(_, rest)| rest);
     let key_end = whole
         .find("-----END ")
         .filter(|&end| whole.find("-----BEGIN ").is_none_or(|begin| begin > end));
     let from = key_end.map_or(0, |end| whole[end..].find('\n').map_or(whole.len(), |n| end + n + 1));
-    masked(&whole[from..])
+    masked_settings(&whole[from..])
 }
 
 #[cfg(test)]
@@ -151,11 +214,61 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_a_long_output_is_what_stays() {
+    fn the_end_of_a_long_output_is_what_stays_and_a_key_that_lost_its_front_is_still_one() {
         let mut tail = Tail::default();
-        for n in 0..1000 {
-            tail.push(&format!("line {n}\n"), 100);
+        for n in 0..50_000 {
+            tail.push(format!("line {n}\n").as_bytes());
         }
-        assert!(tail.cut && tail.text().len() <= 100 && tail.text().ends_with("line 999\n"));
+        assert!(tail.bytes.len() <= 2 * TAIL_BYTES);
+        let (text, cut) = tail.text(100);
+        assert!(cut && text.len() <= 100 && text.starts_with("line ") && text.ends_with("line 49999\n"));
+
+        let body = "QUJDabc1\n".repeat(40_000);
+        let mut tail = Tail::default();
+        tail.push(b"before\n-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        for piece in body.as_bytes().chunks(9 * 1000) {
+            tail.push(piece);
+            assert!(!tail.text(1 << 20).0.contains("QUJD"));
+        }
+        tail.push(b"-----END OPENSSH PRIVATE KEY-----\nlast\n");
+        let (text, _) = tail.text(1 << 20);
+        assert!(!text.contains("QUJD") && text.ends_with("last\n"), "{text}");
+        tail.push("more\n".repeat(60_000).as_bytes());
+        assert!(!tail.in_key && tail.text(100).0.starts_with("more"));
+    }
+
+    #[test]
+    fn a_text_is_cut_where_no_half_of_a_secret_is_left() {
+        assert_eq!(short("one two", 7), "one two");
+        assert_eq!(short("one ghp_0123456789", 12), "one …");
+        assert_eq!(short("one\n\u{20ac}\u{20ac} x", 5), "one\n…");
+    }
+
+    #[test]
+    fn only_what_differs_is_kept_with_a_little_around_it() {
+        let lines = |n: std::ops::Range<usize>| n.map(|n| format!("line {n}\n")).collect::<String>();
+        let before = lines(0..1000);
+        let after = before.replace("line 500\n", "l\u{ed}ne 500\nand one\n");
+        let (old, new) = difference(&before, &after);
+        assert_eq!(old, format!("…\n{}…", lines(497..504)));
+        assert_eq!(
+            new,
+            format!("…\n{}l\u{ed}ne 500\nand one\n{}…", lines(497..500), lines(501..504))
+        );
+        for (a, b) in [
+            ("", "x"),
+            ("a", "a\n"),
+            ("aa", "aaa"),
+            ("x\ny", "y"),
+            ("\u{e9}", "\u{e8}"),
+        ] {
+            assert_eq!(difference(a, b), (a.to_owned(), b.to_owned()), "short ones stay whole");
+        }
+        let key = format!("a\n-----BEGIN PRIVATE KEY-----\n{}", "QUJDabc1\n".repeat(50));
+        let (old, new) = difference(&format!("{key}x\n"), &format!("{key}y\n"));
+        assert!(
+            old.contains("BEGIN") && new.contains("BEGIN"),
+            "or nobody could tell that it is a key: {old}"
+        );
     }
 }

@@ -91,6 +91,8 @@ pub(super) struct Script {
     pub parts: Vec<Part>,
     /// Each program that starts, also behind `env`, `xargs`, `sh -c` and the like.
     pub runs: Vec<Part>,
+    /// The files that `>` leads to.
+    pub writes: Vec<Word>,
     pub syntax: Syntax,
     /// It holds something that can't be followed here.
     pub unclear: bool,
@@ -115,6 +117,7 @@ impl Script {
         reader.list(false);
         self.syntax = self.syntax.max(reader.syntax);
         self.unclear |= reader.unclear;
+        self.writes.extend(reader.writes);
         for part in reader.parts {
             self.start(&part.words, part.fed.as_ref(), depth, false);
             self.parts.push(part);
@@ -310,6 +313,7 @@ struct Reader {
     at: usize,
     depth: usize,
     parts: Vec<Part>,
+    writes: Vec<Word>,
     syntax: Syntax,
     unclear: bool,
     /// From this end of a line to the end of the text that a command there reads.
@@ -681,6 +685,9 @@ impl Reader {
         } else {
             Syntax::Full
         });
+        if !reads && !harmless {
+            self.writes.push(to);
+        }
     }
 
     fn blanks(&mut self) {

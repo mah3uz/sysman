@@ -15,16 +15,18 @@ use sysman_config::xdg;
 
 use super::act::{Command, Line};
 use super::rights::Reach;
-use super::text::{Masker, Tail};
+use super::text::Tail;
 use crate::data::agent::find;
 use crate::data::agent::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
-use crate::data::agent::message::plain;
 use crate::data::agent::talk::Told;
 use crate::data::agent::{Power, held};
 
 pub(super) const LONGEST: Duration = Duration::from_secs(600);
 const OUTPUT_BYTES: usize = 64 * 1024;
-const LINE_BYTES: u64 = 16 * 1024;
+const LINE_BYTES: usize = 16 * 1024;
+/// A command that prints more than the first of these is slowed down to the second.
+const FREE_BYTES: u64 = 64 << 20;
+const BYTES_A_SECOND: u64 = 32 << 20;
 const TICK: Duration = Duration::from_millis(100);
 const LAST_WORDS_TAKE: Duration = Duration::from_secs(1);
 const SHELLS: [&str; 3] = ["/bin/bash", "/usr/bin/bash", "/bin/sh"];
@@ -71,6 +73,8 @@ pub struct Outcome {
     pub cut: bool,
     /// Nothing that it started runs any more. When false, something may, as always when it asked another program.
     pub gone: bool,
+    /// It looks into other programs, whose details the kernel hides from it, so what it says about them is not all.
+    pub blind: bool,
 }
 
 impl Outcome {
@@ -80,6 +84,7 @@ impl Outcome {
             output: String::new(),
             cut: false,
             gone: true,
+            blind: false,
         }
     }
 }
@@ -363,12 +368,14 @@ pub(super) fn start(
             _ if shared.stopped.load(Ordering::Relaxed) => End::Stopped,
             (_, over) => End::Signal(over.and_then(|o| o.1).unwrap_or(libc::SIGKILL)),
         };
-        let output = output.lock().unwrap_or_else(PoisonError::into_inner);
+        let output = std::mem::take(&mut *output.lock().unwrap_or_else(PoisonError::into_inner));
+        let (output, cut) = output.text(OUTPUT_BYTES);
         done(Outcome {
             end,
-            output: output.text().trim_end().to_owned(),
-            cut: output.cut,
+            output: output.trim_end().to_owned(),
+            cut,
             gone: told.gone && !reach.asks_others(),
+            blind: false,
         });
     });
     Some(running)
@@ -386,27 +393,54 @@ fn found(program: &str, folders: &[PathBuf]) -> PathBuf {
         .unwrap_or_else(|| Path::new("/nowhere").join(program))
 }
 
-fn collect(stream: File, output: &Mutex<Tail>) {
-    let mut reader = BufReader::new(stream);
-    let mut masker = Masker::default();
+fn collect(mut stream: File, output: &Mutex<Tail>) {
+    let keep = |lines: &[u8]| output.lock().unwrap_or_else(PoisonError::into_inner).push(lines);
+    let is_end = |b: &u8| matches!(b, b'\n' | b'\r');
+    let started = Instant::now();
+    let mut block = vec![0; 64 * 1024];
     let mut line = vec![];
-    let keep = |text: &str| {
-        if !text.is_empty() {
-            let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
-            output.push(text, OUTPUT_BYTES);
+    let mut skips = false;
+    let mut read = 0;
+    while let Ok(n @ 1..) = stream.read(&mut block) {
+        read += n as u64;
+        let mut new = &block[..n];
+        if skips {
+            let Some(end) = new.iter().position(is_end) else {
+                pause(read, started);
+                continue;
+            };
+            new = &new[end + 1..];
+            skips = false;
         }
-    };
-    loop {
-        line.clear();
-        let read = reader.by_ref().take(LINE_BYTES).read_until(b'\n', &mut line);
-        if !read.is_ok_and(|n| n > 0) {
-            break;
+        // Two streams share the output, and between the halves of a line the other could split a secret.
+        if let Some(end) = new.iter().rposition(is_end) {
+            line.extend_from_slice(&new[..=end]);
+            keep(&line);
+            line.clear();
+            new = &new[end + 1..];
         }
-        keep(&masker.push(&plain(&String::from_utf8_lossy(&line))));
+        line.extend_from_slice(new);
+        if line.len() > LINE_BYTES {
+            line.truncate(LINE_BYTES);
+            let word = line.iter().rposition(u8::is_ascii_whitespace);
+            line.truncate(word.map_or(0, |at| at + 1));
+            line.extend_from_slice("…\n".as_bytes());
+            keep(&line);
+            line.clear();
+            skips = true;
+        }
+        pause(read, started);
     }
-    let rest = masker.rest();
-    if !rest.is_empty() {
-        keep(&(rest + "\n"));
+    if !line.is_empty() {
+        line.push(b'\n');
+        keep(&line);
+    }
+}
+
+fn pause(read: u64, started: Instant) {
+    let due = Duration::from_millis(read.saturating_sub(FREE_BYTES) * 1000 / BYTES_A_SECOND);
+    if let Some(early) = due.checked_sub(started.elapsed()) {
+        thread::sleep(early.min(TICK));
     }
 }
 
@@ -660,7 +694,8 @@ mod tests {
     #[test]
     fn output_is_bounded_and_without_secrets() {
         let done = outcome(&shell_line(
-            "echo password=hunter2; seq 200000; printf 'password=hunt'; sleep 0.2; echo er2; echo last",
+            "echo password=hunter2; seq 200000; printf 'password=hunt'; sleep 0.2; echo er2; \
+             echo 'wpa_passphrase hunter2'; echo last",
         ));
         assert!(done.cut && done.output.len() <= OUTPUT_BYTES);
         assert!(done.output.ends_with("last"));
@@ -669,6 +704,54 @@ mod tests {
             "{}",
             &done.output[done.output.len() - 60..]
         );
+    }
+
+    #[test]
+    fn a_flood_costs_little_and_its_end_is_still_told() {
+        let used = || {
+            // SAFETY: zeroes are a valid value, and the call only fills it in.
+            let used = unsafe {
+                let mut used: libc::rusage = std::mem::zeroed();
+                libc::getrusage(libc::RUSAGE_THREAD, &raw mut used);
+                used
+            };
+            used.ru_utime.tv_sec * 1_000_000 + used.ru_utime.tv_usec
+        };
+        let (from, mut to) = std::io::pipe().unwrap();
+        let output = Mutex::new(Tail::default());
+        let bytes: u64 = 96 << 20;
+        let started = Instant::now();
+        let spent = thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                collect(File::from(std::os::fd::OwnedFd::from(from)), &output);
+                used()
+            });
+            let lines = "y\n".repeat(32 * 1024);
+            for _ in 0..bytes / lines.len() as u64 {
+                std::io::Write::write_all(&mut to, lines.as_bytes()).unwrap();
+            }
+            std::io::Write::write_all(&mut to, b"the end\n").unwrap();
+            drop(to);
+            reader.join().unwrap()
+        });
+        let (text, cut) = output.lock().unwrap().text(OUTPUT_BYTES);
+        assert!(cut && text.ends_with("y\nthe end\n"));
+        assert!(
+            started.elapsed() >= Duration::from_millis(900),
+            "what comes without end is slowed down"
+        );
+        assert!(
+            spent < 3_000_000,
+            "{spent} microseconds of a processor for {bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn a_line_without_end_is_cut_and_the_next_one_stays() {
+        let done = outcome(&shell_line(
+            "printf 'x %080000d password=hunt' 0; sleep 0.1; echo er2; echo next",
+        ));
+        assert!(done.output.ends_with("x …\nnext"), "{done:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::data::agent::{Message, Quote};
+use crate::data::agent::{Held, Message, Power, Quote};
 use crate::data::cause::{Answer, Cause, Evidence, Outcome, Source, Try};
 
 const CAUSES: usize = 5;
@@ -18,6 +18,7 @@ How it works here:
 - When a change would help, ask to run one complete command, or to change a file, and put all of it in the request. \
 sysman shows it to the user. You are always told no at once, because sysman does it and not you. If the user allows \
 it, you get the result in the next message. So after a no, stop and wait, and do not try it another way.
+- Ask one thing at a time. More than five open questions, or the same one twice, are refused without being shown.
 - Commands start in an empty folder: use full paths. Commands that use files you wrote are not run.
 - When something needs administrator rights, ask for the command with sudo in front. The user runs it in a terminal. \
 Never ask for a password.";
@@ -132,7 +133,12 @@ pub struct Shared {
     pub text: String,
 }
 
-pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
+/// Who gets what is sent, in the middle of a sentence.
+pub(super) fn reader(name: &str, maker: Option<&str>) -> String {
+    maker.map_or_else(|| format!("the model that you have set up in {name}"), str::to_owned)
+}
+
+pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared> {
     let who = maker.map_or_else(
         || format!("The company whose model you have set up in {name}, through your own account there."),
         |maker| format!("{maker}, the company behind {name}, through your own account there."),
@@ -143,10 +149,10 @@ pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
         say(
             "What is sent",
             format!(
-                "The message below, and what {name} reads on this computer while it looks, such as log lines and \
-                 settings. These can contain private things: names, addresses, or a password that is written in a \
-                 file. sysman takes passwords out of what it sends itself, as far as it can tell them, but not out of \
-                 what {name} reads."
+                "The message below, what {name} reads on this computer while it looks, such as log lines and \
+                 settings, and what a command prints that you allow. These can contain private things: names, \
+                 addresses, or a password that is written in a file. sysman takes passwords out of what it sends \
+                 itself, as far as it can tell them, but not out of what {name} reads."
             ),
         ),
         say(
@@ -155,7 +161,17 @@ pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
         ),
         say(
             "What it can change",
-            format!("What {name} asks to change is shown to you first, and sysman only does it if you allow it."),
+            if held.stops(Power::WriteFiles) {
+                format!(
+                    "What {name} asks to change is shown to you first, and sysman only does it if you allow it. By \
+                     itself {name} can only write in its own folders."
+                )
+            } else {
+                format!(
+                    "{name} is told to ask you before it changes anything, and sysman then does it if you allow it. \
+                     This version of Linux can't make sure that {name} asks."
+                )
+            },
         ),
     ]
 }
@@ -164,6 +180,19 @@ pub(super) fn shared(name: &str, maker: Option<&str>) -> Vec<Shared> {
 mod tests {
     use super::*;
     use crate::data::cause::{Sure, Thing};
+
+    #[test]
+    fn what_is_sent_and_what_can_be_changed_is_said_as_it_is_on_this_kernel() {
+        for abi in [8, 9] {
+            let said = shared("Claude", Some("Anthropic"), &Held::under(abi));
+            assert!(
+                said[1].text.contains("what a command prints that you allow"),
+                "{said:?}"
+            );
+            let sure = !said[3].text.contains("can't make sure");
+            assert_eq!(sure, abi == 9, "an older kernel lets it write anywhere");
+        }
+    }
 
     #[test]
     fn all_that_comes_from_the_computer_is_quoted_and_without_passwords() {

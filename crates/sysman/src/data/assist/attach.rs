@@ -21,7 +21,7 @@ use rustix::io::Errno;
 
 use super::words::Notice;
 use crate::charts::format::bytes as size;
-use crate::data::agent::message::{masked_by, plain, unseen};
+use crate::data::agent::message::{masked, masked_settings, plain, unseen};
 use crate::data::agent::{Content, Part};
 
 const PICTURES: usize = 4;
@@ -295,7 +295,7 @@ pub(super) fn open(path: &Path) -> Result<File, &'static str> {
 
 fn clean(name: &str, without: &str) -> String {
     let name = name.rsplit('/').next().unwrap_or_default();
-    let name = masked_by(redact::line, &plain(name).replace('\n', " "));
+    let name = masked(&plain(name).replace('\n', " "));
     let name: String = name
         .chars()
         .filter(|&c| !unseen(c))
@@ -510,7 +510,7 @@ fn keep(head: &[u8], length: u64, read: Reads<'_>, end: bool) -> Result<Option<K
     if let Some(last) = last {
         whole = &whole[..=last];
     }
-    let mut text = masked_by(redact::setting, whole);
+    let mut text = masked_settings(whole);
     if back && last.is_none() {
         text.truncate(text.floor_char_boundary(text.len().saturating_sub(EDGE_BYTES)));
     }

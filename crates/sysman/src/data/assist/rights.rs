@@ -204,7 +204,7 @@ const GSETTINGS: &[&str] = &[
 ];
 
 /// The sockets that a command gets, beside those that it makes itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Reach {
     Own,
     /// It only reads the state of system services, for which nobody is asked a password.
@@ -227,6 +227,10 @@ impl Reach {
 pub(super) enum Beyond {
     /// It asks another program for something that sysman can't look through.
     Others,
+    /// It only looks, but at a service of the system, and a command of sysman has no way to those.
+    System,
+    /// It puts a program in a box of its own, for which the kernel lets no command mount that it holds.
+    Boxes,
     /// It needs the administrator's rights or may ask for a password.
     Rights,
 }
@@ -246,33 +250,117 @@ pub(super) fn needed(text: &str, script: &Script, held: bool) -> Result<Reach, B
     let mut beyond = parts.iter().flatten().any(opens).then_some(Beyond::Rights);
     for run in &script.runs {
         let words: Vec<_> = run.words.iter().map(|word| word.text.as_str()).collect();
-        beyond = beyond.max(beyond_of(words[0], words.get(1).copied(), words.contains(&"--user")));
+        beyond = beyond.max(beyond_of(words[0], &words[1..]));
+        if held && boxes(&words) {
+            beyond = beyond.max(Some(Beyond::Boxes));
+        }
     }
     if !held {
         if frees_variables(&parts) || text.contains("${!") {
             beyond = Some(Beyond::Rights);
         }
         for part in &parts {
-            let user = part.iter().any(|word| word == "--user");
-            for (at, word) in part.iter().enumerate() {
-                let how = part.get(1).filter(|_| at == 0).map(String::as_str);
-                beyond = beyond.max(beyond_of(word, how, user));
+            let words: Vec<_> = part.iter().map(String::as_str).collect();
+            for (at, word) in words.iter().enumerate() {
+                beyond = beyond.max(beyond_of(word, &words[at + 1..]));
             }
         }
     }
     beyond.map_or(Ok(Reach::Own), Err)
 }
 
-fn beyond_of(program: &str, how: Option<&str>, user: bool) -> Option<Beyond> {
+fn beyond_of(program: &str, args: &[&str]) -> Option<Beyond> {
     let program = name(program);
+    let how = args.first().copied();
     if RAISE.contains(&program) || PACKAGES.contains(&program) && !reads(program, how) {
         Some(Beyond::Rights)
     } else if ASK_SYSTEM.contains(&program) {
-        Some(if user { Beyond::Others } else { Beyond::Rights })
+        Some(if args.contains(&"--user") {
+            Beyond::Others
+        } else if only_looks(program, args) {
+            Beyond::System
+        } else {
+            Beyond::Rights
+        })
     } else {
         let opens = program == "gio" && matches!(how, Some("open" | "launch" | "mount"));
         (opens || ASK_OTHERS.contains(&program)).then_some(Beyond::Others)
     }
+}
+
+fn boxes(words: &[&str]) -> bool {
+    match name(words[0]) {
+        "bwrap" => true,
+        "flatpak" => words[1..].iter().find(|word| !word.starts_with('-')) == Some(&"run"),
+        _ => false,
+    }
+}
+
+/// Only says why sysman does not do it. An option that is not known here could make something else of the rest.
+fn only_looks(program: &str, args: &[&str]) -> bool {
+    let mut words = vec![];
+    let mut args = args.iter();
+    while let Some(&arg) = args.next() {
+        match arg {
+            "-f" | "-g" | "-e" | "-m" | "-c" if program == "nmcli" => _ = args.next(),
+            "-n" | "-p" | "-t" if program != "nmcli" => _ = args.next(),
+            "-t" | "-p" | "-a" | "-l" | "--terse" | "--pretty" | "--no-pager" | "--all" | "--full" | "--failed"
+            | "--no-legend" => {}
+            _ if arg.starts_with('-') => return false,
+            _ => words.push(arg),
+        }
+    }
+    let object = |names: &[&str]| words.first().is_none_or(|word| names.contains(word));
+    let looks = |names: &[&str]| words.get(1).is_none_or(|word| names.contains(word));
+    match (program, words.first().copied()) {
+        ("nmcli", Some("dev" | "device" | "d")) if words.get(1) == Some(&"wifi") => {
+            words.get(2).is_none_or(|word| *word == "list")
+        }
+        ("nmcli", Some("radio" | "r" | "networking" | "n")) => match words[1..] {
+            [] | ["connectivity"] => true,
+            [kind] => ["wifi", "wwan", "all"].contains(&kind),
+            _ => false,
+        },
+        ("nmcli", _) => {
+            object(&["general", "g", "connection", "con", "c", "device", "dev", "d"]) && looks(&["status", "show"])
+        }
+        ("systemctl", _) => object(LOOKS),
+        ("bluetoothctl", first) => first.is_some() && object(&["show", "list", "devices", "info"]),
+        ("loginctl", _) => object(&[
+            "list-sessions",
+            "list-users",
+            "list-seats",
+            "session-status",
+            "user-status",
+            "seat-status",
+            "show-session",
+            "show-user",
+            "show-seat",
+        ]),
+        ("hostnamectl" | "localectl", _) => object(&["status"]),
+        ("timedatectl", _) => object(&["status", "show", "list-timezones", "timesync-status", "show-timesync"]),
+        ("networkctl", _) => object(&["list", "status", "lldp", "label"]),
+        ("resolvectl", _) => object(&["status", "query", "statistics", "service"]),
+        ("busctl", _) => object(&["list", "status", "tree", "introspect", "get-property"]),
+        ("udisksctl", first) => first.is_some() && object(&["status", "info", "dump"]),
+        ("powerprofilesctl", _) => object(&["list", "get"]) && words.len() < 2,
+        ("fwupdmgr", first) => first.is_some() && object(&["get-devices", "get-updates", "get-history"]),
+        ("snap", first) => first.is_some() && object(&["list", "find", "info", "version"]),
+        _ => false,
+    }
+}
+
+/// They show which program has something open, which the kernel lets no command see that it holds.
+pub(super) fn looks_into_programs(script: &Script) -> bool {
+    script.runs.iter().any(|run| {
+        let mut args = run.words[1..].iter().map(|word| word.text.as_str());
+        let short = |arg: &str, letter| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter);
+        match name(&run.words[0].text) {
+            "lsof" | "fuser" | "pwdx" | "pmap" | "nethogs" | "iotop" => true,
+            "ss" | "netstat" => args.any(|arg| short(arg, 'p') || arg == "--processes" || arg.starts_with("--program")),
+            _ => false,
+        }
+    })
 }
 
 fn reads(program: &str, how: Option<&str>) -> bool {
@@ -450,8 +538,6 @@ mod tests {
             "systemctl -n 5 restart bluetooth",
             "systemctl -n status restart bluetooth",
             "systemctl status a; nmcli con up b",
-            "systemctl status a; python3 -c x",
-            "systemctl status $(sh x)",
             "systemd-run sh x",
             "busctl call org.freedesktop.systemd1 / x y",
             "gdbus call --system x",
@@ -461,9 +547,70 @@ mod tests {
             "apt -q install list",
             "pacman -S x",
             "machinectl shell .host",
-            "nmcli device status",
+            "nmcli radio wifi off",
+            "nmcli device wifi connect x",
+            "nmcli --ask device status",
+            "bluetoothctl",
+            "powerprofilesctl set performance",
+            "nmcli device status; sudo ls",
         ] {
             assert_eq!(both(text), [RIGHTS; 2], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_plain_look_at_a_service_is_not_said_to_need_more_rights() {
+        for text in [
+            "nmcli device status",
+            "nmcli -t -f NAME,TYPE con show",
+            "nmcli dev wifi list",
+            "nmcli",
+            "bluetoothctl devices",
+            "loginctl",
+            "timedatectl | grep Zone",
+            "resolvectl query example.org",
+            "powerprofilesctl get",
+        ] {
+            assert_eq!(
+                both(text),
+                [Err(Beyond::System); 2],
+                "it teaches people to use sudo: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_makes_a_box_is_not_started_where_the_kernel_would_stop_it() {
+        for text in [
+            "flatpak run org.example.App",
+            "flatpak --user run x",
+            "bwrap --bind / / ls",
+            "env A=1 bwrap ls",
+        ] {
+            assert_eq!(both(text), [Err(Beyond::Boxes), Ok(Reach::Own)], "{text}");
+        }
+        assert_eq!(both("flatpak list; echo run"), [Ok(Reach::Own); 2]);
+        assert_eq!(
+            both("flatpak run x; sudo ls")[0],
+            RIGHTS,
+            "what needs a password counts for more"
+        );
+    }
+
+    #[test]
+    fn a_command_that_asks_who_uses_something_is_known() {
+        let blind = |text: &str| looks_into_programs(&read(text));
+        for text in [
+            "ss -tulpn",
+            "sh -c 'ss -tlp'",
+            "lsof -i :80 | head",
+            "fuser 80/tcp",
+            "netstat -tnp",
+        ] {
+            assert!(blind(text), "{text}");
+        }
+        for text in ["ss -tln", "ss --tcp", "netstat -rn", "echo lsof", "ps aux"] {
+            assert!(!blind(text), "it is told all there is: {text}");
         }
     }
 
@@ -485,16 +632,26 @@ mod tests {
             "systemctl -p 'X status' restart bluetooth",
             "systemctl -p status restart bluetooth",
             "systemctl --prop status restart bluetooth",
+            "systemctl status a & systemctl restart b",
+        ] {
+            assert_eq!(both(text), [RIGHTS; 2], "the system bus would be open to it: {text}");
+        }
+        for text in [
             "systemctl status blue*",
             "/home/u/x/systemctl status",
             "/usr/bin/systemctl status",
             "PATH=/home/u/x systemctl status",
             "env systemctl status",
             "systemctl status a > /etc/x",
-            "systemctl status a & systemctl restart b",
             "systemctl status 'a",
+            "systemctl status a; python3 -c x",
+            "systemctl status $(sh x)",
         ] {
-            assert_eq!(both(text), [RIGHTS; 2], "the system bus would be open to it: {text}");
+            assert_eq!(
+                both(text),
+                [Err(Beyond::System); 2],
+                "the bus stays closed to it: {text}"
+            );
         }
         for text in [
             "systemctl status bluetooth",
