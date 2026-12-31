@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 
 const options = [
@@ -9,6 +9,9 @@ const options = [
 ]
 
 const mode = ref('system')
+const at = computed(() => options.findIndex((o) => o.id === mode.value))
+const now = computed(() => options[at.value])
+const next = computed(() => options[(at.value + 1) % options.length])
 const query = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: light)') : null
 
 function apply() {
@@ -30,15 +33,6 @@ function choose(id) {
   apply()
 }
 
-function onKey(e, i) {
-  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
-  if (!step) return
-  e.preventDefault()
-  const next = options[(i + step + options.length) % options.length]
-  choose(next.id)
-  document.getElementById(`theme-${next.id}`)?.focus()
-}
-
 onMounted(() => {
   try {
     const stored = localStorage.getItem('theme')
@@ -50,22 +44,13 @@ onBeforeUnmount(() => query?.removeEventListener('change', apply))
 </script>
 
 <template>
-  <div role="group" aria-label="Appearance" class="flex items-center rounded-lg border border-line p-0.5">
-    <button
-      v-for="(o, i) in options"
-      :id="`theme-${o.id}`"
-      :key="o.id"
-      type="button"
-      :aria-pressed="mode === o.id"
-      :aria-label="o.label"
-      :title="o.label"
-      :tabindex="mode === o.id ? 0 : -1"
-      class="inline-flex h-7 w-7 items-center justify-center rounded-md transition"
-      :class="mode === o.id ? 'bg-line-strong text-ink' : 'text-subtle hover:text-ink'"
-      @click="choose(o.id)"
-      @keydown="onKey($event, i)"
-    >
-      <Icon :name="o.icon" :size="15" />
-    </button>
-  </div>
+  <button
+    type="button"
+    :aria-label="`Theme: ${now.label}. Switch to ${next.label}`"
+    :title="`Theme: ${now.label}`"
+    class="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted transition hover:bg-line hover:text-ink"
+    @click="choose(next.id)"
+  >
+    <Icon :name="now.icon" :size="18" />
+  </button>
 </template>
