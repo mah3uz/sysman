@@ -1,6 +1,6 @@
 .TH SYSMANCTL 1 "" "sysman" "User Commands"
 .SH NAME
-sysmanctl \- the state of this computer, read only
+sysmanctl \- the state of this computer
 .SH SYNOPSIS
 .B sysmanctl
 .I command
@@ -10,7 +10,9 @@ sysmanctl \- the state of this computer, read only
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
 Says in the terminal what this computer is, what needs attention, what changed
-and what the system log says. It changes nothing and needs no display.
+and what the system log says. It changes nothing on the computer;
+.B case
+keeps its own notes. It needs no display.
 .SH COMMANDS
 .TP
 \fBabout\fR
@@ -44,6 +46,14 @@ lists them all.
 .TP
 \fBmoment\fR \fIWHEN\fR
 What went on at one time: busy programs, load, memory, events and errors.
+.TP
+\fBcase\fR [\fIlist\fR|\fIshow\fR|\fIadd\fR|\fInote\fR|\fItried\fR|\fIclose\fR|\fIremove\fR] [\fB\-\-title\fR \fIT\fR] [\fB\-\-moment\fR \fIWHEN\fR] [\fB\-\-unit\fR \fIU\fR] [\fB\-\-report\fR] [\fB\-\-what\fR \fIT\fR] [\fB\-\-command\fR \fIC\fR] [\fB\-\-helped\fR \fIyes\fR|\fIno\fR|\fIunknown\fR] [\fB\-\-cause\fR \fIT\fR] [\fB\-\-fix\fR \fIT\fR] [\fB\-\-yes\fR] [\fB\-\-by\fR \fINAME\fR]
+Problems, what was tried and what helped.
+.B add
+opens a case with what was seen at that time, and shows older cases with the
+same signs first.
+.B sysmanctl case \-\-help
+lists what each takes.
 .SH OPTIONS
 .TP
 \fB\-\-json\fR
@@ -60,7 +70,9 @@ looks.
 \fB\-\-by\fR \fIORDER\fR
 Order of
 .BR processes :
-cpu, memory, disk or started.
+cpu, memory, disk or started. For
+.BR case ,
+the name of the assistant that writes.
 .TP
 \fB\-\-failed\fR
 Only failed
@@ -84,6 +96,33 @@ Open ports instead of
 For
 .BR logs :
 groups of alike messages, most frequent first.
+.TP
+\fB\-\-title\fR \fIT\fR, \fB\-\-moment\fR \fIWHEN\fR, \fB\-\-unit\fR \fIU\fR
+For
+.BR "case add" :
+what it is about, its time and the services concerned.
+.TP
+\fB\-\-what\fR \fIT\fR, \fB\-\-command\fR \fIC\fR
+For
+.BR "case tried" :
+what was tried.
+.TP
+\fB\-\-helped\fR \fIyes\fR|\fIno\fR|\fIunknown\fR
+Whether it helped.
+.TP
+\fB\-\-cause\fR \fIT\fR, \fB\-\-fix\fR \fIT\fR
+For
+.BR "case close" .
+.TP
+\fB\-\-report\fR
+For
+.BR "case show" :
+Markdown without the names of this computer, to paste into a bug report.
+.TP
+\fB\-\-yes\fR
+For
+.BR "case remove" :
+do not ask.
 .TP
 \fB\-\-help\fR
 How to use sysmanctl or one command.
@@ -110,6 +149,9 @@ Your own notes, added at the end of
 The history that
 .B sysmand
 records.
+.TP
+.I ~/.local/share/sysman/cases/
+The cases, one file for each.
 .PP
 .B XDG_CONFIG_HOME
 and

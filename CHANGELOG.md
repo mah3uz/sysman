@@ -6,6 +6,8 @@
   for the cause in services, programs, hardware, logs and what changed. It says why it thinks so, how sure it is and what to
   try, and checks again afterwards. It can also say what changed since yesterday, and why the computer went off by itself.
   It restarts only your own services, and asks first. What Insights showed is under **Findings**.
+- **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
+  when the same signs come back. `case show ID --report` makes Markdown for a bug report.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).
@@ -80,7 +82,7 @@
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.
 - Programs and services have their card in more places: Activity, the Dashboard, Startup, Scheduled, Boot Time, Ask, Free Up Space, Explorer, GPU, log details and the search of everything.
-- **sysmanctl**, a program for the terminal, also without a display: `about` this computer, what needs attention `now`, the `processes`, `services` and `connections` there are, what `changes` were made, what the system log says (`logs`, searched as in Logs) and what went on at one time (`moment`), as text or `--json`. It only reads. It has a manual page and completion for bash, zsh and fish.
+- **sysmanctl**, a program for the terminal, also without a display: `about` this computer, what needs attention `now`, the `processes`, `services` and `connections` there are, what `changes` were made, what the system log says (`logs`, searched as in Logs) and what went on at one time (`moment`), as text or `--json`. It changes nothing on the computer; `case` keeps its own notes. It has a manual page and completion for bash, zsh and fish.
 - **What sysman can see**, in Settings under Access: what sysman can read on this computer, what is missing and how to change it, what it keeps and for how long. A new installation is offered it once.
 - **Activity**, in Logs under Security: what a user, program, service, process or session did, on one time axis: sign-ins, administrator rights, programs, connections, accounts, crashes and packages. With a list, what started what, and starts per hour.
 - **Run and Measure**, in Processes: run a command and see how long it took and what it and everything it started used, beside earlier runs. Two runs can be compared side by side.
