@@ -1,0 +1,89 @@
+.TH SYSMANCTL 1 "" "sysman" "User Commands"
+.SH NAME
+sysmanctl \- the state of this computer, read only
+.SH SYNOPSIS
+.B sysmanctl
+.I command
+.RI [ options ]
+.br
+.B sysmanctl
+.RB [ \-\-help " | " \-\-version ]
+.SH DESCRIPTION
+Says in the terminal what this computer is, what needs attention, what changed
+and what the system log says. It changes nothing and needs no display.
+.SH COMMANDS
+.TP
+\fBabout\fR
+What this computer is: system, hardware, disks, network, and which programs do
+which job.
+.TP
+\fBnow\fR
+What needs attention now, worst first.
+.TP
+\fBchanges\fR [\fB\-\-since\fR \fIWHEN\fR]
+What changed, newest first; without a time, the last 24 hours.
+\fIWHEN\fR is such as 2h, 3d, yesterday, tue or 2026\-12\-01.
+.TP
+\fBlogs\fR [\fIQUERY\fR] [\fB\-\-similar\fR]
+Search the system log; without a time, the last hour. A query takes words and
+terms such as unit:sshd, prio:warning or since:1h;
+.B sysmanctl logs \-\-help
+lists them all.
+.TP
+\fBmoment\fR \fIWHEN\fR
+What went on at one time: busy programs, load, memory, events and errors.
+.SH OPTIONS
+.TP
+\fB\-\-json\fR
+One JSON object instead of text.
+.TP
+\fB\-\-limit\fR \fIN\fR
+Lines of each list.
+.TP
+\fB\-\-since\fR \fIWHEN\fR
+From when
+.B changes
+looks.
+.TP
+\fB\-\-similar\fR
+For
+.BR logs :
+groups of alike messages, most frequent first.
+.TP
+\fB\-\-help\fR
+How to use sysmanctl or one command.
+.TP
+\fB\-\-version\fR
+The version.
+.SH EXIT STATUS
+.TP
+.B 0
+Answered.
+.TP
+.B 1
+Could not be answered.
+.TP
+.B 2
+Asked wrongly.
+.SH FILES
+.TP
+.I ~/.config/sysman/notes.md
+Your own notes, added at the end of
+.BR about .
+.TP
+.I ~/.local/share/sysman/history.db
+The history that
+.B sysmand
+records.
+.PP
+.B XDG_CONFIG_HOME
+and
+.B XDG_DATA_HOME
+are honoured.
+.SH EXAMPLES
+.EX
+sysmanctl now
+sysmanctl changes \-\-since yesterday
+sysmanctl logs unit:sshd since:1h
+sysmanctl moment "yesterday 22:10"
+.EE

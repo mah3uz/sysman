@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Lays out the installed file tree:
-#   stage.sh <dir holding sysman, sysmand and sysman-helper> <destdir> <package name> [helper group, default wheel] [prefix, default /usr]
+#   stage.sh <dir holding sysman, sysmand, sysman-helper and sysmanctl> <destdir> <package name> [helper group, default wheel] [prefix, default /usr]
 set -euo pipefail
 bin=$1 dest=$2 name=$3 group=${4:-wheel} prefix=${5:-/usr}
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 d=$dest$prefix
 
-install -Dm755 "$bin/sysmand" "$bin/sysman" "$bin/sysman-helper" -t "$d/bin/"
+install -Dm755 "$bin/sysmand" "$bin/sysman" "$bin/sysman-helper" "$bin/sysmanctl" -t "$d/bin/"
 sed "s|^ExecStart=.*|ExecStart=$prefix/bin/sysmand|" "$root/dist/sysmand.service" \
   | install -Dm644 /dev/stdin "$d/lib/systemd/user/sysmand.service"
 sed -e "s|^ExecStart=.*|ExecStart=$prefix/bin/sysman-helper --group $group|" -e "s|^Group=.*|Group=$group|" \
@@ -21,5 +21,9 @@ for icon in logo:sysman logo-ask:sysman-ask; do
     rsvg-convert -w "$size" -h "$size" "$svg" -o "$d/share/icons/hicolor/${size}x${size}/apps/$app.png"
   done
 done
+install -Dm644 "$root/dist/completions/sysmanctl.bash" "$d/share/bash-completion/completions/sysmanctl"
+install -Dm644 "$root/dist/completions/_sysmanctl" -t "$d/share/zsh/site-functions/"
+install -Dm644 "$root/dist/completions/sysmanctl.fish" -t "$d/share/fish/vendor_completions.d/"
+install -Dm644 "$root/dist/sysmanctl.1" -t "$d/share/man/man1/"
 install -Dm644 "$root/LICENSE" -t "$d/share/licenses/$name/"
 install -Dm644 "$root/README.md" -t "$d/share/doc/$name/"

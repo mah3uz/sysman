@@ -8,7 +8,7 @@ set -eu
 repo=mah3uz/sysman
 prefix=/usr/local
 manifest=$prefix/share/sysman/install-manifest
-bins='sysmand sysman sysman-helper'
+bins='sysmand sysman sysman-helper sysmanctl'
 
 usage() {
     echo 'usage: install.sh [--version X.Y.Z]'
