@@ -104,7 +104,10 @@ impl IconIndex {
             .map(|h| vec![PathBuf::from(h).join(".icons")])
             .unwrap_or_default();
         icon_bases.extend(data.iter().map(|d| d.join("icons")));
-        let icons = icon_files(&icon_bases, &themes);
+        let mut icons = icon_files(&icon_bases, &themes);
+        for dir in &data {
+            add_icons(&dir.join("pixmaps"), &mut icons);
+        }
         let apps: Vec<PathBuf> = data.iter().map(|d| d.join("applications")).collect();
         Self::build(&apps, &icons)
     }
@@ -191,23 +194,24 @@ pub fn icon_files(bases: &[PathBuf], themes: &[String]) -> HashMap<String, PathB
                 continue;
             };
             for dir in theme_dirs(&index) {
-                let Ok(read) = std::fs::read_dir(root.join(&dir)) else {
-                    continue;
-                };
-                for entry in read.flatten() {
-                    let path = entry.path();
-                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    if !ICON_EXTENSIONS.contains(&ext) {
-                        continue;
-                    }
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        out.entry(stem.to_owned()).or_insert(path);
-                    }
-                }
+                add_icons(&root.join(&dir), &mut out);
             }
         }
     }
     out
+}
+
+/// The icons of a folder whose names are not taken yet.
+fn add_icons(dir: &Path, out: &mut HashMap<String, PathBuf>) {
+    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !ICON_EXTENSIONS.contains(&ext) {
+            continue;
+        }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            out.entry(stem.to_owned()).or_insert(path);
+        }
+    }
 }
 
 /// An `index.theme`'s application directories, best for a 32 px icon first.

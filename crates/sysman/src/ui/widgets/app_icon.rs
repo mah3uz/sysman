@@ -2,7 +2,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use appmarks::{CARD_RADIUS_OVER_H, CARD_W_OVER_H, Look, MARK_MAX_H, card_svg_of};
+use appmarks::{CARD_RADIUS_OVER_H, CARD_W_OVER_H, Look, card_svg_of};
 use gpui::{
     AnyElement, App, Asset, DevicePixels, IntoElement, ParentElement, RenderImage, RenderOnce, Styled, SvgRenderer,
     SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
@@ -17,6 +17,9 @@ use crate::ui::theme::{rem_px, theme};
 
 /// The size a card is drawn for; any other is a scaled one, so that its edge stays in proportion.
 const CARD: [f32; 2] = [24., 18.];
+
+/// How high an icon is on its card; one with a ground of its own needs more than a mark to look as large.
+const ICON: f32 = 0.78;
 
 /// How high a card is above the details of what it stands for.
 pub const TITLE: f32 = 28.;
@@ -58,7 +61,7 @@ impl RenderOnce for AppIcon {
         // whole pixels of the screen, or the drawing is smeared over the ones beside it
         let height = (f32::from(rem_px(self.height).to_pixels(window.rem_size())) * scale).round();
         let width = (height * CARD_W_OVER_H).round();
-        let inner = (height * MARK_MAX_H).round();
+        let inner = (height * ICON).round();
         let place = |w: f32, h: f32| div().flex_shrink_0().w(px(w / scale)).h(px(h / scale));
         let mut draw = |what, w, h| window.use_asset::<Drawn>(&Drawing(what, [w as u32, h as u32]), cx);
         let inside = match self.shown {
