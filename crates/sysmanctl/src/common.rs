@@ -29,6 +29,7 @@ pub struct Options {
     pub failed: bool,
     pub all: bool,
     pub user: bool,
+    pub listening: bool,
     pub here: Here,
 }
 
