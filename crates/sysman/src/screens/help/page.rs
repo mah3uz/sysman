@@ -14,6 +14,7 @@ use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::text::{body_said, caption_said};
 
 const WHO: f32 = 64.;
+const LINE: f32 = 21.;
 const OVERDRAW: f32 = 400.;
 /// A long text is drawn in pieces, so that only what is in sight is laid out.
 const PIECE: usize = 2000;
@@ -179,6 +180,7 @@ impl Help {
         if talks != std::mem::replace(&mut self.page.talks, talks) {
             self.page.list.set_follow_mode(if talks { FollowMode::Tail } else { FollowMode::Normal });
             if talks {
+                self.bring = None;
                 self.page.list.scroll_to_end();
             }
         }
@@ -209,19 +211,20 @@ impl Help {
             Row::Working => self.working(cx),
             Row::Ending => self.ended(cx),
         };
-        spoken_by(who, inner, stacked(window), cx)
+        let alone = self.page.rows.get(i + 1).is_none_or(|next| next.who.is_some());
+        let said = spoken_by(who, inner, stacked(window), alone, cx)
             .pt(rem_px(gap))
-            .when(last, |d| d.pb(rem_px(20.)))
-            .id(("help-row", i))
-            .into_any_element()
+            .when(last, |d| d.pb(rem_px(20.)));
+        div().id(("help-row", i)).child(said).into_any_element()
     }
 }
 
-/// Who says it: beside the text where there is room, above it where there is not.
+/// Who says it, beside the text or above it. `alone` when no other text of theirs follows.
 pub(super) fn spoken_by(
     who: Option<(SharedString, u64)>,
     text: impl IntoElement,
     stacked: bool,
+    alone: bool,
     cx: &App,
 ) -> Div {
     let t = theme(cx);
@@ -243,7 +246,14 @@ pub(super) fn spoken_by(
             .flex_row()
             .items_start()
             .gap(rem_px(12.))
-            .child(div().w(rem_px(WHO)).flex_shrink_0().children(name))
+            .child(
+                div()
+                    .w(rem_px(WHO))
+                    // or it would hold the next text away from a short first one
+                    .when(!alone, |d| d.h(rem_px(LINE)))
+                    .flex_shrink_0()
+                    .children(name),
+            )
             .child(text),
     })
 }

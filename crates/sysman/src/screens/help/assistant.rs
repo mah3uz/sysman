@@ -450,6 +450,9 @@ impl Assistant {
         }
         if scene != "before" {
             self.send(vec![asked.clone()], cx);
+            if let Some(talking) = &mut self.talking {
+                talking.left_waiting = scene == "crash";
+            }
             if let Some(talking) = self.talking.as_mut().filter(|t| t.ending().is_none()) {
                 talking.used = Some(Used {
                     memory: 212 << 20,

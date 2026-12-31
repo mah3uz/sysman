@@ -24,7 +24,7 @@ use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
-const LABEL: f32 = 104.;
+const LABEL: f32 = 124.;
 /// Of what the assistant can do, before the rest is asked for.
 const FIRST: usize = 3;
 

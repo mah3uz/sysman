@@ -24,7 +24,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::{answers, exact, note, permission, warning, words};
 use crate::ui::widgets::state::{reading, spinner};
-use crate::ui::widgets::text::{body_said, footnote_said, mono, said};
+use crate::ui::widgets::text::{body_said, footnote_said, said};
 use crate::ui::widgets::text_sheet;
 
 /// Of a card, beside what it holds: its title, its buttons and what is around them.
@@ -91,7 +91,10 @@ fn parts(what: &What, way: &Way, when: When) -> Vec<Part> {
                 (_, When::Will) => format!("What will run, once, in {place}"),
                 (_, When::Did) => format!("What ran, once, in {place}"),
             };
-            vec![Part::text(title, text)]
+            let mut part = Part::text(title, text);
+            // what sysman does not run is copied only by the button that says so
+            part.copy.take_if(|_| matches!(way, Way::You { .. } | Way::Nobody(_)));
+            vec![part]
         }
         What::Files(all) => all.iter().map(|file| Part::change(file, changes)).collect(),
         What::Told {
@@ -228,8 +231,7 @@ impl Help {
         let (icon, title) = title(card, name);
         let said = [title.clone()].into_iter().chain(card.warnings.iter().cloned());
         let said = said.collect::<Vec<_>>().join(". ");
-        let room = self.page.list.viewport_bounds().size.height;
-        let room = if room > px(0.) { room } else { window.viewport_size().height / 2. };
+        let room = if self.room > px(0.) { self.room } else { window.viewport_size().height / 2. };
         let rem = window.rem_size();
         let room = (room - rem_px(AROUND).to_pixels(rem)).max(rem_px(LEAST).to_pixels(rem));
         let ready = self.ready.as_ref().filter(|r| r.id == id);
@@ -423,7 +425,8 @@ impl Help {
                         .max_h(room)
                         .overflow_y_scroll()
                         .track_scroll(&ready.scroll)
-                        .child(head(cx).children(boxes).child(tail(cx)).child(self.watch_end(mark, cx))),
+                        .child(head(cx).children(boxes).child(tail(cx)))
+                        .child(self.watch_end(mark, cx)),
                 )
                 .vertical_scrollbar(&ready.scroll)
                 .into_any_element();
@@ -543,7 +546,13 @@ impl Help {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(mono("", cx).truncate().child(said(what)))
+                            .child(
+                                div()
+                                    .font_family(t.mono.clone())
+                                    .text_size(t.caption)
+                                    .truncate()
+                                    .child(said(what)),
+                            )
                             .child(footnote_said(text, cx)),
                     )
                     .child(end),

@@ -348,7 +348,7 @@ impl Help {
             note(IconName::TriangleAlert, Some(theme(cx).orange), text, cx)
         });
         let all = div().flex().flex_col().gap(rem_px(8.));
-        Some(all.children(warns).child(line).children(list).into_any_element())
+        Some(all.child(line).children(list).children(warns).into_any_element())
     }
 
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {

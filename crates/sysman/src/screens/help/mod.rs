@@ -24,7 +24,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live as Politeness, div,
+    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live as Politeness, div,
     list,
 };
 use gpui_base::TestSupportExt as _;
@@ -191,6 +191,9 @@ pub struct Help {
     ready: Option<cards::Ready>,
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
+    guards_closing: bool,
+    /// The height of the page, as it was drawn last.
+    room: Pixels,
 }
 
 impl Keep for Help {
@@ -241,6 +244,8 @@ impl Help {
             ready: None,
             guard: Rc::default(),
             pending: None,
+            guards_closing: false,
+            room: Pixels::ZERO,
         };
         this.read_findings(cx);
         #[cfg(debug_assertions)]
@@ -578,7 +583,9 @@ impl Help {
         });
         self.ensure_boxes(window, cx);
         self.ensure_writing(window, cx);
-        ask_before_closing(window, cx);
+        if !std::mem::replace(&mut self.guards_closing, true) {
+            window.defer(cx, ask_before_closing);
+        }
         self.agree(window, cx);
     }
 
@@ -669,9 +676,9 @@ impl Help {
             .max_h(rem_px(SAID))
             .overflow_y_scroll()
             .font_weight(theme(cx).weight_semibold);
-        let you = spoken_by(Some(("You".into(), asked.at_us)), said, stacked, cx).pt(rem_px(20.));
+        let you = spoken_by(Some(("You".into(), asked.at_us)), said, stacked, true, cx).pt(rem_px(20.));
         let reply = self.reply(i, last, window, cx);
-        let sysman = spoken_by(Some(("sysman".into(), asked.at_us)), reply, stacked, cx)
+        let sysman = spoken_by(Some(("sysman".into(), asked.at_us)), reply, stacked, true, cx)
             .pt(rem_px(20.))
             .when(last, |d| d.pb(rem_px(8.)));
         div().id(("help-entry", i)).child(you).child(sysman).into_any_element()
@@ -688,7 +695,7 @@ fn ending(why: &'static str) -> Confirm {
 }
 
 /// Closing the window ends the assistant, which can lose a command that runs.
-fn ask_before_closing(window: &mut Window, cx: &App) {
+fn ask_before_closing(window: &mut Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
         let assistant = assistant(cx);
         let Some(why) = assistant.read(cx).unfinished() else {
@@ -713,6 +720,7 @@ impl Render for Help {
         self.ensure_widgets(window, cx);
         self.prepare(cx);
         self.arrange(cx);
+        self.room = self.page.list.viewport_bounds().size.height;
         if let Some(row) = self.bring.take() {
             self.page.show(&row);
         }

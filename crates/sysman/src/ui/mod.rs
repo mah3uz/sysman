@@ -123,6 +123,7 @@ gpui_kit_assets::icon_assets!(
         Router,
         User,
         KeyRound,
+        Hourglass,
         Unplug,
         Link,
         Unlink,

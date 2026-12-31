@@ -7,7 +7,6 @@ use gpui::{
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::text::mono;
 
 /// A longer line goes on in the next row, so that no row is slow to draw.
 const ROW_BYTES: usize = 1000;
@@ -215,7 +214,9 @@ pub fn line(n: usize, line: &Line, cx: &App) -> AnyElement {
         _ => line.text.to_string(),
     };
     let numbers = matches!(line.kind, Kind::Number(_));
-    mono("", cx)
+    div()
+        .font_family(t.mono.clone())
+        .text_size(t.caption)
         .id(("line", n))
         .role(Role::Label)
         .aria_label(said)
