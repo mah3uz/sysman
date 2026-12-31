@@ -1,7 +1,9 @@
 use std::mem::{replace, take};
 
+use async_channel::Receiver;
 use gpui::{Context, SharedString};
 
+use super::asking::Asking;
 use super::assistant::Assistant;
 use super::kept::Aside;
 #[cfg(debug_assertions)]
@@ -117,9 +119,14 @@ impl Assistant {
         cx.notify();
     }
 
-    pub(super) fn all_removed(&mut self, cx: &mut Context<Self>) {
-        self.changes += 1;
+    /// After the user agreed. Nothing that was asked until now is kept later, also what has no answer yet.
+    pub fn remove_all(&mut self, cx: &mut Context<Self>) -> Receiver<Result<usize, String>> {
+        self.opening = None;
+        let aside = self.aside.iter_mut().map(|a| &mut a.talk);
+        std::iter::once(&mut self.talk).chain(aside).for_each(Asking::forget);
+        self.let_go();
         cx.notify();
+        self.desk.remove_all()
     }
 
     pub fn rename(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {

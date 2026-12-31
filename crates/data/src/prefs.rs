@@ -13,13 +13,20 @@ pub struct Prefs {
     values: BTreeMap<String, toml::Value>,
     /// The file as last read or written here, to notice edits made by hand.
     stamp: Stamp,
+    /// The last change could not be written.
+    unsaved: bool,
 }
 
 impl Prefs {
     pub fn load(path: PathBuf) -> Self {
         let stamp = Stamp::of(&path);
         let values = read(&path).unwrap_or_default();
-        Self { path, values, stamp }
+        Self {
+            path,
+            values,
+            stamp,
+            unsaved: false,
+        }
     }
 
     /// Whether the file was changed since it was last read or written here.
@@ -37,6 +44,7 @@ impl Prefs {
 
     /// Drops every key `keep` rejects.
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.take_in();
         let before = self.values.len();
         self.values.retain(|k, _| keep(k));
         if self.values.len() != before
@@ -51,26 +59,44 @@ impl Prefs {
         self.values.get(key)?.clone().try_into().ok()
     }
 
+    /// As `get`, but what another sysman wrote since counts. The file is not taken in by that.
+    pub fn get_as_on_disk<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let theirs = self.changed_on_disk().then(|| read(&self.path)).flatten();
+        let theirs = theirs.and_then(|mut values| values.remove(key)?.try_into().ok());
+        theirs.or_else(|| self.get(key))
+    }
+
     pub fn set<T: Serialize>(&mut self, key: &str, value: &T) {
-        let Ok(value) = toml::Value::try_from(value) else {
-            return;
-        };
-        // what another program or the user wrote meanwhile must not be undone
-        if self.changed_on_disk()
-            && let Some(values) = read(&self.path)
-        {
-            self.values = values;
-        }
-        if self.values.get(key) == Some(&value) {
-            return;
-        }
-        self.values.insert(key.to_string(), value);
-        if let Err(e) = self.save() {
+        if let Err(e) = self.try_set(key, value) {
             eprintln!("sysman: could not save {}: {e}", self.path.display());
         }
     }
 
+    /// After a failure the value holds until the app ends.
+    pub fn try_set<T: Serialize>(&mut self, key: &str, value: &T) -> std::io::Result<()> {
+        let value = toml::Value::try_from(value).map_err(std::io::Error::other)?;
+        self.take_in();
+        if self.values.get(key) == Some(&value) && !self.unsaved {
+            return Ok(());
+        }
+        self.values.insert(key.to_string(), value);
+        self.save()
+    }
+
+    /// The whole file is written each time, which must not undo what another program or the user wrote.
+    fn take_in(&mut self) {
+        if !self.changed_on_disk() {
+            return;
+        }
+        match read(&self.path) {
+            Some(values) if self.unsaved => self.values.extend(values),
+            Some(values) => self.values = values,
+            None => {}
+        }
+    }
+
     fn save(&mut self) -> std::io::Result<()> {
+        self.unsaved = true;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -80,6 +106,7 @@ impl Prefs {
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, &self.path)?;
         self.stamp = Stamp::of(&self.path);
+        self.unsaved = false;
         Ok(())
     }
 }
@@ -162,6 +189,43 @@ mod tests {
         p.reload();
         assert!(!p.changed_on_disk());
         assert_eq!(p.get::<u64>("app.refresh"), Some(10));
+    }
+
+    #[test]
+    fn a_choice_of_another_sysman_counts_and_is_not_undone_by_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.toml");
+        let mut ours = Prefs::load(path.clone());
+        ours.set("ask.history", &true);
+        let mut theirs = Prefs::load(path.clone());
+        theirs.set("ask.history", &false);
+        theirs.set("app.theme", &"dark");
+        assert_eq!(ours.get_as_on_disk("ask.history"), Some(false));
+        assert!(ours.changed_on_disk(), "who takes in edits by hand still sees it");
+        ours.set("explorer.left", &7);
+        assert_eq!(Prefs::load(path.clone()).get("ask.history"), Some(false));
+        assert_eq!(Prefs::load(path.clone()).get::<u64>("explorer.left"), Some(7));
+
+        std::fs::write(&path, "[[[ damaged").unwrap();
+        assert_eq!(ours.get_as_on_disk("ask.history"), Some(false), "what is known stays");
+    }
+
+    #[test]
+    fn a_choice_that_could_not_be_saved_is_told_each_time_and_holds_until_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("no folder/ui.toml");
+        std::fs::write(dir.path().join("no folder"), "").unwrap();
+        let mut p = Prefs::load(path.clone());
+        for _ in 0..2 {
+            assert!(p.try_set("ask.history", &false).is_err());
+            assert_eq!(p.get_as_on_disk("ask.history"), Some(false));
+        }
+        std::fs::remove_file(dir.path().join("no folder")).unwrap();
+        Prefs::load(path.clone()).set("app.theme", &"dark");
+        p.set("app.refresh", &5);
+        let now = Prefs::load(path);
+        assert_eq!(now.get("ask.history"), Some(false), "it goes with the next save");
+        assert_eq!(now.get::<String>("app.theme").unwrap(), "dark");
     }
 
     #[test]

@@ -28,6 +28,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use async_channel::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
@@ -64,6 +65,7 @@ use crate::ui::windows;
 
 use assistant::{Assistant, assistant};
 use history::{Chosen, History};
+pub use kept::{tidy_every_day, write_the_rest};
 use page::{Page, Row, column, spoken_by};
 
 const COLUMN: f32 = 860.;
@@ -721,7 +723,7 @@ fn moment(start: &Start) -> Option<u64> {
         Start::Thing { at_us, .. } => *at_us,
         Start::Line(line) => line.at_us,
         Start::Moment(us) => Some(*us),
-        Start::Words(_) => None,
+        Start::Words(_) | Start::Output(_) => None,
     }
 }
 
@@ -743,9 +745,9 @@ pub fn at_work(cx: &mut App) -> Option<AtWork> {
     assistant(cx).read(cx).would_lose()
 }
 
-/// They were deleted elsewhere, so an open list reads again.
-pub fn conversations_removed(cx: &mut App) {
-    assistant(cx).update(cx, |a, cx| a.all_removed(cx));
+/// Deletes all conversations, and tells how that went.
+pub fn remove_conversations(cx: &mut App) -> Receiver<Result<usize, String>> {
+    assistant(cx).update(cx, |a, cx| a.remove_all(cx))
 }
 
 pub fn end_talk(cx: &mut App) {

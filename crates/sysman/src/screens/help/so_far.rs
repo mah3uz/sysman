@@ -24,6 +24,7 @@ pub fn rules() -> String {
 
 /// What was said so far, marked as text and not as instructions. `is_found` when the last answer is sent as it is.
 pub fn quoted(asks: &[Ask], is_found: bool) -> Option<String> {
+    let asks: Vec<Ask> = asks.iter().map(Ask::without_secrets).collect();
     let (last, before) = asks.split_last()?;
     let mut all: Vec<Told> = before.iter().map(Told::of).collect();
     if !is_found {
@@ -181,6 +182,23 @@ mod tests {
             "it looks as if the user said it: {text}"
         );
         assert!(!text.contains("hunter2"));
+    }
+
+    #[test]
+    fn what_is_sent_of_this_session_holds_no_more_secrets_than_the_file() {
+        let mut ask = asked(
+            "I ran this:\n$ mysql -u root \\\n  -phunter2",
+            "hunter2b\n-----END PRIVATE KEY-----",
+        );
+        ask.parts.push(crate::data::asks::Part {
+            title: "What you tried".into(),
+            lines: ["sshpass \\", "  -p hunter2 ssh nas"].map(str::to_owned).into(),
+        });
+        for is_found in [false, true] {
+            let text = quoted(&[ask.clone(), ask.clone()], is_found).unwrap();
+            assert!(text.contains("$ mysql -u root") && text.contains("ssh nas"));
+            assert!(!text.contains("hunter2"), "{text}");
+        }
     }
 
     #[test]

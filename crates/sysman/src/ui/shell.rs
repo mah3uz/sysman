@@ -1481,7 +1481,7 @@ mod tests {
     // Nothing would tell the user that what they ask is kept again.
     #[test]
     fn a_reset_of_the_layout_turns_no_history_on_again() {
-        crate::data::asks::set_on(true);
+        crate::data::asks::set_on(true).ok();
         let kept: Option<bool> = prefs().lock().unwrap().get("ask.history");
         assert_eq!(kept, Some(true), "it is kept under another name now");
         assert!(outlasts_reset("ask.history"));

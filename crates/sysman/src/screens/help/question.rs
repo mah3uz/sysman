@@ -19,6 +19,7 @@ pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
     let moment = || at_us.map_or_else(|| about(Thing::Computer), Start::Moment);
     let thing = match &link.subject {
         Some(Subject::Question(text)) => return Some((text.clone(), Start::Words(text.clone()))),
+        Some(Subject::Output(text)) => return Some((text.clone(), Start::Output(text.clone()))),
         Some(Subject::Failed { name, user }) => {
             let (name, user) = (name.clone(), *user);
             let said = format!("Why did {} fail{spaced}?", unescape(&name));
@@ -35,7 +36,7 @@ pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
             let from: Vec<String> = from.into_iter().filter(|s| !s.is_empty()).collect();
             let said = format!(
                 "What does this mean: “{}” ({})",
-                quoted(&journal::redact::line(message.as_str())),
+                quoted(&journal::redact::setting(message.as_str())),
                 from.join(", ")
             );
             let start = Start::Line(AskedLine {

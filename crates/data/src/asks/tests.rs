@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::store::save_at;
 use super::*;
@@ -58,6 +58,22 @@ fn at(dir: &Path, talk: &Talk) -> PathBuf {
 
 fn listed() -> Vec<String> {
     list().unwrap().talks.into_iter().map(|h| h.id).collect()
+}
+
+/// As if it was tidied then, so that the clock is believed.
+fn tidied(path: &Path, at_us: u64) {
+    fs::create_dir_all(path).unwrap();
+    fs::write(path.join(".tidied"), format!("{{\"last_us\":{at_us}}}")).unwrap();
+}
+
+fn written(file: &Path, at_us: u64) {
+    let at = UNIX_EPOCH + Duration::from_micros(at_us);
+    fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
 }
 
 fn found(words: &str) -> Vec<String> {
@@ -183,6 +199,7 @@ fn a_talk_that_was_removed_does_not_come_back_with_its_next_line() {
         assert_eq!(keep(talk), Saved::Gone);
     }
     assert!(!at(&path, &open).exists());
+    assert_eq!(remove(open.id()), Ok(()), "what is gone is removed");
     let mut other = talk("no picture", NOW);
     assert_eq!(keep(&other.clone()), Saved::Kept, "the first save, by a copy");
     assert_eq!(remove_all().unwrap(), 1);
@@ -405,6 +422,7 @@ fn the_oldest_go_first_and_never_the_one_that_is_saved() {
 #[test]
 fn what_was_not_used_for_thirty_days_goes_and_nothing_that_is_not_ours() {
     let (dir, path) = folder();
+    tidied(&path, NOW);
     let elsewhere = dir.path().join("elsewhere");
     let old = saved("old", NOW - 31 * DAY);
     let kept = saved("kept", NOW - 29 * DAY);
@@ -462,6 +480,80 @@ fn a_clock_that_jumped_does_not_clear_the_history() {
         assert_eq!(save_at(&now, clock, || true).unwrap(), Saved::Kept);
     }
     assert_eq!(listed(), [ahead.id(), now.id(), at_zero.id()]);
+}
+
+// A firmware that lost its battery, or a virtual machine, can start in another year.
+#[test]
+fn a_clock_that_jumps_ahead_removes_nothing_until_it_says_the_same_on_another_day() {
+    let (_dir, path) = folder();
+    tidied(&path, NOW);
+    let yesterday = saved("yesterday", NOW - DAY);
+    let file = at(&path, &yesterday);
+    for ahead in [29 * DAY, 60 * DAY, 400 * DAY] {
+        assert_eq!(tidy(NOW + ahead).unwrap(), 0, "{ahead}");
+        let now = talk("asked under the wrong clock", NOW + ahead);
+        assert_eq!(save_at(&now, NOW + ahead + 1, || true).unwrap(), Saved::Kept);
+        assert!(file.exists(), "a save removed it");
+        assert_eq!(tidy(NOW + ahead + DAY / 2).unwrap(), 0, "still the same day");
+        remove(now.id()).unwrap();
+        assert_eq!(tidy(NOW).unwrap(), 0, "the clock is right again");
+    }
+    assert_eq!(tidy(NOW + 60 * DAY).unwrap(), 0);
+    assert_eq!(tidy(NOW + 61 * DAY).unwrap(), 1, "so much time did pass");
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_folder_of_before_the_note_loses_nothing_by_an_update_until_the_next_day() {
+    let (_dir, path) = folder();
+    let old = saved("old", NOW - 31 * DAY);
+    fs::remove_file(path.join(".tidied")).unwrap();
+    assert_eq!(tidy(NOW).unwrap(), 0);
+    assert!(at(&path, &old).exists() && read(old.id()).is_ok());
+    assert_eq!(tidy(NOW + 400 * DAY).unwrap(), 0, "one jump does not bear out another");
+    assert_eq!(tidy(NOW + 401 * DAY).unwrap(), 1);
+}
+
+#[test]
+fn a_clock_that_jumped_leaves_the_limit_of_number() {
+    let (_dir, path) = folder();
+    tidied(&path, NOW);
+    let first = saved("first", NOW);
+    for n in 1..=COUNT_MAX as u64 {
+        fs::copy(at(&path, &first), path.join(format!("{}.json", id(NOW + n, n)))).unwrap();
+    }
+    assert_eq!(tidy(NOW + 60 * DAY).unwrap(), 1);
+    assert_eq!(count_and_size().0, COUNT_MAX);
+}
+
+#[test]
+fn one_that_was_written_under_a_wrong_clock_grows_old_too() {
+    let (_dir, path) = folder();
+    let ahead = saved("years ahead", NOW + 5 * 365 * DAY);
+    let at_zero = saved("before the clock was set", 5 * DAY);
+    written(&at(&path, &ahead), NOW + 5 * 365 * DAY);
+    written(&at(&path, &at_zero), 5 * DAY);
+    for days in [0, 1, 29] {
+        tidied(&path, NOW + days * DAY);
+        assert_eq!(tidy(NOW + days * DAY).unwrap(), 0, "{days}");
+    }
+    tidied(&path, NOW + 31 * DAY);
+    assert_eq!(tidy(NOW + 31 * DAY).unwrap(), 2);
+}
+
+#[test]
+fn a_damaged_one_goes_after_its_days_and_one_of_a_newer_sysman_stays() {
+    let (_dir, path) = folder();
+    let damaged = saved("damaged", NOW - DAY);
+    let newer = saved("newer", NOW - DAY);
+    let text = fs::read_to_string(at(&path, &damaged)).unwrap();
+    fs::write(at(&path, &damaged), &text[..text.len() - 3]).unwrap();
+    fs::write(at(&path, &newer), "{\"version\":2,\"all\":\"else\"}").unwrap();
+    for (days, removed) in [(28, 0), (30, 1), (400, 0)] {
+        tidied(&path, NOW + days * DAY);
+        assert_eq!(tidy(NOW + days * DAY).unwrap(), removed, "{days}");
+    }
+    assert!(!at(&path, &damaged).exists() && at(&path, &newer).exists());
 }
 
 #[test]
@@ -616,7 +708,7 @@ fn a_full_disk_is_told_and_costs_nothing_that_was_saved() {
     assert_eq!(why, "The conversation could not be saved: the disk is full");
     assert_eq!(read(open.id()).unwrap().asks, before);
     let names = fs::read_dir(&path).unwrap().count();
-    assert_eq!(names, 2, "the talk and the lock, nothing half-written");
+    assert_eq!(names, 3, "the talk, the lock and the note, nothing half-written");
     open.asks[0].talk.truncate(1);
     assert_eq!(keep(&open), Saved::Kept);
 }
@@ -625,9 +717,9 @@ fn a_full_disk_is_told_and_costs_nothing_that_was_saved() {
 fn nothing_is_written_while_no_history_is_wanted() {
     let (_dir, path) = folder();
     assert!(on(), "for somebody who never chose");
-    set_on(false);
-    assert_eq!(save(&talk("x", NOW)).unwrap(), Saved::Off);
-    set_on(true);
+    assert!(set_on(false).is_err(), "the settings of a test cannot be written");
+    assert_eq!(save(&talk("x", NOW)).unwrap(), Saved::Off, "it holds until the end");
+    assert!(set_on(true).is_err());
     assert!(on() && !path.exists());
     assert_eq!(tidy(NOW).unwrap() + remove_all().unwrap() + listed().len(), 0);
     assert!(!path.exists(), "nor by looking");

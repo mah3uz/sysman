@@ -3,7 +3,7 @@ use gpui_component::switch::Switch;
 
 use super::{Storage, footnote, group, group_title, row, value};
 use crate::charts::format::{bytes, plural};
-use crate::data::asks::{DAYS_MAX, on, remove_all, set_on};
+use crate::data::asks::{DAYS_MAX, on, set_on};
 use crate::screens::help;
 use crate::ui::theme::theme;
 use crate::ui::widgets::button::button;
@@ -27,10 +27,7 @@ impl Storage {
             .accessibility_label("Keep conversations")
             .color(theme(cx).blue)
             .checked(on())
-            .on_click(cx.listener(|_, keep: &bool, _, cx| {
-                set_on(*keep);
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, keep: &bool, _, cx| this.keep_asks(*keep, cx)));
         let mut rows = vec![row("Keep conversations", keep, cx), row("Size", value(size, cx), cx)];
         if kept.is_some_and(|(count, _)| count > 0) {
             let this = cx.weak_entity();
@@ -42,30 +39,30 @@ impl Storage {
             group_title("Conversations in Ask", cx).into_any_element(),
             group(rows, cx).into_any_element(),
         ];
-        out.extend(self.not_removed.clone().map(|why| {
+        out.extend(self.not_chosen.iter().chain(&self.not_removed).cloned().map(|why| {
             let t = theme(cx);
             footnote(why, cx)
                 .text_color(t.ink(Tone::Bad.colour(t)))
                 .into_any_element()
         }));
-        let about = format!(
-            "What you ask, and what sysman and an assistant answered, is kept on this computer only, so that you can \
-             open it again. Passwords and keys are taken out. Each goes by itself after {DAYS_MAX} days without a new \
-             question. Turned off, nothing new is kept; what is there stays until you delete it."
-        );
-        out.push(footnote(about, cx).into_any_element());
+        out.push(footnote(about(), cx).into_any_element());
         out
+    }
+
+    pub(super) fn keep_asks(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let only_now = |why| format!("This could not be saved, so it holds only until sysman is closed: {why}.");
+        self.not_chosen = set_on(keep).err().map(only_now);
+        cx.notify();
     }
 
     fn remove_asks(&mut self, cx: &mut Context<Self>) {
         self.not_removed = None;
-        let task = cx.background_executor().spawn(async { remove_all() });
+        let removed = help::remove_conversations(cx);
         cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let Ok(done) = removed.recv().await else { return };
             this.update(cx, |this, cx| {
                 this.not_removed = done.err();
                 this.read_files(cx);
-                help::conversations_removed(cx);
                 cx.notify();
             })
             .ok();
@@ -74,14 +71,29 @@ impl Storage {
     }
 }
 
-pub(super) fn ask(storage: WeakEntity<Storage>, window: &mut Window, cx: &mut App) {
-    let question = Confirm {
+pub(super) fn about() -> String {
+    format!(
+        "What you ask, and what sysman and an assistant answered, is kept on this computer only, so that you can open it \
+         again. The lines of the log that an answer shows are kept with it. Of what a command printed, only the first \
+         line is. Passwords and keys are taken out, as far as sysman recognises them. Each goes by itself after \
+         {DAYS_MAX} days without a new question. Turned off, nothing new is kept. What is there goes after its \
+         {DAYS_MAX} days, or when you delete it."
+    )
+}
+
+pub(super) fn question() -> Confirm {
+    Confirm {
         title: "Delete all conversations?".into(),
-        explain: "Every conversation kept from Ask is removed. Your cases stay. It cannot be undone.".into(),
+        explain: "Every conversation kept from Ask is removed. Your cases and the old texts of files that Ask changed \
+                  stay. It cannot be undone."
+            .into(),
         action: "Delete conversations",
         danger: true,
-    };
-    question.ask(
+    }
+}
+
+pub(super) fn ask(storage: WeakEntity<Storage>, window: &mut Window, cx: &mut App) {
+    question().ask(
         move |_, cx| drop(storage.update(cx, |this, cx| this.remove_asks(cx))),
         window,
         cx,

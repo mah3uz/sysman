@@ -3,19 +3,25 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    ALL_MAX, COUNT_MAX, DAYS_MAX, FILE_MAX, Revision, Saved, Talk, VERSION, began, hidden, on, plain, title_of,
+    ALL_MAX, COUNT_MAX, DAYS_MAX, FILE_MAX, Revision, Saved, Talk, VERSION, began, on, plain, title_of, without_secrets,
 };
 use crate::draft;
 use crate::folder::{self, Broken, cannot};
 use crate::logs::now_us;
 
 const WHAT: &str = "conversation";
-const DAY_US: u64 = 86_400_000_000;
+const NOTE: &str = ".tidied";
+const NOTE_MAX: usize = 1000;
+const HOUR_US: u64 = 3_600_000_000;
+const DAY_US: u64 = 24 * HOUR_US;
+// More than this since the last look may be a wrong clock.
+const JUMP_US: u64 = 2 * DAY_US;
 // The start of 2020. A clock that says less was not set.
 const CLOCK_SET_US: u64 = 1_577_836_800_000_000;
 
@@ -248,7 +254,7 @@ pub fn rename(id: &str, title: &str) -> Result<(), String> {
     }
     let _turn = locked(&dir)?;
     let mut talk = load(&path, id)?;
-    talk.name = Some(title_of(&hidden(title))).filter(|t| !t.is_empty());
+    talk.name = Some(title_of(&without_secrets(title))).filter(|t| !t.is_empty());
     write(&path, &talk)
 }
 
@@ -262,8 +268,73 @@ pub fn tidy(now_us: u64) -> Result<usize, String> {
     trim(&dir, None, now_us)
 }
 
-/// A time after now is as good as now. Files that cannot be read stay and do not count.
+#[derive(Default, Deserialize, Serialize)]
+struct Note {
+    /// When it was tidied last.
+    last_us: Option<u64>,
+    /// Where the clock jumped to since then.
+    jumped_us: Option<u64>,
+}
+
+/// Whether so much time has really passed. A clock that jumped is believed once it goes on from there on another day.
+fn is_right(dir: &Path, now_us: u64) -> bool {
+    if now_us < CLOCK_SET_US {
+        return false;
+    }
+    let path = dir.join(NOTE);
+    let bytes = folder::bytes_of(&path, WHAT, NOTE, NOTE_MAX).ok();
+    let before: Note = bytes
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let near = before.last_us.is_some_and(|at| now_us < at.saturating_add(JUMP_US));
+    let jumped = before.jumped_us.filter(|at| *at <= now_us);
+    let is_right = near || jumped.is_some_and(|at| (DAY_US..=DAYS_MAX * DAY_US).contains(&(now_us - at)));
+    let next = match is_right {
+        true => Note {
+            last_us: Some(now_us),
+            jumped_us: None,
+        },
+        false => Note {
+            last_us: before.last_us,
+            jumped_us: jumped.filter(|at| now_us - at < DAY_US).or(Some(now_us)),
+        },
+    };
+    let moved = |a: Option<u64>, b: Option<u64>| a.unwrap_or(0).abs_diff(b.unwrap_or(0)) >= HOUR_US;
+    if (moved(before.last_us, next.last_us) || moved(before.jumped_us, next.jumped_us))
+        && let Ok(text) = serde_json::to_string(&next)
+    {
+        folder::write(&path, WHAT, &text).ok();
+    }
+    is_right
+}
+
+/// Nobody can read it, also no newer sysman.
+fn is_damaged(path: &Path, id: &str) -> bool {
+    let bytes = folder::bytes_of(path, WHAT, id, FILE_MAX);
+    bytes.is_ok_and(|bytes| !serde_json::from_slice::<Version>(&bytes).is_ok_and(|v| v.version > VERSION))
+}
+
+/// Where a wrong clock wrote `last_us`, the later of its start and the file's own time, which is made now if that is wrong too.
+fn used_us(path: &Path, id: &str, last_us: u64, now_us: u64, is_right: bool) -> u64 {
+    let real = |at: &u64| (CLOCK_SET_US..=now_us.saturating_add(DAY_US)).contains(at);
+    if real(&last_us) {
+        return last_us;
+    }
+    let written = path.symlink_metadata().and_then(|m| m.modified()).ok();
+    let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let written = written.map(|at| at.as_micros() as u64);
+    if let Some(at) = began(id).into_iter().chain(written).filter(real).max() {
+        return at.min(now_us);
+    }
+    if is_right && let Ok(file) = folder::open(path, File::options().write(true)) {
+        file.set_modified(UNIX_EPOCH + Duration::from_micros(now_us)).ok();
+    }
+    now_us
+}
+
+/// Files that cannot be read do not count. They stay, but for those that are damaged and old.
 fn trim(dir: &Path, saved: Option<&str>, now_us: u64) -> Result<usize, String> {
+    let is_right = is_right(dir, now_us);
     let old = now_us.saturating_sub(DAYS_MAX * DAY_US);
     let mut all = Vec::new();
     for id in ids(dir)? {
@@ -274,18 +345,30 @@ fn trim(dir: &Path, saved: Option<&str>, now_us: u64) -> Result<usize, String> {
     let too_much = |count: usize, bytes: u64| count > COUNT_MAX || bytes > ALL_MAX;
     // a talk that began a short while ago is not old, which saves reading it
     if saved.is_some() && !too_much(all.len(), all.iter().map(|(_, _, size)| size).sum()) {
-        all.retain(|(id, ..)| began(id).is_some_and(|at| at < old));
+        all.retain(|(id, ..)| is_right && began(id).is_some_and(|at| at < old));
     }
-    let mut all: Vec<_> = all
-        .into_iter()
-        .filter_map(|(id, path, size)| Some((head(&path, &id).ok()?.last_us, id, path, size)))
-        .collect();
-    all.sort();
-    let mut count = all.len();
-    let mut bytes: u64 = all.iter().map(|(.., size)| size).sum();
     let mut removed = 0;
-    for (last_us, id, path, size) in all {
-        let is_old = (CLOCK_SET_US..old).contains(&last_us);
+    let mut whole = Vec::new();
+    for (id, path, size) in all {
+        match head(&path, &id) {
+            Ok(head) => {
+                let used = used_us(&path, &id, head.last_us, now_us, is_right);
+                whole.push((used, head.last_us, id, path, size));
+            }
+            Err(_) if is_right && is_damaged(&path, &id) => {
+                if used_us(&path, &id, began(&id).unwrap_or_default(), now_us, is_right) < old {
+                    fs::remove_file(&path).map_err(|e| not_removed(&id, &e))?;
+                    removed += 1;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    whole.sort();
+    let mut count = whole.len();
+    let mut bytes: u64 = whole.iter().map(|(.., size)| size).sum();
+    for (used, _, id, path, size) in whole {
+        let is_old = is_right && used < old;
         if saved == Some(&*id) || !(is_old || too_much(count, bytes)) {
             continue;
         }
@@ -301,15 +384,18 @@ fn not_removed(id: &str, e: &std::io::Error) -> String {
     format!("The conversation {id} could not be removed: {}", draft::why(e))
 }
 
-/// Also one that cannot be read: it is asked for by name.
+/// Also one that cannot be read: it is asked for by name. One that is gone already is removed.
 pub fn remove(id: &str) -> Result<(), String> {
     let dir = path();
     let path = file(&dir, id)?;
     if !is_there(&path) {
-        return Err(format!("There is no conversation {id}."));
+        return Ok(());
     }
     let _turn = locked(&dir)?;
-    fs::remove_file(path).map_err(|e| not_removed(id, &e))
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(not_removed(id, &e)),
+        _ => Ok(()),
+    }
 }
 
 /// Also those that cannot be read. One that stays does not keep the others.

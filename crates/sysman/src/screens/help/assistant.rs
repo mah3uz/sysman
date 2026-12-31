@@ -180,7 +180,7 @@ impl Talking {
     fn line(&self, item: &Item) -> Option<Line> {
         // without a record of how much of it the user wrote, none of it is taken for that
         let own = match self.is_first(item) {
-            true => &self.offer.message,
+            true => &written::said(&self.offer.message, &self.offer.about),
             false => self.own.get(&item.key).map_or("", |_| self.parts(item).0),
         };
         let (by, text) = written::line(item, own, &self.assist.name, self.is_over)?;
@@ -326,9 +326,8 @@ pub struct Assistant {
     pub(super) desk: Desk,
     pub(super) opening: Option<String>,
     pub(super) changes: u64,
-    /// What could not be kept, opened or removed, and what was last said of that by itself.
+    /// What could not be kept, opened or removed.
     pub trouble: Option<String>,
-    pub(super) told: Option<String>,
     /// Whether a history is wanted.
     pub keeps: fn() -> bool,
 }
@@ -376,7 +375,6 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
             opening: None,
             changes: 0,
             trouble: None,
-            told: None,
             keeps: asks::on,
         }
     });

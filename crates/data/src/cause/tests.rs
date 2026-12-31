@@ -818,6 +818,83 @@ fn a_reason_is_only_very_likely_when_it_was_the_last_word_before_the_end() {
     assert!(!other.0.contains("port 80"), "a later error weighs more: {other:?}");
 }
 
+fn asked_in(start: Start) -> Answer {
+    let machine = Arc::new(on(fixture("no_sound_and_nothing_is_wrong_on_the_computer")));
+    find_with(
+        machine,
+        &Areas::built_in(),
+        &start,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+}
+
+// Split into words, `-phunter2` or `:hunter2@` looks like any other word, and the answer repeats what it does not know.
+#[test]
+fn a_secret_in_a_question_is_in_no_part_of_its_answer() {
+    for question in [
+        "my wifi password is hunter2",
+        "I ran this: mysql -u root -phunter2",
+        "$ mysql -u root -phunter2",
+        "mysql -u root \\\n  -phunter2",
+        "why does this fail: curl -u me:hunter2 https://nas.example",
+        "password=hunter2",
+        "token: hunter2abc in my nextcloud",
+        "sshpass -p hunter2 ssh nas",
+        "postgres://me:hunter2@db/x does not answer",
+        "smb mount with username=me,password=hunter2 fails",
+        "Authorization: Bearer hunter2hunter2hunter2",
+        "export AWS_SECRET_ACCESS_KEY=hunter2hunter2",
+        "restic -r x with --password hunter2 is slow",
+        "What does this mean: login password=hunter2 failed",
+    ] {
+        let answer = asked_in(Start::Words(question.into()));
+        let said = format!("{answer:?} {:?}", summed_up(&answer));
+        assert!(!said.contains("hunter2"), "{question}: {said}");
+    }
+}
+
+#[test]
+fn a_question_that_only_speaks_of_a_password_is_understood_as_before() {
+    for (question, unknown) in [
+        ("I forgot my password", Some("forgot password")),
+        ("why does my password not work", Some("password")),
+        ("the password vault keepassxc", Some("password vault keepassxc")),
+        ("the token of nextcloud expired", Some("token nextcloud expired")),
+        ("ssh asks for a key and a passphrase", Some("ssh asks key passphrase")),
+        ("no sound since I changed my password", None),
+    ] {
+        let start = Start::Words(question.into());
+        assert_eq!(safe(&start), start, "a word was taken for a secret");
+        let answer = asked_in(start);
+        match unknown {
+            Some(words) => assert_eq!(answer.outcome, Outcome::NotKnown(words.into()), "{question}"),
+            None => assert!(
+                !matches!(answer.outcome, Outcome::NotKnown(_)),
+                "{question}: {answer:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn what_a_command_printed_is_understood_but_not_said_again() {
+    let words = "no sound here\nmarmalade tuesday";
+    let same = |start| {
+        let mut answer = asked_in(start);
+        answer
+            .about
+            .retain(|line| !line.contains("known") && !line.contains("called"));
+        (answer.outcome, answer.looked_at, answer.about)
+    };
+    assert_eq!(same(Start::Output(words.into())), same(Start::Words(words.into())));
+    for output in [words, "marmalade tuesday", "marmalade tuesday\nit is slow"] {
+        let answer = asked_in(Start::Output(output.into()));
+        let said = format!("{answer:?} {:?}", summed_up(&answer));
+        assert!(!said.contains("marmalade"), "{output}: {said}");
+    }
+}
+
 #[test]
 fn a_line_copied_from_a_terminal_can_be_asked_about() {
     let line = |text: &str| super::asked_line::of(&Start::Words(text.into()));
