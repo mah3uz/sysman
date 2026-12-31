@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 pub use again::{Again, again, can_look};
 pub use areas::{Area, Areas};
+pub use asked_line::of as asked_line;
 use facts::Stop;
 pub use facts::{AskedLine, Machine};
 pub use live::{Live, unit_of};
@@ -467,11 +468,6 @@ pub fn told<'a>(changes: impl Iterator<Item = &'a Change>) -> Told<'a> {
         part.sort_by_key(|c| std::cmp::Reverse(c.when.to_us));
     }
     told
-}
-
-/// Whether it is about a line of a log, also one that was copied into the question.
-pub fn is_about_a_line(start: &Start) -> bool {
-    asked_line::of(start).is_some()
 }
 
 /// Once it is split into words, nothing marks a secret any more.

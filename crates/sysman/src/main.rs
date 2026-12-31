@@ -1,14 +1,13 @@
 use gpui::App;
 
 use sysman::data::agent::keep;
-use sysman::data::asks;
 use sysman::data::first_start;
 #[cfg(debug_assertions)]
 use sysman::data::history::db_path;
-use sysman::data::logs::now_us;
 use sysman::data::marks;
 use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
+use sysman::screens::help;
 use sysman::ui;
 #[cfg(debug_assertions)]
 use sysman::ui::shell::Shell;
@@ -118,7 +117,7 @@ fn main() {
     }
     let request = match parse_args(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
         Args::Ask(request) => request,
-        Args::AskInput => Request::Ask(request::from_standard_input().map_or(About::Nothing, About::Question)),
+        Args::AskInput => Request::Ask(request::from_standard_input().map_or(About::Nothing, About::piped)),
         Args::AskProcess(pid) => match Request::process(pid) {
             Some(request) => request,
             None => stop(&format!("sysman: there is no process {pid}")),
@@ -154,7 +153,7 @@ fn main() {
             }
             open(message, inbox, notice, cx);
             ui::now::watch_cases(cx);
-            cx.background_executor().spawn(async { asks::tidy(now_us()) }).detach();
+            help::tidy_every_day(cx);
             #[cfg(debug_assertions)]
             if let Ok(page) = std::env::var("SYSMAN_DEV_SETTINGS") {
                 cx.spawn(async move |cx| {
@@ -168,6 +167,7 @@ fn main() {
                 .detach();
             }
         });
+    help::write_the_rest();
 }
 
 /// Development aid: a locked Hyprland session draws only a window's first frame, so open once that frame has data.

@@ -71,6 +71,8 @@ pub enum Subject {
     /// For Ask: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
+    /// What a command printed, asked about as it is.
+    Output(String),
     /// One that is kept, by its id.
     Case(String),
 }

@@ -187,8 +187,15 @@ impl History {
     fn read(&mut self, cx: &mut Context<Self>) {
         let read = cx.background_executor().spawn(async { asks::list() });
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let all = read.await;
+            let mut all = read.await;
             this.update(cx, |this, cx| {
+                let only_here = this.assistant.read(cx).only_here();
+                if !only_here.is_empty() {
+                    let mut talks = all.unwrap_or_default();
+                    talks.talks.extend(only_here);
+                    talks.talks.sort_by_key(|talk| std::cmp::Reverse(talk.last_us));
+                    all = Ok(talks);
+                }
                 this.all = Some(all);
                 if this.found.is_some() {
                     this.look(Duration::ZERO, cx);
@@ -343,8 +350,14 @@ impl History {
         let question = Confirm {
             title: format!("Delete “{}”?", talk.title).into(),
             explain: match works {
-                true => "The assistant that works in it is stopped. This can't be undone.",
-                false => "Its questions and answers are deleted. This can't be undone.",
+                true => {
+                    "The assistant that works in it is stopped. Your cases and the old texts of files that Ask changed \
+                         stay. This can't be undone."
+                }
+                false => {
+                    "Its questions and answers are deleted. Your cases and the old texts of files that Ask changed \
+                          stay. This can't be undone."
+                }
             }
             .into(),
             action: "Delete",

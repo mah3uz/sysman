@@ -6,11 +6,12 @@ use tempfile::TempDir;
 
 use super::super::assistant::{Assistant, assistant};
 use super::super::guard::REST;
-use super::super::kept::EVERY;
+use super::super::kept::{EVERY, tidy_every_day};
+use super::super::written;
 use super::with_assistant::{COMMAND, LONGEST, Scene, TELLS, draw, runs};
 use super::*;
 use crate::data::asks::{self, Ask, By, Talk};
-use crate::data::assist::{CardState, State, tests::fake};
+use crate::data::assist::{Attached, Attachment, Body, CardState, FileChange, Item, Notice, State, What, tests::fake};
 
 /// A folder for what is kept, for this test alone.
 fn history() -> TempDir {
@@ -623,4 +624,362 @@ fn a_second_assistant_starts_only_after_a_yes_to_the_end_of_the_first(cx: &mut T
     assert_eq!(at_work(&mut scene), Some(first), "it ended before the user agreed");
     agree(scene.cx);
     assert_eq!(at_work(&mut scene), Some(second));
+}
+
+// Split into words for the search, a password has lost what marks it, and the answer names what it did not find.
+#[gpui::test]
+fn no_secret_of_a_question_is_in_the_file_of_its_answer(cx: &mut TestAppContext) {
+    let dir = history();
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    for text in [
+        "my wifi password is hunter2",
+        "first\nmysql -u me -phunter2\nlast",
+        "$ mysql -u root -phunter2",
+        "1. mysql -phunter2",
+        "mysql -u root \\\n  -phunter2",
+        "password=hunter2",
+        "token: hunter2abc in my nextcloud",
+        "sshpass -p hunter2 ssh nas",
+        "postgres://me:hunter2@db/x does not answer",
+        "smb mount with username=me,password=hunter2 fails",
+        "Authorization: Bearer hunter2hunter2hunter2",
+        "restic -r x with --password hunter2 is slow",
+        "What does this mean: requirepass hunter2",
+        "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----",
+    ] {
+        ask_in_words(text, cx);
+        show_new(cx);
+        let written = as_written(&dir);
+        assert!(!written.contains("hunter2"), "{text:?}: {written}");
+    }
+    assert_eq!(on_disk().len(), 14);
+}
+
+const PRINTED: &str = "$ cat secret.conf\nmarmalade tuesday\nrequirepass hunter2";
+
+#[gpui::test]
+fn of_what_a_command_printed_only_the_first_line_is_kept(cx: &mut TestAppContext) {
+    let dir = history();
+    let mut scene = Scene::new("steps", cx);
+    let request = Request::Ask(About::piped(Text::of(PRINTED).unwrap()));
+    arrives(request, scene.cx);
+    let shown = asked(&scene.shell, scene.cx);
+    assert_eq!(shown[0].said, PRINTED, "all of it stands on the page");
+    let only_the_first = |dir: &TempDir| {
+        let written = as_written(dir);
+        assert!(written.contains("$ cat secret.conf"), "{written}");
+        for word in ["marmalade", "tuesday", "hunter2"] {
+            assert!(!written.contains(word), "{word}: {written}");
+        }
+    };
+    only_the_first(&dir);
+    let question = shown[0].clone();
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.offer(&question, cx);
+        a.send(cx);
+    });
+    scene.until(|a| {
+        a.talking
+            .as_ref()
+            .is_some_and(|t| matches!(t.assist.state(), State::Idle | State::Ended(_)))
+    });
+    scene.pass(EVERY);
+    assert!(as_written(&dir).contains("Sent the first message to Marlo"));
+    only_the_first(&dir);
+
+    let id = super::with_history::shown(scene.cx).unwrap();
+    let kept = asks::read(&id).unwrap();
+    assert_eq!(
+        kept.asks[0].said,
+        "$ cat secret.conf\n(the rest was the output of a command)"
+    );
+    assert_eq!(
+        written::question(&kept.asks[0]),
+        Question::Cause(Start::Words("$ cat secret.conf".into())),
+        "what sysman added is not asked about"
+    );
+}
+
+#[test]
+fn a_single_line_from_a_pipe_is_a_question_like_any_other() {
+    let text = Text::of("there is no sound").unwrap();
+    assert_eq!(About::piped(text.clone()), About::Question(text));
+}
+
+// A log can hold a line of a settings file, whose secret has no mark that a sentence would need.
+#[test]
+fn lines_of_the_log_are_kept_without_what_an_assistant_would_not_get_either() {
+    let mut found = cause(unit("redis.service"), Source::Log, Some(1));
+    found.evidence[0].text = "requirepass hunter2".into();
+    let answer = Answer {
+        outcome: Outcome::Found,
+        causes: vec![found],
+        beside: vec![crate::data::cause::Beside {
+            at_us: 1,
+            by: "redis".into(),
+            text: "db_password hunter2".into(),
+        }],
+        ..Answer::default()
+    };
+    let line = "What does this mean: passwd hunter2";
+    let asked = Asked {
+        said: line.into(),
+        at_us: 1,
+        question: Question::Cause(Start::Words(line.into())),
+        reply: Some(Rc::new(Reply::Cause(answer))),
+        done: true,
+        before: None,
+        tried: None,
+        like: vec![],
+        keeping: None,
+        open: BTreeSet::new(),
+    };
+    let kept = format!("{:?}", written::ask(&asked, Ask::default()));
+    assert!(!kept.contains("hunter2"), "{kept}");
+    assert!(
+        kept.contains("requirepass ***") && kept.contains("db_password ***"),
+        "{kept}"
+    );
+    let entry = Subject::Entry {
+        message: Text::of("requirepass hunter2").unwrap(),
+        source: Text::of("redis").unwrap(),
+        unit: None,
+        pid: None,
+    };
+    let (said, _) = of_link(&entry.into(), 0).unwrap();
+    assert!(!said.contains("hunter2"), "{said}");
+}
+
+#[gpui::test]
+fn each_conversation_that_cannot_be_saved_is_told_and_none_is_lost(cx: &mut TestAppContext) {
+    let dir = history();
+    let folder = dir.path().join("asks");
+    fs::write(&folder, "no folder").unwrap();
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let it = the(cx);
+    for text in ["first", "second"] {
+        ask_in_words(text, cx);
+        assert!(
+            it.read_with(cx, |a, _| a.trouble.is_some()),
+            "{text} is lost without a word"
+        );
+        ask_in_words("and then?", cx);
+        assert!(
+            it.read_with(cx, |a, _| a.trouble.is_none()),
+            "it is said again and again"
+        );
+        show_new(cx);
+    }
+    let labels = labels(cx);
+    assert!(
+        ["first", "second"].iter().all(|t| labels.iter().any(|l| l == t)),
+        "{labels:?}"
+    );
+    press_label("first", cx);
+    assert_eq!(it.read_with(cx, |a, _| a.talk.asked.len()), 2);
+    show_new(cx);
+    for n in 0..21 {
+        ask_in_words(&format!("more {n}"), cx);
+    }
+    show_new(cx);
+
+    fs::remove_file(&folder).unwrap();
+    ask_in_words("third", cx);
+    let kept = on_disk();
+    let mut first: Vec<&str> = kept.iter().map(|talk| talk.asks[0].said.as_str()).collect();
+    first.sort_unstable();
+    assert_eq!(first, ["first", "more 0", "second", "third"]);
+    assert!(kept.iter().flat_map(|t| &t.asks).all(|ask| ask.title.is_some()));
+    assert!(it.read_with(cx, |a, _| a.only_here().is_empty() && a.trouble.is_none()));
+}
+
+#[gpui::test]
+fn what_could_not_be_saved_is_tried_once_more_at_the_end_of_the_app(cx: &mut TestAppContext) {
+    let dir = history();
+    fs::write(dir.path().join("asks"), "no folder").unwrap();
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(question("there is no sound"), cx);
+    show_new(cx);
+    fs::remove_file(dir.path().join("asks")).unwrap();
+    drop(the(cx).update(cx, |a, cx| a.quit(cx)));
+    cx.run_until_parked();
+    assert_eq!(on_disk().len(), 1);
+}
+
+// Until the answer the card holds the whole text, and sysman can be closed before that.
+#[gpui::test]
+fn a_file_inside_a_command_is_kept_without_its_passwords_before_any_answer(cx: &mut TestAppContext) {
+    let dir = history();
+    let command = "cat > redis.conf <<END\nport 1\nrequirepass hunter2\npasswd = two words\nEND";
+    let scene = Scene::command(command, cx);
+    scene.assistant.update(scene.cx, |a, cx| drop(a.quit(cx)));
+    scene.cx.run_until_parked();
+    let mut kept = on_disk().remove(0);
+    kept.asks[0].talk.retain(|line| line.by == By::Sysman);
+    let written = format!("{kept:?}");
+    assert!(
+        written.contains("requirepass ***") && written.contains("port 1"),
+        "{written}"
+    );
+    assert!(
+        !written.contains("hunter2") && !written.contains("two words"),
+        "{written}"
+    );
+    assert!(dir.path().exists());
+}
+
+#[gpui::test]
+fn a_question_that_waits_for_its_answer_goes_with_all_others(cx: &mut TestAppContext) {
+    let dir = history();
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(question("first"), cx);
+    let next = |text: &str, anew| Next {
+        said: text.to_owned().into(),
+        question: Question::Cause(Start::Words(text.into())),
+        before: None,
+        anew,
+    };
+    let went = the(cx).update(cx, |a, cx| {
+        a.ask_now(next("second", false), cx);
+        a.save_shown();
+        a.ask_now(next("never saved", true), cx);
+        a.remove_all(cx)
+    });
+    wait(cx);
+    assert!(went.try_recv().unwrap().is_ok());
+    assert_eq!(on_disk(), [], "{}", as_written(&dir));
+    ask_in_words("after", cx);
+    let kept = on_disk();
+    assert_eq!((kept.len(), said(&kept[0].asks)), (1, vec!["after"]));
+}
+
+#[gpui::test]
+fn an_open_app_removes_what_grew_old_each_day(cx: &mut TestAppContext) {
+    let dir = history();
+    let folder = dir.path().join("asks");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".tidied"), format!("{{\"last_us\":{}}}", now_us())).unwrap();
+    cx.update(|cx| tidy_every_day(cx));
+    cx.run_until_parked();
+    let long_ago = now_us() - 31 * 24 * 3_600_000_000;
+    let mut old = Talk::new(long_ago);
+    old.asks.push(Ask {
+        said: "old".into(),
+        at_us: long_ago,
+        ..Ask::default()
+    });
+    assert_eq!(asks::save(&old), Ok(asks::Saved::Kept));
+    cx.executor().advance_clock(Duration::from_secs(23 * 3600));
+    assert_eq!(on_disk().len(), 1);
+    cx.executor().advance_clock(Duration::from_secs(2 * 3600));
+    cx.run_until_parked();
+    assert_eq!(on_disk(), []);
+}
+
+/// Every field that a new version could write by mistake holds a word of its own.
+#[gpui::test]
+fn no_field_that_is_not_to_be_kept_is_in_the_file(cx: &mut TestAppContext) {
+    let dir = history();
+    let scene = Scene::picture("command", cx);
+    let items: Vec<Item> = scene.assistant.read_with(scene.cx, |a, _| {
+        a.talking.as_ref().unwrap().assist.items().cloned().collect()
+    });
+    let change = || FileChange {
+        file: "/etc/kept.conf".into(),
+        before: Some("no-before".into()),
+        after: "no-after".into(),
+    };
+    let mut step = items.iter().find_map(|item| match &item.body {
+        Body::Step(step) => Some(step.clone()),
+        _ => None,
+    });
+    let of_step = step.as_mut().expect("a step");
+    of_step.text = "kept-step".into();
+    of_step.command = Some("kept-command".into());
+    of_step.title = "no-step-title".into();
+    of_step.files = vec!["/no-step-file".into()];
+    of_step.changes = vec![change()];
+    of_step.input = Some("no-step-input".into());
+    of_step.output = "no-step-output".into();
+    let mut card = items.iter().find_map(|item| match &item.body {
+        Body::Card(card) => Some(card.clone()),
+        _ => None,
+    });
+    let of_card = card.as_mut().expect("a card");
+    of_card.note = Some("no-note".into());
+    of_card.warnings = vec!["no-warning".into()];
+    of_card.facts.iter_mut().for_each(|fact| fact.text = "no-fact".into());
+    let with = |what: What| {
+        let mut card = card.clone().unwrap();
+        card.what = what.into();
+        Body::Card(card)
+    };
+    let mut done = card.clone().unwrap();
+    done.state = CardState::Done(crate::data::assist::Outcome {
+        end: crate::data::assist::End::Stopped,
+        output: "no-card-output".into(),
+        cut: false,
+        gone: true,
+        blind: false,
+    });
+    let attached = |name: &str| Attached {
+        name: name.into(),
+        size: "no-size".into(),
+        is_picture: false,
+        kept: Attachment::pasted("no-inner-name.txt", b"no-content".to_vec()).ok(),
+    };
+    let mut notice = items_notice();
+    notice.details = Some("no-details".into());
+    let bodies = [
+        Body::Sent {
+            text: "no-whole-message".into(),
+            by_user: true,
+            attached: vec![attached("kept-file.txt")],
+        },
+        Body::Sent {
+            text: "no-own-message".into(),
+            by_user: false,
+            attached: vec![attached("no-file.txt")],
+        },
+        Body::Step(step.unwrap()),
+        Body::Card(done),
+        with(What::Files(vec![change()])),
+        with(What::Told {
+            title: "kept-told".into(),
+            input: Some("no-told-input".into()),
+            files: vec!["/kept-told-file".into()],
+            changes: vec![change()],
+        }),
+        Body::Notice(notice),
+    ];
+    let mut talk = Talk::new(now_us());
+    let lines = bodies.into_iter().zip(1..).filter_map(|(body, key)| {
+        let (by, text) = written::line(&Item { key, body }, "kept-own", "Marlo", false)?;
+        Some(asks::Line { by, text, at_us: 1 })
+    });
+    talk.asks.push(Ask {
+        said: "why".into(),
+        at_us: now_us(),
+        talk: lines.collect(),
+        ..Ask::default()
+    });
+    assert_eq!(talk.asks[0].talk.len(), 6);
+    assert_eq!(asks::save(&talk), Ok(asks::Saved::Kept));
+    let text = fs::read_to_string(dir.path().join(format!("asks/{}.json", talk.id()))).unwrap();
+    assert!(!text.contains("no-"), "{text}");
+    for word in ["own", "file.txt", "step", "command", "told", "told-file", "notice"] {
+        assert!(text.contains(&format!("kept-{word}")), "{word}: {text}");
+    }
+}
+
+fn items_notice() -> Notice {
+    let mut notice = crate::data::assist::none_found();
+    (notice.title, notice.text) = ("kept-notice".into(), "It is kept".into());
+    notice
 }

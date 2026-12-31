@@ -42,6 +42,8 @@ pub struct Asking {
     pub saving: bool,
     /// Something is new since what is being saved.
     pub again: bool,
+    /// The last save failed, which was said. It stays in memory until one goes well.
+    pub failed: bool,
 }
 
 impl Asked {
@@ -164,6 +166,7 @@ impl Asking {
         let asks = self.kept.iter().flat_map(|kept| &kept.asks);
         let new = asks.filter(|ask| !saved.contains(ask)).map(|ask| ask.at_us);
         self.left_out.extend(new);
+        self.failed = false;
     }
 
     /// What was on the disk is gone and stays gone. Only what is asked from here on is kept, in another file.
@@ -175,6 +178,13 @@ impl Asking {
             *kept = Talk::new(now_us);
             kept.asks = asks;
         }
+    }
+
+    /// It was deleted with all others, and what is on its way to the disk is no longer waited for.
+    pub fn forget(&mut self) {
+        self.left_out.extend(self.asked.iter().map(|asked| asked.at_us));
+        self.begin_anew(now_us());
+        (self.saving, self.again, self.failed) = (false, false, false);
     }
 
     /// Adds what another program saved of it meanwhile.

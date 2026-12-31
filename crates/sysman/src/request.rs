@@ -135,9 +135,30 @@ impl TryFrom<String> for EventKey {
 pub enum About {
     Nothing,
     Question(Text),
-    Unit { name: UnitName, user: bool },
-    Process { pid: u32, start_time: u64 },
-    Event { kind: EventKind, key: EventKey },
+    /// What a command printed.
+    Output(Text),
+    Unit {
+        name: UnitName,
+        user: bool,
+    },
+    Process {
+        pid: u32,
+        start_time: u64,
+    },
+    Event {
+        kind: EventKind,
+        key: EventKey,
+    },
+}
+
+impl About {
+    /// A single line may well be a question that somebody wrote.
+    pub fn piped(text: Text) -> Self {
+        match text.as_str().contains('\n') {
+            true => Self::Output(text),
+            false => Self::Question(text),
+        }
+    }
 }
 
 impl Request {
@@ -162,6 +183,7 @@ impl Request {
             Self::Open(Screen::Port(port)) => (Tab::Network, Some(Subject::Port(port))),
             Self::Ask(About::Nothing) => (Tab::Help, None),
             Self::Ask(About::Question(text)) => (Tab::Help, Some(Subject::Question(text.as_str().to_owned()))),
+            Self::Ask(About::Output(text)) => (Tab::Help, Some(Subject::Output(text.as_str().to_owned()))),
             Self::Ask(About::Unit { name, user }) => (Tab::Help, Some(Subject::Unit { name: name.0, user })),
             Self::Ask(About::Process { pid, start_time }) => {
                 let comm = fs::read(format!("/proc/{pid}/comm"))

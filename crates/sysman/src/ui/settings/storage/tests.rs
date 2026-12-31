@@ -485,6 +485,12 @@ fn conversations_go_only_after_a_yes_and_turning_them_off_keeps_them(cx: &mut Te
     cx.update(|window, cx| window.close_all_dialogs(cx));
 
     let storage = cx.update(|_, cx| cx.new(|cx| Storage::new(eraser, cx)));
+    storage.update(cx, |storage, cx| storage.keep_asks(true, cx));
+    let why = storage.read_with(cx, |storage, _| storage.not_chosen.clone());
+    assert!(
+        why.unwrap().contains("only until sysman is closed"),
+        "the settings of a test cannot be written, and that is told"
+    );
     let remove = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| storage.update(cx, |_, cx| ask_to_remove(cx.weak_entity(), window, cx)));
         settle(cx);
