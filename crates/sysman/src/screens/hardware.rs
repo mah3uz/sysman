@@ -2127,19 +2127,18 @@ mod tests {
         }
         let chosen = |cx: &gpui::VisualTestContext| screen.read_with(cx, |this, _| this.selected);
         let open = |cx: &gpui::VisualTestContext| screen.read_with(cx, |this, _| this.expanded.len());
-        let mut walk = |want: &dyn Fn(&gpui::VisualTestContext) -> bool| {
-            for _ in 0..80 {
-                press("tab", cx);
-                press("enter", cx);
-                if want(cx) {
-                    return true;
-                }
-            }
-            false
-        };
-        assert!(walk(&|cx| open(cx) == 1), "the chevron opens by keys");
-        assert!(
-            walk(&|cx| chosen(cx) == Selection::Node(Category::Usb, 1)),
+        let overview = all.iter().find(|e| e.label() == Some("Overview")).expect("listed");
+        cx.simulate_click(overview.bounds().center(), gpui::Modifiers::default());
+        // the category's row, then its chevron
+        cx.simulate_keystrokes("tab tab");
+        press("enter", cx);
+        assert_eq!(open(cx), 1, "the chevron opens by keys");
+        assert_eq!(chosen(cx), Selection::Overview, "and chooses nothing");
+        cx.simulate_keystrokes("tab tab");
+        press("enter", cx);
+        assert_eq!(
+            chosen(cx),
+            Selection::Node(Category::Usb, 1),
             "a device is chosen by keys"
         );
         assert_eq!(nameless(&met(cx)), Vec::<String>::new(), "with a device's page open");
