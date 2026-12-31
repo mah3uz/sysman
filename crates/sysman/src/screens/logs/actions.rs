@@ -208,10 +208,14 @@ pub(super) fn is_crash(e: &Entry) -> bool {
 
 /// What a question about an entry takes with it.
 pub(crate) fn entry_subject(e: &Entry, message: &str, me: u32) -> Subject {
+    // the handler's unit is named after the one dump
+    let handler = e.get("SYSLOG_IDENTIFIER").filter(|_| is_crash(e));
+    let from = handler.map_or_else(|| source(e).to_string(), str::to_owned);
     Subject::Entry {
         message: message.to_owned().into(),
-        source: source(e).to_string().into(),
-        unit: service_of(e, me),
+        source: from.to_string().into(),
+        // a crash is logged by the dump's handler, which is not what failed
+        unit: service_of(e, me).filter(|_| !is_crash(e)),
         pid: e.get("_PID").and_then(|p| p.parse().ok()),
     }
 }
@@ -503,6 +507,11 @@ mod tests {
             pid: Some(712),
         };
         assert_eq!(entry_subject(&e, "Failed to set mode", 1000), expected);
+        let dumped = entry(&[("_SYSTEMD_UNIT", "systemd-coredump@1.service"), ("COREDUMP_PID", "7")]);
+        let Subject::Entry { unit, .. } = entry_subject(&dumped, "dumped core", 1000) else {
+            panic!()
+        };
+        assert_eq!(unit, None, "the handler of the dump is not what crashed");
     }
 
     #[test]
