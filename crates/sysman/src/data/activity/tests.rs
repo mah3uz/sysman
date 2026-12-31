@@ -345,18 +345,20 @@ fn older_hours_come_from_the_counts_and_none_twice() {
     h.counted(T + 10, 1000, 1, 1, 40, 4);
     h.ran((T + 3600, 100, 1, 1000, 1, 1, None, Some(0)));
     h.ran((T + 3601, 101, 1, 1000, 1, 1, None, Some(0)));
+    // of this hour some are kept singly and some only counted
+    h.counted(T + 3602, 1000, 1, 1, 5, 0);
     let read = |from, to| read_with(&h.path, Subject::Everything, (from, to), Some(&on()), 500, vec![]).unwrap();
     let a = read(T, T + 7200);
     let lane = a.lane(LaneKind::Programs);
     let counted: u64 = lane.folded.iter().flat_map(|f| &f.slices).map(|s| s.count).sum();
     assert_eq!(
         (lane.marks.len(), counted, lane.total, lane.hourly_only),
-        (2, 40, 42, true)
+        (2, 45, 47, true)
     );
     // a range that cuts an hour must not take the starts outside it for lost ones
     let cut = read(T + 3601, T + 7200);
     let lane = cut.lane(LaneKind::Programs);
-    assert_eq!((lane.total, lane.folded.clone(), lane.hourly_only), (1, None, false));
+    assert_eq!((lane.marks.len(), lane.total), (1, 6));
 }
 
 #[test]
