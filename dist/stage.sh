@@ -5,6 +5,12 @@ set -euo pipefail
 bin=$1 dest=$2 name=$3 group=${4:-wheel} prefix=${5:-/usr}
 root=$(cd "$(dirname "$0")/.." && pwd)
 
+# where only a build for tests keeps its settings
+if grep -la /dev/null/ui.toml "$bin"/{sysman,sysmand,sysman-helper,sysmanctl}; then
+  echo "built for tests, not to be packaged" >&2
+  exit 1
+fi
+
 d=$dest$prefix
 
 install -Dm755 "$bin/sysmand" "$bin/sysman" "$bin/sysman-helper" "$bin/sysmanctl" -t "$d/bin/"

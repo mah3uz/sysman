@@ -35,6 +35,8 @@ build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
   cargo build --frozen --release --workspace
+  # the tests in check() leave a sysmanctl with made-up data in target/release
+  install -Dm755 target/release/{sysman,sysmand,sysman-helper,sysmanctl} -t built/
 }
 
 check() {
@@ -45,5 +47,5 @@ check() {
 
 package() {
   cd "$pkgname-$pkgver"
-  dist/stage.sh target/release "$pkgdir" "$pkgname"
+  dist/stage.sh built "$pkgdir" "$pkgname"
 }
