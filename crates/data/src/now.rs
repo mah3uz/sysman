@@ -118,7 +118,7 @@ pub enum Subject {
 }
 
 impl Subject {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::SystemUnits => "system services",
             Self::UserUnits => "your own services",
@@ -606,7 +606,7 @@ pub fn restart_needed(root: &Path) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-pub(super) fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String> {
+pub fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String> {
     let mut devices: BTreeMap<&str, Vec<(String, bool, bool)>> = BTreeMap::new();
     for line in mountinfo.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();

@@ -7275,6 +7275,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysmanctl"
+version = "0.3.0"
+dependencies = [
+ "jiff",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysman-config",
+ "sysman-data",
+ "sysman-redact",
+ "tempfile",
+]
+
+[[package]]
 name = "sysmand"
 version = "0.3.0"
 dependencies = [

@@ -1,0 +1,206 @@
+use std::fmt::Write;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::Serialize;
+
+const TEXT_CHARS: usize = 300;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    #[default]
+    Text,
+    Json,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    pub format: Format,
+    pub limit: Option<usize>,
+    pub since: Option<String>,
+}
+
+pub struct Report {
+    pub text: String,
+    /// False when nothing of what was asked could be read.
+    pub answered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NotRead {
+    pub what: String,
+    pub why: String,
+}
+
+impl NotRead {
+    pub fn new(what: &str, why: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            why: why.into(),
+        }
+    }
+}
+
+/// What a limit left out of a list, and the command that shows it too.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct More {
+    pub of: &'static str,
+    pub count: usize,
+    pub command: String,
+}
+
+impl More {
+    pub fn line(&self) -> String {
+        format!("{} more of the {}. Show all: {}", self.count, self.of, self.command)
+    }
+}
+
+/// `command` is what was asked, without its limit.
+pub fn cut<T>(list: &mut Vec<T>, limit: usize, of: &'static str, command: &str) -> Option<More> {
+    let count = list.len().saturating_sub(limit);
+    (count > 0).then(|| {
+        let command = format!("{command} --limit {}", list.len());
+        list.truncate(limit);
+        More { of, count, command }
+    })
+}
+
+pub fn render<T: Serialize>(
+    format: Format,
+    command: &str,
+    (now_us, tz): (u64, &TimeZone),
+    data: &T,
+    text: impl FnOnce() -> String,
+) -> String {
+    #[derive(Serialize)]
+    struct Document<'a, T> {
+        version: u32,
+        command: &'a str,
+        at: String,
+        #[serde(flatten)]
+        data: &'a T,
+    }
+    match format {
+        Format::Text => text().trim_end().to_owned(),
+        Format::Json => {
+            let document = Document {
+                version: 1,
+                command,
+                at: rfc3339(now_us, tz),
+                data,
+            };
+            serde_json::to_string(&document).expect("only strings, numbers and lists")
+        }
+    }
+}
+
+pub fn not_read_text(out: &mut String, not_read: &[NotRead]) {
+    if !not_read.is_empty() {
+        out.push_str("Not read:\n");
+    }
+    for n in not_read {
+        let _ = writeln!(out, "  {}: {}", n.what, n.why);
+    }
+}
+
+pub fn now_us() -> u64 {
+    u64::try_from(Timestamp::now().as_microsecond()).unwrap_or(0)
+}
+
+fn zoned(us: u64, tz: &TimeZone) -> jiff::Zoned {
+    i64::try_from(us)
+        .ok()
+        .and_then(|us| Timestamp::from_microsecond(us).ok())
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned(tz.clone())
+}
+
+pub fn rfc3339(us: u64, tz: &TimeZone) -> String {
+    zoned(us, tz).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
+}
+
+/// An RFC 3339 time as a person reads it, without seconds and offset.
+pub fn short(rfc3339: &str) -> String {
+    rfc3339.get(..16).unwrap_or(rfc3339).replace('T', " ")
+}
+
+/// Text that another program or a file wrote: no passwords, nothing a terminal obeys, no user name in paths.
+pub fn outside(text: &str) -> String {
+    outside_of(text, std::env::home_dir().as_deref().and_then(|h| h.to_str()))
+}
+
+fn outside_of(text: &str, home: Option<&str>) -> String {
+    let plain = sysman_data::logs::plain(text);
+    let flat: String = plain
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(TEXT_CHARS)
+        .collect();
+    let hidden = redact::line(&flat);
+    match home.filter(|h| h.len() > 1) {
+        Some(home) => hidden.replace(home, "~"),
+        None => hidden,
+    }
+}
+
+/// One word of a command line, quoted where a shell would take it apart.
+pub fn word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@_.:/~+-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// `Package(Upgraded)` as `package_upgraded`.
+pub fn snake(value: impl std::fmt::Debug) -> String {
+    let mut out = String::new();
+    for c in format!("{value:?}").chars() {
+        if c.is_uppercase() {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else if c.is_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_written_by_others_can_steer_a_terminal_or_show_a_password() {
+        let line = "\u{1b}[31mfailed\u{1b}[0m\r\n\u{1b}]0;title\u{7}login password=hunter2 in /home/someone/x\u{202e}";
+        let shown = outside_of(line, Some("/home/someone"));
+        assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'), "{shown:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.starts_with("failed") && shown.contains("~/x"), "{shown}");
+    }
+
+    #[test]
+    fn a_cut_list_names_the_command_that_shows_all_of_it() {
+        let mut list: Vec<u32> = (0..12).collect();
+        let more = cut(&mut list, 5, "changes", "sysmanctl changes --since 2h").unwrap();
+        assert_eq!((list.len(), more.count), (5, 7));
+        assert_eq!(
+            more.line(),
+            "7 more of the changes. Show all: sysmanctl changes --since 2h --limit 12"
+        );
+        assert_eq!(cut(&mut list, 5, "changes", "sysmanctl changes"), None);
+    }
+
+    #[test]
+    fn names_a_shell_would_split_are_quoted_in_commands() {
+        assert_eq!(word("getty@tty1.service"), "getty@tty1.service");
+        assert_eq!(word(r"a\x2db.service"), r"'a\x2db.service'");
+        assert_eq!(word("x; rm y"), "'x; rm y'");
+    }
+}
