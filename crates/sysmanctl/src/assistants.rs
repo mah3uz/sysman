@@ -567,10 +567,7 @@ fn first(offer: &Offer, world: &World) -> One {
     if let Err(why) = save_first(&world.prefs, offer.name) {
         return failed(offer.name, &Problem::Unexpected(why));
     }
-    let mut said = format!(
-        "Ask uses {} first.\nIf sysman is open, close it and open it again: before that it can put the old choice back.",
-        offer.name
-    );
+    let mut said = format!("Ask uses {} first.", offer.name);
     if !usable(offer) {
         let _ = write!(said, "\nIt is not ready yet: {}", command("connect", offer.name));
     }
