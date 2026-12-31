@@ -85,7 +85,7 @@ impl DiskMap {
         if let Some(f) = &fs {
             parts.push(Part {
                 colour: t.text_secondary.opacity(0.45),
-                name: "Not found yet".into(),
+                name: "Used, not seen so far".into(),
                 bytes: f.used_bytes.saturating_sub(found),
                 detail: None,
                 fills: true,

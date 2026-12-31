@@ -119,7 +119,7 @@ impl Stage {
         self.way = Some(way);
     }
 
-    fn moving(&self, now: Instant) -> bool {
+    pub(super) fn moving(&self, now: Instant) -> bool {
         match &self.motion {
             Motion::Still => false,
             Motion::Zoom { since, .. } => now.saturating_duration_since(*since) < stretched(ZOOM),
@@ -128,7 +128,7 @@ impl Stage {
     }
 
     /// The circles of the folder being shown, where they are drawn at `now`.
-    fn circles(&self, now: Instant) -> Vec<Circle> {
+    pub(super) fn circles(&self, now: Instant) -> Vec<Circle> {
         let Some(scene) = &self.scene else {
             return Vec::new();
         };
@@ -152,7 +152,13 @@ impl Stage {
     }
 
     /// Takes over what is to be shown, placing it only when it or its room has changed.
-    fn show(&mut self, show: &Show, (w, h, k): (f32, f32, f32), now: Instant, label: impl Fn(&Bubble, f32) -> Label) {
+    pub(super) fn show(
+        &mut self,
+        show: &Show,
+        (w, h, k): (f32, f32, f32),
+        now: Instant,
+        label: impl Fn(&Bubble, f32) -> Label,
+    ) {
         let size = (w as i32, h as i32, (k * 100.) as i32);
         let resized = size != self.size;
         let same = |s: &Rc<Scene>| s.folder == show.folder;
@@ -377,10 +383,10 @@ impl Ink {
         let (base, mut a): (Hsla, [f32; 3]) = match (b.colour, b.key, self.dark) {
             (_, REST, true) => (self.wash, [0.06, 0.03, 0.12]),
             (_, REST, false) => (self.wash, [0.04, 0.02, 0.12]),
-            (Some(c), _, true) => (c, [0.42, 0.22, 0.5]),
-            (Some(c), _, false) => (c, [0.34, 0.2, 0.5]),
-            (None, _, true) => (self.wash, [0.15, 0.08, 0.16]),
-            (None, _, false) => (self.wash, [0.09, 0.05, 0.14]),
+            (Some(c), _, true) => (c, [0.34, 0.16, 0.42]),
+            (Some(c), _, false) => (c, [0.26, 0.14, 0.42]),
+            (None, _, true) => (self.wash, [0.13, 0.07, 0.14]),
+            (None, _, false) => (self.wash, [0.085, 0.045, 0.12]),
         };
         if b.counting {
             a = a.map(|a| a * 0.6);
@@ -397,7 +403,11 @@ impl Ink {
                 l: c.l + (1. - c.l) * 0.35,
                 ..c
             },
-            Some(c) => Hsla { l: c.l * 0.72, ..c },
+            Some(c) => Hsla {
+                l: c.l * 0.75,
+                s: c.s * 0.8,
+                ..c
+            },
             None => self.secondary,
         }
     }
@@ -442,7 +452,7 @@ impl Painter<'_> {
         disc(self.window, square(c, self.origin), shaded(top, bottom), edge, 1.);
     }
 
-    fn bubble(&mut self, b: &Bubble, c: Circle, pointed: bool, alpha: f32) {
+    fn bubble(&mut self, b: &Bubble, label: Option<&Label>, c: Circle, pointed: bool, alpha: f32) {
         if c.r < 0.5 || alpha <= 0. {
             return;
         }
@@ -450,26 +460,29 @@ impl Painter<'_> {
         disc(
             self.window,
             square(c, self.origin),
-            shaded(top.opacity(top.a * alpha), bottom.opacity(bottom.a * alpha)),
-            edge.opacity(edge.a * alpha),
+            shaded(top.opacity(alpha), bottom.opacity(alpha)),
+            edge.opacity(alpha),
             1.,
         );
         if b.many > 0 {
-            self.specks(b.many, c, alpha);
+            self.specks(b.many, label, c, alpha);
         }
     }
 
     /// What the bubble stands for, seen from afar: that many things, all of them small.
-    fn specks(&mut self, many: usize, c: Circle, alpha: f32) {
+    fn specks(&mut self, many: usize, label: Option<&Label>, c: Circle, alpha: f32) {
         let count = many.min(SPECKS);
         let r = c.r * (0.42 / count as f32).sqrt();
-        if r < 0.7 {
+        if c.r < 20. || r < 0.7 {
             return;
         }
         let colour = self.ink.wash.opacity(0.055 * alpha);
         for i in 0..count {
             let out = (c.r - r - 2.) * ((i as f32 + 0.5) / count as f32).sqrt();
             let (sin, cos) = (i as f32 * GOLDEN_ANGLE).sin_cos();
+            if label.is_some_and(|l| l.covers(out * cos, out * sin, r)) {
+                continue;
+            }
             let speck = Circle {
                 x: c.x + out * cos,
                 y: c.y + out * sin,
@@ -508,7 +521,7 @@ impl Painter<'_> {
                     b.icon.clone(),
                     None,
                     TransformationMatrix::unit(),
-                    colour.opacity(colour.a * alpha),
+                    colour.opacity(alpha),
                     self.cx,
                 )
                 .ok();
@@ -530,10 +543,10 @@ impl Painter<'_> {
             Words::Size => {
                 font.features = self.ink.numbers.clone();
                 // the secondary ink is too faint on the stronger tints
-                self.ink.text.opacity(self.ink.text.a * 0.78)
+                self.ink.text.opacity(0.78)
             }
         };
-        shape(self.window, &font, text, px(size), colour.opacity(colour.a * alpha))
+        shape(self.window, &font, text, px(size), colour.opacity(alpha))
     }
 
     fn write(&mut self, line: &gpui::ShapedLine, at: Point<Pixels>, size: f32) {
@@ -589,7 +602,7 @@ impl Painter<'_> {
                 for ((b, rest), label) in outer.items.iter().zip(&outer.placed.circles).zip(&outer.labels) {
                     let c = rest.carried(*link, open);
                     let alpha = if rest == link { 1. - k } else { 1. - ramp(k, 0., 0.75) };
-                    self.bubble(b, c, false, alpha);
+                    self.bubble(b, None, c, false, alpha);
                     self.label(b, label, c, 1. - ramp(k, 0., 0.35));
                 }
                 self.folder(open, k);
@@ -603,6 +616,7 @@ impl Painter<'_> {
                 for (b, c) in gone {
                     self.bubble(
                         b,
+                        None,
                         Circle {
                             r: c.r * (1. - k),
                             ..*c
@@ -625,8 +639,8 @@ impl Painter<'_> {
     }
 
     fn scene(&mut self, scene: &Scene, circles: &[Circle], show: &Show, alpha: f32) {
-        for (b, c) in scene.items.iter().zip(circles) {
-            self.bubble(b, *c, show.pointed == Some(b.key), alpha);
+        for ((b, c), label) in scene.items.iter().zip(circles).zip(&scene.labels) {
+            self.bubble(b, Some(label), *c, show.pointed == Some(b.key), alpha);
             if show.selected == Some(b.key) {
                 self.ring(*c, alpha);
             }
@@ -678,7 +692,7 @@ fn paint(stage: &RefCell<Stage>, show: &Show, bounds: Bounds<Pixels>, window: &m
             );
             f32::from(line.width)
         };
-        let label = |b: &Bubble, r: f32| label(&b.name, &b.size, r, scale, theme(cx), wide);
+        let label = |b: &Bubble, r: f32| label(&b.name, &b.size, !b.icon.is_empty(), r, scale, theme(cx), wide);
         stage.borrow_mut().show(show, (w, h, scale), now, label);
     }
     let stage = stage.borrow();

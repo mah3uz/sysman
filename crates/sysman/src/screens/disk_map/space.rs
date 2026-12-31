@@ -147,6 +147,7 @@ pub(super) fn bar(parts: Vec<Part>, whole: u64, end: Div, cx: &App) -> Div {
             .flex()
             .flex_row()
             .items_center()
+            .h(rem_px(20.))
             .gap(rem_px(16.))
             .text_size(t.caption)
             .text_color(t.text_secondary)

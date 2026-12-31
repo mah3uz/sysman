@@ -124,3 +124,119 @@ fn growing_sizes_leave_the_circles_where_they_were() {
         );
     }
 }
+
+mod moving {
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use super::super::label::Label;
+    use super::super::stage::{Show, Stage, Way};
+    use super::super::{Bubble, Bubbles, Circle};
+
+    const ROOM: (f32, f32, f32) = (800., 500., 1.);
+    const LONG: Duration = Duration::from_secs(5);
+
+    fn items(values: &[u64]) -> Bubbles {
+        let bubble = |(i, value): (usize, &u64)| Bubble {
+            key: i as u32,
+            value: *value,
+            name: format!("item {i}").into(),
+            size: "1 GB".into(),
+            icon: "".into(),
+            colour: None,
+            many: 0,
+            counting: false,
+        };
+        Rc::new(values.iter().enumerate().map(bubble).collect())
+    }
+
+    fn shown(folder: &str, items: &Bubbles, still: bool) -> Show {
+        Show {
+            folder: PathBuf::from(folder),
+            items: items.clone(),
+            growing: false,
+            pointed: None,
+            selected: None,
+            still,
+        }
+    }
+
+    struct Play {
+        stage: Stage,
+        now: Instant,
+        home: Bubbles,
+        videos: Bubbles,
+    }
+
+    impl Play {
+        fn new() -> Self {
+            let mut play = Self {
+                stage: Stage::default(),
+                now: Instant::now(),
+                home: items(&[50, 30, 20, 10]),
+                videos: items(&[9, 4, 4]),
+            };
+            play.show("/home", false);
+            play
+        }
+
+        fn show(&mut self, folder: &str, still: bool) {
+            let of = if folder == "/home" { &self.home } else { &self.videos };
+            self.stage
+                .show(&shown(folder, of, still), ROOM, self.now, |_, _| Label::default());
+        }
+
+        fn drawn(&self) -> Vec<Circle> {
+            self.stage.circles(self.now)
+        }
+    }
+
+    #[test]
+    fn going_in_and_out_again_ends_where_it_began() {
+        let mut play = Play::new();
+        let before = play.drawn();
+        play.stage.go(Way::In(1));
+        play.show("/home/videos", false);
+        for c in play.drawn() {
+            let (x, y) = (c.x - before[1].x, c.y - before[1].y);
+            assert!(
+                x.hypot(y) + c.r <= before[1].r + 0.1,
+                "it does not begin in the bubble that was opened"
+            );
+        }
+        play.now += LONG;
+        assert!(
+            !play.stage.moving(play.now),
+            "a folder that has arrived asks for no more frames"
+        );
+        play.stage.go(Way::Out(1));
+        play.show("/home", false);
+        play.now += LONG;
+        assert_eq!(play.drawn(), before);
+    }
+
+    #[test]
+    fn turning_back_halfway_goes_on_from_there() {
+        let mut play = Play::new();
+        let before = play.drawn();
+        play.stage.go(Way::In(1));
+        play.show("/home/videos", false);
+        play.now += Duration::from_millis(1);
+        play.stage.go(Way::Out(1));
+        play.show("/home", false);
+        for (c, was) in play.drawn().iter().zip(&before) {
+            assert!((c.r - was.r).abs() < was.r * 0.1, "it jumped from {} to {}", was.r, c.r);
+        }
+        play.now += LONG;
+        assert_eq!(play.drawn(), before);
+    }
+
+    #[test]
+    fn nothing_moves_where_the_desktop_asks_for_that() {
+        let mut play = Play::new();
+        play.stage.go(Way::In(1));
+        play.show("/home/videos", true);
+        assert!(!play.stage.moving(play.now));
+    }
+}

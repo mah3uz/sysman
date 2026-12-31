@@ -853,3 +853,17 @@ impl DiskMap {
             .child(body)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_saved_by_another_version_still_opens_a_map() {
+        for mode in Mode::ALL {
+            assert_eq!(Mode::named(Some(mode.label())), mode);
+        }
+        assert_eq!(Mode::named(None), Mode::Map);
+        assert_eq!(Mode::named(Some("Rings")), Mode::Map);
+    }
+}

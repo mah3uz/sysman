@@ -12,7 +12,7 @@ pub const REST: u32 = u32::MAX;
 
 const MOST: usize = 24;
 const LEAST_SHARE: f64 = 0.002;
-const MARGIN: f32 = 0.035;
+const MARGIN: f32 = 0.05;
 /// Half the space between two circles, where the areas of all of them add up to π.
 const PAD: f32 = 0.013;
 /// How much of the open folder's circle the bubbles cover, near enough to start from.
@@ -116,8 +116,8 @@ fn beside(a: &Circle, b: &Circle, r: f32) -> Option<[Circle; 2]> {
     }))
 }
 
-/// A circle close around all of `circles`.
-fn around(circles: &[Circle]) -> Circle {
+/// A circle close around all of `circles`, closer with more `steps`.
+fn around(circles: &[Circle], steps: usize) -> Circle {
     let weight: f32 = circles.iter().map(|c| c.r * c.r).sum::<f32>().max(f32::EPSILON);
     let mean = |of: fn(&Circle) -> f32| circles.iter().map(|c| of(c) * c.r * c.r).sum::<f32>() / weight;
     let mut at = Circle {
@@ -134,7 +134,7 @@ fn around(circles: &[Circle]) -> Circle {
     };
     let mut best = at;
     best.r = f32::INFINITY;
-    for step in 1..=300 {
+    for step in 1..=steps {
         let Some(far) = farthest(&at) else { return at };
         at.r = reach(&at, &far);
         if at.r < best.r {
@@ -149,7 +149,7 @@ fn around(circles: &[Circle]) -> Circle {
 /// Puts `packed`, whose radii include their padding, inside the circle of a `w` by `h` area.
 fn fitted(packed: Vec<Circle>, w: f32, h: f32) -> Placed {
     let frame = frame(w, h);
-    let hull = around(&packed);
+    let hull = around(&packed, 400);
     let room = Circle {
         r: frame.r * (1. - MARGIN),
         ..frame
@@ -163,7 +163,7 @@ fn fitted(packed: Vec<Circle>, w: f32, h: f32) -> Placed {
     }
 }
 
-/// Each circle goes, largest first, where it touches two others and is nearest the middle of what is there.
+/// Each circle goes, largest first, where it touches two others and widens the whole least.
 pub fn place(values: &[u64], w: f32, h: f32) -> Placed {
     let radii = radii(values);
     let mut order: Vec<usize> = (0..values.len()).collect();
@@ -175,12 +175,7 @@ pub fn place(values: &[u64], w: f32, h: f32) -> Placed {
             [] => Circle { x: 0., y: 0., r },
             [a] => Circle { x: a.r + r, y: 0., r },
             _ => {
-                let weight: f32 = placed.iter().map(|c| c.r * c.r).sum();
-                let middle = Circle {
-                    x: placed.iter().map(|c| c.x * c.r * c.r).sum::<f32>() / weight,
-                    y: placed.iter().map(|c| c.y * c.r * c.r).sum::<f32>() / weight,
-                    r: 0.,
-                };
+                let hull = around(&placed, 60);
                 let pairs = placed
                     .iter()
                     .enumerate()
@@ -190,7 +185,12 @@ pub fn place(values: &[u64], w: f32, h: f32) -> Placed {
                     .filter_map(|(a, b)| beside(a, b, r))
                     .flatten()
                     .filter(free)
-                    .min_by(|a, b| a.apart(&middle).total_cmp(&b.apart(&middle)));
+                    .map(|c| (c, c.apart(&hull)))
+                    .min_by(|(a, near), (b, far)| {
+                        let reach = |c: &Circle, away: &f32| (away + c.r).max(hull.r);
+                        reach(a, near).total_cmp(&reach(b, far)).then(near.total_cmp(far))
+                    })
+                    .map(|(c, _)| c);
                 let right = placed.iter().map(|c| c.x + c.r).fold(0., f32::max);
                 nearest.unwrap_or(Circle { x: right + r, y: 0., r })
             }
