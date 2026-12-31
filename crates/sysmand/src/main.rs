@@ -1,3 +1,4 @@
+mod accounts;
 mod alerts;
 mod collector;
 mod collectors;
