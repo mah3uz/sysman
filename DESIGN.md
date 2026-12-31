@@ -592,6 +592,9 @@ What stays:
 - an open alert, until it closes; error counters by drive, and how far the
   journal was read;
 - the last delete and the times whose events were deleted;
+- what the user silenced (`quiet` in `events_state`), with the title of the alert
+  it was made from, so that a deleted event brings no silenced alert back; an
+  undo removes it;
 - the accounts, administrator groups and key fingerprints this machine has now,
   and its open ports, which the next change is compared with;
 - readings in the crash log unless `crash_log` is chosen: it holds the last day
@@ -620,6 +623,9 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
 | `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
+| `{"cmd":"quiet","rule":…,"entity":…,"for":"today"}` | `{"type":"quiet","id":1,…}`, the entry as `quiet_list` gives it, once it is saved; `for` is `today` or `good`, and no `entity` means the whole rule; see [What is quiet](#what-is-quiet) |
+| `{"cmd":"quiet_list"}` | `{"type":"quiet_list","quiet":[…]}`, what sends no notification now |
+| `{"cmd":"unquiet","id":1}` | `{"type":"unquiet","id":1}` once the undo is saved |
 | `{"cmd":"delete","kinds":[…],"from":…,"to":…}` | `{"type":"delete","id":1,"state":"deleting",…}` at once, else an error saying why not; see [Deleting what was recorded](#deleting-what-was-recorded) |
 | `{"cmd":"delete_status","id":1}` | `{"type":"delete_status",…}` with the same fields, for the last delete when `id` is left out |
 
@@ -1214,7 +1220,9 @@ Each alert is an `events` row of kind `alert`: `t` is when it fired, `key` is
 `rule:entity:t`, `summary` is the title, `boot_id` is null, and `data` holds
 `rule`, `entity`, `severity` (`normal` or `critical`), `value`, `threshold`,
 `ended` (null while active; equal to `t` for a risen counter) and `body`. An
-escalation or an end updates the row. What one sample record changes, counters
+escalation or an end updates the row. `quiet` is true when its last change was
+held back because the user silenced it ([What is quiet](#what-is-quiet)); an
+`oom` or `port` row has it as well. What one sample record changes, counters
 included, is one transaction, so a counter is never saved without its alert.
 Chart markers and Recent events take it as they take other kinds. An OOM kill
 already has its own row, so it is notified without a second one.
@@ -1222,8 +1230,63 @@ already has its own row, so it is notified without a second one.
 Alerts still open are loaded at start, so a disk that is already full is not
 announced again on every boot. There are no reminders. An alert that clears and
 fires again within an hour is recorded but not notified, unless it is now
-critical. A risen counter is notified at most once an hour per drive, critical
+critical or the one before was quiet, so nobody was told of it. A risen counter is notified at most once an hour per drive, critical
 or not, since a failing drive can add errors at every reading.
+
+### What is quiet
+
+The user can say of an alert that it sends no notification, for today or for
+good. It is evaluated, recorded and shown in the app all the same. The list is the
+collector's own (`quiet` in `events_state`), since `sysmand` never writes the
+config; `[alerts] mute` stays beside it, is in the list with `source` `config`,
+and can only be undone in the file.
+
+An entry has `id`, `source` (`user` or `config`), `rule`, `entity` (null: all of
+the rule), `title` (of the last such alert, else plain words), `since`, `until`
+(null: for good), `until_restart` and `critical` (it holds back critical alerts
+too). The types are in `schema::quiet`. At most 200; asking again for the same
+rule and entity changes the entry and keeps its `id`.
+
+What `entity` is, which must match exactly:
+
+| Rule | `entity` |
+| --- | --- |
+| `disk_space` | the mount point, as `fs` names it |
+| `memory` | none: it is about the whole computer |
+| `oom` | the program's name as the kernel gives it (at most 15 characters), or the unit's when only that is known |
+| `drive_health` | the drive's serial number for its verdict, `<serial>/media_errors` for its error counter; `btrfs/<uuid>/<device>` for a missing device, with `/errors` after it for its counters |
+| `drive_temp` | `<serial>/<sensor>`; `drivetemp/<address>/<sensor>` for a SATA drive, whose sensor does not say which drive it is in |
+| `new_port` | the event's `key`: `tcp:8080:/usr/bin/web`, with the program as in [Opened ports](#opened-ports), empty when unknown |
+| `custom.<name>` | the rule's series |
+
+- **Today** ends at the next local midnight, but at least six hours on. When the
+  clock is set back to before the entry was made, today ends as if said then.
+- **What breaks through today:** a critical alert about an entity that was not
+  critical at the click. So a full disk speaks again when it gets critical, and
+  with all of `drive_health` quiet for today another drive that starts to fail is
+  told. An entry for an error counter always holds, since a rise is never less
+  than critical. **For good** holds back everything, and `critical` says so.
+- **The end and the undo** send nothing for an alert that is still active, only
+  for a new one or an escalation.
+- **A drive with no known serial number** (`dev:…`, `drivetemp/…`) can only be
+  quiet for today, and only until the daemon stops or the drive is unplugged:
+  another drive can have its name after that. "For good" is refused.
+- **A custom rule** that is renamed, deleted or given another series takes its
+  entries with it at the next start.
+- **On the screen.** What is shown already is closed with `CloseNotification`,
+  sent to the unique bus name of the server that gave the id. What waits for the
+  server is dropped; the row of an active alert then says `quiet`, that of a kill,
+  a port or a risen counter doesn't. The test is never quiet.
+- **Saved first.** The answer comes once the list is on the disk (`synchronous`
+  `FULL` for that write), so neither a kill nor a power cut takes it back. When it
+  cannot be saved the request is refused and nothing changes.
+- **Two locks.** `changing` is held over a whole change, the write included;
+  `now`, which the scheduler asks when an alert fires, never over any I/O. Whether
+  something is critical is noted under the same lock as the decision, so a click
+  and an escalation at the same moment have an order.
+- A button on a notification has what it needs in `Sent.about`; `Worker::signal`
+  has already checked the sender, and after a `Quiet::add` the thread's loop
+  closes the notification.
 
 ### Delivery
 

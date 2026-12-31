@@ -665,9 +665,17 @@ struct Out {
 
 impl Out {
     /// Waits for room in the writer's queue: this thread can fall behind, the scheduler cannot.
-    fn send(&mut self, events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
+    fn send(&mut self, mut events: Vec<Event>, state: &State, error: Option<&str>) -> Result<()> {
         if events.is_empty() && *state == self.saved && error.is_none() {
             return Ok(());
+        }
+        for e in &mut events {
+            let told = match e.kind.as_str() {
+                "oom" => &self.kills,
+                "port" => &self.opened,
+                _ => &None,
+            };
+            told.iter().for_each(|h| h.mark(e));
         }
         let mut r = record(&events, state, error);
         // far larger than the rest, so written only when they changed
@@ -1491,5 +1499,46 @@ mod tests {
         let events = packages.poll(&mut state, 0);
         db.write(&record(&events, &state, None)).unwrap();
         assert_eq!(rows(&db).len(), 3, "the newest is read again, never written twice");
+    }
+
+    #[test]
+    fn the_row_of_a_kill_nobody_is_told_of_says_so() {
+        let (alerts, _changes) = std::sync::mpsc::sync_channel(4);
+        let handle = crate::notify::spawn(
+            alerts,
+            Vec::new(),
+            Vec::new(),
+            Arc::default(),
+            crate::notify::Options::no_bus(),
+        );
+        let good = schema::quiet::Span::Good;
+        handle
+            .quiet(crate::quiet::tests::ask("oom", Some("chrome"), good))
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            kills: Some(handle),
+            opened: None,
+            kernel_error: Arc::default(),
+            forget: Forget::default(),
+        };
+        let kill = |comm: &str| Event {
+            t: unix_now() as i64,
+            kind: "oom".into(),
+            key: comm.into(),
+            boot_id: None,
+            summary: comm.into(),
+            data: json!({"comm": comm}),
+        };
+        out.send(vec![kill("chrome"), kill("firefox")], &State::default(), None)
+            .unwrap();
+        let rows = rx.recv().unwrap()["events"].clone();
+        assert_eq!(
+            (&rows[0]["data"]["quiet"], &rows[1]["data"]["quiet"]),
+            (&json!(true), &Value::Null)
+        );
     }
 }

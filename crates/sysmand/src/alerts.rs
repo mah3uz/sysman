@@ -1,11 +1,13 @@
 //! Decides from sample records when something needs the user's attention. It does no I/O; time is the record's `t`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use serde_json::Value;
 use sysman_config::modules::hwmon;
 
 use crate::config::{Alerts as Rules, Config, Rule};
+use crate::quiet::Quiet;
 
 const GIB: u64 = 1 << 30;
 const REFIRE_QUIET_S: f64 = 3600.0;
@@ -26,6 +28,8 @@ pub struct Alert {
     pub threshold: f64,
     pub start: f64,
     pub ended: Option<f64>,
+    /// Its latest change was held back by the quiet list.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +50,8 @@ pub enum Change {
         key: String,
         value: u64,
     },
+    /// The clock was set back and the quiet list follows it.
+    Rewound,
 }
 
 /// (rule, entity)
@@ -86,6 +92,8 @@ struct Ram {
 
 pub struct Alerts {
     rules: Rules,
+    quiet: Arc<Quiet>,
+    last_t: Option<f64>,
     chip_intervals: BTreeMap<String, u64>,
     intervals: BTreeMap<String, u64>,
     /// Keyed by block device name.
@@ -106,7 +114,7 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    pub fn new(config: &Config, open_alerts: Vec<Alert>, counters: HashMap<String, u64>) -> Self {
+    pub fn new(config: &Config, open_alerts: Vec<Alert>, counters: HashMap<String, u64>, quiet: Arc<Quiet>) -> Self {
         let chip_intervals = config
             .modules
             .get("hwmon")
@@ -132,6 +140,7 @@ impl Alerts {
                 };
             if wanted {
                 let key = (alert.rule.clone(), alert.entity.clone());
+                quiet.known(&key, alert.severity);
                 let state = State {
                     firing: Some(alert),
                     ..State::default()
@@ -148,6 +157,8 @@ impl Alerts {
         };
         Self {
             rules,
+            quiet,
+            last_t: None,
             chip_intervals,
             intervals: BTreeMap::new(),
             drives: BTreeMap::new(),
@@ -211,6 +222,10 @@ impl Alerts {
         let Some(t) = record["t"].as_f64() else {
             return out;
         };
+        if self.last_t.replace(t).is_some_and(|last| t < last) && self.quiet.rewind(t) {
+            out.push(Change::Rewound);
+        }
+        self.unplugged(record);
         for mut alert in self.orphans.drain(..) {
             alert.ended = Some(t);
             out.push(Change::Ended(alert));
@@ -328,10 +343,11 @@ impl Alerts {
             state.clearing = None;
             if r.severity > alert.severity {
                 (alert.severity, alert.value, alert.threshold) = (r.severity, r.value, r.threshold);
+                alert.quiet = self.quiet.decide(&key, r.severity, t);
                 let (title, body) = text();
                 out.push(Change::Escalated(Notice {
                     alert: alert.clone(),
-                    notify: true,
+                    notify: !alert.quiet,
                     title,
                     body,
                 }));
@@ -339,7 +355,8 @@ impl Alerts {
         } else if !r.bad {
             self.states.remove(&key);
         } else if t - *state.pending.get_or_insert(t) >= r.fire_s {
-            let quiet = self.ended_at.get(&key).is_some_and(|e| t - e < REFIRE_QUIET_S);
+            let recent = self.ended_at.get(&key).is_some_and(|e| t - e < REFIRE_QUIET_S);
+            let quiet = self.quiet.decide(&key, r.severity, t);
             let alert = Alert {
                 rule: key.0,
                 entity: key.1,
@@ -348,12 +365,13 @@ impl Alerts {
                 threshold: r.threshold,
                 start: t,
                 ended: None,
+                quiet,
             };
             state.firing = Some(alert.clone());
             let (title, body) = text();
             out.push(Change::Fired(Notice {
                 alert,
-                notify: !quiet || r.severity == Severity::Critical,
+                notify: !quiet && (!recent || r.severity == Severity::Critical),
                 title,
                 body,
             }));
@@ -363,7 +381,11 @@ impl Alerts {
     fn end(&mut self, key: &Key, t: f64, out: &mut Vec<Change>) {
         if let Some(mut alert) = self.states.remove(key).and_then(|s| s.firing) {
             alert.ended = Some(t);
-            self.ended_at.insert(key.clone(), t);
+            self.quiet.over(key);
+            // one nobody was told of must not hold back the next
+            if !alert.quiet {
+                self.ended_at.insert(key.clone(), t);
+            }
             out.push(Change::Ended(alert));
         }
     }
@@ -488,18 +510,32 @@ impl Alerts {
         last.filter(|last| value > *last)
     }
 
+    /// The meta record is not remade on hotplug, so a name that comes back may be another drive.
+    fn unplugged(&mut self, record: &Value) {
+        let Some(devices) = record["storage"]["devices"].as_object() else {
+            return;
+        };
+        let other_gone = |dev: &String| !dev.starts_with("nvme") && !devices.contains_key(dev);
+        let lost = self.drives.keys().any(other_gone);
+        self.drives.retain(|dev, _| devices.contains_key(dev));
+        self.counters.retain(|key, _| {
+            key.strip_prefix("alerts/media_errors/dev:")
+                .is_none_or(|dev| devices.contains_key(dev))
+        });
+        self.quiet.unplugged(|entity| match entity.strip_prefix("dev:") {
+            Some(name) => match name.strip_prefix("nvme/").and_then(|n| n.split('/').next()) {
+                Some(ctl) => devices.keys().any(|dev| dev.starts_with(&format!("{ctl}n"))),
+                None => devices.contains_key(name.split('/').next().unwrap_or(name)),
+            },
+            // the sensor of such a drive does not say which one it is in
+            None => !lost,
+        });
+    }
+
     fn drive_health(&mut self, t: f64, record: &Value, out: &mut Vec<Change>) {
         let Some(storage) = record.get("storage") else {
             return;
         };
-        // the meta record is not remade on hotplug, so a name that comes back may be another drive
-        if let Some(devices) = storage["devices"].as_object() {
-            self.drives.retain(|dev, _| devices.contains_key(dev));
-            self.counters.retain(|key, _| {
-                key.strip_prefix("alerts/media_errors/dev:")
-                    .is_none_or(|dev| devices.contains_key(dev))
-            });
-        }
         let mut present = BTreeSet::new();
         for dev in storage["devices"].as_object().into_iter().flatten().map(|d| d.0) {
             if !self.muted([dev.as_str()]) {
@@ -600,7 +636,8 @@ impl Alerts {
     /// so rises within an hour of a notified one are recorded only.
     fn risen(&mut self, entity: String, t: f64, (value, last): (u64, u64), title: String, body: String) -> Change {
         let key = ("drive_health".to_string(), entity);
-        let notify = self.ended_at.get(&key).is_none_or(|e| t - e >= REFIRE_QUIET_S);
+        let quiet = self.quiet.decide(&key, Severity::Critical, t);
+        let notify = !quiet && self.ended_at.get(&key).is_none_or(|e| t - e >= REFIRE_QUIET_S);
         if notify {
             self.ended_at.insert(key.clone(), t);
         }
@@ -613,6 +650,7 @@ impl Alerts {
                 threshold: last as f64,
                 start: t,
                 ended: Some(t),
+                quiet,
             },
             notify,
             title,
@@ -767,15 +805,21 @@ fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use schema::quiet::Span;
     use serde_json::json;
 
     use super::*;
+    use crate::quiet::tests::{ask, list_of};
 
     const UUID: &str = "37f6d04c-3e11-418d-b7b4-c8cc11706c28";
     const CPU_HOT: &str = "[alerts.custom.cpu-hot]\nseries = \"/cpu/temp_c\"\nabove = 92\nfor = 60";
 
     fn alerts(toml: &str, open: Vec<Alert>, counters: HashMap<String, u64>) -> Alerts {
-        let mut a = Alerts::new(&Config::parse(toml).unwrap(), open, counters);
+        quieted(toml, open, counters, Arc::default())
+    }
+
+    fn quieted(toml: &str, open: Vec<Alert>, counters: HashMap<String, u64>, quiet: Arc<Quiet>) -> Alerts {
+        let mut a = Alerts::new(&Config::parse(toml).unwrap(), open, counters, quiet);
         a.set_meta(&meta("WD-A", "WD-B"));
         a
     }
@@ -1217,6 +1261,7 @@ mod tests {
             threshold: 90.0,
             start,
             ended: None,
+            quiet: false,
         };
         let mut a = alerts("", vec![open_at(100.0), open_at(500.0)], HashMap::new());
         let changes = a.observe(&sample(900.0, fs("/", 91.0, 10.0)));
@@ -1251,5 +1296,143 @@ mod tests {
         );
         assert_eq!(off.never_seen(&sample(0.0, json!({}))), []);
         assert_eq!(off.never_seen(&sample(999.0, json!({}))), []);
+    }
+
+    const DAY: f64 = 1_800_000_000.0;
+
+    fn told(changes: &[Change]) -> Vec<&str> {
+        let told = changes.iter().filter_map(|c| match c {
+            Change::Fired(n) | Change::Escalated(n) if n.notify => Some(n.title.as_str()),
+            _ => None,
+        });
+        told.collect()
+    }
+
+    fn watching(asks: &[schema::quiet::Quiet]) -> (Alerts, Arc<Quiet>) {
+        let quiet = Arc::new(list_of(asks, DAY));
+        (quieted("", Vec::new(), HashMap::new(), quiet.clone()), quiet)
+    }
+
+    #[test]
+    fn a_quiet_alert_is_recorded_and_everything_else_about_the_disk_still_speaks() {
+        let (mut a, _) = watching(&[
+            ask("disk_space", Some("/"), Span::Good),
+            ask("drive_temp", Some("WD-A/Composite"), Span::Good),
+        ]);
+        let full = a.observe(&sample(DAY, fs("/", 99.0, 1.0)));
+        assert!(
+            told(&full).is_empty() && fired(&full)[0].alert.quiet,
+            "in the history all the same"
+        );
+        let (mut never, _) = watching(&[ask("disk_space", Some("/"), Span::Good)]);
+        never.observe(&sample(DAY, fs("/", 91.0, 10.0)));
+        let worse = never.observe(&sample(DAY + 30.0, fs("/", 99.0, 1.0)));
+        assert!(
+            matches!(&worse[..], [Change::Escalated(n)] if !n.notify && n.alert.quiet),
+            "never is never"
+        );
+        let other = a.observe(&sample(DAY + 1.0, fs("/home", 99.0, 1.0)));
+        assert_eq!(told(&other), ["/home is almost full"]);
+        let mut dying = smart("nvme0n1", false, &["read_only"], 0);
+        assert_eq!(
+            told(&a.observe(&sample(DAY + 2.0, dying.clone()))),
+            ["Alpha 2TB is failing"]
+        );
+        dying["storage"]["smart"]["nvme0n1"]["media_errors"] = 5.into();
+        assert_eq!(
+            told(&a.observe(&sample(DAY + 62.0, dying))),
+            ["Alpha 2TB has new media errors"]
+        );
+    }
+
+    #[test]
+    fn quiet_for_today_gives_way_to_critical_and_its_end_sends_nothing_old() {
+        let (mut a, _) = watching(&[ask("disk_space", None, Span::Today)]);
+        let mut both = fs("/a", 98.0, 1.0);
+        both["fs"]["/b"] = fs("/b", 91.0, 10.0)["fs"]["/b"].clone();
+        let first = json!({"fs": {"/a": fs("/a", 91.0, 10.0)["fs"]["/a"], "/b": both["fs"]["/b"]}});
+        assert!(told(&a.observe(&sample(DAY, first))).is_empty());
+        let worse = a.observe(&sample(DAY + 30.0, both.clone()));
+        assert!(matches!(&worse[..], [Change::Escalated(n)] if n.notify && !n.alert.quiet));
+        let tomorrow = DAY + 90_000.0;
+        assert_eq!(a.observe(&sample(tomorrow, both.clone())), [], "there are no reminders");
+        both["fs"]["/b"] = fs("/b", 98.0, 1.0)["fs"]["/b"].clone();
+        assert_eq!(told(&a.observe(&sample(tomorrow + 30.0, both))), ["/b is almost full"]);
+    }
+
+    #[test]
+    fn an_alert_nobody_was_told_of_does_not_hold_back_the_next() {
+        // it cleared at 23:50 while quiet; at 00:20 it is news
+        let (mut a, quiet) = watching(&[ask("disk_space", Some("/"), Span::Good)]);
+        a.observe(&sample(DAY, fs("/", 91.0, 10.0)));
+        quiet.remove(1, DAY).unwrap();
+        assert_eq!(
+            a.observe(&sample(DAY + 30.0, fs("/", 91.0, 10.0))),
+            [],
+            "an undo sends nothing missed"
+        );
+        assert_eq!(ended(&a.observe(&sample(DAY + 60.0, fs("/", 50.0, 100.0)))), 1);
+        assert_eq!(
+            told(&a.observe(&sample(DAY + 90.0, fs("/", 91.0, 10.0)))),
+            ["/ is almost full"]
+        );
+
+        let (mut a, quiet) = watching(&[ask("drive_health", Some("WD-A/media_errors"), Span::Today)]);
+        a.observe(&sample(DAY, smart("nvme0n1", true, &[], 1)));
+        let rose = a.observe(&sample(DAY + 60.0, smart("nvme0n1", true, &[], 2)));
+        assert!(told(&rose).is_empty() && fired(&rose)[0].alert.quiet);
+        quiet.remove(1, DAY).unwrap();
+        let rose = a.observe(&sample(DAY + 120.0, smart("nvme0n1", true, &[], 3)));
+        assert_eq!(told(&rose), ["Alpha 2TB has new media errors"]);
+    }
+
+    #[test]
+    fn a_silenced_drive_stays_the_silenced_one_when_the_names_swap() {
+        let (mut a, _) = watching(&[ask("drive_health", Some("WD-A"), Span::Good)]);
+        a.set_meta(&meta("WD-B", "WD-A"));
+        let mut both = smart("nvme0n1", false, &["read_only"], 0);
+        both["storage"]["smart"]["nvme1n1"] = json!({"passed": false, "warnings": ["read_only"]});
+        let changes = a.observe(&sample(DAY, both));
+        let of = |entity: &str| fired(&changes).into_iter().find(|n| n.alert.entity == entity).unwrap();
+        assert!(of("WD-B").notify, "a dying drive that nobody silenced");
+        assert!(!of("WD-A").notify);
+    }
+
+    #[test]
+    fn a_drive_without_a_serial_number_takes_its_entry_with_it() {
+        let sensors = [("drive_health", "dev:sda"), ("drive_temp", "drivetemp/0:0:0:0/temp1")];
+        let (mut a, quiet) = watching(&sensors.map(|(rule, entity)| ask(rule, Some(entity), Span::Today)));
+        a.observe(&sample(DAY, smart("sda", true, &[], 0)));
+        assert_eq!(quiet.list(DAY).len(), 2);
+        let gone = json!({"storage": {"devices": {"nvme0n1": {}, "nvme1n1": {}}, "smart": {}, "btrfs": {}}});
+        a.observe(&sample(DAY + 60.0, gone));
+        assert_eq!(quiet.list(DAY), []);
+        // another stick, under the same name
+        let failing = a.observe(&sample(DAY + 120.0, smart("sda", false, &["x"], 0)));
+        assert_eq!(told(&failing), ["sda is failing"]);
+    }
+
+    #[test]
+    fn a_critical_alert_open_before_a_restart_was_critical_when_it_is_silenced_after() {
+        let before = open(&plain().observe(&sample(DAY, fs("/", 98.0, 1.0))));
+        let quiet: Arc<Quiet> = Arc::default();
+        let mut a = quieted("", before, HashMap::new(), quiet.clone());
+        assert!(
+            quiet
+                .add(ask("disk_space", Some("/"), Span::Today), DAY)
+                .unwrap()
+                .critical
+        );
+        assert_eq!(ended(&a.observe(&sample(DAY + 30.0, fs("/", 50.0, 100.0)))), 1);
+        assert!(told(&a.observe(&sample(DAY + 60.0, fs("/", 98.0, 1.0)))).is_empty());
+    }
+
+    #[test]
+    fn a_clock_set_back_is_noticed_at_the_next_sample() {
+        let (mut a, quiet) = watching(&[ask("disk_space", Some("/"), Span::Today)]);
+        assert_eq!(a.observe(&sample(DAY + 1.0, json!({}))), []);
+        let back = DAY - 1e7;
+        assert_eq!(a.observe(&sample(back, json!({}))), [Change::Rewound], "to be saved");
+        assert!(!quiet.hides("disk_space", "/", Severity::Normal, back + 90_000.0));
     }
 }

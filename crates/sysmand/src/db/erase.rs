@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -772,19 +772,9 @@ impl Eraser {
     }
 
     fn free_db(&self) -> Result<MutexGuard<'_, Db>> {
-        let started = Instant::now();
-        loop {
-            match self.db.0.try_lock() {
-                Ok(db) => return Ok(db),
-                Err(TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
-                Err(TryLockError::WouldBlock) => {}
-            }
-            ensure!(
-                started.elapsed() < Duration::from_secs(5),
-                "the history is busy just now; nothing was deleted, try again in a minute"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        self.db
+            .soon()
+            .context("the history is busy just now; nothing was deleted, try again in a minute")
     }
 
     fn spawn(self: &Arc<Self>, job: Deletion) {
@@ -1422,5 +1412,20 @@ pub(super) mod tests {
             "{}",
             "or all that is open would be learned anew"
         );
+    }
+
+    #[test]
+    fn a_delete_of_everything_keeps_what_the_user_silenced() {
+        // the row that says why is gone, but the user said no to the alert, not to its history
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 3);
+        let list = json!({"last_id": 1, "entries": [{"id": 1, "rule": "oom", "entity": "chrome"}]});
+        db.keep_quiet(&list).unwrap();
+        erase(&mut db, &[], None, None);
+        assert_eq!(count(&db, "events"), 0);
+        drop(db);
+        let kept = open(&dir).events_state().unwrap().remove(crate::db::QUIET).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), list);
     }
 }
