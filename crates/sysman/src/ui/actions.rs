@@ -33,7 +33,23 @@ actions!(
         SelectAbove,
         SelectBelow,
         EndProcess,
-        KillProcess
+        KillProcess,
+        PauseProcess,
+        SlowProcess,
+        ContinueProcess,
+        RestoreProcess,
+        StartUnit,
+        StopUnit,
+        RestartUnit,
+        ReloadUnit,
+        EnableUnit,
+        DisableUnit,
+        ClearUnitFailure,
+        RunFind,
+        StopFind,
+        CopyFindCommand,
+        ChooseFindFolder,
+        OpenFound
     ]
 );
 
@@ -129,6 +145,22 @@ pub fn commands() -> Vec<Binding> {
         Binding::new("", ToggleHierarchy, "Show processes as a tree").on_screen(),
         Binding::new("", EndProcess, "End the selected process…").on_screen(),
         Binding::new("", KillProcess, "Force the selected process to quit…").on_screen(),
+        Binding::new("", PauseProcess, "Pause the selected process…").on_screen(),
+        Binding::new("", SlowProcess, "Give the selected process less of the processor").on_screen(),
+        Binding::new("", ContinueProcess, "Continue the paused process").on_screen(),
+        Binding::new("", RestoreProcess, "Give the slowed process its usual share").on_screen(),
+        Binding::new("", StartUnit, "Start the selected service…").on_screen(),
+        Binding::new("", StopUnit, "Stop the selected service…").on_screen(),
+        Binding::new("", RestartUnit, "Restart the selected service…").on_screen(),
+        Binding::new("", ReloadUnit, "Reload the selected service…").on_screen(),
+        Binding::new("", EnableUnit, "Enable the selected service…").on_screen(),
+        Binding::new("", DisableUnit, "Disable the selected service…").on_screen(),
+        Binding::new("", ClearUnitFailure, "Clear the selected service's failure…").on_screen(),
+        Binding::new("", RunFind, "Find files now").on_screen(),
+        Binding::new("", StopFind, "Stop finding").on_screen(),
+        Binding::new("", CopyFindCommand, "Copy the search as a command").on_screen(),
+        Binding::new("", ChooseFindFolder, "Choose the folder to look in").on_screen(),
+        Binding::new("", OpenFound, "Open the selected file").on_screen(),
     ])
     .collect()
 }

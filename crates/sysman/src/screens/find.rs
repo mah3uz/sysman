@@ -562,16 +562,18 @@ impl Find {
                     self.list.scroll_to_item(row, ScrollStrategy::Nearest);
                 }
             }
-            Some(ListKey::Open) => {
-                if let Some(chosen) = &self.chosen {
-                    item::open(&chosen.path, window, cx);
-                }
-            }
+            Some(ListKey::Open) => self.open_chosen(window, cx),
             Some(ListKey::Copy) => self.copy(cx),
             Some(ListKey::Close) if self.chosen.is_some() => self.choose(None, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn open_chosen(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chosen) = &self.chosen {
+            item::open(&chosen.path, window, cx);
+        }
     }
 
     fn copy(&self, cx: &mut Context<Self>) {

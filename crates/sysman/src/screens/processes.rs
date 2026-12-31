@@ -48,7 +48,10 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
-use crate::ui::actions::{CopyRow, EndProcess, KillProcess, ToggleDetails, ToggleHierarchy};
+use crate::ui::actions::{
+    ContinueProcess, CopyRow, EndProcess, KillProcess, PauseProcess, RestoreProcess, SlowProcess, ToggleDetails,
+    ToggleHierarchy,
+};
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
@@ -2896,12 +2899,35 @@ impl Render for Processes {
         let endable = selected.is_some_and(|p| may_signal(p, rows.me.as_deref()));
         let t = theme(cx);
         let table = self.table.clone().expect("built above");
+        let calm = self.calm.read(cx);
+        let (pause, slow) = (calm.offers(Kind::Paused), calm.offers(Kind::Slowed));
+        let (paused, slowed) = (calm.mark_of(Kind::Paused), calm.mark_of(Kind::Slowed));
         div()
             .size_full()
             .flex()
             .flex_row()
             .track_focus(&self.keys)
             .key_context(LIST_CONTEXT)
+            .when_some(pause, |d, key| {
+                d.on_action(cx.listener(move |this, _: &PauseProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.ask_to_pause(key, window, cx))
+                }))
+            })
+            .when_some(slow, |d, key| {
+                d.on_action(cx.listener(move |this, _: &SlowProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.slow(key, window, cx))
+                }))
+            })
+            .when_some(paused, |d, mark| {
+                d.on_action(cx.listener(move |this, _: &ContinueProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.undo(&mark, window, cx))
+                }))
+            })
+            .when_some(slowed, |d, mark| {
+                d.on_action(cx.listener(move |this, _: &RestoreProcess, window, cx| {
+                    this.calm.update(cx, |c, cx| c.undo(&mark, window, cx))
+                }))
+            })
             .on_action(cx.listener(|this, _: &ToggleHierarchy, _, cx| this.toggle_hierarchy(cx)))
             .when(self.inspected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_inspector(cx)))

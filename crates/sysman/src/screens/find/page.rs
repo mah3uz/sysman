@@ -19,6 +19,7 @@ use crate::charts::trend::clock;
 use crate::data::find_files::{Cross, EntryKind, shown};
 use crate::screens::disk::item;
 use crate::screens::disk_map::{mark, now_s};
+use crate::ui::actions::{ChooseFindFolder, CopyFindCommand, CopyRow, OpenFound, RunFind, StopFind};
 use crate::ui::context::on_the_map;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
@@ -687,6 +688,20 @@ impl Render for Find {
             .flex_col()
             .track_focus(&self.keys)
             .key_context(list::LIST_CONTEXT)
+            .on_action(cx.listener(|this, _: &ChooseFindFolder, window, cx| this.choose_folder(window, cx)))
+            .when(self.run.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &StopFind, _, cx| this.stop(cx)))
+            })
+            .when(self.run.is_none() && self.form.asks(), |d| {
+                d.on_action(cx.listener(|this, _: &RunFind, _, cx| this.start(cx)))
+            })
+            .when(self.form.asks(), |d| {
+                d.on_action(cx.listener(|this, _: &CopyFindCommand, window, cx| this.copy_command(window, cx)))
+            })
+            .when(self.chosen.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy(cx)))
+                    .on_action(cx.listener(|this, _: &OpenFound, window, cx| this.open_chosen(window, cx)))
+            })
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.keys.focus(window, cx)))
             .child(self.head(narrow, cx))

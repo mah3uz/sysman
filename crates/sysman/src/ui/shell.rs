@@ -1063,7 +1063,7 @@ fn mount(
         Tab::Dashboard => Mounted::plain(cx.new(|cx| Dashboard::new(live, feed, cx))),
         Tab::Processes => keeping(kept, cx, |kept, cx| Processes::new(live, feed, kept, link, cx)),
         Tab::Gpu => Mounted::plain(cx.new(|cx| Gpu::new(live, cx))),
-        Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, cx))),
+        Tab::Network => Mounted::plain(cx.new(|cx| Network::new(live, feed, link, cx))),
         Tab::Disk => keeping(kept, cx, |kept, cx| Disk::new(live, feed, kept, link, cx)),
         Tab::Energy => Mounted::plain(cx.new(|cx| Energy::new(live, cx))),
         Tab::Services => keeping(kept, cx, |kept, cx| Services::new(kept, link, cx)),

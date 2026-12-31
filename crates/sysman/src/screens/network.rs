@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Rems, Render, ScrollAnchor,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+    px,
 };
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
@@ -33,6 +34,7 @@ use crate::data::source::{Combine, Source, matching};
 use crate::screens::network::health::Health;
 use crate::screens::processes::Icons;
 use crate::ui::ask;
+use crate::ui::context::Link;
 use crate::ui::context::{self, Subject};
 use crate::ui::shell::{Paused, Tab, navigate, paused};
 use crate::ui::theme::{rem_px, theme};
@@ -188,6 +190,9 @@ pub struct Network {
     expanded: Option<String>,
     health: Health,
     scroll: ScrollHandle,
+    anchor: ScrollAnchor,
+    /// The adapter a link asked for has yet to be scrolled to.
+    reveal: bool,
 }
 
 fn wall_clock() -> f64 {
@@ -197,7 +202,7 @@ fn wall_clock() -> f64 {
 }
 
 impl Network {
-    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, cx: &mut Context<Self>) -> Self {
+    pub fn new(live: Entity<Live>, feed: Entity<ProcessFeed>, link: &Link, cx: &mut Context<Self>) -> Self {
         cx.observe(&live, |this, _, cx| this.refresh(cx)).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
@@ -207,6 +212,11 @@ impl Network {
             }
         })
         .detach();
+        let asked = match &link.subject {
+            Some(Subject::Device(name)) => Some(name.strip_prefix("net:").unwrap_or(name).to_owned()),
+            _ => None,
+        };
+        let scroll = ScrollHandle::new();
         let mut this = Self {
             me: cx.weak_entity(),
             live,
@@ -227,8 +237,13 @@ impl Network {
             #[cfg(not(debug_assertions))]
             expanded: None,
             health: Health::new(cx),
-            scroll: ScrollHandle::new(),
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            reveal: asked.is_some(),
         };
+        if asked.is_some() {
+            this.expanded = asked;
+        }
         #[cfg(debug_assertions)]
         if let Some(y) = std::env::var("SYSMAN_DEV_SCROLL")
             .ok()
@@ -855,6 +870,7 @@ impl Network {
             });
 
         let asked = Subject::Device(format!("net:{}", a.name));
+        let summary = summary.anchor_scroll(expanded.then(|| self.anchor.clone()));
         let summary = summary.context_menu(move |menu, _, _| menu.item(ask::menu_item(asked.clone(), None)));
 
         div()
@@ -1192,6 +1208,14 @@ impl Render for Network {
             self.ensure_icons(cx);
         }
         let this = cx.entity().downgrade();
+        let there = self
+            .expanded
+            .as_ref()
+            .is_some_and(|name| self.netinfo(cx).is_some_and(|n| n.interfaces.contains_key(name)));
+        if self.reveal && there {
+            self.anchor.scroll_to(window, cx);
+            self.reveal = false;
+        }
         let cx: &App = cx;
         let t = theme(cx);
         layout::railed(

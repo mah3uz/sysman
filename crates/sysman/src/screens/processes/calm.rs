@@ -94,6 +94,25 @@ impl Calm {
         self.marks.clone()
     }
 
+    /// Whether the selected process has a button to pause or slow it.
+    pub fn offers(&self, kind: Kind) -> Option<Key> {
+        let key = self.selected.filter(|_| !self.busy)?;
+        let Some(Ok(group)) = &self.group else { return None };
+        let may = match kind {
+            Kind::Paused => &group.pause,
+            Kind::Slowed => &group.slow,
+        };
+        let on = marks_of(&self.marks, key.0).iter().any(|m| m.kind == kind);
+        (may.is_ok() && !on).then_some(key)
+    }
+
+    /// What undoing it would act on.
+    pub fn mark_of(&self, kind: Kind) -> Option<Mark> {
+        let key = self.selected.filter(|_| !self.busy)?;
+        let mark = marks_of(&self.marks, key.0).into_iter().find(|m| m.kind == kind);
+        mark.cloned()
+    }
+
     /// `None` for another user's process too, which this user's service manager does not have.
     pub fn aim(&mut self, selected: Option<Key>, cx: &mut Context<Self>) {
         if self.selected == selected {

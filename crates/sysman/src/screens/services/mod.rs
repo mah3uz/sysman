@@ -36,6 +36,7 @@ use crate::data::units::log::{self, Log, LogError};
 use crate::data::units::usage::{self, Failures, Usage, usage};
 use crate::data::units::{self, ActError, Event, Handle, Id, State as Reach, Unit, Verb};
 use crate::screens::processes::{ask_listeners, wall_clock};
+use crate::ui::actions::{ClearUnitFailure, DisableUnit, EnableUnit, ReloadUnit, RestartUnit, StartUnit, StopUnit};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::paused;
@@ -824,6 +825,19 @@ impl Render for Services {
         let banners = self.banners(cx);
         let body = self.body(cx);
         let toolbar = self.toolbar(cx);
-        self.page(toolbar, banners, panes, timeline.into_iter().chain([body]), cx)
+        let verbs = self.open_verbs(cx);
+        let page = self.page(toolbar, banners, panes, timeline.into_iter().chain([body]), cx);
+        verbs.into_iter().fold(page, |page, (id, verb)| {
+            let ask = cx.listener(move |this: &mut Self, _: &(), window, cx| this.ask_to(&id, verb, window, cx));
+            match verb {
+                Verb::Start => page.on_action(move |_: &StartUnit, window, cx| ask(&(), window, cx)),
+                Verb::Stop => page.on_action(move |_: &StopUnit, window, cx| ask(&(), window, cx)),
+                Verb::Restart => page.on_action(move |_: &RestartUnit, window, cx| ask(&(), window, cx)),
+                Verb::Reload => page.on_action(move |_: &ReloadUnit, window, cx| ask(&(), window, cx)),
+                Verb::Enable => page.on_action(move |_: &EnableUnit, window, cx| ask(&(), window, cx)),
+                Verb::Disable => page.on_action(move |_: &DisableUnit, window, cx| ask(&(), window, cx)),
+                Verb::ResetFailed => page.on_action(move |_: &ClearUnitFailure, window, cx| ask(&(), window, cx)),
+            }
+        })
     }
 }
