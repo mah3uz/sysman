@@ -26,7 +26,6 @@ impl Drop for Search {
     }
 }
 
-/// What was asked of sysman and what is being written, the same in every window.
 #[derive(Default)]
 pub struct Asking {
     pub asked: Vec<Asked>,

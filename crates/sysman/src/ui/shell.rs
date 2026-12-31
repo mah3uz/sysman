@@ -366,7 +366,6 @@ impl Idle {
         self.visible = visible;
     }
 
-    /// How long until it is paused, if nothing changes.
     pub fn left(&self, now: Instant) -> Option<Duration> {
         let (after, since) = self.after.zip(self.unfocused_since)?;
         after
@@ -392,12 +391,10 @@ pub fn paused(cx: &App) -> bool {
     cx.try_global::<Paused>().is_some_and(|p| p.0)
 }
 
-/// Set while the small window is hidden or was left alone for long.
 pub struct AskUnused(pub bool);
 
 impl Global for AskUnused {}
 
-/// Nobody looks at any window, for what both of them show.
 pub fn resting(cx: &App) -> bool {
     let unused = cx.try_global::<AskUnused>().is_some_and(|u| u.0);
     match (windows::handle(Which::Main, cx), windows::handle(Which::Ask, cx)) {
@@ -1056,7 +1053,6 @@ pub(crate) fn title_controls(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Empty title-bar space, by which the window is moved.
 pub(crate) fn drag_area(id: &'static str, setting: TitlebarDrag) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)

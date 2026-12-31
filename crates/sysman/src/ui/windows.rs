@@ -13,7 +13,6 @@ use crate::ui::shell::{self, Shell, Tab};
 use crate::ui::views::View;
 use crate::ui::widgets::confirm::Confirm;
 
-/// Each of them is open once at most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     Main,
@@ -21,7 +20,6 @@ pub enum Which {
 }
 
 impl Which {
-    /// The name of its desktop entry, by which a desktop finds its icon.
     pub fn app_id(self) -> String {
         let main = "sysman".to_owned();
         // so that a compositor rule can route test windows off-screen
@@ -87,7 +85,6 @@ pub fn help(which: Which, cx: &App) -> Option<Entity<Help>> {
     }
 }
 
-/// Shows `place` in the main window, which is opened where there is none.
 pub fn show_main(place: Option<(Tab, View, Link)>, token: Option<&str>, cx: &mut App) {
     if let Some(shell) = shell::current(cx).filter(|_| handle(Which::Main, cx).is_some()) {
         if let Some((tab, view, link)) = place {
@@ -102,7 +99,6 @@ pub fn show_main(place: Option<(Tab, View, Link)>, token: Option<&str>, cx: &mut
     }
 }
 
-/// Shows the talk in the small window, with a new question where `link` is about something.
 pub fn show_ask(link: &Link, token: Option<&str>, cx: &mut App) {
     if let Some(help) = help(Which::Ask, cx) {
         help.update(cx, |help, cx| help.ask_link(link, cx));
@@ -193,7 +189,6 @@ pub fn pop_out(cx: &mut App) {
     });
 }
 
-/// Puts the cursor where a question is typed, unless something else is asked there.
 pub fn type_a_question(which: Which, cx: &mut App) {
     let (Some(help), Some(handle)) = (help(which, cx), handle(which, cx)) else {
         return;

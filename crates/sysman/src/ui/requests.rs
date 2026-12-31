@@ -24,7 +24,6 @@ pub fn listen(inbox: Inbox, cx: &mut App) {
     .detach();
 }
 
-/// What is asked goes to the small window and a screen to the main one; says which of them it was.
 pub fn carry_out(message: Message, cx: &mut App) -> Which {
     let token = message.token.as_ref().map(|t| t.as_str());
     let nothing = message.request == Request::Ask(About::Nothing);

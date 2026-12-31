@@ -173,7 +173,6 @@ pub struct Help {
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
     watches_focus: bool,
-    /// It is the whole of a window, and not a tab.
     alone: bool,
     /// The height of the page, as it was drawn last.
     room: Pixels,
@@ -636,9 +635,7 @@ pub fn ending(why: impl Into<SharedString>) -> Confirm {
 }
 
 pub struct AtWork {
-    /// What its end would lose.
     pub why: SharedString,
-    /// What becomes of it when only a window is closed.
     pub goes_on: SharedString,
 }
 
