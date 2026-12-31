@@ -9,7 +9,7 @@ use serde_json::json;
 use super::super::assistant::{Assistant, assistant};
 use super::super::guard::REST;
 use super::*;
-use crate::data::assist::{Body, CardState, State, made_up, tests::fake};
+use crate::data::assist::{Body, CardState, Choice, State, made_up, tests::fake};
 
 pub(super) const LONGEST: Duration = Duration::from_secs(20);
 const TELLS: &str = "asks as it is told";
@@ -499,4 +499,46 @@ fn every_state_has_names_for_all_that_can_be_pressed(cx: &mut TestAppContext) {
             assert_eq!(nameless(&met(scene.cx)), Vec::<String>::new(), "{state} at {width}");
         }
     }
+}
+
+fn only_in_a_terminal() -> Choice {
+    Choice::of(crate::data::agent::Agent {
+        name: "Goose",
+        program: "/nonexistent".into(),
+        version: None,
+        hosting: Err(crate::data::agent::Missing::NotTried),
+    })
+}
+
+fn copied(cx: &mut VisualTestContext) -> String {
+    settle(cx);
+    cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()
+}
+
+#[gpui::test]
+fn an_assistant_that_works_only_in_a_terminal_can_be_given_what_sysman_found(cx: &mut TestAppContext) {
+    // else the way on ends at a button that can't be pressed
+    let scene = Scene::new(TELLS, cx);
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.find = || vec![only_in_a_terminal()];
+        a.look(cx);
+    });
+    settle(scene.cx);
+    click("help-report", scene.cx);
+    assert!(copied(scene.cx).contains("no sound"));
+
+    scene.assistant.update(scene.cx, |a, cx| {
+        a.find = || made_up::choices().into_iter().chain([only_in_a_terminal()]).collect();
+        a.look(cx);
+    });
+    settle(scene.cx);
+    click("help-continue", scene.cx);
+    scene.assistant.update(scene.cx, |a, cx| a.choose("Goose", cx));
+    settle(scene.cx);
+    assert!(scene.cx.debug_bounds("help-send-first").is_none());
+    click("help-copy-first", scene.cx);
+    let whole = scene
+        .assistant
+        .read_with(scene.cx, |a, _| a.offer.as_ref().unwrap().whole());
+    assert_eq!(copied(scene.cx), whole);
 }

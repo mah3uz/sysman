@@ -110,7 +110,13 @@ impl Help {
             }
             (None, Some(all)) => {
                 let problem = all.iter().find_map(Choice::problem);
-                let said = problem.map(|p| step(true, p.title.clone(), p.text.clone(), cx));
+                let said = problem.map(|p| {
+                    let copy = button("help-report", "Copy report", cx)
+                        .debug_selector(|| "help-report".into())
+                        .icon(Icon::new(IconName::Copy))
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
+                    step(true, p.title.clone(), p.text.clone(), cx).flex_wrap().child(copy)
+                });
                 inset.children(said).into_any_element()
             }
         }
@@ -322,6 +328,21 @@ impl Help {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.assistant.update(cx, |a, cx| a.send(cx));
             }));
+        let copy = labelled(
+            Button::new("help-copy-first").small().primary(),
+            "Copy first message",
+            cx,
+        )
+        .debug_selector(|| "help-copy-first".into())
+        .icon(Icon::new(IconName::Copy))
+        .disabled(offer.whole().is_empty())
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(offer) = &this.assistant.read(cx).offer {
+                let whole = offer.whole();
+                cx.write_to_clipboard(ClipboardItem::new_string(whole));
+            }
+        }));
+        let go = if offer.choice.problem().is_some() { copy } else { send };
         let sent = if assistant.talking.is_some() {
             "Nothing more has been sent yet."
         } else {
@@ -329,7 +350,7 @@ impl Help {
         };
         answers(
             Some(footnote_said(sent, cx)),
-            [not_now.into_any_element(), send.into_any_element()],
+            [not_now.into_any_element(), go.into_any_element()],
         )
     }
 }

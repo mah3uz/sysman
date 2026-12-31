@@ -91,7 +91,7 @@ impl Choice {
             ),
             Missing::NotTried => Notice::new(
                 format!("{name} does not work inside sysman yet"),
-                "You can copy the first message and use it in a terminal.",
+                format!("You can copy what sysman found and give it to {name} in a terminal."),
             ),
             Missing::Unasked => Notice::new(
                 format!("{name} was not asked for its version yet"),
