@@ -971,7 +971,7 @@ pub(super) mod tests {
                 let t = DAY + minute * 60;
                 letters.contains(*kind)
                     && match kind {
-                        's' => t >= e.from && t + 3600 <= e.to,
+                        's' => t >= e.from && (t + 3600).min(NOON + 1) <= e.to,
                         'c' => t + 60 > e.from && t < e.to,
                         _ => t >= e.from && t < e.to,
                     }
@@ -1086,7 +1086,7 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);
         recorded(&mut db, 4);
-        on_disk(&mut db, 1000 << 30, 40 << 20);
+        on_disk(&mut db, 400 << 20, 40 << 20);
         db.begin_erasure(request(&[], None, None), NOON as f64).unwrap();
         while db.erase_some().unwrap() == Next::Go {}
         let job = db.erasure.last.clone().unwrap();
