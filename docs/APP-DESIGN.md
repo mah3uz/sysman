@@ -70,6 +70,8 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   which counts them every few hours, so an old count is never given as a limit.
   Cases have a group of their own, since they are not history: only closed ones
   are deleted there, also without the collector.
+  So have the conversations in Ask: a switch to keep them, their size, and
+  deleting all of them.
 - Deleting history is asked in `settings/storage/question.rs`, also from "Delete
   this range…" in Explorer when its window is not live. It shows the times each
   kind really loses, sends exactly what the last frame showed, and Enter never

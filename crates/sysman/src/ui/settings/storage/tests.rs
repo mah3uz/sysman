@@ -1,4 +1,6 @@
-use gpui::{AppContext, Entity, Modifiers, Role, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext, Entity, Modifiers, Role, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+};
 use gpui_component::WindowExt;
 use jiff::tz::TimeZone;
 use schema::history::{DeletionState, History, Kept};
@@ -6,6 +8,7 @@ use schema::{Meta, Record};
 use serde_json::{Value, json};
 use sysman_config::{Connections, Retention};
 
+use super::asks::ask as ask_to_remove;
 use super::before::ask as ask_to_forget;
 use super::cases::{Use, ask as cases_dialog};
 use super::eraser::words;
@@ -438,4 +441,72 @@ fn the_old_texts_of_changed_files_go_only_after_a_yes(cx: &mut TestAppContext) {
     assert_eq!(kept_texts(), (0, 0));
     assert!(folder.join("mine").exists() && outside.join("a").exists());
     assert!(!offered(cx), "nothing is left to delete here");
+}
+
+#[gpui::test]
+fn conversations_go_only_after_a_yes_and_turning_them_off_keeps_them(cx: &mut TestAppContext) {
+    use crate::data::asks::{self, Saved, Talk};
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("asks");
+    asks::INSTEAD.set(folder.clone());
+    for n in 0..2 {
+        let talk = Talk::new(now_s() as u64 * 1_000_000 + n);
+        assert_eq!(asks::save(&talk).unwrap(), Saved::Kept);
+    }
+    let kept = || asks::count_and_size().0;
+    let fake = Fake::new(none());
+    let (_, eraser, cx) = app(&fake, None, cx);
+    cx.update(|_, cx| open_at(Some(Target::Page(Tab::Storage)), cx));
+    settle(cx);
+
+    // the group is below the fold of the dialog
+    let close = met(cx)
+        .into_iter()
+        .find(|e| e.label() == Some("Close"))
+        .unwrap()
+        .bounds();
+    cx.simulate_event(ScrollWheelEvent {
+        position: close.center() + point(px(-300.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    click("Keep conversations", cx);
+    assert!(!asks::on());
+    assert_eq!(kept(), 2, "turning it off removes nothing");
+    click("Keep conversations", cx);
+    assert!(asks::on());
+
+    click("Delete…", cx);
+    assert_eq!(kept(), 2, "it asks first");
+    click("Cancel", cx);
+    assert_eq!(kept(), 2);
+    cx.update(|window, cx| window.close_all_dialogs(cx));
+
+    let storage = cx.update(|_, cx| cx.new(|cx| Storage::new(eraser, cx)));
+    let remove = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| storage.update(cx, |_, cx| ask_to_remove(cx.weak_entity(), window, cx)));
+        settle(cx);
+    };
+    // a folder where the lock belongs, so that nothing can be removed
+    std::fs::remove_file(folder.join(".lock")).unwrap();
+    std::fs::create_dir(folder.join(".lock")).unwrap();
+    remove(cx);
+    click("Delete conversations", cx);
+    assert_eq!(kept(), 2);
+    let why = storage.read_with(cx, |storage, _| storage.not_removed.clone());
+    assert!(why.unwrap().contains("cannot be used"), "a failure is said");
+
+    std::fs::remove_dir(folder.join(".lock")).unwrap();
+    remove(cx);
+    click("Delete conversations", cx);
+    assert_eq!(kept(), 0);
+    assert_eq!(storage.read_with(cx, |storage, _| storage.not_removed.clone()), None);
+    cx.update(|_, cx| open_at(Some(Target::Page(Tab::Storage)), cx));
+    settle(cx);
+    assert!(
+        !labels(cx).iter().any(|l| l == "Delete…"),
+        "nothing is left to delete here"
+    );
 }
