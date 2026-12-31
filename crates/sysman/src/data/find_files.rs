@@ -312,9 +312,12 @@ fn quoted(word: &OsStr) -> String {
 
 /// `find` matches names by the characters of a UTF-8 locale, which this process has not set.
 fn matches(pattern: &CString, name: &OsStr) -> bool {
-    static UTF8: LazyLock<usize> =
-        LazyLock::new(|| unsafe { libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) as usize });
-    let Ok(name) = CString::new(name.as_bytes()) else { return false };
+    static UTF8: LazyLock<usize> = LazyLock::new(|| unsafe {
+        libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) as usize
+    });
+    let Ok(name) = CString::new(name.as_bytes()) else {
+        return false;
+    };
     unsafe {
         let before = (*UTF8 != 0).then(|| libc::uselocale(*UTF8 as libc::locale_t));
         let found = libc::fnmatch(pattern.as_ptr(), name.as_ptr(), libc::FNM_CASEFOLD) == 0;

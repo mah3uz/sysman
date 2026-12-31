@@ -43,7 +43,10 @@ fn search(query: &Query) -> (Vec<Arc<Hit>>, Summary) {
 
 fn names(root: &Path, hits: &[Arc<Hit>]) -> Vec<String> {
     let root = fs::canonicalize(root).unwrap();
-    let mut out: Vec<_> = hits.iter().map(|h| shown(h.path.strip_prefix(&root).unwrap())).collect();
+    let mut out: Vec<_> = hits
+        .iter()
+        .map(|h| shown(h.path.strip_prefix(&root).unwrap()))
+        .collect();
     out.sort();
     out
 }
@@ -213,8 +216,17 @@ fn odd(root: &Path) {
 fn found_by_line(line: &str) -> Vec<Vec<u8>> {
     let line = format!("{}-print0", line.strip_suffix("-print").unwrap());
     let out = Command::new("bash").args(["-c", &line]).output().unwrap();
-    assert!(out.status.success(), "{line}: {}", shown(OsString::from_vec(out.stderr)));
-    let mut paths: Vec<_> = out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect();
+    assert!(
+        out.status.success(),
+        "{line}: {}",
+        shown(OsString::from_vec(out.stderr))
+    );
+    let mut paths: Vec<_> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
     paths.sort();
     paths
 }
@@ -225,7 +237,12 @@ fn the_find_line_returns_the_same_files_odd_names_included() {
     let root = fs::canonicalize(dir.path()).unwrap();
     odd(&root);
     let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
-    let point = root.join("far [1]").to_str().unwrap().replace(' ', "\\040").replace('\n', "\\012");
+    let point = root
+        .join("far [1]")
+        .to_str()
+        .unwrap()
+        .replace(' ', "\\040")
+        .replace('\n', "\\012");
     let mountinfo = format!("20 1 8:1 / / rw - ext4 /dev/a rw\n30 20 0:44 / {point} rw - nfs4 s:/ rw\n");
     let all = Query::new(&root);
     let named = |name: &str| Query {
@@ -298,9 +315,16 @@ fn shares_and_kernel_folders_are_left_out_until_asked_and_named() {
     let at = |path: &str, why| (path.to_string(), why);
     assert_eq!(
         left(Cross::None),
-        [at("/home", Why::OtherDisk), at("/proc", Why::System), at("/win", Why::OtherDisk)]
+        [
+            at("/home", Why::OtherDisk),
+            at("/proc", Why::System),
+            at("/win", Why::OtherDisk)
+        ]
     );
-    assert_eq!(left(Cross::Disks), [at("/home/nas", Why::Network), at("/proc", Why::System)]);
+    assert_eq!(
+        left(Cross::Disks),
+        [at("/home/nas", Why::Network), at("/proc", Why::System)]
+    );
     assert_eq!(left(Cross::All), []);
 }
 
