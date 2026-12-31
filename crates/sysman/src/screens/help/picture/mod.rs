@@ -2,9 +2,10 @@ use std::sync::OnceLock;
 
 use gpui::{App, Entity};
 
+use super::Help;
 use super::assistant::Assistant;
 use crate::data::asks;
-use crate::data::assist::made_up::SCENES;
+use crate::data::assist::made_up::{self, SCENES};
 use crate::ui::shell::Tab;
 use crate::ui::views::View;
 
@@ -39,6 +40,17 @@ pub(super) fn show_earlier(assistant: &Entity<Assistant>, cx: &mut App) {
     let newest = earlier().and_then(|_| asks::list().ok()?.talks.into_iter().next());
     if let Some(newest) = newest {
         assistant.update(cx, |a, cx| a.show(&newest.id, cx));
+    }
+}
+
+/// `SYSMAN_DEV_HELP_FILES=wait` has files at the question, and any other value a click on the clip.
+pub(super) fn show_files(help: &mut Help, cx: &mut App) {
+    match std::env::var("SYSMAN_DEV_HELP_FILES").as_deref() {
+        Ok("wait") => help
+            .assistant
+            .update(cx, |a, cx| a.wait_with(made_up::files().into(), cx)),
+        Ok(_) => help.explains = true,
+        Err(_) => {}
     }
 }
 

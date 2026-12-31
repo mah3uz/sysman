@@ -69,6 +69,7 @@ impl From<Place> for Target {
             Place::Modules => Self::Page(Tab::Modules),
             Place::Alerts => Self::Page(Tab::Alerts),
             Place::Helper => Self::Helper,
+            Place::Assistants => Self::Page(Tab::Assistants),
         }
     }
 }
@@ -207,11 +208,11 @@ impl Settings {
     }
 }
 
-fn note(text: &'static str, cx: &gpui::App) -> AnyElement {
+pub(super) fn note(text: &'static str, cx: &gpui::App) -> AnyElement {
     div().px(rem_px(4.)).child(caption_said(text, cx)).into_any_element()
 }
 
-fn padded(cx: &gpui::App) -> Div {
+pub(super) fn padded(cx: &gpui::App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -221,7 +222,7 @@ fn padded(cx: &gpui::App) -> Div {
 }
 
 /// A name with its value at the right, and small beside it what it is called by those who know such things.
-fn heading(name: &'static str, known_as: &'static str, value: Div, cx: &gpui::App) -> Div {
+pub(super) fn heading(name: &'static str, known_as: &'static str, value: Div, cx: &gpui::App) -> Div {
     let t = theme(cx);
     let known_as = div()
         .text_size(t.small_caption)
@@ -246,7 +247,7 @@ fn heading(name: &'static str, known_as: &'static str, value: Div, cx: &gpui::Ap
         .child(value.flex_shrink_0())
 }
 
-fn spoken(id: &str, name: String, content: Div) -> AnyElement {
+pub(super) fn spoken(id: &str, name: String, content: Div) -> AnyElement {
     let id = SharedString::from(id.to_owned());
     let row = div()
         .id(id.clone())

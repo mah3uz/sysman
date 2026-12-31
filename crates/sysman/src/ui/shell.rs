@@ -46,6 +46,7 @@ use crate::screens::processes::Processes;
 use crate::screens::security::Security;
 use crate::screens::services::{Boot, Scheduled, Services, Startup};
 use crate::ui::actions::{GoBack, GoForward};
+use crate::ui::assistants::{CLOSED, FIRST};
 use crate::ui::context::{Link, Subject};
 use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
@@ -478,7 +479,7 @@ fn view_for(link: &Link, view: View) -> View {
 
 /// A choice, and not how something looks: a history that was turned off stays off.
 fn outlasts_reset(key: &str) -> bool {
-    key.starts_with("app.") || key.starts_with("display.") || key == "ask.history"
+    key.starts_with("app.") || key.starts_with("display.") || ["ask.history", FIRST, CLOSED].contains(&key)
 }
 
 impl Shell {

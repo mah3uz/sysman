@@ -210,7 +210,7 @@ impl Help {
             .child(lately)
     }
 
-    pub(super) fn first_question(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn first_question(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = theme(cx);
         section()
             .child(
@@ -219,7 +219,7 @@ impl Help {
                     .font_weight(t.weight_semibold)
                     .child(said("What's wrong?")),
             )
-            .child(self.question_field(cx))
+            .child(self.question_field(window, cx))
     }
 
     fn lately(

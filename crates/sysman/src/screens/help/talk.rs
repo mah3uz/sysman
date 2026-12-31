@@ -288,10 +288,7 @@ impl Help {
             more.push(note(IconName::Hand, None, text, cx).into_any_element());
         }
         let unsent = Some(assistant.talk.words.to_string()).filter(|text| !text.trim().is_empty());
-        let files = assistant.tray.entries.iter().map(|e| e.name.clone());
-        let unsent: Vec<_> = unsent.into_iter().chain(files).collect();
-        if !unsent.is_empty() {
-            let unsent = unsent.join(", ");
+        if let Some(unsent) = unsent {
             let text = format!("Not sent, and in the field again after a new start: {unsent}");
             more.push(note(IconName::Pencil, None, text, cx).into_any_element());
         }
@@ -327,7 +324,7 @@ impl Help {
             let new = button("help-new-after", "New question", cx)
                 .on_click(cx.listener(|this, _, _, cx| this.start_over(cx)));
             let forget = button("help-forget", "Not now", cx).on_click(cx.listener(|this, _, _, cx| {
-                this.assistant.update(cx, |a, cx| a.clear(cx));
+                this.assistant.update(cx, |a, cx| a.make_room(cx));
             }));
             buttons = match matter {
                 None => vec![start.into_any_element(), new.into_any_element()],

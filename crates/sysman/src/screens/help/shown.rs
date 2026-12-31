@@ -88,6 +88,9 @@ impl Assistant {
             self.aside.push(before);
             self.save(&id);
             self.let_go();
+        } else {
+            // files were added before there was a question
+            self.tray.entries.append(&mut before.tray.entries);
         }
         self.take_back(cx);
         cx.notify();

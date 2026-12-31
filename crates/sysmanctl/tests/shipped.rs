@@ -54,6 +54,7 @@ fn completed(command: &str) -> Words {
     let subs: &[&str] = match command {
         "case" => &["", "list", "show", "add", "note", "tried", "close", "remove"],
         "agent" => &["", "setup"],
+        "assistants" => &["", "list", "connect", "update", "check", "remove", "first"],
         _ => &[""],
     };
     let mut all = Words::new();
@@ -78,7 +79,11 @@ fn the_completions_are_offered_the_options_the_help_has() {
 #[test]
 fn every_completion_asks_the_program() {
     for program in ["sysmanctl", "sysman", "sysmand"] {
-        for file in [format!("{program}.bash"), format!("_{program}"), format!("{program}.fish")] {
+        for file in [
+            format!("{program}.bash"),
+            format!("_{program}"),
+            format!("{program}.fish"),
+        ] {
             let text = shipped(&format!("completions/{file}"));
             assert!(text.contains(&format!("sysmanctl complete {program} ")), "{file}");
         }

@@ -393,13 +393,7 @@ fn without_an_assistant_it_is_said_that_only_words_help(cx: &mut TestAppContext)
     help.update(cx, |help, cx| help.take_in(vec![picture("screen.png")], cx));
     draw(cx);
     let said = announced(&met(cx)).join(" ");
-    assert!(said.contains("sysman's own answer uses only text"), "{said}");
-    help.read_with(cx, |help, cx| {
-        assert!(
-            help.assistant.read(cx).tray.is_empty(),
-            "it would be sent later, unseen"
-        );
-    });
+    assert!(said.contains("Only an assistant can look at files"), "{said}");
 }
 
 struct Desktop(PathBuf);

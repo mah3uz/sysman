@@ -17,10 +17,6 @@ pub struct Prefs {
     unsaved: bool,
 }
 
-fn read(path: &Path) -> Option<BTreeMap<String, toml::Value>> {
-    toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
-
 impl Prefs {
     pub fn load(path: PathBuf) -> Self {
         let stamp = Stamp::of(&path);
@@ -87,12 +83,15 @@ impl Prefs {
         self.save()
     }
 
-    /// The whole file is written each time, which must not undo what another sysman chose.
+    /// The whole file is written each time, which must not undo what another program or the user wrote.
     fn take_in(&mut self) {
-        if self.changed_on_disk()
-            && let Some(values) = read(&self.path)
-        {
-            self.values.extend(values);
+        if !self.changed_on_disk() {
+            return;
+        }
+        match read(&self.path) {
+            Some(values) if self.unsaved => self.values.extend(values),
+            Some(values) => self.values = values,
+            None => {}
         }
     }
 
@@ -110,6 +109,10 @@ impl Prefs {
         self.unsaved = false;
         Ok(())
     }
+}
+
+fn read(path: &Path) -> Option<BTreeMap<String, toml::Value>> {
+    toml::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 pub fn default_path() -> PathBuf {
@@ -218,8 +221,32 @@ mod tests {
             assert_eq!(p.get_as_on_disk("ask.history"), Some(false));
         }
         std::fs::remove_file(dir.path().join("no folder")).unwrap();
-        p.try_set("ask.history", &false).unwrap();
-        assert_eq!(Prefs::load(path).get("ask.history"), Some(false));
+        Prefs::load(path.clone()).set("app.theme", &"dark");
+        p.set("app.refresh", &5);
+        let now = Prefs::load(path);
+        assert_eq!(now.get("ask.history"), Some(false), "it goes with the next save");
+        assert_eq!(now.get::<String>("app.theme").unwrap(), "dark");
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_program_wrote_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.toml");
+        let mut app = Prefs::load(path.clone());
+        app.set("ask.assistant", &"Claude");
+        Prefs::load(path.clone()).set("ask.assistant", &"Codex, by a command");
+        app.set("app.refresh", &5);
+        let now = Prefs::load(path.clone());
+        assert_eq!(now.get::<String>("ask.assistant").unwrap(), "Codex, by a command");
+        assert_eq!(now.get::<u64>("app.refresh"), Some(5));
+
+        std::fs::write(&path, "half a li").unwrap();
+        app.set("app.refresh", &6);
+        let now = Prefs::load(path);
+        assert!(
+            now.get::<String>("ask.assistant").is_some(),
+            "a broken file costs nothing"
+        );
     }
 
     #[test]
