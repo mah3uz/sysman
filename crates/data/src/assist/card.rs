@@ -584,7 +584,7 @@ fn can_go_back(edits: &[Edit], kept: &Path) -> impl Iterator<Item = Fact> {
     } else {
         "no file is"
     };
-    let here = format!("You can take this back while this talk is open, as long as {again} changed again.");
+    let here = format!("You can take this back while this talk is shown, as long as {again} changed again.");
     let old = edits.iter().any(|edit| edit.before().is_some());
     let old = old.then(|| {
         let kept = revealed(&kept.to_string_lossy());
@@ -1345,7 +1345,7 @@ mod tests {
             texts(scene.card(&change).0),
             [
                 "Close programs that have this file open.",
-                "You can take this back while this talk is open, as long as the file is not changed again.",
+                "You can take this back while this talk is shown, as long as the file is not changed again.",
                 &format!(
                     "The old text stays on this computer for 30 days, in {}.",
                     scene.at("kept")

@@ -467,7 +467,7 @@ fn file(before: Option<String>, after: String) -> Card {
             fact(About::Open, "Close programs that have this file open."),
             fact(
                 About::Undo,
-                "You can take this back while this talk is open, as long as the file is not changed again.",
+                "You can take this back while this talk is shown, as long as the file is not changed again.",
             ),
             fact(
                 About::Undo,
