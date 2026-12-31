@@ -12,6 +12,7 @@ use super::{Id, Inspected, Services};
 use crate::charts::format::{Unit as Figure, bytes, duration};
 use crate::charts::trend::{TrendChart, YScale, clock};
 use crate::data::about::units_line;
+use crate::data::activity::Subject as Whose;
 use crate::data::units::about::{self, About};
 use crate::data::units::log::{Ending, Line, LogError, Run};
 use crate::data::units::{self, ActError, Details, Exit, Unit, Verb, offered};
@@ -19,6 +20,7 @@ use crate::data::why::unescape;
 use crate::screens::processes::{cpu_time, unit_logs_query, wall_clock};
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
+use crate::ui::did;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
@@ -545,6 +547,7 @@ impl Services {
         };
         let links = actions()
             .children(link)
+            .child(did::action("services-did", Whose::Unit(u.name.clone())))
             .child(logs("services-logs", "Logs", unit_logs_query(&u.name)))
             .children(
                 u.invocation

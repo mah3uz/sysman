@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, Hsla, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    App, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -64,6 +64,8 @@ pub fn heatmap(
                     None => d.border_1().border_color(gpui::transparent_black()),
                     Some(share) => d
                         .bg(shade(hue, share).unwrap_or(t.wash.opacity(0.05)))
+                        .role(Role::Button)
+                        .aria_label(tip.clone())
                         .cursor_pointer()
                         .border_1()
                         .border_color(if cell.chosen { t.text } else { gpui::transparent_black() })

@@ -184,6 +184,16 @@ pub fn step(direction: NavigationDirection, cx: &mut App) {
     with_shell(cx, move |shell, cx| shell.step(direction, cx));
 }
 
+/// For a screen that goes from one thing to another by itself: `before` is what it showed until now.
+pub fn left(before: Kept, cx: &mut App) {
+    with_shell(cx, |shell, cx| {
+        let (tab, view) = (shell.tab, views::current(shell.tab, cx));
+        let kept = Some(before);
+        shell.places.leave(Place { tab, view, kept });
+        cx.notify();
+    });
+}
+
 /// Deferred: a click may be handled inside the screen being left, which cannot be read until that returns.
 fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static) {
     let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) else {
@@ -411,7 +421,7 @@ pub struct Shell {
 
 fn view_for(link: &Link, view: View) -> View {
     match link.subject {
-        Some(Subject::SignIns | Subject::Accounts) => View::Security,
+        Some(Subject::SignIns | Subject::Accounts | Subject::Activity(_)) => View::Security,
         Some(Subject::Port(_)) => View::Connections,
         _ => view,
     }
@@ -740,6 +750,9 @@ impl Shell {
     fn step(&mut self, direction: NavigationDirection, cx: &mut Context<Self>) {
         let from = self.place(cx);
         if let Some(to) = self.places.step(direction, from) {
+            if let Some(kept) = restored::<Security>(to.kept.as_ref()) {
+                kept.take_range(cx);
+            }
             self.open(to, &Link::default(), cx);
         }
     }
@@ -769,6 +782,14 @@ impl Shell {
                 }
                 (_, disk) => disk.is_some() && *link == Link::default(),
             };
+        // the picture of one subject stays while that of the next is read
+        let stays = stays
+            || same_tab
+                && to.view == View::Security
+                && self.screen::<Security>().is_some_and(|screen| {
+                    let kept = restored::<Security>(to.kept.as_ref());
+                    screen.update(cx, |screen, cx| screen.follow(kept, link, cx))
+                });
         if !stays {
             self.feed_eager = true;
             self.sync_feed(cx);

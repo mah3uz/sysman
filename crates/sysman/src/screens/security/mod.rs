@@ -1,3 +1,4 @@
+mod activity;
 mod blocked;
 mod checks;
 mod inspector;
@@ -6,12 +7,13 @@ mod privileges;
 mod signins;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div,
-    prelude::FluentBuilder, px,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Task, WeakEntity, Window,
+    div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
@@ -21,6 +23,7 @@ use gpui_kit_assets::IconName;
 use jiff::tz::TimeZone;
 use journal::reader::Access;
 
+use self::activity::{Activity, Leaving};
 use self::checks::{Checks, Shown};
 use self::list::{Cond, Filters, Key, List, network_label, open_logs, outcome_label, tone, when};
 use self::signins::plural;
@@ -36,7 +39,7 @@ use crate::screens::logs::toolbar::JOIN_GROUP;
 use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
-use crate::ui::shell::{Tab, paused};
+use crate::ui::shell::{Tab, left, paused};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::chip::{chip, remove_button, words};
@@ -147,6 +150,8 @@ pub struct Kept {
     only: Option<Shown>,
     check: Option<Kind>,
     checks_sort: Option<(checks::Col, bool)>,
+    on_activity: bool,
+    activity: Option<activity::Kept>,
 }
 
 pub struct Security {
@@ -174,6 +179,11 @@ pub struct Security {
     keys: FocusHandle,
     brush: Brush,
     shown: Option<Key>,
+    /// While it is the one looked at, which draws all of the screen itself.
+    activity: Option<Entity<Activity>>,
+    activity_kept: Option<activity::Kept>,
+    /// The journal was asked for while Activity was looked at, which does not need it.
+    unread: bool,
     _poll: Task<()>,
 }
 
@@ -203,11 +213,23 @@ impl Keep for Security {
             only: checks.only,
             check: checks.selected,
             checks_sort: checks.sort,
+            on_activity: self.activity.is_some(),
+            activity: match &self.activity {
+                Some(shown) => Some(shown.read(cx).keep(cx)),
+                None => self.activity_kept.clone(),
+            },
         }
     }
 }
 
 impl Kept {
+    /// Makes the shared range the one this showed, which is a part of what it was.
+    pub fn take_range(&self, cx: &mut App) {
+        if let Some(kept) = self.activity.as_ref().filter(|_| self.on_activity) {
+            kept.take_range(cx);
+        }
+    }
+
     /// The changes to accounts around a moment; the shared range stays as it is.
     fn accounts_at(self, at_us: u64) -> Self {
         let at = (at_us / SECOND) as i64;
@@ -259,6 +281,15 @@ impl Security {
         if let (Some(Subject::Accounts), Some(at_us)) = (&link.subject, link.at_us) {
             kept = kept.accounts_at(at_us);
         }
+        if let Some(Subject::Activity(whose)) = &link.subject {
+            let own = kept
+                .activity
+                .take()
+                .unwrap_or_else(|| activity::Kept::new(whose.clone(), cx));
+            (kept.activity, kept.on_activity) = (Some(own.of(whose.clone(), cx)), true);
+        } else if link.subject.is_some() {
+            kept.on_activity = false;
+        }
         #[cfg(debug_assertions)]
         {
             let var = |name: &str| std::env::var(format!("SYSMAN_DEV_SECURITY_{name}")).ok();
@@ -267,6 +298,10 @@ impl Security {
                 Some("accounts") => kept.part = Part::Accounts,
                 Some("blocked") => kept.part = Part::Blocked,
                 Some("checks") => kept.on_checks = true,
+                Some("activity") => {
+                    let own = activity::Kept::new(crate::data::activity::Subject::Everything, cx);
+                    (kept.activity, kept.on_activity) = (Some(own.with_env()), true);
+                }
                 _ => {}
             }
             kept.text = var("QUERY").unwrap_or(kept.text);
@@ -317,9 +352,15 @@ impl Security {
             keys: cx.focus_handle(),
             brush: Brush::default(),
             shown: None,
+            activity: None,
+            activity_kept: kept.activity,
+            unread: false,
             _poll: Self::poll(cx),
         };
         cx.observe_global::<Ranges>(Self::follow_range).detach();
+        if kept.on_activity {
+            this.show_activity(cx);
+        }
         this.sync(cx);
         this.read(cx);
         if this.on_checks {
@@ -351,6 +392,10 @@ impl Security {
 
     /// Reads the journal once; what was read before stays on screen until then.
     fn read(&mut self, cx: &mut Context<Self>) {
+        self.unread = self.activity.is_some();
+        if self.unread {
+            return;
+        }
         let reading = Reading::default();
         let (scope, since) = (self.since.scope(), self.since);
         let job = reading.job(scope.clone());
@@ -440,6 +485,64 @@ impl Security {
         self.filters.values_mut().for_each(|f| f.window = None);
         self.list.with(cx, |l| l.filters.window = None);
         self.read(cx);
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Activity {
+            self.leave_activity(cx);
+        }
+        match page {
+            Page::Part(part) => self.set_part(part, cx),
+            Page::Checks => self.show_checks(cx),
+            Page::Activity => self.show_activity(cx),
+        }
+    }
+
+    fn show_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity.is_some() {
+            return;
+        }
+        let kept = match self.activity_kept.take() {
+            Some(kept) => kept.now(cx),
+            None => activity::Kept::new(crate::data::activity::Subject::Everything, cx),
+        };
+        let (keys, this) = (self.keys.clone(), cx.weak_entity());
+        let activity = cx.new(|cx| Activity::new(kept, keys, this, cx));
+        cx.subscribe(&activity, |this, _, Leaving(before): &Leaving, cx| {
+            let kept = Kept {
+                activity: Some(before.clone()),
+                ..this.keep(cx)
+            };
+            left(Rc::new(kept), cx);
+        })
+        .detach();
+        self.activity = Some(activity);
+        cx.notify();
+    }
+
+    fn leave_activity(&mut self, cx: &mut Context<Self>) {
+        let Some(activity) = self.activity.take() else { return };
+        self.activity_kept = Some(activity.read(cx).keep(cx));
+        if self.unread {
+            self.read(cx);
+        }
+    }
+
+    /// Goes to what a link or Back leads to without a new screen, so that the last picture stays while it is read.
+    pub fn follow(&mut self, kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> bool {
+        let Some(activity) = self.activity.clone() else {
+            return false;
+        };
+        if let Some(Subject::Activity(whose)) = &link.subject {
+            activity.update(cx, |activity, cx| activity.follow(whose.clone(), cx));
+            return true;
+        }
+        let kept = kept.filter(|k| k.on_activity && *link == Link::default());
+        let Some(kept) = kept.and_then(|k| k.activity) else {
+            return false;
+        };
+        activity.update(cx, |activity, cx| activity.restore(kept, cx));
+        true
     }
 
     fn show_checks(&mut self, cx: &mut Context<Self>) {
@@ -579,35 +682,15 @@ impl Security {
         let this = cx.entity().downgrade();
         let list = self.list.read(cx);
         let (selected, open) = (self.shown.is_some(), self.inspector_open());
-        let parts = [
-            (Some(Part::SignIns), "Sign-ins"),
-            (Some(Part::Rights), "Administrator"),
-            (Some(Part::Accounts), "Accounts"),
-            (Some(Part::Blocked), "Blocked"),
-            (None, "Checks"),
-        ];
-        let part = (!self.on_checks).then_some(list.part);
-        let pick = {
-            let this = this.clone();
-            move |part: Option<Part>, window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| {
-                    match part {
-                        Some(part) => this.set_part(part, cx),
-                        None => this.show_checks(cx),
-                    }
-                    if let Some(input) = &this.input {
-                        let hint = this.hint(cx);
-                        input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
-                    }
-                })
-                .ok();
-            }
+        let page = match self.on_checks {
+            true => Page::Checks,
+            false => Page::Part(list.part),
         };
         toolbar(cx)
             .children(views::switch(Tab::Logs, cx))
             .child(sidebar_button(&self.left, cx))
             .child(self.search_box(cx))
-            .child(segmented("security-part", parts, &part, pick, cx).flex_shrink_0())
+            .child(parts(page, this.clone(), cx))
             .child(export_button("security-export", this, Self::export))
             .child(
                 inspector_button(Button::new("security-inspector").small(), "line", selected, open)
@@ -1131,6 +1214,35 @@ impl Security {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Part(Part),
+    Checks,
+    Activity,
+}
+
+fn parts(shown: Page, security: WeakEntity<Security>, cx: &App) -> impl IntoElement + use<> {
+    let parts = [
+        (Page::Part(Part::SignIns), "Sign-ins"),
+        (Page::Part(Part::Rights), "Administrator"),
+        (Page::Part(Part::Accounts), "Accounts"),
+        (Page::Part(Part::Blocked), "Blocked"),
+        (Page::Checks, "Checks"),
+        (Page::Activity, "Activity"),
+    ];
+    let pick = move |page: Page, window: &mut Window, cx: &mut App| {
+        let pick = |this: &mut Security, cx: &mut Context<Security>| {
+            this.show(page, cx);
+            if let Some(input) = &this.input {
+                let hint = this.hint(cx);
+                input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+            }
+        };
+        security.update(cx, pick).ok();
+    };
+    segmented("security-part", parts, &shown, pick, cx).flex_shrink_0()
+}
+
 /// Per bar, how many of each outcome in the order of [`Outcome`], and how long a bar is.
 fn bars(part: Part, groups: &[Group], from: u64, to: u64) -> (Vec<[u64; 4]>, &'static str) {
     let long = (to - from).max(1);
@@ -1153,6 +1265,9 @@ fn bars(part: Part, groups: &[Group], from: u64, to: u64) -> (Vec<[u64; 4]>, &'s
 
 impl Render for Security {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(activity) = &self.activity {
+            return activity.clone().into_any_element();
+        }
         self.ensure_widgets(window, cx);
         let room = layout::place(Some(&self.left), Some(&self.right), window, cx);
         if let Some(state) = &self.list.state {
@@ -1237,6 +1352,7 @@ impl Render for Security {
                     .child(inspector),
             )
             .child(foot)
+            .into_any_element()
     }
 }
 

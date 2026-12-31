@@ -5,6 +5,7 @@ use rusqlite::types::ValueRef;
 
 use super::subject::Who;
 use super::{Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, US, Why, called, has, number};
+use crate::charts::format::{bytes, plural};
 use crate::data::conn_history::{HOUR, MINUTES_S};
 use crate::data::history::History;
 
@@ -78,7 +79,7 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
                 ..Mark::new(
                     t * US,
                     format!("{} {way} {other} port {port}", name.unwrap_or("Unknown program")),
-                    format!("{count} connections, {failed} failed, {rx} bytes received, {tx} sent"),
+                    detail(count, failed, rx, tx),
                 )
             }
         });
@@ -91,6 +92,16 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
         Some(_) => None,
     };
     Ok(lane)
+}
+
+fn detail(count: u64, failed: u64, rx: u64, tx: u64) -> String {
+    let mut parts = vec![plural(count as usize, "connection", "connections")];
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    parts.push(format!("{} received", bytes(rx as f64)));
+    parts.push(format!("{} sent", bytes(tx as f64)));
+    parts.join(", ")
 }
 
 fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> {

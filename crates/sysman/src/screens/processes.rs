@@ -40,6 +40,7 @@ use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::about::{About, Target};
+use crate::data::activity::Subject as Whose;
 use crate::data::calm::{self as calming, Kind, Mark};
 use crate::data::desktop::IconIndex;
 use crate::data::helper;
@@ -58,6 +59,7 @@ use crate::ui::actions::{
 };
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
+use crate::ui::did;
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
 use crate::ui::theme::{rem_px, theme};
@@ -1274,6 +1276,7 @@ impl table::Rows for ProcessRows {
                 .on_click(move |_, window, cx| confirm(p.clone(), signal, returns.clone(), paused.clone(), window, cx))
         };
         menu.item(ask::menu_item(asked_of(&p), None))
+            .item(did::menu_item(did_by(&p)))
             .separator()
             .item(copy("Copy name", p.comm.clone()))
             .item(copy("Copy PID", p.pid.to_string()))
@@ -1309,6 +1312,13 @@ fn asked_of(p: &Process) -> Subject {
     Subject::Process {
         comm: p.comm.clone(),
         instance: Some((p.pid, p.start_time)),
+    }
+}
+
+fn did_by(p: &Process) -> Whose {
+    Whose::Process {
+        pid: p.pid,
+        start: p.start_time as i64,
     }
 }
 
@@ -3017,11 +3027,16 @@ impl Processes {
         .when(!past, |d| {
             d.child(widgets::about::what_is_it(what, None, cx))
                 .children(why)
-                .child(actions().child(ask::action("process-ask", asked_of(p), None)))
+                .child(
+                    actions()
+                        .child(ask::action("process-ask", asked_of(p), None))
+                        .child(did::action("process-did", did_by(p))),
+                )
                 .children((running && self.calm.read(cx).aimed()).then(|| self.calm.clone()))
         })
         .when(past, |d| {
-            d.children(status.map(|s| caption_said(s, cx).text_color(t.ink(t.orange))))
+            d.child(actions().child(did::action("process-did", did_by(p))))
+                .children(status.map(|s| caption_said(s, cx).text_color(t.ink(t.orange))))
         })
         .children(details)
         .when(!past, |d| {
