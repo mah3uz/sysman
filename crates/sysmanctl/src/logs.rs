@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
@@ -16,7 +17,8 @@ The system log, searched as in the app. Without a time: the last hour. Newest la
 QUERY: words all have to be in the message; \"two words\" keeps them together; -word leaves
 out; /regex/ or /regex/i. Also unit:sshd source:sudo prio:warning (that level and worse)
 user:NAME pid:N boot:0 or boot:-1 (that whole start) cat:kernel, hardware, services, apps,
-scheduled, signins, power, crashes or packages; file:/var/log/NAME; FIELD=value.
+scheduled, signins, power, crashes or packages; file:/var/log/NAME, for plain files below
+/var/log only; FIELD=value.
 Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" around:14:00~10m
 --similar shows groups of alike messages, most frequent first: ask this first in a noisy log.
 Package installs and removals: sysmanctl changes
@@ -28,6 +30,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 const HOUR_US: u64 = 3_600_000_000;
 const WARNING: u8 = 4;
 const FIELD_BYTES: usize = 64 * 1024;
+const LOG_FILES: &str = "/var/log";
 
 #[derive(Debug, Serialize)]
 pub struct Line {
@@ -115,6 +118,26 @@ pub fn ask(text: &str, now_us: u64, tz: &TimeZone) -> Result<Query, String> {
     } else {
         Err(wrong.join(" "))
     }
+}
+
+/// What the query reads, or the refusal of a file outside of `root`: an agent asks here past its own rules for files.
+fn files(query: &Query, root: &Path) -> Result<Files, String> {
+    let mut asked = Files::asked(&query.only.files, 1);
+    let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    for path in &asked.paths {
+        let fits = match path.canonicalize() {
+            Ok(real) => real.starts_with(&real_root) && real.is_file(),
+            Err(_) => path.starts_with(root) && path.components().all(|c| c != Component::ParentDir),
+        };
+        if !fits {
+            let (root, path) = (root.display(), outside(&path.to_string_lossy()));
+            return Err(format!(
+                "file: takes only plain files below {root}, and “{path}” is not one."
+            ));
+        }
+    }
+    asked.below = Some(real_root);
+    Ok(asked)
 }
 
 /// From and to; no end means up to the present.
@@ -322,9 +345,20 @@ pub fn read(
     now_us: u64,
     tz: &TimeZone,
 ) -> Result<(Data, bool), String> {
+    read_from(Path::new(LOG_FILES), typed, similar, limit, stop, (now_us, tz))
+}
+
+fn read_from(
+    root: &Path,
+    typed: &str,
+    similar: bool,
+    limit: Option<usize>,
+    stop: &Stop,
+    (now_us, tz): (u64, &TimeZone),
+) -> Result<(Data, bool), String> {
     let started = Instant::now();
     let query = ask(typed, now_us, tz)?;
-    let asked = Files::asked(&query.only.files, 1);
+    let asked = files(&query, root)?;
     let status = logs::status();
     let mut failed = None;
     let mut journal: Option<Journal> = None;
@@ -345,7 +379,7 @@ pub fn read(
         failed = Some(format!("{e:#}"));
         journal = None;
     }
-    let (lines, files) = logs::file_lines(&query, from_us, to_us.unwrap_or(u64::MAX));
+    let (lines, files) = logs::file_lines(&asked, from_us, to_us.unwrap_or(u64::MAX));
     let limit = limit.unwrap_or(if similar { GROUPS } else { LIMIT });
     let question = Question {
         query: &query,
@@ -405,6 +439,7 @@ pub fn of_entries(typed: &str, entries: &[Entry], now_us: u64, limit: usize) -> 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::os::unix::fs::symlink;
 
     use sysman_data::logs::fake::entry;
 
@@ -602,6 +637,89 @@ mod tests {
         assert!(text(&unread).starts_with("0 entries matched"));
         unread.matched = None;
         assert!(text(&unread).starts_with("The log could not be read.\n"));
+    }
+
+    struct Computer {
+        dir: tempfile::TempDir,
+    }
+
+    const SECRET: &str = "2025-12-29T09:19:00Z PIN of the made-up card 4711\n";
+
+    impl Computer {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for folder in ["log/app", "home"] {
+                std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            }
+            let new = Self { dir };
+            std::fs::write(new.at("home/app.log"), SECRET).unwrap();
+            std::fs::write(new.at("log/app/app.log"), "2025-12-29T09:19:10Z started\n").unwrap();
+            new
+        }
+
+        fn at(&self, path: &str) -> std::path::PathBuf {
+            self.dir.path().join(path)
+        }
+
+        fn read(&self, file: &str) -> Result<String, String> {
+            let query = format!("file:\"{file}\" since:2000-01-01");
+            let (root, stop) = (self.at("log"), Stop::default());
+            read_from(&root, &query, false, None, &stop, (NOW, &TimeZone::UTC)).map(|(data, _)| text(&data))
+        }
+    }
+
+    #[test]
+    fn a_file_outside_of_the_log_folder_is_refused_however_it_is_named() {
+        // an agent may be allowed the log and not `.env`, and this program reads where the agent's sandbox ends
+        let made = Computer::new();
+        symlink(made.at("home/app.log"), made.at("log/out.log")).unwrap();
+        symlink(made.at("home"), made.at("log/out")).unwrap();
+        symlink(made.at("log/app/app.log"), made.at("log/in.log")).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, made.at("log/pipe.log"), 0o600.into()).unwrap();
+        let named = |path: &str| made.at(path).to_string_lossy().into_owned();
+        for bad in [
+            named("home/app.log"),
+            named("home/not-there.log"),
+            named("log/../home/app.log"),
+            named("log/../home/not-there.log"),
+            named("log/out.log"),
+            named("log/out/app.log"),
+            named("log/pipe.log"),
+            named("log/app"),
+            "~/made-up/app.log".into(),
+            "/proc/self/environ".into(),
+            "/etc/passwd".into(),
+        ] {
+            let why = made.read(&bad).expect_err(&bad);
+            assert!(why.starts_with("file: takes only plain files below "), "{why}");
+            assert!(why.ends_with("is not one.") && !why.contains("4711"), "{why}");
+        }
+        for good in ["log/app/app.log", "log/in.log", "log/app/../in.log"] {
+            assert!(made.read(&named(good)).unwrap().contains("\"started\""), "{good}");
+        }
+        let gone = made.read(&named("log/gone.log")).unwrap();
+        assert!(gone.contains("gone.log: not there"), "{gone}");
+    }
+
+    #[test]
+    fn a_link_put_there_after_the_check_or_beside_the_file_leads_nowhere() {
+        let made = Computer::new();
+        symlink(made.at("home/app.log"), made.at("log/app/app.log.1")).unwrap();
+        let beside = made.read(&made.at("log/app/app.log").to_string_lossy()).unwrap();
+        assert!(beside.contains("started") && !beside.contains("4711"), "{beside}");
+
+        let query = ask(
+            &format!("file:{}", made.at("log/app/app.log").display()),
+            NOW,
+            &TimeZone::UTC,
+        )
+        .unwrap();
+        let asked = files(&query, &made.at("log")).unwrap();
+        std::fs::remove_dir_all(made.at("log/app")).unwrap();
+        symlink(made.at("home"), made.at("log/app")).unwrap();
+        let (lines, reads) = logs::file_lines(&asked, 0, u64::MAX);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(reads[0].error.as_ref().unwrap().starts_with("not below "), "{reads:?}");
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub struct Files {
     pub paths: Vec<PathBuf>,
     pub journal: bool,
     pub reach: usize,
+    /// Where given, only what really lies in this folder is read. It has no links in its path.
+    pub below: Option<PathBuf>,
 }
 
 impl Files {
@@ -39,6 +41,7 @@ impl Files {
             journal: paths.is_empty() || values.iter().any(|v| v == JOURNAL),
             paths,
             reach,
+            below: None,
         }
     }
 }
@@ -49,6 +52,7 @@ impl Default for Files {
             paths: vec![],
             journal: true,
             reach: 1,
+            below: None,
         }
     }
 }
@@ -216,11 +220,14 @@ pub(super) fn read(
             newest_us: None,
             back_to_us: None,
         };
-        let Some(source) = source else {
+        let Some(mut source) = source else {
             read.closed = Some(Why::Missing);
             reads.push(read);
             continue;
         };
+        for part in &mut source.parts {
+            part.below.clone_from(&asked.below);
+        }
         read.closed = source.closed;
         read.source = Some(source.clone());
         if source.closed.is_none() {
@@ -345,6 +352,7 @@ mod tests {
             paths: paths.iter().map(|p| p.to_path_buf()).collect(),
             journal: false,
             reach: 1,
+            below: None,
         }
     }
 

@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -60,6 +61,21 @@ pub struct Part {
     pub size: u64,
     pub modified_us: u64,
     pub packing: Packing,
+    /// A folder without links in its path, outside of which nothing is read.
+    pub below: Option<PathBuf>,
+}
+
+impl Part {
+    pub(super) fn open(&self) -> io::Result<File> {
+        let file = open_to_read(&self.path)?;
+        let Some(folder) = &self.below else { return Ok(file) };
+        // asked of the open file, as its path can lead elsewhere a moment later
+        let real = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        if real.starts_with(folder) {
+            return Ok(file);
+        }
+        Err(io::Error::other(format!("not below {}", folder.display())))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,6 +459,7 @@ impl<'a> Search<'a> {
                         path,
                         size: 0,
                         modified_us: 0,
+                        below: None,
                     },
                 )],
             });
@@ -586,6 +603,7 @@ impl<'a> Search<'a> {
                 size: meta.len(),
                 modified_us,
                 packing: s.packing,
+                below: None,
             };
             log.parts.push((order, part));
         }

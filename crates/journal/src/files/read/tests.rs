@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions, rename};
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use flate2::Compression;
@@ -53,6 +54,7 @@ fn part(path: &Path, packing: Packing) -> Part {
         size: 0,
         modified_us: 0,
         packing,
+        below: None,
     }
 }
 
@@ -318,4 +320,29 @@ fn reading_leaves_the_access_time_alone() {
         .unwrap();
     Reader::open(&log.part(), true).unwrap().back(5).unwrap();
     assert_eq!(fs::metadata(log.path()).unwrap().accessed().unwrap(), old);
+}
+
+#[test]
+fn what_is_opened_has_to_lie_in_the_folder_and_not_only_be_named_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let logs = root.join("log");
+    fs::create_dir(&logs).unwrap();
+    fs::write(root.join("secret"), "a\n").unwrap();
+    fs::write(logs.join("app.log"), "b\n").unwrap();
+    let mut gz = GzEncoder::new(File::create(root.join("secret.gz")).unwrap(), Compression::fast());
+    gz.write_all(b"a\n").unwrap();
+    gz.finish().unwrap();
+    std::os::unix::fs::symlink(root.join("secret"), logs.join("link.log")).unwrap();
+    std::os::unix::fs::symlink(root.join("secret.gz"), logs.join("link.gz")).unwrap();
+    let open = |name: &str, packing| {
+        let part = Part {
+            below: Some(logs.clone()),
+            ..part(&logs.join(name), packing)
+        };
+        Reader::open(&part, true).is_ok()
+    };
+    assert!(open("app.log", Packing::None));
+    assert!(!open("link.log", Packing::None));
+    assert!(!open("link.gz", Packing::Gzip));
 }

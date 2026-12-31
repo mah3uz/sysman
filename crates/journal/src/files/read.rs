@@ -1,7 +1,7 @@
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader, ErrorKind, Read};
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use super::Packing;
@@ -38,7 +38,7 @@ pub struct Chunk {
 }
 
 pub struct Reader {
-    path: PathBuf,
+    part: Part,
     bytes: Bytes,
     end: u64,
     block_at: u64,
@@ -77,12 +77,12 @@ impl Reader {
     pub fn open(part: &Part, live: bool) -> io::Result<Reader> {
         let (bytes, len) = match part.packing {
             Packing::None => {
-                let file = open_to_read(&part.path)?;
+                let file = part.open()?;
                 let len = file.metadata()?.len();
                 (Bytes::Plain(file), len)
             }
-            packing => {
-                let packed = Packed::open(&part.path, packing)?;
+            _ => {
+                let packed = Packed::open(part)?;
                 let len = packed.len;
                 (Bytes::Packed(packed), len)
             }
@@ -95,7 +95,7 @@ impl Reader {
             end = after_last_newline(file, len)?;
         }
         let mut r = Reader {
-            path: part.path.clone(),
+            part: part.clone(),
             block_at: end,
             block: Vec::new(),
             line: Back::default(),
@@ -186,7 +186,7 @@ impl Reader {
             return Err(io::Error::new(ErrorKind::Unsupported, "a packed file does not grow"));
         };
         let mut f = Follow {
-            path: self.path.clone(),
+            part: self.part.clone(),
             file: None,
             forward: Forward::new(self.end),
             head: Vec::new(),
@@ -252,7 +252,10 @@ impl Bytes {
             Bytes::Plain(file) => read_at(file, 0, BLOCK),
             Bytes::Packed(p) => {
                 let mut out = Vec::new();
-                match unpack(&p.path, p.packing)?.take(BLOCK as u64).read_to_end(&mut out) {
+                match unpacked(p.part.open()?, p.part.packing)?
+                    .take(BLOCK as u64)
+                    .read_to_end(&mut out)
+                {
                     Err(e) if out.is_empty() => Err(e),
                     _ => Ok(out),
                 }
@@ -263,8 +266,7 @@ impl Bytes {
 
 /// A packed file can only be unpacked from its start, so a window of it is kept and moved back when needed.
 struct Packed {
-    path: PathBuf,
-    packing: Packing,
+    part: Part,
     len: u64,
     window: Vec<u8>,
     window_at: u64,
@@ -272,10 +274,9 @@ struct Packed {
 }
 
 impl Packed {
-    fn open(path: &Path, packing: Packing) -> io::Result<Packed> {
+    fn open(part: &Part) -> io::Result<Packed> {
         let mut p = Packed {
-            path: path.to_path_buf(),
-            packing,
+            part: part.clone(),
             len: 0,
             window: Vec::new(),
             window_at: 0,
@@ -298,7 +299,7 @@ impl Packed {
 
     fn unpack_until(&mut self, stop: u64, keep: usize) -> io::Result<bool> {
         self.window = Vec::new();
-        let mut from = unpack(&self.path, self.packing)?;
+        let mut from = unpacked(self.part.open()?, self.part.packing)?;
         let mut window = Vec::new();
         let mut block = vec![0; BLOCK];
         let mut done = 0u64;
@@ -328,7 +329,10 @@ impl Packed {
 }
 
 pub fn unpack(path: &Path, packing: Packing) -> io::Result<Box<dyn Read>> {
-    let file = open_to_read(path)?;
+    unpacked(open_to_read(path)?, packing)
+}
+
+fn unpacked(file: File, packing: Packing) -> io::Result<Box<dyn Read>> {
     let unsupported = |why| Err(io::Error::new(ErrorKind::Unsupported, why));
     Ok(match packing {
         Packing::None => Box::new(file),
@@ -422,7 +426,7 @@ pub struct News {
 }
 
 pub struct Follow {
-    path: PathBuf,
+    part: Part,
     file: Option<File>,
     forward: Forward,
     /// The first bytes, which tell a file emptied and grown again from one that only grew.
@@ -472,14 +476,14 @@ impl Follow {
     }
 
     fn is_gone(&self, meta: &Metadata) -> bool {
-        match fs::metadata(&self.path) {
+        match fs::metadata(&self.part.path) {
             Ok(m) => (m.dev(), m.ino()) != (meta.dev(), meta.ino()),
             Err(_) => meta.nlink() == 0,
         }
     }
 
     fn reopen(&mut self, news: &mut News) -> io::Result<()> {
-        let file = match open_to_read(&self.path) {
+        let file = match self.part.open() {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             other => other?,
         };
