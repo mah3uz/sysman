@@ -574,7 +574,7 @@ pub struct Kept {
     pub what: String,
     /// `None` where it is not known, which is not nothing.
     pub bytes: Option<u64>,
-    pub change: Option<(&'static str, Place)>,
+    pub change: Place,
 }
 
 impl Kept {
@@ -603,17 +603,17 @@ pub fn kept(f: &Facts) -> Option<Vec<Kept>> {
     };
     let started = if a.enabled {
         let lines = if a.command_lines {
-            "with its command line, without the passwords that sysman recognises"
+            "with its command line but without passwords that sysman recognises"
         } else {
             "without its command line"
         };
         format!(
-            "Every program that started, {lines}, for {}, and how often it did for {}.",
+            "Each start for {}, {lines}, and how often each started for {}.",
             length(i64::from(a.raw_hours) * HOUR),
             days(a.days),
         )
     } else {
-        "Programs that start aren't recorded any more.".into()
+        "New starts aren't recorded.".into()
     };
     let connected = if c.enabled {
         format!(
@@ -622,7 +622,7 @@ pub fn kept(f: &Facts) -> Option<Vec<Kept>> {
             c.max_mb
         )
     } else {
-        "Not recorded any more. What was recorded goes with time.".into()
+        "New ones aren't recorded. What was recorded before goes with time.".into()
     };
     let all = [
         Kept {
@@ -635,25 +635,25 @@ pub fn kept(f: &Facts) -> Option<Vec<Kept>> {
                 days(r.rollup_15m_days),
             ),
             bytes: size(&["points", "minutes", "quarters"]),
-            change: Some(("Change", Place::Storage)),
+            change: Place::Storage,
         },
         Kept {
             name: "Programs",
             what: format!("What each program used, for {}. {started}", days(r.proc_rollup_days)),
             bytes: size(&["processes"]),
-            change: Some(("Change", Place::Collector)),
+            change: Place::Collector,
         },
         Kept {
             name: "Connections",
             what: connected,
             bytes: size(&["connections"]),
-            change: Some(("Change", Place::Connections)),
+            change: Place::Connections,
         },
         Kept {
             name: "Events",
             what: format!("Crashes, alerts, updates and restarts, for {}.", days(r.events_days)),
             bytes: size(&["events"]),
-            change: None,
+            change: Place::Storage,
         },
         Kept {
             name: "Crash log",
@@ -662,7 +662,7 @@ pub fn kept(f: &Facts) -> Option<Vec<Kept>> {
                 days(r.log_days)
             ),
             bytes: read.crash_log,
-            change: None,
+            change: Place::Storage,
         },
     ];
     Some(all.into())

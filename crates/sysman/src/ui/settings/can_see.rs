@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 
-use super::{POLL, ROW_LABEL, Settings, Tab, Target, footnote, group, group_title, revealed};
+use super::{POLL, ROW_LABEL, Settings, Tab, Target, group, group_title, revealed};
 use crate::data::live::Conn;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::bullet;
@@ -127,17 +127,17 @@ impl Settings {
         }
         vec![
             group_title("What sysman can see", cx).into_any_element(),
-            footnote(INTRO, cx).into_any_element(),
+            note(INTRO, cx),
             group(
                 rows::rows(&facts).iter().map(|row| self.seen_row(row, cx)).collect(),
                 cx,
             )
             .into_any_element(),
-            footnote(TO_ASSISTANT, cx).into_any_element(),
+            note(TO_ASSISTANT, cx),
             group_title("What it keeps", cx).into_any_element(),
-            footnote(STAYS, cx).into_any_element(),
+            note(STAYS, cx),
             group(kept, cx).into_any_element(),
-            footnote(OWN, cx).into_any_element(),
+            note(OWN, cx),
             group_title("What it never records", cx).into_any_element(),
             group(vec![not.into_any_element()], cx).into_any_element(),
         ]
@@ -190,10 +190,12 @@ impl Settings {
             .gap(rem_px(4.))
             .child(heading(kept.name, "", size, cx))
             .child(caption(kept.what.clone(), cx))
-            .when_some(kept.change, |d, (label, place)| {
-                let name = format!("{label} what is kept: {}", kept.name);
-                d.child(div().flex().child(self.way(label, name, place, cx)))
-            });
+            .child(div().flex().child(self.way(
+                "Change",
+                format!("Change what is kept: {}", kept.name),
+                kept.change,
+                cx,
+            )));
         let said = format!("{}: {} Space: {}", kept.name, kept.what, kept.size());
         spoken(&format!("kept-{}", kept.name), said, content)
     }
@@ -204,6 +206,10 @@ impl Settings {
             .on_click(cx.listener(move |this, _, window, cx| this.go_to(place.into(), window, cx)))
             .into_any_element()
     }
+}
+
+fn note(text: &'static str, cx: &gpui::App) -> AnyElement {
+    div().px(rem_px(4.)).child(caption_said(text, cx)).into_any_element()
 }
 
 fn padded(cx: &gpui::App) -> Div {
@@ -222,15 +228,22 @@ fn heading(name: &'static str, known_as: &'static str, value: Div, cx: &gpui::Ap
         .text_size(t.small_caption)
         .text_color(t.text_tertiary)
         .child(known_as);
+    let name = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(7.))
+        .child(name)
+        .child(known_as);
     div()
         .flex()
         .flex_row()
-        .items_baseline()
+        .items_center()
         .gap(rem_px(7.))
         .text_size(rem_px(ROW_LABEL))
         .child(name)
-        .child(known_as)
-        .child(div().flex_1())
         .child(value.flex_shrink_0())
 }
 

@@ -1196,7 +1196,8 @@ fn strip_width(window: &mut Window, t: &Theme) -> Pixels {
         })
 }
 
-fn banner(cx: &App) -> impl IntoElement {
+fn banner(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let show = answered(true, cx);
     let t = theme(cx);
     let path = live::socket_path().map_or("XDG_RUNTIME_DIR is not set".into(), |p| p.display().to_string());
     div()
@@ -1210,29 +1211,38 @@ fn banner(cx: &App) -> impl IntoElement {
         .border_b_1()
         .border_color(t.orange.opacity(0.3))
         .text_size(t.caption)
-        .child(div().size(rem_px(6.)).rounded_full().bg(t.orange))
-        .child(div().font_weight(t.weight_semibold).child("Collector not running"))
+        .child(div().flex_shrink_0().size(rem_px(6.)).rounded_full().bg(t.orange))
         .child(
             div()
+                .flex_shrink_0()
+                .font_weight(t.weight_semibold)
+                .child("Collector not running"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .text_color(t.text_secondary)
                 .child(format!("waiting for sysmand at {path}")),
         )
-        .child(div().flex_1())
-        .child(button("banner-can-see", "What is missing", cx).on_click(|_, _, cx| settings::open_can_see(cx)))
+        .child(button("banner-can-see", "What is missing", cx).on_click(show))
+}
+
+/// The way to what sysman can read, taken or closed, is not offered again.
+fn answered(show: bool, cx: &mut Context<Shell>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _, _, cx| {
+        first_start::done();
+        shell.first_look = false;
+        if show {
+            settings::open_can_see(cx);
+        }
+        cx.notify();
+    })
 }
 
 fn first_look(cx: &mut Context<Shell>) -> impl IntoElement + use<> {
-    let answered = |show: bool| {
-        cx.listener(move |shell: &mut Shell, _: &gpui::ClickEvent, _, cx| {
-            first_start::done();
-            shell.first_look = false;
-            if show {
-                settings::open_can_see(cx);
-            }
-            cx.notify();
-        })
-    };
-    let (show, close) = (answered(true), answered(false));
+    let (show, close) = (answered(true, cx), answered(false, cx));
     let t = theme(cx);
     hairline_bottom(
         div()
@@ -1432,6 +1442,54 @@ mod tests {
     use crate::data::logs::fake;
 
     const MINUTE: Duration = Duration::from_secs(60);
+
+    fn offered(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+        let (shell, cx) = test_window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.first_look = true;
+            cx.notify();
+        });
+        settle(cx);
+        (shell, cx)
+    }
+
+    fn at(label: &str, cx: &mut VisualTestContext) -> Option<gpui::Point<Pixels>> {
+        let all = crate::ui::widgets::met(cx);
+        let found = all.iter().find(|e| e.label() == Some(label));
+        found.map(|e| e.bounds().center())
+    }
+
+    #[gpui::test]
+    fn the_first_look_waits_without_taking_the_keys_and_goes_with_either_answer(cx: &mut TestAppContext) {
+        // a hint that comes back, or that swallows what is typed, is an advert
+        for (answer, opens) in [("Show", true), ("Close", false)] {
+            let (shell, cx) = offered(cx);
+            assert!(at("Show", cx).is_some());
+            assert_eq!(
+                crate::ui::widgets::nameless(&crate::ui::widgets::met(cx)),
+                Vec::<String>::new()
+            );
+            let held = crate::ui::widgets::met(cx)
+                .iter()
+                .any(|e| matches!(e.label(), Some("Show" | "Close")) && e.focused() == Some(true));
+            assert!(!held, "Enter must not answer it by accident");
+            let button = at(answer, cx).expect("the button");
+            cx.simulate_click(button, Modifiers::default());
+            settle(cx);
+            assert!(at("Show", cx).is_none(), "{answer}");
+            assert_eq!(at("Access", cx).is_some(), opens, "{answer}");
+            assert!(!first_start::offered(), "the next window must not have it either");
+            shell.update(cx, |_, cx| cx.notify());
+            settle(cx);
+            assert!(at("Show", cx).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn an_ordinary_start_offers_no_first_look(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        assert!(at("Show", cx).is_none());
+    }
 
     #[gpui::test]
     fn no_letter_is_a_key_while_text_is_typed(cx: &mut TestAppContext) {
