@@ -4,6 +4,8 @@ mod sources;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
@@ -27,7 +29,7 @@ use crate::ui::widgets::rows::{cell, row, rows};
 use crate::ui::widgets::sheet::sheet;
 use crate::ui::widgets::state::{self, reading, spinner};
 use crate::ui::widgets::toolbar::{field, status_bar};
-use rank::score;
+use rank::{Score, score};
 use recent::Recent;
 use sources::{Entry, Go, Kind, Source};
 
@@ -39,6 +41,8 @@ const PAGE: isize = 12;
 struct Palette {
     input: Entity<InputState>,
     query: String,
+    /// The query before it was put in lower case, as a path needs it.
+    typed: String,
     entries: Vec<Entry>,
     /// Places in `entries`, the best first.
     found: Vec<usize>,
@@ -104,9 +108,10 @@ impl Palette {
             window,
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    let query = input.read(cx).value().trim().to_lowercase();
-                    if query != this.query {
-                        this.query = query;
+                    let typed = input.read(cx).value().trim().to_owned();
+                    if typed != this.typed {
+                        this.query = typed.to_lowercase();
+                        this.typed = typed;
                         this.rank();
                         cx.notify();
                     }
@@ -143,6 +148,7 @@ impl Palette {
         let mut this = Self {
             input,
             query: String::new(),
+            typed: String::new(),
             entries,
             found: Vec::new(),
             selected: 0,
@@ -173,6 +179,9 @@ impl Palette {
     }
 
     fn rank(&mut self) {
+        self.entries.retain(|e| e.kind != Kind::Path);
+        let home = std::env::var_os("HOME").map(Into::into);
+        self.entries.extend(sources::paths(&self.typed, home));
         self.found = self.ranked(0);
         (self.selected, self.moved) = (0, false);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -181,6 +190,9 @@ impl Palette {
     /// The entries after `from` that match, the best first; with nothing typed, those chosen before come first.
     fn ranked(&self, from: usize) -> Vec<usize> {
         let query = self.query.as_str();
+        // with a colon only a port is meant
+        let (colon, digits) = query.strip_prefix(':').map_or((false, query), |digits| (true, digits));
+        let number: Option<u32> = digits.parse().ok();
         let mut found: Vec<_> = (from..self.entries.len())
             .filter_map(|i| {
                 let e = &self.entries[i];
@@ -188,9 +200,21 @@ impl Palette {
                 let score = if query.is_empty() {
                     (recent.is_some() || matches!(e.kind, Kind::Here | Kind::Screen | Kind::Action)).then_some(None)
                 } else {
-                    score(query, &e.text, &e.beside).map(Some)
+                    let words = || score(query, &e.text, &e.beside);
+                    match (e.kind, number) {
+                        (Kind::Path, _) => Some(Score::EXACT),
+                        (Kind::Port, Some(n)) => (e.number == Some(n)).then_some(Score::EXACT),
+                        (Kind::Pid, Some(n)) => (!colon && e.number == Some(n)).then_some(Score::EXACT),
+                        (Kind::Pid, None) => None,
+                        (Kind::Remote, _) if number.is_some() || !query.contains(['.', ':']) => None,
+                        // its detail holds a PID, which has an entry of its own
+                        (Kind::Process, Some(_)) => score(query, &e.text, &Default::default()),
+                        _ => words(),
+                    }
+                    .map(Some)
                 }?;
-                let began = !query.is_empty() && !e.text.begins(query);
+                let exact_number = number.is_some() && e.number.is_some();
+                let began = !query.is_empty() && !exact_number && !e.text.begins(query);
                 let place = (recent.unwrap_or(usize::MAX), began, e.kind);
                 let length = if query.is_empty() { 0 } else { e.name.len() };
                 Some((score, place, length, i))
@@ -207,7 +231,17 @@ impl Palette {
                 }
             })
         });
-        found.into_iter().map(|(.., i)| i).collect()
+        let mut listed = HashMap::new();
+        found
+            .into_iter()
+            .map(|(.., i)| i)
+            .filter(|&i| {
+                let kind = self.entries[i].kind;
+                let n: &mut usize = listed.entry(kind).or_default();
+                *n += 1;
+                !kind.handful() || *n <= sources::FEW
+            })
+            .collect()
     }
 
     /// Text that names nothing is offered to the log, once everything has been asked.
@@ -270,8 +304,8 @@ impl Palette {
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.offers_logs() {
             let typed = self.input.read(cx).value().trim().to_owned();
-            let detail = "Screens, actions, settings, services, processes, users, disks, adapters, metrics and saved \
-                          filters were looked through.";
+            let detail = "Screens, actions, settings, services, processes, users, ports, connections, log sources, \
+                          disks, adapters, metrics and saved filters were looked through.";
             let logs = row("search-logs", true, cx)
                 .child(
                     Icon::new(IconName::FileText)

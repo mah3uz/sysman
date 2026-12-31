@@ -13,6 +13,13 @@ pub struct Score {
     beside: bool,
 }
 
+impl Score {
+    pub const EXACT: Score = Score {
+        how: How::Exact,
+        beside: false,
+    };
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Text {
     folded: String,
