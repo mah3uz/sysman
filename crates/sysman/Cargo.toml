@@ -24,8 +24,10 @@ jiff.workspace = true
 libc.workspace = true
 md-5.workspace = true
 redact.workspace = true
+raw-window-handle.workspace = true
 regex.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["event", "net"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -33,6 +35,10 @@ toml.workspace = true
 toml_edit.workspace = true
 zbus.workspace = true
 uuid.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+x11rb.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

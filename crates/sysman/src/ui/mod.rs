@@ -7,6 +7,7 @@ pub mod context;
 pub mod keys_sheet;
 pub mod palette;
 pub mod places;
+pub mod raise;
 pub mod settings;
 pub mod shell;
 pub mod theme;
