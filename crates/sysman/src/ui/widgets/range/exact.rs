@@ -1,5 +1,7 @@
+use std::rc::Rc;
+
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render,
     Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -7,7 +9,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::{Disableable, Sizable};
 use jiff::tz::TimeZone;
 
-use super::{LEAST_S, Period, Scope, now_s, passed, period, pick};
+use super::{LEAST_S, Period, Scope, passed, pick};
 use crate::charts::trend::clock;
 use crate::data::logs::{now_us, time};
 use crate::ui::theme::{rem_px, theme};
@@ -17,22 +19,23 @@ const WIDTH: f32 = 300.;
 const HINT: &str = "03:00, yesterday 22:00, 2026-12-29 03:00, a pasted timestamp or 2h for two hours ago. \
                     Dragging across a chart picks a time too.";
 
-/// The two times of an exact range, as typed.
-pub(super) struct Form {
-    scope: Scope,
-    pub(super) open: bool,
+/// The two times of an exact range, as typed. `done` gets `None` where the form is left without one.
+pub(crate) struct Form {
+    pub(crate) open: bool,
+    least_s: i64,
+    done: Rc<dyn Fn(Option<&Typed>, &mut App)>,
     from: Entity<InputState>,
     to: Entity<InputState>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Typed {
-    from: i64,
-    to: i64,
-    notes: Vec<String>,
+pub(crate) struct Typed {
+    pub(crate) from: i64,
+    pub(crate) to: i64,
+    pub(crate) notes: Vec<String>,
 }
 
-fn typed(from: &str, to: &str, now_us: u64, tz: &TimeZone) -> Result<Typed, String> {
+fn typed(from: &str, to: &str, least_s: i64, now_us: u64, tz: &TimeZone) -> Result<Typed, String> {
     let not_a_time = |field: &str, value: &str| match value.trim() {
         "" => format!("{field} needs a time"),
         v => format!("{field}: “{v}” is not a time"),
@@ -48,12 +51,12 @@ fn typed(from: &str, to: &str, now_us: u64, tz: &TimeZone) -> Result<Typed, Stri
     }
     let second = |us: u64| (us / 1_000_000) as i64;
     let (asked, now) = ((second(start.at.us), second(end.at.us)), second(now_us));
-    let (from, to) = passed(asked.0, asked.1, now).ok_or("That time is still to come")?;
+    let (from, to) = passed(asked.0, asked.1, now, least_s).ok_or("That time is still to come")?;
     let mut notes: Vec<String> = start.note.into_iter().chain(end.note).collect();
     if asked.1 > now {
         notes.push("It is not over yet: shown until now".into());
     }
-    if asked.1.min(now) - asked.0 < LEAST_S {
+    if asked.1.min(now) - asked.0 < least_s {
         notes.push("A minute is the least that can be shown".into());
     }
     Ok(Typed { from, to, notes })
@@ -66,7 +69,7 @@ pub fn pick_from_env(cx: &mut gpui::App) {
         return;
     };
     let period = match asked.split_once('|') {
-        Some((from, to)) => typed(from, to, now_us(), &TimeZone::system())
+        Some((from, to)) => typed(from, to, LEAST_S, now_us(), &TimeZone::system())
             .ok()
             .map(|t| Period::Exact(t.from, t.to)),
         None => super::Range::ALL
@@ -81,7 +84,12 @@ pub fn pick_from_env(cx: &mut gpui::App) {
 }
 
 impl Form {
-    pub(super) fn new(scope: Scope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        least_s: i64,
+        done: impl Fn(Option<&Typed>, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut field = |hint: &'static str| {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| match event {
@@ -93,34 +101,45 @@ impl Form {
             input
         };
         Self {
-            scope,
             open: false,
+            least_s,
+            done: Rc::new(done),
             from: field("yesterday 22:00"),
             to: field("06:00"),
         }
     }
 
-    pub(super) fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+    pub(crate) fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.from.focus_handle(cx)
     }
 
     /// Opens on the range in force, so that one end can be changed alone.
-    pub(super) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = open;
-        if open {
-            let (from, to) = period(self.scope, cx).bounds(now_s() as f64);
-            for (input, t) in [(&self.from, from), (&self.to, to)] {
-                let value = clock(t as f64, "%Y-%m-%d %H:%M:%S");
-                input.update(cx, |s, cx| s.set_value(value, window, cx));
-            }
+    pub(crate) fn set_open(&mut self, on: Option<(i64, i64)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = on.is_some();
+        if let Some((from, to)) = on {
+            let text = |t: i64| clock(t as f64, "%Y-%m-%d %H:%M:%S");
+            self.write(&text(from), &text(to), window, cx);
             self.from.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
 
-    fn typed(&self, cx: &gpui::App) -> Result<Typed, String> {
+    pub(crate) fn write(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, value) in [(&self.from, from), (&self.to, to)] {
+            let value = value.to_string();
+            input.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+    }
+
+    fn typed(&self, cx: &App) -> Result<Typed, String> {
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        typed(&value(&self.from), &value(&self.to), now_us(), &TimeZone::system())
+        typed(
+            &value(&self.from),
+            &value(&self.to),
+            self.least_s,
+            now_us(),
+            &TimeZone::system(),
+        )
     }
 
     fn show(&mut self, cx: &mut Context<Self>) {
@@ -131,12 +150,13 @@ impl Form {
 
     fn pick(&mut self, t: Typed, cx: &mut Context<Self>) {
         self.open = false;
-        pick(self.scope, Period::Exact(t.from, t.to), cx);
+        (self.done)(Some(&t), cx);
         cx.notify();
     }
 
     fn shortcut(&mut self, span: Option<(String, String)>, cx: &mut Context<Self>) {
-        if let Some(Ok(t)) = span.map(|(from, to)| typed(&from, &to, now_us(), &TimeZone::system())) {
+        let read = |(from, to): (String, String)| typed(&from, &to, self.least_s, now_us(), &TimeZone::system());
+        if let Some(Ok(t)) = span.map(read) {
             self.pick(t, cx);
         }
     }
@@ -187,7 +207,10 @@ impl Render for Form {
             .flex_col()
             .gap(rem_px(10.))
             // closing the form is all this Escape does: the range stays as it was
-            .on_action(cx.listener(|this, _: &Escape, window, cx| this.set_open(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.set_open(None, window, cx);
+                (this.done)(None, cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -227,7 +250,7 @@ mod tests {
 
     fn read(from: &str, to: &str) -> Result<Typed, String> {
         let tz = TimeZone::get("Europe/Berlin").expect("these tests need the zone database");
-        typed(from, to, NOW, &tz)
+        typed(from, to, LEAST_S, NOW, &tz)
     }
 
     #[test]

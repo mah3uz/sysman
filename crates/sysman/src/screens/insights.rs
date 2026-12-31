@@ -38,7 +38,7 @@ use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::now::{self, verdict};
 use crate::ui::widgets::panel::{frame, heading, section_with};
-use crate::ui::widgets::range::{Range, range_picker_of, remember, remembered};
+use crate::ui::widgets::range::{Period, Range, Ranges, Scope, not_kept, period, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{footnote, proportion};
 use crate::ui::widgets::toolbar::toolbar;
@@ -288,10 +288,18 @@ fn caption_line(c: &Consumer, metric: Metric) -> String {
     parts.join(" · ")
 }
 
-fn load_consumers(window: Range, now: f64) -> Result<Vec<Consumer>> {
+/// What the consumer list covers: the range picked, or the shortest it offers where that is shorter.
+fn window(cx: &App) -> Period {
+    match period(Scope::Findings, cx) {
+        Period::Last(range) if !WINDOWS.contains(&range) => Period::Last(WINDOWS[0]),
+        picked => picked,
+    }
+}
+
+fn load_consumers(window: Period, now: f64) -> Result<Vec<Consumer>> {
     let history = History::open(&db_path())?;
-    let to = now as i64 + 1;
-    consumers(&history, to - window.span_s(), to)
+    let (from, to) = window.bounds(now);
+    consumers(&history, from, to + 1)
 }
 
 fn wall_clock() -> f64 {
@@ -305,15 +313,15 @@ pub struct Insights {
     feed: Entity<ProcessFeed>,
     watch: Entity<Watch>,
     icons: Arc<IconIndex>,
-    window: Range,
+    window: Period,
     metric: Metric,
     recent: Option<insights::Recent>,
     loading: bool,
     attempt: Option<f64>,
     error: Option<SharedString>,
-    consumers: Option<(Range, Vec<Consumer>)>,
+    consumers: Option<(Period, Vec<Consumer>)>,
     consumers_loading: bool,
-    consumers_attempt: Option<(Range, f64)>,
+    consumers_attempt: Option<(Period, f64)>,
     /// Per GPU slot, `(t, throttle reasons)`: only the live sample carries them.
     gpu: HashMap<String, VecDeque<(f64, Vec<String>)>>,
     gpu_names: HashMap<String, String>,
@@ -348,9 +356,7 @@ impl Insights {
                 Arc::default()
             }
         };
-        let window = Some(remembered(Tab::Help, cx))
-            .filter(|r| WINDOWS.contains(r))
-            .unwrap_or(Range::H1);
+        cx.observe_global::<Ranges>(|this, cx| this.refresh(cx)).detach();
         #[cfg(debug_assertions)]
         let metric = std::env::var("SYSMAN_DEV_METRIC")
             .ok()
@@ -363,7 +369,7 @@ impl Insights {
             feed,
             watch: follow(cx),
             icons,
-            window,
+            window: window(cx),
             metric,
             recent: None,
             loading: false,
@@ -401,14 +407,6 @@ impl Insights {
         self.live.read(cx).latest.as_ref().map_or_else(wall_clock, |s| s.t)
     }
 
-    fn set_window(&mut self, window: Range, cx: &mut Context<Self>) {
-        if window != self.window {
-            self.window = window;
-            remember(Tab::Help, window, cx);
-            self.refresh(cx);
-        }
-    }
-
     fn set_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
         self.metric = metric;
         cx.notify();
@@ -420,9 +418,10 @@ impl Insights {
         if self.attempt.is_none_or(|at| now - at > RELOAD_S) && !self.loading {
             self.load(now, cx);
         }
+        self.window = window(cx);
         let stale = self
             .consumers_attempt
-            .is_none_or(|(w, at)| w != self.window || now - at > CONSUMERS_RELOAD_S);
+            .is_none_or(|(w, at)| w != self.window || w.due_unaided(at, now, CONSUMERS_RELOAD_S));
         if stale && !self.consumers_loading {
             self.load_consumers(now, cx);
         }
@@ -866,7 +865,6 @@ impl Insights {
 
     fn consumers_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let this2 = this.clone();
         let metric = self.metric;
         let live_rows;
         let list: Vec<(&Consumer, f64)> = if metric == Metric::Network {
@@ -906,15 +904,15 @@ impl Insights {
                 .child("Live")
                 .into_any_element()
         } else {
-            range_picker_of(
-                &WINDOWS,
-                self.window,
-                move |range, _, cx| {
-                    this.update(cx, |this, cx| this.set_window(range, cx)).ok();
-                },
-                cx,
-            )
-            .into_any_element()
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem_px(8.))
+                .child(range_picker(Scope::Findings).of(&WINDOWS))
+                .children(shortest(Scope::Findings, WINDOWS[0], cx))
+                .children(not_kept(Scope::Findings, cx))
+                .into_any_element()
         };
         let items: Vec<(Metric, &'static str)> = Metric::ALL.iter().map(|&m| (m, m.label())).collect();
         let rows: Vec<AnyElement> = list
@@ -943,7 +941,7 @@ impl Insights {
                         items.iter().copied(),
                         &metric,
                         move |m, _, cx| {
-                            this2.update(cx, |this, cx| this.set_metric(m, cx)).ok();
+                            this.update(cx, |this, cx| this.set_metric(m, cx)).ok();
                         },
                         cx,
                     )),
@@ -1267,5 +1265,28 @@ mod tests {
             })
         );
         assert_eq!(destination(&mk(Target::None)), (Tab::Dashboard, Link::default()));
+    }
+
+    #[gpui::test]
+    fn a_shorter_range_than_findings_offers_is_shown_as_its_shortest_and_left_alone_for_the_others(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui::shell::{navigate, settle, test_window};
+        use crate::ui::views::View;
+        use crate::ui::widgets::range::pick;
+
+        let (shell, cx) = test_window(cx);
+        cx.update(|_, cx| pick(Scope::Dashboard, Period::Last(Range::M5), cx));
+        cx.update(|_, cx| navigate(Tab::Help, View::Findings, Link::default(), cx));
+        settle(cx);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.screen::<Insights>().expect("open").read(cx).window)
+        };
+        assert_eq!(shown(cx), Period::Last(Range::H1));
+        cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));
+        let last_night = Period::Exact(1_798_574_400, 1_798_603_200);
+        cx.update(|_, cx| pick(Scope::Dashboard, last_night, cx));
+        settle(cx);
+        assert_eq!(shown(cx), last_night);
     }
 }

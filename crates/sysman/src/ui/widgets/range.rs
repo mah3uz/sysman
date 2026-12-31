@@ -15,7 +15,8 @@ mod picker;
 
 #[cfg(debug_assertions)]
 pub use exact::pick_from_env;
-pub use picker::{range_picker, range_picker_of};
+pub(crate) use exact::{Form, Typed};
+pub use picker::{link_mark, range_picker};
 
 /// Narrower than this, a series read every few seconds shows too little to read.
 const LEAST_S: i64 = 60;
@@ -199,10 +200,15 @@ pub enum Scope {
     Gpu,
     Energy,
     Hardware,
+    Logs,
+    Security,
+    Findings,
+    Connections,
+    Explorer,
 }
 
 impl Scope {
-    const ALL: [Scope; 11] = [
+    const ALL: [Scope; 16] = [
         Self::Dashboard,
         Self::Processes,
         Self::Process,
@@ -214,6 +220,11 @@ impl Scope {
         Self::Gpu,
         Self::Energy,
         Self::Hardware,
+        Self::Logs,
+        Self::Security,
+        Self::Findings,
+        Self::Connections,
+        Self::Explorer,
     ];
 
     fn place(self) -> (Tab, View) {
@@ -227,6 +238,11 @@ impl Scope {
             Self::Gpu => Tab::Gpu,
             Self::Energy => Tab::Energy,
             Self::Hardware => Tab::Hardware,
+            Self::Logs => Tab::Logs,
+            Self::Security => return (Tab::Logs, View::Security),
+            Self::Findings => return (Tab::Help, View::Findings),
+            Self::Connections => return (Tab::Network, View::Connections),
+            Self::Explorer => Tab::Explorer,
         };
         (tab, View::Main)
     }
@@ -239,7 +255,8 @@ impl Scope {
     fn first(self) -> Range {
         match self {
             Self::Services => Range::H24,
-            Self::Disk => Range::H1,
+            Self::Disk | Self::Findings | Self::Connections | Self::Explorer => Range::H1,
+            Self::Security => Range::D7,
             _ => Range::M30,
         }
     }
@@ -247,7 +264,7 @@ impl Scope {
     /// What it reads, and for how many days that is kept.
     fn kept(self, r: &Retention) -> (&'static str, u32) {
         match self {
-            Self::Process | Self::Groups | Self::Unit => ("Process detail is", r.proc_rollup_days),
+            Self::Process | Self::Groups | Self::Unit | Self::Findings => ("Process detail is", r.proc_rollup_days),
             Self::Services => ("Failures are", r.events_days),
             _ => ("Readings are", r.rollup_15m_days.max(r.rollup_1m_days)),
         }
@@ -262,6 +279,11 @@ struct Picked {
 }
 
 impl Picked {
+    fn chosen(self) -> Option<Period> {
+        let exact = self.exact.map(|(from, to)| Period::Exact(from, to));
+        exact.or(self.preset.map(Period::Last))
+    }
+
     fn period(self, scope: Scope) -> Period {
         match self.exact {
             Some((from, to)) => Period::Exact(from, to),
@@ -306,6 +328,11 @@ pub fn period(scope: Scope, cx: &App) -> Period {
     picked.unwrap_or_default().period(scope)
 }
 
+/// `None` until a range is picked, for a screen whose own default is not a [`Range`].
+pub fn picked(scope: Scope, cx: &App) -> Option<Period> {
+    cx.try_global::<Ranges>().and_then(|r| r.of(scope).chosen())
+}
+
 pub fn linked(scope: Scope, cx: &App) -> bool {
     cx.try_global::<Ranges>().is_none_or(|r| !r.own.contains_key(&scope))
 }
@@ -317,22 +344,22 @@ pub fn pick(scope: Scope, period: Period, cx: &mut App) {
 
 /// Picks the time between two moments, in either order, as far as it has passed.
 pub fn pick_between(scope: Scope, a: f64, b: f64, cx: &mut App) {
-    if let Some((from, to)) = passed(a.min(b) as i64, a.max(b).ceil() as i64, now_s()) {
+    if let Some((from, to)) = passed(a.min(b) as i64, a.max(b).ceil() as i64, now_s(), LEAST_S) {
         pick(scope, Period::Exact(from, to), cx);
     }
 }
 
 /// `None` for a time still to come; one too short to show anything is widened around its middle.
-fn passed(from: i64, to: i64, now: i64) -> Option<(i64, i64)> {
+fn passed(from: i64, to: i64, now: i64, least_s: i64) -> Option<(i64, i64)> {
     let to = to.min(now);
     if from >= to {
         return None;
     }
-    if to - from >= LEAST_S {
+    if to - from >= least_s {
         return Some((from, to));
     }
-    let to = ((from + to) / 2 + LEAST_S / 2).min(now);
-    Some((to - LEAST_S, to))
+    let to = ((from + to) / 2 + least_s / 2).min(now);
+    Some((to - least_s, to))
 }
 
 pub fn go_live(scope: Scope, cx: &mut App) {
@@ -380,7 +407,10 @@ pub fn leave_exact(tab: Tab, view: View, cx: &mut App) -> bool {
     if dropped(cx).is_some() {
         return true;
     }
-    let exact: Vec<Scope> = Scope::at(tab, view).filter(|&s| !period(s, cx).live()).collect();
+    // Logs and Security have presets that are exact times to the others, which Escape never took back there
+    let exact: Vec<Scope> = Scope::at(tab, view)
+        .filter(|&s| !matches!(s, Scope::Logs | Scope::Security) && !period(s, cx).live())
+        .collect();
     for &scope in &exact {
         go_live(scope, cx);
     }
@@ -411,6 +441,13 @@ fn read_limits(cx: &mut App) {
     .detach();
 }
 
+/// Said where the range asked for is shorter than any a screen offers.
+pub fn shortest(scope: Scope, least: Range, cx: &App) -> Option<Div> {
+    let short = matches!(period(scope, cx), Period::Last(r) if r.span_s() < least.span_s());
+    let text = format!("{} is the shortest here", least.label());
+    short.then(|| caption(text, cx).text_color(theme(cx).text_secondary))
+}
+
 /// Said where a screen has nothing, or not all, for the range because it is no longer kept.
 pub fn not_kept(scope: Scope, cx: &App) -> Option<Div> {
     let defaults = Retention::default();
@@ -432,21 +469,6 @@ fn too_old((what, days): (&str, u32), (from, to): (i64, i64), now: i64) -> Optio
     } else {
         format!("{kept}; the start of this time is older")
     })
-}
-
-/// The last range of a screen that takes no part in the shared one.
-#[derive(Default)]
-struct Remembered(HashMap<Tab, Range>);
-
-impl Global for Remembered {}
-
-pub fn remembered(tab: Tab, cx: &App) -> Range {
-    let range = cx.try_global::<Remembered>().and_then(|r| r.0.get(&tab).copied());
-    range.unwrap_or(Range::M30)
-}
-
-pub fn remember(tab: Tab, range: Range, cx: &mut App) {
-    cx.default_global::<Remembered>().0.insert(tab, range);
 }
 
 #[cfg(test)]
@@ -572,10 +594,10 @@ mod tests {
 
     #[test]
     fn a_time_still_to_come_is_refused_and_one_too_short_is_widened() {
-        assert_eq!(passed(100, 900, 500), Some((100, 500)), "as far as it has passed");
-        assert_eq!(passed(600, 900, 500), None);
-        assert_eq!(passed(200, 210, 5000), Some((175, 235)));
-        assert_eq!(passed(490, 500, 500), Some((440, 500)), "never past now");
+        assert_eq!(passed(100, 900, 500, LEAST_S), Some((100, 500)), "as far as it has passed");
+        assert_eq!(passed(600, 900, 500, LEAST_S), None);
+        assert_eq!(passed(200, 210, 5000, LEAST_S), Some((175, 235)));
+        assert_eq!(passed(490, 500, 500, LEAST_S), Some((440, 500)), "never past now");
     }
 
     #[test]
