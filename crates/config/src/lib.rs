@@ -95,6 +95,8 @@ pub struct Alerts {
     pub drive_health: bool,
     pub drive_temp: bool,
     pub new_port: bool,
+    pub app_crash: AppCrash,
+    pub power_loss: bool,
     /// Mount points or block devices.
     pub mute: Vec<String>,
     #[serde(deserialize_with = "rules")]
@@ -111,8 +113,50 @@ impl Default for Alerts {
             drive_health: true,
             drive_temp: true,
             new_port: false,
+            app_crash: AppCrash::On,
+            power_loss: true,
             mute: Vec::new(),
             custom: BTreeMap::new(),
+        }
+    }
+}
+
+/// `true`, `false` or `"always"` in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Switch", into = "Switch")]
+pub enum AppCrash {
+    Off,
+    /// Not where another program of the desktop tells of crashes.
+    On,
+    Always,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Switch {
+    Is(bool),
+    Named(String),
+}
+
+impl TryFrom<Switch> for AppCrash {
+    type Error = &'static str;
+
+    fn try_from(switch: Switch) -> Result<Self, Self::Error> {
+        match switch {
+            Switch::Is(false) => Ok(Self::Off),
+            Switch::Is(true) => Ok(Self::On),
+            Switch::Named(name) if name == "always" => Ok(Self::Always),
+            Switch::Named(_) => Err("app_crash must be true, false or \"always\""),
+        }
+    }
+}
+
+impl From<AppCrash> for Switch {
+    fn from(crash: AppCrash) -> Self {
+        match crash {
+            AppCrash::Off => Self::Is(false),
+            AppCrash::On => Self::Is(true),
+            AppCrash::Always => Self::Named("always".into()),
         }
     }
 }
@@ -446,12 +490,34 @@ mod tests {
         let a = Config::parse("").unwrap().alerts;
         assert!(a.enabled && a.disk_space && a.memory && a.oom && a.drive_health && a.drive_temp);
         assert!(!a.new_port, "a file from before the rule must not start sending it");
+        assert!(a.power_loss && a.app_crash == AppCrash::On);
         let a = Config::parse("[alerts]\nmemory = false\nmute = [\"/mnt/a\"]")
             .unwrap()
             .alerts;
         assert!(!a.memory && a.disk_space);
         assert_eq!(a.mute, ["/mnt/a"]);
         assert!(Config::parse("[alerts]\ndisk = false").is_err());
+    }
+
+    #[test]
+    fn crash_notices_are_on_off_or_always_and_nothing_else() {
+        // a misspelt "always" read as on would keep someone waiting for notices that never come
+        let read = |value: &str| Config::parse(&format!("[alerts]\napp_crash = {value}")).map(|c| c.alerts);
+        for (value, means) in [
+            ("true", AppCrash::On),
+            ("false", AppCrash::Off),
+            ("\"always\"", AppCrash::Always),
+        ] {
+            let alerts = read(value).unwrap();
+            assert_eq!(alerts.app_crash, means);
+            let written = toml::to_string(&alerts).unwrap();
+            assert!(written.contains(&format!("app_crash = {value}\n")), "{written}");
+        }
+        for bad in ["\"Always\"", "\"true\"", "1"] {
+            read(bad).unwrap_err();
+        }
+        let e = format!("{:#}", read("\"allways\"").unwrap_err());
+        assert!(e.contains("true, false or \"always\""), "{e}");
     }
 
     #[test]

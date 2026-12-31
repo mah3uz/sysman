@@ -51,3 +51,25 @@ pub struct Entry {
     /// Critical alerts are held back too.
     pub critical: bool,
 }
+
+/// Whether crashes of apps are told; `app_crash` in the answer to `quiet_list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppCrash {
+    pub state: CrashState,
+    /// The other program that tells of crashes, as a person knows it.
+    pub by: Option<String>,
+    /// How that is known, or why crashes cannot be seen.
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrashState {
+    Told,
+    /// `by` tells already.
+    Quiet,
+    /// Switched off, by itself or with all alerts.
+    Off,
+    /// The system does not log crashes where sysman reads them.
+    Unseen,
+}
