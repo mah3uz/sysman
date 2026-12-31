@@ -784,7 +784,8 @@ impl TrendChart {
             }
         });
         window.paint_quad(outline(plot, ink.border, BorderStyle::Solid).border_widths(px(0.5)));
-        if let Some(words) = self.empty.filter(|_| built.over.is_empty() && built.dots.is_empty()) {
+        let empty = self.empty.filter(|_| built.over.is_empty() && built.dots.is_empty());
+        if let Some(words) = empty {
             let line = shape(window, &ink.font, words.into(), ink.caption, ink.secondary);
             let centre = plot.center();
             paint_text(
@@ -795,14 +796,15 @@ impl TrendChart {
             );
         }
 
-        for (y, label) in &built.y_ticks {
+        for (y, label) in built.y_ticks.iter().filter(|_| empty.is_none()) {
             let line = shape(window, &ink.font, label.clone(), ink.axis, ink.secondary);
             let origin = point(plot.left() - px(6.) - line.width, *y - LABEL_LINE / 2.);
             paint_text(window, cx, &line, origin);
         }
         for (x, label) in &built.x_ticks {
             let line = shape(window, &ink.font, label.clone(), ink.axis, ink.secondary);
-            let origin = point(*x - line.width / 2., plot.bottom() + px(3.));
+            let left = (*x - line.width / 2.).min(plot.right() - line.width).max(plot.left());
+            let origin = point(left, plot.bottom() + px(3.));
             paint_text(window, cx, &line, origin);
         }
         for (y, label, color) in &built.rule_labels {
@@ -1130,7 +1132,73 @@ impl RenderOnce for TrendChart {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::ui::theme::{self, Appearance, TextSize};
+    use crate::ui::widgets::range::period;
+
+    /// A chart of the seconds 1000 to 2000 over the whole window.
+    struct Alone(Rc<RefCell<ChartState>>);
+
+    impl Render for Alone {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TrendChart::new(self.0.clone(), 0, (1000., 2000.), 10., 25.).picks(Scope::Disk)
+        }
+    }
+
+    fn alone(cx: &mut TestAppContext) -> (Bounds<Pixels>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::install(Appearance::Dark, TextSize::default(), cx);
+        });
+        let state = Rc::new(RefCell::new(ChartState::default()));
+        let (_, cx) = cx.add_window_view(|_, _| Alone(state.clone()));
+        cx.run_until_parked();
+        let plot = state.borrow().built.as_ref().expect("the chart was drawn").plot;
+        (plot, cx)
+    }
+
+    fn drag_across(plot: Bounds<Pixels>, (a, b): (f32, f32), cx: &mut VisualTestContext) {
+        let at = |f: f32| point(plot.left() + plot.size.width * f, plot.center().y);
+        cx.simulate_mouse_down(at(a), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(b), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn dragging_over_a_chart_shows_the_time_dragged_out_on_every_linked_screen(cx: &mut TestAppContext) {
+        let (plot, cx) = alone(cx);
+        drag_across(plot, (0.75, 0.25), cx);
+        cx.update(|_, cx| {
+            assert!(
+                period(Scope::Disk, cx).live(),
+                "nothing changes until the button comes up"
+            )
+        });
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| {
+            let Period::Exact(from, to) = period(Scope::Disk, cx) else {
+                panic!("a drag leaves live");
+            };
+            assert!(
+                (from - 1250).abs() <= 1 && (to - 1750).abs() <= 1,
+                "{from} to {to}, though dragged leftwards"
+            );
+            assert_eq!(period(Scope::Dashboard, cx), Period::Exact(from, to));
+        });
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_chart_is_not_a_drag_and_escape_takes_one_back(cx: &mut TestAppContext) {
+        let (plot, cx) = alone(cx);
+        drag_across(plot, (0.5, 0.5), cx);
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| assert_eq!(period(Scope::Disk, cx), Period::Last(range::Range::H1)));
+        drag_across(plot, (0.2, 0.8), cx);
+        cx.update(|_, cx| assert!(range::leave_exact(Tab::Disk, View::Main, cx)));
+        cx.simulate_mouse_up(plot.center(), MouseButton::Left, Modifiers::default());
+        cx.update(|_, cx| assert_eq!(period(Scope::Disk, cx), Period::Last(range::Range::H1)));
+    }
 
     /// Deterministic pseudo-random values, so a failure reproduces.
     fn noise(seed: &mut u64) -> f32 {

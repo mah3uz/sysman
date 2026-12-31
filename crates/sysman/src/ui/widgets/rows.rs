@@ -77,7 +77,11 @@ pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
     ("end", ListKey::Step(isize::MAX), "Last row"),
     ("enter", ListKey::Open, "Open the details"),
     ("ctrl-c", ListKey::Copy, "Copy the row"),
-    ("escape", ListKey::Close, "Back to the list, then unselect"),
+    (
+        "escape",
+        ListKey::Close,
+        "Back to the list, unselect, then leave an exact time",
+    ),
 ];
 
 pub fn list_key(e: &KeyDownEvent) -> Option<ListKey> {

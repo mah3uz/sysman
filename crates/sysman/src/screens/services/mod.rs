@@ -511,7 +511,7 @@ impl Services {
             Some((.., Err(e))) => format!("Past failures could not be read: {e}"),
             Some((.., Ok(None))) => "This collector is too old to record failures; restart it after the update".into(),
             Some((.., Ok(Some(f)))) => match f.len() {
-                0 => format!("No unit failed {within}"),
+                0 => format!("No failure was recorded {within}"),
                 1 => format!("1 unit failed {within}"),
                 n if n > LANES => format!("{n} units failed {within}, the latest {LANES} shown"),
                 n => format!("{n} units failed {within}"),

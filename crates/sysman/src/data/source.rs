@@ -250,6 +250,18 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_is_over_gets_nothing_of_what_was_measured_after_it() {
+        let source = Source::new(vec!["/a".into()], Combine::Sum);
+        let mut live = Live::default();
+        for i in 0..60 {
+            live.apply(sample(f64::from(i) * 2., &[("/a", 1.)]));
+        }
+        let merged = source.top_up(&[], &live, (30, 60), 15);
+        assert_eq!(merged.iter().map(|b| b.t).collect::<Vec<_>>(), [30, 45, 60]);
+        assert_eq!(merged[2].max, 1., "its last second is part of it");
+    }
+
+    #[test]
     fn without_live_data_history_is_returned_whole() {
         let source = Source::new(vec!["/a".into()], Combine::Sum);
         let stored = [bucket(0, 1.), bucket(15, 2.)];

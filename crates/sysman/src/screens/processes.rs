@@ -2176,11 +2176,16 @@ impl Processes {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
+                    .gap_x(rem_px(10.))
+                    .gap_y(rem_px(6.))
                     .children(views::switch(Tab::Processes, cx))
+                    .child(caption(cores_label, cx))
                     .child(div().flex_1())
-                    .child(caption(cores_label, cx)),
+                    .child(range_picker(Scope::Processes)),
             )
+            .children(not_kept(Scope::Processes, cx))
             .child(
                 div()
                     .flex()

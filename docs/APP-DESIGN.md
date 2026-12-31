@@ -149,6 +149,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
 | Totals above a list | `tally::tallies` holding `tally`s: a number, what it counts, and a dot in the colour the list gives it |
+| The time a screen shows | `range::range_picker(scope)`, with `range::not_kept(scope)` near it, and `range::period(scope)` for the time itself; `Ranges` is what to observe. See *Time range* under Charts |
 | Keys of a list | `rows::list_key` and `rows::step`, or `table::step` for a table: one row, a page, first and last; Enter opens the details, Ctrl+C copies, Escape clears. `rows::LIST_KEYS` is the one list of them |
 | A control that Tab stops at and the library does not draw | `ring::ring`, and `ring::field_ring` for a field with a border of its own; the library's own have one |
 | A view of the Services tab | `screens/services/frame.rs`: `Frame` holds the rows, search field, both panes and the list's focus; `Framed` gives the toolbar's start, the panes and the layout around them, the list's keys and the details button |
@@ -204,6 +205,22 @@ One `TrendChart` element used everywhere:
 - `compact_axis` for small charts side by side. A tooltip never starts left of
   its plot, and an event's text may have a second line for its reason.
 
+**Time range.** One `Period` for the whole session: the last 5 min to 7 days, live, or an exact from–to. A `Scope` is a
+place with a picker of its own; Processes and Services have two, one for their inspector.
+- The mark at the start of a picker says whether its place is linked to the shared time, which it is until someone
+  unlinks it. Unlinked, it keeps its own. Before anything is picked, Services opens on 24 hr, Disk on 1 hr and the rest
+  on 30 min.
+- The calendar opens a form for an exact time, read by the same parser as the one in Logs. While one is shown the picker
+  holds "Live" and the time in place of the presets. "Live" or Escape goes back to the preset from before.
+- `TrendChart::picks(scope)` makes dragging across a chart pick the time. The band shows on every chart of that scope;
+  Escape while dragging takes it back.
+- A link that names a range sets it, in the shared time or in the place's own if it is unlinked.
+- `Period::bounds` is what to read from the history, `span` what the axis covers, `due` when to read again. An exact
+  time stands still and is read again only until all of it has been written. Live rings are cut at its end.
+- `not_kept` says when the time is older than the collector keeps, with the limit from its settings.
+  `TrendChart::reading` tells "Reading…" from "Nothing was recorded in this time"; neither is a line at zero.
+- Findings, Explorer, Connections and Logs keep a time of their own.
+
 Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap and energy flow are separate small elements.
 
@@ -223,8 +240,7 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 
 ### 6.1 Dashboard
 - Header: CPU model; "16 cores · 32 threads · 2 CCDs · 128 GB"; uptime and boot
-  time. Range picker 5 min / 30 min / 1 hr / 6 hr / 24 hr / 7 day, remembered
-  per tab.
+  time. Range picker (*Time range*, above).
 - Under the header, one line that answers "is everything all right?" from
   `data/now.rs`: failed units, active alerts, memory pressure within the last 15
   minutes that was Critical or stayed at Warning for a minute, programs killed for lack of
@@ -766,7 +782,7 @@ screen is `screens/services/`.
   Run by, each with counts. The list opens on services, and a failed unit of
   any kind is always among them. The devices and mounts a user's manager
   repeats are listed once.
-- *Failures strip*: 6 hr, 24 hr or 7 day, a track for each of the latest four
+- *Failures strip*: 24 hr unless another time is picked, a track for each of the latest four
   units that failed or kept restarting, from the recorded events. A click
   selects the unit.
 - *List*: what failed first, then starting, running, done and the rest. Columns
