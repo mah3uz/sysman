@@ -11,7 +11,8 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::cards::{Part, detail, more_after, title};
-use super::{Help, Open, question};
+use super::written::looked_again;
+use super::{Help, Open};
 use crate::charts::format;
 use crate::data::agent::State as Went;
 use crate::data::assist::{Body, How, Item, Matter, Notice, OwnFiles, State, StepItem, Written};
@@ -30,6 +31,11 @@ use crate::ui::widgets::text::{body, body_said, caption_said, footnote_said};
 
 const FIELD_RADIUS: gpui::Rems = rem_px(8.);
 const MOST_ROWS: usize = 8;
+pub(super) const YOU_ENDED: &str = "You ended the talk";
+
+pub(super) fn first_sent(name: &str) -> String {
+    format!("Sent the first message to {name}")
+}
 
 impl Help {
     pub(super) fn words(&self, key: u64, piece: &Range<usize>, cx: &Context<Self>) -> AnyElement {
@@ -61,14 +67,7 @@ impl Help {
                 let notice = notice.clone();
                 self.told(key, &notice, cx)
             }
-            Body::Found(answer) => {
-                let said = answer.causes.first().map_or_else(
-                    || question::said(answer).title,
-                    |cause| format!("{} {}.", cause.sentence, cause.sure.words()),
-                );
-                let said = format!("sysman looked again. {said}");
-                note(IconName::Search, None, said, cx).into_any_element()
-            }
+            Body::Found(answer) => note(IconName::Search, None, looked_again(answer), cx).into_any_element(),
             Body::Sent { .. } => {
                 let (own, added) = talking.parts(item);
                 let first = talking.is_first(item);
@@ -87,7 +86,7 @@ impl Help {
     fn sent(&self, key: u64, first: bool, own: String, added: String, name: &str, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let (label, all) = match (first, own.is_empty()) {
-            (true, _) => (format!("Sent the first message to {name}"), own.clone()),
+            (true, _) => (first_sent(name), own.clone()),
             (_, true) => (format!("Told {name} how it went"), added),
             _ => (format!("With it, {name} was told how it went"), added),
         };
@@ -275,7 +274,7 @@ impl Help {
         let (title, text) = match &ending.notice {
             Some(n) => (n.title.clone(), n.text.clone()),
             None => (
-                "You ended the talk".to_owned(),
+                YOU_ENDED.to_owned(),
                 format!("{name} has ended. What was found stays here until you ask something new."),
             ),
         };
@@ -383,12 +382,9 @@ impl Help {
 
     /// Who runs, what that takes, and the way to end it.
     pub(super) fn running(&self, cx: &Context<Self>) -> Option<Div> {
-        let talking = self
-            .assistant
-            .read(cx)
-            .talking
-            .as_ref()
-            .filter(|t| t.ending().is_none())?;
+        let assistant = self.assistant.read(cx);
+        let talking = assistant.talking_anywhere().filter(|t| t.ending().is_none())?;
+        let elsewhere = assistant.talking.is_none();
         let t = theme(cx);
         let name = &talking.assist.name;
         let used = talking.used.map(|used| {
@@ -408,6 +404,21 @@ impl Help {
         let end = action("help-end", IconName::CircleStop, "End the talk")
             .debug_selector(|| "help-end".into())
             .on_click(cx.listener(|this, _, _, cx| this.end(cx)));
+        let there = action("help-elsewhere", IconName::ArrowRight, "Show it")
+            .debug_selector(|| "help-elsewhere".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.wants_keys = true;
+                this.assistant.update(cx, |a, cx| {
+                    if let Some(id) = a.at_work().map(|(id, _)| id.to_owned()) {
+                        a.show(&id, cx);
+                    }
+                });
+            }));
+        let what = match elsewhere {
+            true if talking.has_open_card() => format!("{name} waits for your answer in another conversation"),
+            true => format!("{name} is running in another conversation"),
+            false => format!("{name} is running"),
+        };
         Some(
             div()
                 .flex()
@@ -417,10 +428,13 @@ impl Help {
                 .gap(rem_px(6.))
                 .child(dot(t.green, 6.))
                 .children(card)
-                .child(footnote_said(format!("{name} is running"), cx).text_color(t.text))
-                .children(used.map(|used| caption_said(used, cx).font_features(t.numbers.clone())))
+                .child(footnote_said(what, cx).text_color(t.text))
+                .children(
+                    used.filter(|_| !elsewhere)
+                        .map(|used| caption_said(used, cx).font_features(t.numbers.clone())),
+                )
                 .child(div().flex_1())
-                .child(end),
+                .child(if elsewhere { there } else { end }),
         )
     }
 
@@ -581,7 +595,7 @@ impl Help {
             },
             State::Ended(ending) => match &ending.notice {
                 Some(n) => format!("{}. {}", n.title, n.text),
-                None => "You ended the talk".into(),
+                None => YOU_ENDED.into(),
             },
         })
     }

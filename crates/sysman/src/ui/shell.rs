@@ -476,6 +476,11 @@ fn view_for(link: &Link, view: View) -> View {
     }
 }
 
+/// A choice, and not how something looks: a history that was turned off stays off.
+fn outlasts_reset(key: &str) -> bool {
+    key.starts_with("app.") || key.starts_with("display.") || key == "ask.history"
+}
+
 impl Shell {
     pub fn new(open: Option<(Tab, View, Link)>, cx: &mut Context<Self>) -> Self {
         let navigator = Navigator(cx.weak_entity());
@@ -591,7 +596,7 @@ impl Shell {
     /// Forgets sidebar widths, column choices and the like; the open tab is rebuilt to show the defaults.
     pub fn reset_layout(&mut self, cx: &mut Context<Self>) {
         if let Ok(mut p) = prefs().lock() {
-            p.retain(|key| key.starts_with("app.") || key.starts_with("display."));
+            p.retain(outlasts_reset);
         }
         self.active = mount(self.tab, None, &Link::default(), &self.live, &self.feed, cx);
         self.unfocused = true;
@@ -1470,6 +1475,16 @@ mod tests {
         let all = crate::ui::widgets::met(cx);
         let found = all.iter().find(|e| e.label() == Some(label));
         found.map(|e| e.bounds().center())
+    }
+
+    // Nothing would tell the user that what they ask is kept again.
+    #[test]
+    fn a_reset_of_the_layout_turns_no_history_on_again() {
+        crate::data::asks::set_on(true);
+        let kept: Option<bool> = prefs().lock().unwrap().get("ask.history");
+        assert_eq!(kept, Some(true), "it is kept under another name now");
+        assert!(outlasts_reset("ask.history"));
+        assert!(!outlasts_reset("ask.left"), "the width of the sidebar is layout");
     }
 
     #[gpui::test]

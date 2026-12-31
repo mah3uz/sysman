@@ -5,7 +5,7 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_base::TestSupportExt as _;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -16,7 +16,7 @@ use super::model::{self, SavedFilter, SavedRange, Span, thousands};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, remove, sidebar_list};
+use crate::ui::widgets::sidebar_list::{group, item, item_count, item_note, more, naming, remove, sidebar_list};
 
 const RECENT_BOOTS: usize = 5;
 const RAIL: f32 = 16.;
@@ -319,19 +319,7 @@ impl Logs {
             })
             .collect();
         match &self.naming {
-            Some(input) => out.push(
-                div()
-                    .h(rem_px(26.))
-                    .flex()
-                    .items_center()
-                    .px(rem_px(4.))
-                    .rounded(rem_px(6.))
-                    .border_1()
-                    .border_color(t.blue.opacity(0.6))
-                    .bg(t.window)
-                    .child(Input::new(input).appearance(false).xsmall())
-                    .into_any_element(),
-            ),
+            Some(input) => out.push(naming(input, cx).into_any_element()),
             None => {
                 let can = !self.text.trim().is_empty();
                 out.push(

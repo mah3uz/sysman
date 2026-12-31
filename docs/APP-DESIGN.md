@@ -214,9 +214,10 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | For | Use |
 | --- | --- |
 | The bar across the top of a screen | `toolbar::toolbar`: the view switch first, then `sidebar_button`, `search_field` with its filter chips, actions, and `inspector_button` last. `status_bar` is the line at the foot of one |
-| Side panes | `sidebar::Sidebar`, which keeps the width and the open state |
+| Side panes | `sidebar::Sidebar`, which keeps the width and the open state; `closed_at_first` for one that is only in the way until it was asked for |
 | What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
-| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer |
+| Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer. `pane` is the ground where not all of it scrolls, `naming` the field in place of an item while its name is typed |
+| A long list in a left pane | `sidebar_list::listed` lines under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/help/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
@@ -810,6 +811,17 @@ name. None found is a calm sentence, not a fault.
   or closing the window asks first while a card waits or a command runs. Another
   tab does not end the talk: `help/assistant.rs` holds it, and the screen depends
   on nothing around it.
+
+*Earlier conversations* are in a sidebar on the left, `help/history.rs`, in the
+tab and in the small window, where it starts closed and lies over the talk until
+one is chosen. From the top: "New question" (the toolbar has it only while the
+sidebar is closed), a search in titles and all texts, then the titles under Today,
+Yesterday, Previous 7 days and Older. A line is only its title; the one shown is
+highlighted, and a dot, grey or blue, says that an assistant works in it or waits
+for an answer. Rename and Delete are in a menu: the button of the line under the
+pointer or with the keys, a right click, or F2 and Delete. Files are read off the
+UI thread. When no history is kept, or a file can't be read, a line at the foot
+says so. "/" and Ctrl+F still go to the question, not to this search.
 
 **Cases** lists the problems kept in `data/cases.rs`, one file each, newest first,
 with what helped and how it ended; the sidebar shows one whole. "Keep as a case"

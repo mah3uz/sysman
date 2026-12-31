@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Global, PathPromptOptions, SharedString, Task};
 
 use super::asking::Asking;
+use super::kept::{Aside, Desk, EVERY};
 use super::tray::{self, Source, Tray};
-use super::{Asked, AtWork, POLL, Question, Reply};
+use super::{Asked, AtWork, POLL, Question, Reply, so_far, written};
 use crate::data::agent::{Message, Use};
+use crate::data::asks::{self, Ask, FILE_MAX, Line};
 use crate::data::assist::{
     self, Assist, Attachment, Attachments, Body, Card, CardState, Choice, Ending, Item, MOST_FILES, Matter, Notice,
     Portal, State, also_sent, first_message, take_screenshot,
@@ -23,17 +25,24 @@ const METER: Duration = Duration::from_secs(2);
 pub type Starter = Box<dyn Fn(&Choice, &str, Attachments, Start) -> Result<Assist, Notice>>;
 
 /// What is about to be sent, to be read and changed. Nothing runs yet.
+#[derive(Clone)]
 pub struct Offer {
     pub choice: Choice,
     pub message: String,
     pub also: String,
     pub log_lines: usize,
+    /// Something was said in this conversation before what is asked now.
+    pub so_far: bool,
+    /// What sysman found just now is in it.
+    pub found: bool,
     about: Start,
+    /// When it was asked.
+    of: u64,
     pub problem: Option<Notice>,
 }
 
 impl Offer {
-    fn of(mut first: String, choice: Choice, about: Start) -> Self {
+    fn of(mut first: String, choice: Choice, about: Start, of: u64) -> Self {
         let also = first.split_off(also_sent(&first));
         let log = also.rsplit_once("the log of this computer").map_or("", |(_, log)| log);
         Self {
@@ -41,8 +50,22 @@ impl Offer {
             message: first.trim_end().to_owned(),
             log_lines: log.lines().filter(|l| l.starts_with("| ")).count(),
             also,
+            so_far: false,
+            found: true,
             about,
+            of,
             problem: None,
+        }
+    }
+
+    /// Between the rules and what sysman found now, so that the newest is read last.
+    fn with_so_far(self, said: String) -> Self {
+        let rules = so_far::rules().len();
+        let (rules, found) = self.also.split_at(rules.min(self.also.len()));
+        Self {
+            also: format!("{rules}{said}{found}"),
+            so_far: true,
+            ..self
         }
     }
 
@@ -65,7 +88,11 @@ pub struct Used {
 
 pub struct Talking {
     pub assist: Assist,
-    pub first: String,
+    /// The question that it began with.
+    pub of: u64,
+    /// What was read before it was sent.
+    offer: Offer,
+    first: String,
     first_files: Attachments,
     /// When each item was first seen here.
     at_us: HashMap<u64, u64>,
@@ -78,9 +105,16 @@ pub struct Talking {
     pub used: Option<Used>,
     /// It ended while a card waited for an answer.
     pub left_waiting: bool,
-    choice: Choice,
-    about: Start,
     second: u64,
+    /// What is kept of each item, also of those that were let go.
+    lines: BTreeMap<u64, Line>,
+    /// Where these stand among all that was said after the question.
+    from: usize,
+    count: usize,
+    unsaved: bool,
+    saved_at: Instant,
+    /// Nothing of it goes on: what still waits or runs was ended.
+    pub is_over: bool,
 }
 
 impl Talking {
@@ -126,11 +160,69 @@ impl Talking {
         let runs = |card: &Card| matches!(card.state, CardState::Taking | CardState::Running(_));
         if self.cards().any(runs) {
             Some("A command that you allowed is still running. It is ended too, and a part of it may have been done.")
-        } else if self.open_cards().next().is_some() {
+        } else if self.has_open_card() {
             Some("A question is still waiting for your answer. It is closed, and nothing of it is done.")
         } else {
             None
         }
+    }
+
+    pub fn has_open_card(&self) -> bool {
+        self.open_cards().next().is_some()
+    }
+
+    /// Where what it said begins among all that was said after the question.
+    pub fn first_line(&self) -> usize {
+        self.from
+    }
+
+    fn line(&self, item: &Item) -> Option<Line> {
+        // without a record of how much of it the user wrote, none of it is taken for that
+        let own = match self.is_first(item) {
+            true => &self.offer.message,
+            false => self.own.get(&item.key).map_or("", |_| self.parts(item).0),
+        };
+        let (by, text) = written::line(item, own, &self.assist.name, self.is_over)?;
+        let at_us = self.at_us(item.key);
+        Some(Line { by, text, at_us })
+    }
+
+    /// False when there is more than one file holds.
+    pub fn write_down(&mut self, ask: &mut Ask) -> bool {
+        let is_said = |item: &Item| matches!(item.body, Body::Words(_) | Body::Step(_) | Body::Card(_));
+        if self.lines.is_empty() && !self.assist.items().any(is_said) {
+            return true;
+        }
+        let fits = self.lines.values().map(|line| line.text.len()).sum::<usize>() < FILE_MAX;
+        if fits {
+            let lines = self
+                .assist
+                .items()
+                .filter_map(|item| Some((item.key, self.line(item)?)));
+            let lines: Vec<_> = lines.collect();
+            self.lines.extend(lines);
+            if let Some(text) = self.ending().map(written::ending)
+                && !self.lines.contains_key(&u64::MAX)
+            {
+                let (by, at_us) = (asks::By::Sysman, now_us());
+                self.lines.insert(u64::MAX, Line { by, text, at_us });
+            }
+        }
+        let end = ask.talk.len().min(self.from + self.count);
+        ask.talk.splice(self.from.min(end)..end, self.lines.values().cloned());
+        self.count = self.lines.len();
+        ask.assistant = Some(self.assist.name.clone());
+        fits
+    }
+
+    /// Since when `EVERY` counts begins with each save.
+    fn is_to_be_saved(&mut self, fresh: bool, stopped: bool, now: Instant) -> bool {
+        self.unsaved |= fresh;
+        let due = self.unsaved && (stopped || now.saturating_duration_since(self.saved_at) >= EVERY);
+        if due {
+            (self.unsaved, self.saved_at) = (false, now);
+        }
+        due
     }
 
     /// All that the assistant wrote, for a report.
@@ -179,7 +271,7 @@ impl Talking {
 
     /// True when there is something new to draw.
     fn tick(&mut self) -> bool {
-        let (waited, alive) = (self.open_cards().next().is_some(), self.ending().is_none());
+        let (waited, alive) = (self.has_open_card(), self.ending().is_none());
         let mut fresh = self.assist.poll();
         if fresh {
             self.stamp();
@@ -213,15 +305,27 @@ pub struct Assistant {
     /// Which of them said that they look at pictures.
     sees: HashMap<&'static str, bool>,
     /// The small pictures of all files that are shown, by where their bytes are.
-    small: HashMap<usize, Entity<Picture>>,
+    pub(super) small: HashMap<usize, Entity<Picture>>,
     pub portal: Arc<dyn Portal + Send + Sync>,
     /// `None` until the desktop was asked whether it takes screenshots.
     pub camera: Option<bool>,
-    shot: Option<Task<()>>,
+    pub(super) shot: Option<Task<()>>,
     /// Another one after each change of the talk.
     pub revision: u64,
-    _poll: Option<Task<()>>,
-    _meter: Option<Task<()>>,
+    pub(super) _poll: Option<Task<()>>,
+    pub(super) _meter: Option<Task<()>>,
+    /// Conversations of this session that are not on the page. In all of them only one assistant runs.
+    pub(super) aside: Vec<Aside>,
+    /// Another one with each other conversation on the page.
+    pub turn: u64,
+    pub(super) desk: Desk,
+    pub(super) opening: Option<String>,
+    pub(super) changes: u64,
+    /// What could not be kept, opened or removed, and what was last said of that by itself.
+    pub trouble: Option<String>,
+    pub(super) told: Option<String>,
+    /// Whether a history is wanted.
+    pub keeps: fn() -> bool,
 }
 
 struct Shared(Entity<Assistant>);
@@ -232,28 +336,39 @@ pub fn assistant(cx: &mut App) -> Entity<Assistant> {
     if let Some(shared) = cx.try_global::<Shared>() {
         return shared.0.clone();
     }
-    let new = cx.new(|_| Assistant {
-        talk: Asking::default(),
-        choices: None,
-        looking: false,
-        // a test must never find or start a real one
-        find: if cfg!(test) { Vec::new } else { assist::choices },
-        start: Box::new(if cfg!(test) {
-            |_, _, _, _| unreachable!("a test starts only its own")
-        } else {
-            Assist::start_with
-        }),
-        offer: None,
-        talking: None,
-        tray: Tray::default(),
-        sees: HashMap::new(),
-        small: HashMap::new(),
-        portal: desktop(),
-        camera: None,
-        shot: None,
-        revision: 0,
-        _poll: None,
-        _meter: None,
+    let new = cx.new(|cx: &mut Context<Assistant>| {
+        cx.on_app_quit(Assistant::quit).detach();
+        Assistant {
+            talk: Asking::default(),
+            choices: None,
+            looking: false,
+            // a test must never find or start a real one
+            find: if cfg!(test) { Vec::new } else { assist::choices },
+            start: Box::new(if cfg!(test) {
+                |_, _, _, _| unreachable!("a test starts only its own")
+            } else {
+                Assist::start_with
+            }),
+            offer: None,
+            talking: None,
+            tray: Tray::default(),
+            sees: HashMap::new(),
+            small: HashMap::new(),
+            portal: desktop(),
+            camera: None,
+            shot: None,
+            revision: 0,
+            _poll: None,
+            _meter: None,
+            aside: vec![],
+            turn: 0,
+            desk: Desk::new(cx),
+            opening: None,
+            changes: 0,
+            trouble: None,
+            told: None,
+            keeps: asks::on,
+        }
     });
     cx.set_global(Shared(new.clone()));
     new
@@ -316,12 +431,23 @@ impl Assistant {
     }
 
     pub fn offer(&mut self, asked: &Asked, cx: &mut Context<Self>) {
-        let (Some(Reply::Cause(answer)), Question::Cause(about)) = (asked.reply.as_deref(), &asked.question) else {
+        let Question::Cause(about) = &asked.question else {
             return;
         };
+        let (first, found) = match asked.reply.as_deref() {
+            Some(Reply::Cause(answer)) => (first_message(&asked.said, answer), true),
+            Some(Reply::Kept) => (so_far::without_answer(&asked.said), false),
+            _ => return,
+        };
         let Some(choice) = self.usable() else { return };
-        let first = first_message(&asked.said, answer);
-        self.offer = Some(Offer::of(first, choice.clone(), about.clone()));
+        let mut offer = Offer::of(first, choice.clone(), about.clone(), asked.at_us);
+        offer.found = found;
+        self.talk.write_down(None);
+        let asks = self.talk.kept.as_ref().map_or(&[][..], |kept| &kept.asks);
+        self.offer = Some(match so_far::quoted(asks, found) {
+            Some(said) => offer.with_so_far(said),
+            None => offer,
+        });
         self.ask_for_camera(cx);
         cx.notify();
     }
@@ -356,10 +482,9 @@ impl Assistant {
         match (self.start)(&offer.choice, &whole, files.clone(), offer.about.clone()) {
             Err(notice) => offer.problem = Some(notice),
             Ok(assist) => {
-                let (choice, about) = (offer.choice.clone(), offer.about.clone());
-                self.offer = None;
+                let offer = offer.clone();
                 self.tray.sent(sees);
-                self.begin(assist, (whole, files), choice, about, cx);
+                self.begin(assist, (whole, files), offer, cx);
             }
         }
         cx.notify();
@@ -369,12 +494,21 @@ impl Assistant {
         &mut self,
         assist: Assist,
         (first, first_files): (String, Attachments),
-        choice: Choice,
-        about: Start,
+        offer: Offer,
         cx: &mut Context<Self>,
     ) {
+        self.end_talking();
+        self.offer = None;
+        self.talk.write_down(None);
+        let ask = self
+            .talk
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.asks.iter().find(|a| a.at_us == offer.of));
         let mut talking = Talking {
             assist,
+            of: offer.of,
+            offer,
             first,
             first_files,
             at_us: HashMap::new(),
@@ -384,9 +518,13 @@ impl Assistant {
             not_sent: None,
             used: None,
             left_waiting: false,
-            choice,
-            about,
             second: 0,
+            lines: BTreeMap::new(),
+            from: ask.map_or(0, |ask| ask.talk.len()),
+            count: 0,
+            unsaved: true,
+            saved_at: cx.background_executor().now(),
+            is_over: false,
         };
         talking.stamp();
         self.talking = Some(talking);
@@ -398,7 +536,7 @@ impl Assistant {
             loop {
                 cx.background_executor().timer(METER).await;
                 let meter = this.update(cx, |this, _| {
-                    let talking = this.talking.as_ref().filter(|t| t.ending().is_none());
+                    let talking = this.any_talking().filter(|t| t.ending().is_none());
                     talking.map(|t| t.assist.meter())
                 });
                 let Ok(Some(meter)) = meter else { return };
@@ -410,7 +548,7 @@ impl Assistant {
                 });
                 before = now;
                 let told = this.update(cx, |this, cx| {
-                    let talking = this.talking.as_mut().filter(|t| t.ending().is_none());
+                    let talking = this.any_talking().filter(|t| t.ending().is_none());
                     if let Some(talking) = talking.filter(|t| used.is_some() && t.used != used) {
                         talking.used = used;
                         cx.notify();
@@ -423,16 +561,31 @@ impl Assistant {
         }));
     }
 
+    /// Also one whose conversation is not on the page.
+    fn any_talking(&mut self) -> Option<&mut Talking> {
+        let aside = self.aside.iter_mut().find_map(|a| a.talking.as_mut());
+        self.talking.as_mut().or(aside)
+    }
+
     fn listen(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let goes_on = this.update(cx, |this, cx| {
-                    let Some(talking) = &mut this.talking else { return false };
+                    let Some(talking) = this.any_talking() else {
+                        return false;
+                    };
+                    let worked = talking.working();
                     let fresh = talking.tick();
                     let goes_on = !talking.assist.over();
+                    let stopped = !goes_on || worked && !talking.working();
+                    let (of, name) = (talking.of, talking.offer.choice.name);
+                    let to_save = talking.is_to_be_saved(fresh, stopped, cx.background_executor().now());
                     if let Some(sees) = talking.assist.takes_pictures() {
-                        this.sees.insert(talking.choice.name, sees);
+                        this.sees.insert(name, sees);
+                    }
+                    if to_save {
+                        this.save_with(of);
                     }
                     if fresh {
                         this.revision += 1;
@@ -487,6 +640,7 @@ impl Assistant {
                 talking.own.insert(*key, own.as_str().len());
             }
             talking.stamp();
+            talking.unsaved = true;
         }
         let sent = talking.not_sent.is_none();
         self.show_files(cx);
@@ -499,7 +653,7 @@ impl Assistant {
         let offered = self.offer.as_ref().map(|o| &o.choice);
         offered.or_else(|| {
             let talking = self.talking.as_ref().filter(|t| t.ending().is_none())?;
-            Some(&talking.choice)
+            Some(&talking.offer.choice)
         })
     }
 
@@ -548,13 +702,15 @@ impl Assistant {
         }
         cx.spawn(async move |this, cx| {
             for (key, source) in queue {
-                let wanted = this.update(cx, |this, _| this.tray.has(key));
+                let wanted = this.update(cx, |this, _| this.tray_with(key).is_some());
                 if !wanted.unwrap_or(false) {
                     continue;
                 }
                 let read = cx.background_executor().spawn(async move { source.read() }).await;
                 let told = this.update(cx, |this, cx| {
-                    this.tray.done(key, read.map(|file| (file, None)));
+                    if let Some(tray) = this.tray_with(key) {
+                        tray.done(key, read.map(|file| (file, None)));
+                    }
                     this.show_files(cx);
                     cx.notify();
                 });
@@ -565,6 +721,12 @@ impl Assistant {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Another conversation may have come on the page while the file was read.
+    fn tray_with(&mut self, key: u64) -> Option<&mut Tray> {
+        let aside = self.aside.iter_mut().map(|a| &mut a.tray);
+        std::iter::once(&mut self.tray).chain(aside).find(|tray| tray.has(key))
     }
 
     /// Offers the file itself when all that was pasted is where it is.
@@ -686,7 +848,7 @@ impl Assistant {
         next
     }
 
-    fn take_back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn take_back(&mut self, cx: &mut Context<Self>) {
         if let Some(talking) = &mut self.talking {
             self.talk.give_back(std::mem::take(&mut talking.back));
             let files = std::mem::take(&mut talking.files_back);
@@ -722,6 +884,7 @@ impl Assistant {
     pub fn change(&mut self, change: impl FnOnce(&mut Assist), cx: &mut Context<Self>) {
         if let Some(talking) = &mut self.talking {
             change(&mut talking.assist);
+            talking.unsaved = true;
             talking.take_back();
             self.take_back(cx);
             cx.notify();
@@ -737,13 +900,16 @@ impl Assistant {
     /// Back to what is sent first, to be read again: nothing starts by itself.
     pub fn again(&mut self, cx: &mut Context<Self>) {
         let Some(talking) = &self.talking else { return };
-        let (first, choice) = (talking.first.clone(), talking.choice.clone());
+        let offer = Offer {
+            problem: None,
+            ..talking.offer.clone()
+        };
         let files = talking
             .first_files
             .iter()
             .filter(|file| !self.tray.files().any(|f| f == *file));
         let files = files.cloned().collect();
-        self.offer = Some(Offer::of(first, choice, talking.about.clone()));
+        self.offer = Some(offer);
         self.tray.put_back(files, || cx.focus_handle());
         self.show_files(cx);
         cx.notify();
@@ -751,7 +917,8 @@ impl Assistant {
 
     /// Ends whatever runs, and forgets it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        (self.offer, self.talking, self._poll, self._meter) = (None, None, None, None);
+        self.end_talking();
+        self.offer = None;
         self.talk.words = SharedString::default();
         self.tray.clear();
         self.shot = None;
@@ -770,20 +937,25 @@ impl Assistant {
 
     /// Who gets what is sent.
     pub fn reader(&self) -> &'static str {
-        let choice = self.talking.as_ref().map(|t| &t.choice);
+        let choice = self.talking.as_ref().map(|t| &t.offer.choice);
         choice.map_or("it", |c| c.maker.unwrap_or(c.name))
     }
 
     pub fn unfinished(&self) -> Option<&'static str> {
-        self.talking.as_ref()?.unfinished()
+        self.talking_anywhere()?.unfinished()
+    }
+
+    pub fn talking_anywhere(&self) -> Option<&Talking> {
+        let aside = self.aside.iter().find_map(|a| a.talking.as_ref());
+        self.talking.as_ref().or(aside)
     }
 
     /// What closing a window would end or leave behind, also while the assistant only works.
-    pub fn at_work(&self) -> Option<AtWork> {
-        let talking = self.talking.as_ref()?;
+    pub fn would_lose(&self) -> Option<AtWork> {
+        let talking = self.talking_anywhere()?;
         let name = &talking.assist.name;
         let (why, now) = match talking.unfinished() {
-            Some(why) if self.open_card().is_some() => (why.into(), "A question still waits for your answer".into()),
+            Some(why) if talking.has_open_card() => (why.into(), "A question still waits for your answer".into()),
             Some(why) => (why.into(), "A command that you allowed is still running".into()),
             None if talking.working() => (
                 format!("{name} is still working. It is ended too, and what it has not said yet is lost.").into(),

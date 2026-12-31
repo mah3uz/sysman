@@ -18,7 +18,12 @@ const CARD_GAP: f32 = 10.;
 
 /// Whether what stands side by side elsewhere goes one under the other.
 pub fn stacked(window: &Window) -> bool {
-    window.viewport_size().width < rem_px(BESIDE).to_pixels(window.rem_size())
+    stacked_in(window.viewport_size().width, window)
+}
+
+/// [`stacked`] for a column beside a side pane, of which [`place`] tells the width.
+pub fn stacked_in(room: Pixels, window: &Window) -> bool {
+    room < rem_px(BESIDE).to_pixels(window.rem_size())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

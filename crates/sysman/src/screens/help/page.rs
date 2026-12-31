@@ -6,11 +6,13 @@ use gpui::{
     ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{COLUMN, Help, Reply, question};
+use super::Asked;
+use super::assistant::Talking;
+use super::{COLUMN, Help, Question, earlier, question};
 use crate::data::assist::{Body, CardState};
 use crate::data::logs::now_us;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::layout::stacked;
+use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::text::{body_said, caption_said};
 
 const WHO: f32 = 64.;
@@ -22,7 +24,12 @@ const PIECE: usize = 2000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Row {
     Start,
+    /// Of when what follows is.
+    Then,
     Asked(usize),
+    /// A piece of what was said after a question, of which only the text is left.
+    Said(usize, usize, Range<usize>),
+    Cut,
     Continue,
     Offer,
     LeftOut,
@@ -118,10 +125,33 @@ impl Help {
         if assistant.talk.asked.is_empty() {
             row(Row::Start, None);
         }
-        for i in 0..assistant.talk.asked.len() {
-            row(Row::Asked(i), None);
-        }
         let talking = assistant.talking.as_ref();
+        let talk = &assistant.talk;
+        if talk.asked.first().is_some_and(Asked::is_text) {
+            row(Row::Then, None);
+        }
+        let oldest = talk.asked.iter().take_while(|a| a.is_text()).count();
+        let cut = talk.kept.as_ref().is_some_and(|kept| kept.cut).then_some(oldest);
+        for (i, asked) in talk.asked.iter().enumerate() {
+            row(Row::Asked(i), None);
+            let lives = talking.filter(|t| t.of == asked.at_us).map(Talking::first_line);
+            let ask = talk.text(i);
+            let lines = ask
+                .iter()
+                .flat_map(|ask| ask.talk.iter().take(lives.unwrap_or(usize::MAX)));
+            let mut last = None;
+            for (n, line) in lines.enumerate() {
+                let says = ask.map(|ask| earlier::who(ask, line.by)).unwrap_or_default();
+                let mut who = (last.as_ref() != Some(&says)).then(|| (says.clone(), line.at_us));
+                for piece in pieces(&line.text) {
+                    row(Row::Said(i, n, piece), who.take());
+                }
+                last = Some(says);
+            }
+            if cut == Some(i + 1) {
+                row(Row::Cut, None);
+            }
+        }
         if let Some(talking) = talking {
             if self.page.pieces.0 != assistant.revision {
                 let long = talking.assist.items().filter_map(|item| match &item.body {
@@ -170,8 +200,8 @@ impl Help {
         if assistant.offer.is_some() {
             row(Row::Offer, None);
         } else if talking.is_none() {
-            let answered = assistant.talk.asked.last().filter(|a| a.done);
-            if answered.is_some_and(|a| matches!(a.reply.as_deref(), Some(Reply::Cause(_)))) {
+            let answered = talk.asked.last().filter(|a| a.done);
+            if answered.is_some_and(|a| matches!(a.question, Question::Cause(_))) {
                 row(Row::Continue, None);
             }
         }
@@ -186,6 +216,10 @@ impl Help {
                 self.page.list.scroll_to_end();
             }
         }
+        if std::mem::take(&mut self.at_end) {
+            self.bring = None;
+            self.page.list.scroll_to_end();
+        }
     }
 
     pub(super) fn row(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -198,6 +232,7 @@ impl Help {
             (Row::Start | Row::Asked(_), _) => 0.,
             _ if who.is_some() => 20.,
             (Row::Words(key, _), Some(Row::Words(before, _))) if key == before => 0.,
+            (Row::Said(i, n, _), Some(Row::Said(before, line, _))) if (i, n) == (before, line) => 0.,
             (Row::Step(_), Some(Row::Step(_))) => 2.,
             _ => 12.,
         };
@@ -205,6 +240,9 @@ impl Help {
         let inner = match &row {
             Row::Start => return div().child(self.start(window, cx)).into_any_element(),
             Row::Asked(i) => return self.entry(*i, window, cx),
+            Row::Then => self.then(cx),
+            Row::Said(i, line, piece) => self.said_then(*i, *line, piece, cx),
+            Row::Cut => self.cut(cx),
             Row::Continue => self.continue_with(cx),
             Row::Offer => self.offered(window, cx),
             Row::LeftOut => caption_said("What came first was left out to save memory.", cx).into_any_element(),
@@ -214,7 +252,7 @@ impl Help {
             Row::Ending => self.ended(cx),
         };
         let alone = self.page.rows.get(i + 1).is_none_or(|next| next.who.is_some());
-        let said = spoken_by(who, inner, stacked(window), alone, cx)
+        let said = spoken_by(who, inner, stacked_in(self.across, window), alone, cx)
             .pt(rem_px(gap))
             .when(last, |d| d.pb(rem_px(20.)));
         div().id(("help-row", i)).child(said).into_any_element()

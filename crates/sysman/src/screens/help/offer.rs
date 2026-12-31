@@ -8,7 +8,7 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
-use super::{Agreed, Asked, Help, Open, Reply};
+use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;
@@ -17,7 +17,7 @@ use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::{actions, facts_card};
-use crate::ui::widgets::layout::stacked;
+use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
@@ -152,7 +152,11 @@ impl Help {
     /// Without the names of people and computers, and with what the assistant wrote.
     pub(super) fn copy_report(&self, cx: &Context<Self>) {
         let asked = self.assistant.read(cx).talk.asked.last();
-        let mut text = asked.and_then(reported).unwrap_or_default();
+        let kept = asked.filter(|a| a.is_text()).and_then(|_| {
+            let talk = &self.assistant.read(cx).talk;
+            talk.text(talk.asked.len() - 1).map(so_far::told)
+        });
+        let mut text = kept.or_else(|| asked.and_then(reported)).unwrap_or_default();
         if let Some(talking) = &self.assistant.read(cx).talking {
             text.push_str(&talking.written());
         }
@@ -231,10 +235,12 @@ impl Help {
         let label = if offer.also.trim().is_empty() {
             "Nothing else is sent".to_owned()
         } else {
-            format!("Also sent: what sysman found, {log}and sysman's rules for {name}")
+            let so_far = if offer.so_far { "the conversation so far, " } else { "" };
+            let found = if offer.found { "what sysman found, " } else { "" };
+            format!("Also sent: {so_far}{found}{log}and sysman's rules for {name}")
         };
         // the label of a button takes one line
-        let narrow = stacked(window);
+        let narrow = stacked_in(self.across, window);
         let (label, below) = match label.split_once(": ").filter(|_| narrow) {
             Some((label, below)) => (label.to_owned(), Some(footnote_said(below.to_owned(), cx))),
             None => (label, None),
@@ -326,7 +332,7 @@ impl Help {
             .debug_selector(|| "help-send-first".into())
             .disabled(!ready)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.assistant.update(cx, |a, cx| a.send(cx));
+                this.leave_talk(Pending::Send, cx);
             }));
         let copy = labelled(
             Button::new("help-copy-first").small().primary(),
@@ -358,6 +364,6 @@ impl Help {
 fn reported(asked: &Asked) -> Option<String> {
     match asked.reply.as_deref()? {
         Reply::Cause(answer) => Some(report(&asked.said, answer)),
-        Reply::Changes(_) => None,
+        Reply::Changes(_) | Reply::Kept => None,
     }
 }

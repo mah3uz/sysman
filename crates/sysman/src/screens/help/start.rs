@@ -30,7 +30,7 @@ use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
-use crate::ui::widgets::layout::stacked;
+use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::now::{checks, explained, reading, verdict};
@@ -345,7 +345,7 @@ impl Help {
             .map(move |(i, often)| if battery && i == last { BATTERY } else { often });
         div()
             .grid()
-            .grid_cols(if stacked(window) { 2 } else { 3 })
+            .grid_cols(if stacked_in(self.across, window) { 2 } else { 3 })
             .gap(rem_px(8.))
             .children(shown.map(|(icon, text)| {
                 button(text, text, cx)

@@ -22,6 +22,7 @@ mod two_windows;
 mod with_assistant;
 mod with_cases;
 mod with_files;
+mod with_history;
 
 macro_rules! machine {
     ($name:literal) => {

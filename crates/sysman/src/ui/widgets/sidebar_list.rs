@@ -1,7 +1,8 @@
 use gpui::{
-    App, Div, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder,
+    App, Div, Entity, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px, transparent_black,
 };
+use gpui_component::input::{Input, InputState};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -10,19 +11,20 @@ use crate::ui::widgets::chip::remove_button;
 use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::text::said;
 
-pub fn sidebar_list(id: &'static str, cx: &App) -> Stateful<Div> {
+/// The ground of a left pane, for one where not all of it scrolls.
+pub fn pane(cx: &App) -> Div {
     let t = theme(cx);
     div()
-        .id(id)
         .size_full()
-        .overflow_y_scroll()
         .flex()
         .flex_col()
-        .px(rem_px(8.))
-        .pb(rem_px(12.))
         .bg(t.panel.opacity(0.5))
         .border_r_1()
         .border_color(t.hairline)
+}
+
+pub fn sidebar_list(id: &'static str, cx: &App) -> Stateful<Div> {
+    pane(cx).id(id).overflow_y_scroll().px(rem_px(8.)).pb(rem_px(12.))
 }
 
 pub fn group(title: &str, cx: &App) -> Div {
@@ -119,9 +121,44 @@ pub fn value_item(
     )
 }
 
-fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
+/// A line of a list that is one stop of Tab as a whole; `reached` is the line its keys are on.
+pub fn listed(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    reached: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let ring = if reached { theme(cx).blue } else { transparent_black() };
+    plain_line(id, selected, cx)
+        .border_1()
+        .mx(px(-1.))
+        .border_color(ring)
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+}
+
+/// The field that stands in place of an item while its name is typed.
+pub fn naming(input: &Entity<InputState>, cx: &App) -> Div {
     let t = theme(cx);
-    let line = div()
+    div()
+        .h(rem_px(26.))
+        .flex()
+        .items_center()
+        .px(rem_px(4.))
+        .rounded(rem_px(6.))
+        .border_1()
+        .border_color(t.blue.opacity(0.6))
+        .bg(t.window)
+        .child(Input::new(input).appearance(false).xsmall())
+}
+
+fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
+    ring(plain_line(id, selected, cx), theme(cx).blue)
+}
+
+fn plain_line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
         .id(gpui::ElementId::Name(id.into()))
         .role(Role::ListBoxOption)
         .aria_selected(selected)
@@ -136,8 +173,7 @@ fn line(id: impl Into<SharedString>, selected: bool, cx: &App) -> Stateful<Div> 
         .text_size(t.caption)
         .cursor_pointer()
         .when(selected, |d| d.bg(t.selection))
-        .when(!selected, |d| d.hover(|d| d.bg(t.card)));
-    ring(line, t.blue)
+        .when(!selected, |d| d.hover(|d| d.bg(t.card)))
 }
 
 /// Takes an item out of the list; seen while the pointer is over `group`, which the item has to be.

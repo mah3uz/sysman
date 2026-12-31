@@ -1,6 +1,7 @@
 use gpui::{Context, Div, ParentElement, Styled, div, prelude::FluentBuilder};
 use gpui_kit_assets::IconName;
 
+use super::answer::UNREAD;
 use super::question::when;
 use super::{Fold, Help};
 use crate::data::cause::{SinceYesterday, Told, told};
@@ -17,7 +18,8 @@ use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::text::{body_said, footnote_said};
 use gpui::StatefulInteractiveElement;
 
-const SHOWN: usize = 100;
+pub(super) const SHOWN: usize = 100;
+pub(super) const FIRST: &str = "Look at these first";
 
 pub fn title(c: &SinceYesterday) -> String {
     let Told { first, rest, settings } = told(c.changes.changes.iter());
@@ -76,6 +78,43 @@ fn subject(subject: Subject) -> &'static str {
     }
 }
 
+pub(super) fn says(change: &Change) -> String {
+    match change.more {
+        0 => change.says(),
+        more => format!("{}, and {more} more", change.says()),
+    }
+}
+
+/// A time that is only known to lie before one is not given as that one.
+pub(super) fn by(change: &Change) -> &'static str {
+    if change.when.to_us - change.when.from_us > 60_000_000 {
+        "by "
+    } else {
+        ""
+    }
+}
+
+pub(super) fn settings_said(settings: usize) -> Option<String> {
+    match settings {
+        0 => None,
+        1 => Some("A settings file in your own folder was changed, most likely by a program itself.".into()),
+        n => Some(format!(
+            "{n} settings files in your own folder were changed, mostly by programs themselves."
+        )),
+    }
+}
+
+pub(super) fn rest_title(all: bool) -> &'static str {
+    if all { "What changed" } else { "Everything else" }
+}
+
+pub(super) fn unread(c: &SinceYesterday) -> Vec<String> {
+    let checked = c.changes.checked.iter();
+    checked
+        .filter_map(|check| Some(format!("{}: {}", subject(check.subject), check.unread.as_ref()?)))
+        .collect()
+}
+
 impl Help {
     pub(super) fn changes(&self, i: usize, c: &SinceYesterday, cx: &mut Context<Self>) -> Div {
         let Told { first, rest, settings } = told(c.changes.changes.iter());
@@ -83,58 +122,26 @@ impl Help {
         let t = theme(cx);
         let row = |(n, change): (usize, &&Change), id: &'static str| {
             let (tab, link) = screen(change);
-            // a time that is only known to lie before one is not given as that one
-            let by = if change.when.to_us - change.when.from_us > 60_000_000 {
-                "by "
-            } else {
-                ""
-            };
-            let more = if change.more > 0 {
-                format!(", and {} more", change.more)
-            } else {
-                String::new()
-            };
-            link_line(
-                (id, n),
-                icon(change.kind),
-                t.text_secondary,
-                format!("{}{more}", change.says()),
-                cx,
-            )
-            .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
-            .child(
-                footnote_said(format!("{by}{}", when(change.when.to_us, c.now_us)), cx)
-                    .flex_shrink_0()
-                    .font_features(t.numbers.clone()),
-            )
+            link_line((id, n), icon(change.kind), t.text_secondary, says(change), cx)
+                .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
+                .child(
+                    footnote_said(format!("{}{}", by(change), when(change.when.to_us, c.now_us)), cx)
+                        .flex_shrink_0()
+                        .font_features(t.numbers.clone()),
+                )
         };
         let lines = || div().flex().flex_col().gap(rem_px(2.)).mx(rem_px(-6.));
         let first_lines = first.iter().take(SHOWN).enumerate().map(|c| row(c, "help-change"));
-        let first_lines =
-            (!first.is_empty()).then(|| part("Look at these first", cx).child(lines().children(first_lines)));
-        let settings = (settings > 0).then(|| {
-            let text = if settings == 1 {
-                "A settings file in your own folder was changed, most likely by a program itself.".to_owned()
-            } else {
-                format!("{settings} settings files in your own folder were changed, mostly by programs themselves.")
-            };
-            bullet(text, cx)
-        });
+        let first_lines = (!first.is_empty()).then(|| part(FIRST, cx).child(lines().children(first_lines)));
+        let settings = settings_said(settings).map(|text| bullet(text, cx));
         let hidden = rest.len().saturating_sub(SHOWN);
         let rest = (!rest.is_empty()).then(|| {
             let whole = lines().children(rest.iter().take(SHOWN).enumerate().map(|c| row(c, "help-change-more")));
-            let whole = part(
-                if first.is_empty() {
-                    "What changed"
-                } else {
-                    "Everything else"
-                },
-                cx,
-            )
-            .child(whole)
-            .when(hidden > 0, |d| {
-                d.child(footnote_said(format!("And {hidden} more, in Logs."), cx))
-            });
+            let whole = part(rest_title(first.is_empty()), cx)
+                .child(whole)
+                .when(hidden > 0, |d| {
+                    d.child(footnote_said(format!("And {hidden} more, in Logs."), cx))
+                });
             // a short list needs no opening
             if first.len() + rest.len() <= 12 {
                 return whole;
@@ -146,9 +153,7 @@ impl Help {
                 .child(line)
                 .when(open, |d| d.child(whole))
         });
-        let unread: Vec<String> = (c.changes.checked.iter())
-            .filter_map(|check| Some(format!("{}: {}", subject(check.subject), check.unread.as_ref()?)))
-            .collect();
+        let unread = unread(c);
         let note = "A fault that began after one of these may come from it. That alone does not prove it.";
         frame(cx)
             .child(headline(IconName::Calendar, Tone::Notice.colour(t), title(c), cx))
@@ -157,7 +162,7 @@ impl Help {
             .children(rest)
             .children(settings)
             .when(!unread.is_empty(), |d| {
-                d.child(part("What could not be read", cx).children(unread.into_iter().map(|u| bullet(u, cx))))
+                d.child(part(UNREAD, cx).children(unread.into_iter().map(|u| bullet(u, cx))))
             })
     }
 }

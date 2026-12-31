@@ -12,7 +12,7 @@ use super::*;
 use crate::data::assist::{Body, CardState, Choice, State, made_up, tests::fake};
 
 pub(super) const LONGEST: Duration = Duration::from_secs(20);
-const TELLS: &str = "asks as it is told";
+pub(super) const TELLS: &str = "asks as it is told";
 
 /// A question with its answer, and an assistant that runs in folders of its own.
 pub(super) struct Scene<'a> {
@@ -46,7 +46,11 @@ impl<'a> Scene<'a> {
     }
 
     /// With the first message replaced by one that tells the fake assistant what to ask for.
-    fn asks(manner: &'static str, call: impl FnOnce(&Path) -> serde_json::Value, cx: &'a mut TestAppContext) -> Self {
+    pub fn asks(
+        manner: &'static str,
+        call: impl FnOnce(&Path) -> serde_json::Value,
+        cx: &'a mut TestAppContext,
+    ) -> Self {
         let mut scene = Self::new(manner, cx);
         click("help-continue", scene.cx);
         let first = call(&scene.folder).to_string();
@@ -152,7 +156,7 @@ pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn runs(command: &str, folder: &Path) -> serde_json::Value {
+pub(super) fn runs(command: &str, folder: &Path) -> serde_json::Value {
     let ran = folder.join("ran");
     json!({
         "toolCallId": "t", "kind": "execute", "title": "Look",
@@ -427,7 +431,7 @@ fn stop_gives_back_what_was_not_sent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_would_lose_an_open_question_asks_first(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
-    click("help-new", scene.cx);
+    open(question("the screen flickers"), scene.cx);
     assert!(scene.cx.update(gpui_component::WindowExt::has_active_dialog));
     assert!(scene.waits(), "it ended before the user agreed");
     scene.cx.simulate_keystrokes("escape");

@@ -147,6 +147,15 @@ pub fn when(us: u64, now_us: u64) -> String {
     }
 }
 
+/// For what is read again later, when “yesterday” is another day.
+pub fn dated(us: u64) -> String {
+    clock((us / 1_000_000) as f64, "%b %-d %H:%M")
+}
+
+pub fn full_day(us: u64) -> String {
+    clock((us / 1_000_000) as f64, "%A, %B %-d, %Y")
+}
+
 pub fn screen(thing: &Thing, label: &str) -> (Tab, Link) {
     match thing {
         Thing::Computer => (Tab::Dashboard, Link::default()),

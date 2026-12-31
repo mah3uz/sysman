@@ -106,6 +106,17 @@ impl Sidebar {
         }
     }
 
+    /// Collapsed until the user opened it for the first time.
+    pub fn closed_at_first(key: &'static str, side: Side, widths: Widths) -> Self {
+        let this = Self::new(key, side, widths);
+        this.unless_known(&prefs().lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn unless_known(mut self, prefs: &Prefs) -> Self {
+        self.collapsed |= prefs.get::<Stored>(self.key).is_none();
+        self
+    }
+
     pub fn or_under(mut self) -> Self {
         self.under = true;
         self
@@ -573,6 +584,22 @@ mod tests {
             (280., false),
             "each side keeps its own state"
         );
+    }
+
+    #[test]
+    fn one_that_starts_closed_stays_open_once_the_user_opened_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::load(dir.path().join("ui.toml"));
+        let small = |prefs: &Prefs| Sidebar::load("ask.small.left", Side::Left, W, prefs).unless_known(prefs);
+        Sidebar::load("ask.left", Side::Left, W, &prefs).save(&mut prefs);
+        let mut left = small(&prefs);
+        assert!(
+            left.collapsed,
+            "the one of the large window is open, which says nothing of this one"
+        );
+        left.collapsed = false;
+        left.save(&mut prefs);
+        assert!(!small(&prefs).collapsed);
     }
 
     #[test]

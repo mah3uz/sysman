@@ -1,9 +1,11 @@
 use gpui::App;
 
 use sysman::data::agent::keep;
+use sysman::data::asks;
 use sysman::data::first_start;
 #[cfg(debug_assertions)]
 use sysman::data::history::db_path;
+use sysman::data::logs::now_us;
 use sysman::data::marks;
 use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
@@ -152,6 +154,7 @@ fn main() {
             }
             open(message, inbox, notice, cx);
             ui::now::watch_cases(cx);
+            cx.background_executor().spawn(async { asks::tidy(now_us()) }).detach();
             #[cfg(debug_assertions)]
             if let Ok(page) = std::env::var("SYSMAN_DEV_SETTINGS") {
                 cx.spawn(async move |cx| {

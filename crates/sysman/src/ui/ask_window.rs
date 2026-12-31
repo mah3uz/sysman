@@ -20,6 +20,7 @@ use crate::ui::shell::{
 use crate::ui::theme::{self, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::button::{labelled, named};
+use crate::ui::widgets::toolbar::sidebar_button;
 use crate::ui::windows::{self, Which};
 
 pub const TITLE: &str = "Ask Sysman";
@@ -115,7 +116,10 @@ impl AskWindow {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.help.update(cx, |help, cx| help.clear_typed(cx)) {
+        if !self
+            .help
+            .update(cx, |help, cx| help.lower_history(cx) || help.clear_typed(cx))
+        {
             windows::close(Which::Ask, window, cx);
         }
     }
@@ -123,13 +127,14 @@ impl AskWindow {
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let started = self.help.read(cx).started(cx);
+        let left = self.help.read(cx).sidebar(cx);
         let roomy = window.viewport_size().width >= rem_px(ROOMY).to_pixels(window.rem_size());
         let round = |id: &'static str, icon, name: &'static str| {
             named(pill(Button::new(id).ghost().icon(Icon::new(icon)), t), name)
                 .w(CONTROL_HEIGHT)
                 .debug_selector(move || id.into())
         };
-        let new = started.then(|| {
+        let new = (started && !left.read(cx).open()).then(|| {
             const NEW: &str = "New question";
             let button = pill(Button::new("ask-new").ghost().icon(Icon::new(IconName::Plus)), t);
             let button = match roomy {
@@ -162,6 +167,7 @@ impl AskWindow {
             .items_center()
             .gap(rem_px(8.))
             .px(rem_px(14.))
+            .child(title_controls("ask-left").child(pill(sidebar_button(&left, cx).ghost(), t).w(CONTROL_HEIGHT)))
             .child(
                 Icon::new(Tab::Help.icon())
                     .size_4()

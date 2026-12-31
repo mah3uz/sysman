@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,15 +6,14 @@ use std::sync::mpsc;
 
 use gpui::{Context, SharedString, Task};
 
-use super::assistant::Assistant;
+use super::assistant::{Assistant, Talking};
 #[cfg(debug_assertions)]
 use super::picture;
-use super::{Asked, Fold, Keeping, Next, POLL, Question, Reply, Tried, moment};
+use super::{Asked, CHECK_AGAIN, Fold, Keeping, Next, POLL, Question, Reply, Tried, moment, written};
+use crate::data::asks::{About, Ask, Talk};
 use crate::data::cases::{self, Case};
 use crate::data::cause;
 use crate::data::logs::now_us;
-
-const KEPT_QUESTIONS: usize = 20;
 
 struct Search {
     cancel: Arc<AtomicBool>,
@@ -34,9 +33,173 @@ pub struct Asking {
     pub words: SharedString,
     pub round: u64,
     search: Option<Search>,
+    /// All of it as text, from the first question on.
+    pub kept: Option<Talk>,
+    /// Its text on the disk, as it was written or read last.
+    pub saved: Option<Vec<Ask>>,
+    /// Questions of which nothing more is written: said while no history was wanted, or deleted since.
+    left_out: HashSet<u64>,
+    pub saving: bool,
+    /// Something is new since what is being saved.
+    pub again: bool,
+}
+
+impl Asked {
+    fn new(said: SharedString, at_us: u64, question: Question) -> Self {
+        Self {
+            said,
+            at_us,
+            question,
+            reply: None,
+            done: false,
+            before: None,
+            tried: None,
+            like: vec![],
+            keeping: None,
+            open: BTreeSet::new(),
+        }
+    }
+
+    /// One of which only the text is left.
+    fn of(ask: &Ask, before: Option<&Self>) -> Self {
+        let words = matches!(ask.about, None | Some(About::Words));
+        let question = match before.filter(|_| words && ask.said == CHECK_AGAIN) {
+            Some(before) => before.question.clone(),
+            None => written::question(ask),
+        };
+        Self {
+            reply: Some(Rc::new(Reply::Kept)),
+            done: true,
+            ..Self::new(ask.said.clone().into(), ask.at_us, question)
+        }
+    }
+
+    pub fn is_text(&self) -> bool {
+        matches!(self.reply.as_deref(), Some(Reply::Kept))
+    }
+}
+
+fn at(asks: &[Ask], at_us: u64) -> Option<&Ask> {
+    asks.iter().find(|a| a.at_us == at_us)
 }
 
 impl Asking {
+    pub fn of(talk: Talk) -> Self {
+        let mut asked: Vec<Asked> = vec![];
+        for ask in &talk.asks {
+            asked.push(Asked::of(ask, asked.last()));
+        }
+        Self {
+            asked,
+            saved: Some(talk.asks.clone()),
+            kept: Some(talk),
+            ..Self::default()
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.kept.as_ref().filter(|_| !self.asked.is_empty()).map(Talk::id)
+    }
+
+    pub fn text(&self, i: usize) -> Option<&Ask> {
+        at(&self.kept.as_ref()?.asks, self.asked.get(i)?.at_us)
+    }
+
+    pub fn is_on_disk(&self) -> bool {
+        self.saved.is_some() || self.saving
+    }
+
+    pub fn live(&self) -> usize {
+        self.asked.iter().filter(|a| !a.is_text()).count()
+    }
+
+    pub fn only_text_of_the_oldest(&mut self) -> bool {
+        let oldest = self.asked.iter_mut().find(|a| a.done && !a.is_text());
+        let any = oldest.is_some();
+        if let Some(asked) = oldest {
+            (asked.reply, asked.before, asked.like) = (Some(Rc::new(Reply::Kept)), None, vec![]);
+        }
+        any
+    }
+
+    /// Brings the text in line with what is in memory.
+    pub fn write_down(&mut self, talking: Option<&mut Talking>) {
+        let Some(kept) = &mut self.kept else { return };
+        let mut before = std::mem::take(&mut kept.asks);
+        let asks = self.asked.iter().map(|asked| {
+            let at = before.iter().position(|a| a.at_us == asked.at_us);
+            let old = at.map(|at| before.remove(at)).unwrap_or_default();
+            if asked.is_text() { old } else { written::ask(asked, old) }
+        });
+        kept.asks = asks.collect();
+        if let Some(talking) = talking
+            && let Some(ask) = kept.asks.iter_mut().find(|a| a.at_us == talking.of)
+        {
+            kept.cut |= !talking.write_down(ask);
+        }
+    }
+
+    pub fn unsaved(&mut self) -> Option<Talk> {
+        let kept = self.kept.as_mut()?;
+        let saved = self.saved.as_deref();
+        let asks = kept.asks.iter().filter_map(|ask| {
+            if self.left_out.contains(&ask.at_us) {
+                return at(saved?, ask.at_us).cloned();
+            }
+            Some(ask.clone())
+        });
+        let asks: Vec<Ask> = asks.collect();
+        if asks.is_empty() || saved == Some(&asks) {
+            return None;
+        }
+        let all = std::mem::take(&mut kept.asks);
+        let mut copy = kept.clone();
+        (kept.asks, copy.asks) = (all, asks);
+        Some(copy)
+    }
+
+    /// No history is wanted now: what is new since the last save is not written later either.
+    pub fn leave_out(&mut self) {
+        let saved = self.saved.as_deref().unwrap_or_default();
+        let asks = self.kept.iter().flat_map(|kept| &kept.asks);
+        let new = asks.filter(|ask| !saved.contains(ask)).map(|ask| ask.at_us);
+        self.left_out.extend(new);
+    }
+
+    /// What was on the disk is gone and stays gone. Only what is asked from here on is kept, in another file.
+    pub fn begin_anew(&mut self, now_us: u64) {
+        let gone = self.saved.take().unwrap_or_default();
+        self.left_out.extend(gone.iter().map(|ask| ask.at_us));
+        if let Some(kept) = &mut self.kept {
+            let asks = std::mem::take(&mut kept.asks);
+            *kept = Talk::new(now_us);
+            kept.asks = asks;
+        }
+    }
+
+    /// Adds what another program saved of it meanwhile.
+    pub fn join(&mut self, mut theirs: Talk) {
+        let base = self.saved.replace(theirs.asks.clone()).unwrap_or_default();
+        let ours = self.kept.take().map(|kept| kept.asks).unwrap_or_default();
+        theirs
+            .asks
+            .retain(|ask| at(&ours, ask.at_us).is_some() || at(&base, ask.at_us).is_none());
+        for ask in ours {
+            match theirs.asks.iter_mut().find(|t| t.at_us == ask.at_us) {
+                Some(t) => *t = joined(at(&base, ask.at_us), ask, std::mem::take(t)),
+                None => theirs.asks.push(ask),
+            }
+        }
+        theirs.asks.sort_by_key(|ask| ask.at_us);
+        for ask in &theirs.asks {
+            if !self.asked.iter().any(|a| a.at_us == ask.at_us) {
+                self.asked.push(Asked::of(ask, None));
+            }
+        }
+        self.asked.sort_by_key(|a| a.at_us);
+        self.kept = Some(theirs);
+    }
+
     pub fn give_back(&mut self, texts: Vec<String>) {
         if texts.is_empty() {
             return;
@@ -46,37 +209,71 @@ impl Asking {
     }
 }
 
+/// What was new here is added to what they made of it. `base` is what both began with.
+fn joined(base: Option<&Ask>, ours: Ask, theirs: Ask) -> Ask {
+    if base == Some(&ours) {
+        return theirs;
+    }
+    let before = base.map_or(&[][..], |base| &base.talk);
+    let mut talk = ours.talk;
+    for ((ours, before), theirs) in talk.iter_mut().zip(before).zip(&theirs.talk) {
+        if ours == before {
+            ours.clone_from(theirs);
+        }
+    }
+    talk.extend(theirs.talk.into_iter().skip(before.len()));
+    let (title, parts) = match ours.title {
+        Some(_) => (ours.title, ours.parts),
+        None => (theirs.title, theirs.parts),
+    };
+    Ask {
+        talk,
+        title,
+        parts,
+        assistant: ours.assistant.or(theirs.assistant),
+        ..theirs
+    }
+}
+
 impl Assistant {
     pub fn ask_now(&mut self, next: Next, cx: &mut Context<Self>) {
+        (self.opening, self.trouble) = (None, None);
+        if next.anew && !self.talk.asked.is_empty() {
+            self.show_new(cx);
+        }
+        let on = (self.keeps)();
         let talk = &mut self.talk;
         talk.asked.pop_if(|a| !a.done);
-        if talk.asked.len() == KEPT_QUESTIONS {
-            talk.asked.remove(0);
-        }
+        let at_us = now_us();
         talk.asked.push(Asked {
-            said: next.said,
-            at_us: now_us(),
-            question: next.question,
-            reply: None,
-            done: false,
             before: next.before,
-            tried: None,
-            like: vec![],
-            keeping: None,
-            open: BTreeSet::new(),
+            ..Asked::new(next.said, at_us, next.question)
         });
+        if !on {
+            talk.left_out.insert(at_us);
+        }
+        talk.kept.get_or_insert_with(|| Talk::new(at_us));
         talk.question = SharedString::default();
         talk.round += 1;
+        self.let_go();
         self.search(cx);
         cx.notify();
     }
 
-    pub fn start_over(&mut self, cx: &mut Context<Self>) {
-        self.talk = Asking {
-            round: self.talk.round + 1,
-            ..Asking::default()
-        };
-        cx.notify();
+    /// Wherever it is by now: another conversation may have come on the page.
+    fn asked_at(&mut self, at_us: u64) -> Option<&mut Asked> {
+        let aside = self.aside.iter_mut().map(|a| &mut a.talk);
+        let mut all = std::iter::once(&mut self.talk).chain(aside);
+        all.find_map(|talk| talk.asked.iter_mut().find(|a| a.at_us == at_us))
+    }
+
+    pub fn save_with(&mut self, at_us: u64) {
+        let aside = self.aside.iter().map(|a| &a.talk);
+        let mut all = std::iter::once(&self.talk).chain(aside);
+        let talk = all.find(|talk| talk.asked.iter().any(|a| a.at_us == at_us));
+        if let Some(id) = talk.and_then(|talk| talk.id()).map(str::to_owned) {
+            self.save(&id);
+        }
     }
 
     pub fn type_question(&mut self, text: SharedString, cx: &mut Context<Self>) {
@@ -85,7 +282,7 @@ impl Assistant {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let Some(question) = self.talk.asked.last().map(|a| a.question.clone()) else {
+        let Some((question, at_us)) = self.talk.asked.last().map(|a| (a.question.clone(), a.at_us)) else {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -101,7 +298,7 @@ impl Assistant {
                 };
                 let like = match &last {
                     Reply::Cause(answer) => cases::like(answer),
-                    Reply::Changes(_) => vec![],
+                    _ => vec![],
                 };
                 let _ = tell.send((last, Some(like)));
             })
@@ -116,13 +313,14 @@ impl Assistant {
                 let shown = this.update(cx, |this, cx| {
                     // what was kept a moment ago is not news
                     let kept: Vec<String> = this.talk.asked.iter().filter_map(Asked::case).collect();
-                    if let Some(asked) = this.talk.asked.last_mut() {
+                    if let Some(asked) = this.asked_at(at_us) {
                         asked.reply = Some(Rc::new(reply));
                         asked.done = done;
                         asked.like = like.unwrap_or_default();
                         asked.like.retain(|m| !kept.contains(&m.id));
                     }
                     if done {
+                        this.save_with(at_us);
                         this.answered_now(cx);
                     }
                     cx.notify();
@@ -154,16 +352,17 @@ impl Assistant {
         let Some(asked) = asked.filter(|a| a.tried.as_ref().is_none_or(|t| t.result.is_some())) else {
             return;
         };
-        let (verb, id) = (tried.verb, tried.id.clone());
+        let (verb, id, at_us) = (tried.verb, tried.id.clone(), asked.at_us);
         asked.tried = Some(tried.clone());
         cx.notify();
         let task = cx.background_executor().spawn(async move { cause::act(verb, &id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                let running = (this.talk.asked.iter_mut()).filter_map(|a| a.tried.as_mut());
-                if let Some(t) = running.rev().find(|t| **t == tried) {
+                let running = this.asked_at(at_us).and_then(|a| a.tried.as_mut());
+                if let Some(t) = running.filter(|t| **t == tried) {
                     t.result = Some(result);
+                    this.save_with(at_us);
                     cx.notify();
                 }
             })
@@ -210,7 +409,7 @@ impl Assistant {
         cx.spawn(async move |this, cx| {
             let kept = task.await;
             this.update(cx, |this, cx| {
-                if let Some(asked) = this.talk.asked.iter_mut().find(|a| a.at_us == at_us) {
+                if let Some(asked) = this.asked_at(at_us) {
                     asked.keeping = Some(match kept {
                         Ok(case) => Keeping::As(case.id),
                         Err(why) => Keeping::Failed(why),

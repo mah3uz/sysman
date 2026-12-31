@@ -1,0 +1,374 @@
+use std::fs;
+
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui_component::WindowExt;
+use jiff::civil::date;
+
+use super::*;
+use crate::data::asks::{Ask, INSTEAD, Part, Talk};
+use crate::request::{About, Request};
+use crate::running::Message;
+use crate::screens::help::Help;
+use crate::ui::context::Link;
+use crate::ui::requests::carry_out;
+use crate::ui::shell::{Tab, navigate, settle, test_window};
+use crate::ui::views::View;
+use crate::ui::widgets::{met, nameless, press};
+use crate::ui::windows::{self, Which};
+
+const FAN: &str = "Why is the fan so loud?";
+const SOUND: &str = "There is no sound";
+const DISK: &str = "My external disk does not show up";
+const MINUTE: u64 = 60_000_000;
+
+fn folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    INSTEAD.set(dir.path().join("asks"));
+    dir
+}
+
+fn kept(said: &str, answer: &str, at_us: u64) -> String {
+    let mut talk = Talk::new(at_us);
+    talk.asks.push(Ask {
+        said: said.into(),
+        at_us,
+        parts: vec![Part {
+            title: "Why".into(),
+            lines: vec![answer.into()],
+        }],
+        ..Ask::default()
+    });
+    assert_eq!(asks::save(&talk), Ok(asks::Saved::Kept));
+    talk.id().to_owned()
+}
+
+/// The newest first.
+fn three() -> [String; 3] {
+    let now = now_us();
+    [
+        kept(FAN, "A program keeps the processor busy", now - MINUTE),
+        kept(SOUND, "pipewire.service ended", now - 2 * MINUTE),
+        kept(DISK, "Old packages take 12 GB", now - 3 * MINUTE),
+    ]
+}
+
+fn titles() -> Vec<String> {
+    asks::list().unwrap().talks.into_iter().map(|t| t.title).collect()
+}
+
+fn ask(cx: &mut TestAppContext) -> (Entity<Help>, &mut VisualTestContext) {
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+    settle(cx);
+    let help = shell.read_with(cx, |shell, _| shell.screen::<Help>()).unwrap();
+    (help, cx)
+}
+
+fn listed_now(cx: &mut VisualTestContext) -> Vec<String> {
+    let all = met(cx);
+    let mut lines: Vec<_> = all.iter().filter(|e| e.role() == Some(Role::ListBoxOption)).collect();
+    lines.sort_by_key(|e| u32::from(e.bounds().top()));
+    lines.into_iter().filter_map(|e| e.label().map(str::to_owned)).collect()
+}
+
+#[track_caller]
+fn at(name: &str, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let all = met(cx);
+    let found = all.iter().find(|e| e.label() == Some(name));
+    let names: Vec<_> = all.iter().filter_map(|e| e.label()).collect();
+    found
+        .unwrap_or_else(|| panic!("no {name:?} in {names:?}"))
+        .bounds()
+        .center()
+}
+
+fn click(name: &str, cx: &mut VisualTestContext) {
+    let at = at(name, cx);
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+fn has(name: &str, cx: &mut VisualTestContext) -> bool {
+    met(cx).iter().any(|e| e.label() == Some(name))
+}
+
+fn right_click(name: &str, cx: &mut VisualTestContext) {
+    let at = at(name, cx);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    settle(cx);
+}
+
+fn keys_on_the_list(help: &Entity<Help>, cx: &mut VisualTestContext) {
+    help.update_in(cx, |help, window, cx| {
+        let keys = help.history.read(cx).keys.clone();
+        keys.focus(window, cx);
+    });
+    settle(cx);
+}
+
+fn hit(key: &str, cx: &mut VisualTestContext) {
+    press(key, cx);
+    settle(cx);
+}
+
+fn shown(help: &Entity<Help>, cx: &mut VisualTestContext) -> Option<String> {
+    help.read_with(cx, |help, cx| help.assistant.read(cx).shown().map(str::to_owned))
+}
+
+fn search(help: &Entity<Help>, words: &str, cx: &mut VisualTestContext) {
+    help.update_in(cx, |help, window, cx| {
+        let input = help.history.read(cx).input.clone().unwrap();
+        input.update(cx, |s, cx| s.focus(window, cx));
+    });
+    cx.simulate_input(words);
+}
+
+fn under(last_us: &[i64], today: Date, tz: &TimeZone) -> Vec<&'static str> {
+    let heads: Vec<Head> = last_us
+        .iter()
+        .map(|&us| Head {
+            id: us.to_string(),
+            title: String::new(),
+            started_us: us as u64,
+            last_us: us as u64,
+            asks: 1,
+        })
+        .collect();
+    let days = lines(&heads, None, today, tz).into_iter();
+    days.filter_map(|l| match l {
+        Line::Day(day) => Some(day),
+        Line::Talk(_) => None,
+    })
+    .collect()
+}
+
+// "Yesterday" is a day of the calendar: two minutes ago can be one, and 25 hours ago too where the clock was changed.
+#[test]
+fn a_conversation_is_under_the_day_it_was_on_here() {
+    let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+    let us = |day: Date, hour, minute| {
+        let at = day.at(hour, minute, 0, 0).to_zoned(tz.clone()).unwrap();
+        at.timestamp().as_microsecond()
+    };
+    let changed = date(2026, 10, 25);
+    let next = date(2026, 10, 26);
+    assert_eq!(under(&[us(changed, 23, 59)], next, &tz), ["Yesterday"]);
+    let first = us(changed, 0, 1);
+    assert!(us(next, 0, 30) - first > 25 * 3_600_000_000);
+    assert_eq!(under(&[us(next, 0, 0), first], next, &tz), ["Today", "Yesterday"]);
+    let week = [us(date(2026, 10, 24), 23, 59), us(date(2026, 10, 19), 0, 0)];
+    assert_eq!(under(&week, next, &tz), ["Previous 7 days"]);
+    assert_eq!(under(&[us(date(2026, 10, 18), 23, 59)], next, &tz), ["Older"]);
+    let spring = date(2026, 3, 29);
+    assert_eq!(under(&[us(spring, 0, 0)], date(2026, 3, 30), &tz), ["Yesterday"]);
+    assert_eq!(
+        under(&[us(date(2027, 1, 1), 9, 0)], next, &tz),
+        ["Today"],
+        "a clock that was wrong"
+    );
+}
+
+#[gpui::test]
+fn a_title_opens_its_conversation_and_the_next_words_go_to_the_question(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let [_, sound, _] = three();
+    let (help, cx) = ask(cx);
+    assert_eq!(listed_now(cx), [FAN, SOUND, DISK]);
+    click(SOUND, cx);
+    assert_eq!(shown(&help, cx), Some(sound));
+    cx.simulate_input("still");
+    settle(cx);
+    let typed = help.read_with(cx, |help, cx| help.assistant.read(cx).talk.question.clone());
+    assert_eq!(typed, "still");
+    click("New question", cx);
+    assert_eq!(shown(&help, cx), None);
+    let lines = met(cx);
+    assert_eq!(nameless(&lines), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn the_keys_alone_reach_open_rename_and_menu(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let [_, sound, _] = three();
+    let (help, cx) = ask(cx);
+    keys_on_the_list(&help, cx);
+    hit("down", cx);
+    hit("enter", cx);
+    assert_eq!(shown(&help, cx), Some(sound));
+
+    keys_on_the_list(&help, cx);
+    hit("f2", cx);
+    cx.simulate_input("The headset");
+    hit("enter", cx);
+    assert_eq!(titles(), [FAN, "The headset", DISK]);
+    assert_eq!(listed_now(cx), [FAN, "The headset", DISK]);
+
+    hit("shift-f10", cx);
+    assert!(has("Rename", cx) && has("Delete", cx));
+    hit("down", cx);
+    hit("enter", cx);
+    cx.simulate_input("The speakers");
+    hit("enter", cx);
+    assert_eq!(titles(), [FAN, "The speakers", DISK]);
+
+    hit("f2", cx);
+    cx.simulate_input("Something else");
+    hit("escape", cx);
+    assert_eq!(titles(), [FAN, "The speakers", DISK], "Escape keeps what was there");
+
+    hit("f2", cx);
+    hit("backspace", cx);
+    hit("enter", cx);
+    assert_eq!(
+        titles(),
+        [FAN, SOUND, DISK],
+        "without a title it is the first question again"
+    );
+}
+
+#[gpui::test]
+fn the_button_under_the_pointer_opens_the_same_menu_as_a_right_click(cx: &mut TestAppContext) {
+    let _folder = folder();
+    three();
+    let (_, cx) = ask(cx);
+    assert!(!has("Rename or delete", cx), "at rest a line is only its title");
+    let line = at(SOUND, cx);
+    cx.simulate_mouse_move(line, None, Modifiers::default());
+    settle(cx);
+    click("Rename or delete", cx);
+    assert!(has("Rename", cx) && has("Delete", cx));
+    hit("escape", cx);
+    assert!(!has("Rename", cx));
+    right_click(DISK, cx);
+    assert!(has("Rename", cx) && has("Delete", cx));
+}
+
+#[gpui::test]
+fn nothing_is_deleted_before_the_user_agrees(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let [fan, ..] = three();
+    let (help, cx) = ask(cx);
+    click(FAN, cx);
+    keys_on_the_list(&help, cx);
+    hit("delete", cx);
+    assert!(cx.update(WindowExt::has_active_dialog));
+    assert_eq!(titles().len(), 3);
+    hit("escape", cx);
+    assert!(!cx.update(WindowExt::has_active_dialog));
+    assert_eq!((titles().len(), shown(&help, cx)), (3, Some(fan)));
+
+    keys_on_the_list(&help, cx);
+    hit("delete", cx);
+    click("Delete", cx);
+    assert_eq!(titles(), [SOUND, DISK]);
+    assert_eq!(listed_now(cx), [SOUND, DISK]);
+    assert_eq!(shown(&help, cx), None);
+}
+
+#[gpui::test]
+fn a_search_looks_in_the_answers_too_and_escape_brings_all_back(cx: &mut TestAppContext) {
+    let _folder = folder();
+    three();
+    let (help, cx) = ask(cx);
+    search(&help, "PIPEWIRE", cx);
+    assert_eq!(listed_now(cx).len(), 3, "not with every letter");
+    settle(cx);
+    assert_eq!(listed_now(cx), [SOUND]);
+    cx.simulate_input(" zebra");
+    settle(cx);
+    assert!(has("Nothing found", cx));
+    hit("escape", cx);
+    assert_eq!(listed_now(cx), [FAN, SOUND, DISK]);
+}
+
+// On a slow disk an old search would still read, and its answer could come after the one of the new words.
+#[gpui::test]
+fn more_letters_stop_the_search_before(cx: &mut TestAppContext) {
+    let _folder = folder();
+    three();
+    let (help, cx) = ask(cx);
+    search(&help, "disk", cx);
+    cx.run_until_parked();
+    let first = help.read_with(cx, |help, cx| {
+        let search = help.history.read(cx).search.as_ref().map(|s| s.cancel.clone());
+        search.expect("it waits for more letters")
+    });
+    assert!(!first.load(Ordering::Relaxed));
+    cx.simulate_input(" fan");
+    cx.run_until_parked();
+    assert!(first.load(Ordering::Relaxed));
+}
+
+#[gpui::test]
+fn a_file_that_cannot_be_read_is_told_and_the_others_are_listed(cx: &mut TestAppContext) {
+    let folder = folder();
+    let [fan, ..] = three();
+    fs::write(folder.path().join(format!("asks/{fan}.json")), "{").unwrap();
+    let (help, cx) = ask(cx);
+    assert_eq!(listed_now(cx), [SOUND, DISK]);
+    let told = help.read_with(cx, |help, cx| help.history.read(cx).unread());
+    assert_eq!(
+        told.as_deref(),
+        Some("One conversation can't be read. It is left as it is.")
+    );
+}
+
+#[gpui::test]
+fn of_hundreds_only_what_is_in_sight_is_laid_out(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let now = now_us();
+    for i in 0..300 {
+        kept(&format!("Question {i}"), "", now - i * 1_000_000);
+    }
+    let (help, cx) = ask(cx);
+    let seen = listed_now(cx).len();
+    assert!((5..60).contains(&seen), "{seen}");
+    keys_on_the_list(&help, cx);
+    hit("end", cx);
+    assert!(listed_now(cx).contains(&"Question 299".to_owned()));
+}
+
+#[gpui::test]
+fn the_small_window_opens_its_own_over_the_talk_and_a_choice_takes_it_away(cx: &mut TestAppContext) {
+    let _folder = folder();
+    let [_, sound, _] = three();
+    let (help, cx) = ask(cx);
+    let open = |help: &Entity<Help>, cx: &VisualTestContext| help.read_with(cx, |h, cx| h.sidebar(cx).read(cx).open());
+    let request = Request::Ask(About::Nothing);
+    let which = cx.cx.update(|cx| carry_out(Message { request, token: None }, cx));
+    assert_eq!(which, Which::Ask);
+    settle(cx);
+    let (of_small, handle) = cx.read(|cx| (windows::help(which, cx).unwrap(), windows::handle(which, cx).unwrap()));
+    let mut small = VisualTestContext::from_window(handle, cx);
+    assert!(!open(&of_small, &small));
+    click("Show sidebar", &mut small);
+    assert!(open(&of_small, &small) && open(&help, cx));
+    std::thread::sleep(Duration::from_millis(160));
+    click(SOUND, &mut small);
+    assert!(!open(&of_small, &small), "it would hide what was opened");
+    assert!(open(&help, cx));
+    assert_eq!(shown(&help, cx), Some(sound.clone()), "both show the same");
+
+    small.update(|_, cx| {
+        of_small
+            .read(cx)
+            .assistant
+            .clone()
+            .update(cx, |a, cx| a.rename(&sound, "Headset", cx))
+    });
+    settle(cx);
+    assert_eq!(listed_now(cx), [FAN, "Headset", DISK]);
+}
+
+#[gpui::test]
+fn what_was_deleted_in_the_settings_leaves_the_open_list(cx: &mut TestAppContext) {
+    let _dir = folder();
+    three();
+    let (_, cx) = ask(cx);
+    assert_eq!(listed_now(cx).len(), 3);
+    asks::remove_all().unwrap();
+    cx.update(|_, cx| crate::screens::help::conversations_removed(cx));
+    settle(cx);
+    assert_eq!(listed_now(cx), [""; 0]);
+}

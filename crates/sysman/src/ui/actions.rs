@@ -202,8 +202,10 @@ pub fn install(cx: &mut App) {
     cx.bind_keys(["enter", "space"].map(|key| KeyBinding::new(key, gpui::NoAction, Some(popover::PRESSING))));
     cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
     cx.on_action(|_: &Search, cx| {
-        if cx.active_window().is_some_and(|w| windows::is(Which::Ask, w, cx)) {
-            return cx.defer(|cx| windows::type_a_question(Which::Ask, cx));
+        let small = cx.active_window().is_some_and(|w| windows::is(Which::Ask, w, cx));
+        let which = if small { Which::Ask } else { Which::Main };
+        if small || windows::help(which, cx).is_some() {
+            return cx.defer(move |cx| windows::type_a_question(which, cx));
         }
         unless_dialog(cx, shell::search);
     });

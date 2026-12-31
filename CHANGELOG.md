@@ -78,7 +78,8 @@
 - **Services:** what runs in the background on this computer, failed ones first, each with the reason, its last log lines,
   its runs, its CPU and memory over time, and what starts it. Start, stop and restart from there.
 - **Disk Map** opens as a list beside bubbles sized by what each folder holds: click one to go in, Escape to go back. The
-  earlier map is still there as *Blocks*.
+  earlier map is still there as *Blocks*. What is too small for a bubble
+  is one bubble of smaller items, which opens the same way.
 - **One time range for all screens:** pick a preset, type an exact time or drag across a chart, and every linked screen
   shows it. Unlink a screen to keep its own. A time that is no longer kept says so.
 - **Processes at a past moment:** choose a time and see what ran then, step back and forward, and sort by what changed. Also from Explorer and from a line of the log.
@@ -87,6 +88,9 @@
 - **Ask, the new name of Help:** when sysman's own answer is not enough, you can continue with an assistant installed on your computer. You see and can change what is sent first, and each command or file change it asks for waits for your yes.
 - **Take back** a change to files that you allowed in Ask, as long as the talk is open and nobody changed the file since. The old text is kept for 30 days in a private folder, and the card says before your yes when a change can't be taken back.
 - **Files and screenshots in Ask:** add them to a message to your assistant with the paper clip, by pasting or by dragging them in. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
+- **Your conversations in Ask are kept,** in a sidebar you can fold away: open one to read it as it was, ask again, or go on
+  with it. Search them, rename or delete them. They stay on this computer for 30 days after the last question, without
+  passwords, and Settings, Storage deletes them all or turns this off.
 - **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
 - **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.

@@ -35,6 +35,15 @@ use crate::ui::widgets::state::{command, spinner};
 use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
 
 const FACT_LABEL: f32 = 130.;
+pub(super) const WHY: &str = "Why sysman thinks so";
+pub(super) const FROM_LOG: &str = "From the log";
+pub(super) const AROUND: &str = "Around that time in the log";
+pub(super) const TRIES: &str = "What to try";
+pub(super) const TRY_OUTSIDE: &str = "What to try outside the computer";
+pub(super) const ELSE_OUTSIDE: &str = "If it is not that: outside the computer";
+pub(super) const SEES: &str = "What sysman sees";
+pub(super) const LOOKED_AT: &str = "What was looked at";
+pub(super) const UNREAD: &str = "What could not be read";
 
 fn stack() -> Div {
     div().flex().flex_col().gap(rem_px(12.))
@@ -57,7 +66,7 @@ fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(footnote_said(text, cx).min_w_0())
 }
 
-fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
+pub(super) fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
     let (title, detail) = split(says);
     div()
         .child(step(first, title.to_owned(), detail.to_owned(), cx).pb_0())
@@ -130,17 +139,21 @@ impl Help {
         let Some(reply) = asked.reply.clone() else {
             return waiting("Looking at this computer…", cx).into_any_element();
         };
+        if asked.is_text() {
+            return self.earlier(i, cx).into_any_element();
+        }
         if !last && !self.is_open(i, &Fold::Whole, cx) {
             return self.short(i, &reply, cx).into_any_element();
         }
         let known = match &*reply {
             Reply::Cause(answer) => !matches!(answer.outcome, Outcome::NotKnown(_)),
-            Reply::Changes(_) => false,
+            Reply::Changes(_) | Reply::Kept => false,
         };
         let helped = (asked.tried.as_ref()).is_some_and(|t| t.result == Some(Ok(())));
         let page = match &*reply {
             Reply::Changes(changes) => stack().child(self.changes(i, changes, cx)),
             Reply::Cause(answer) => self.causes(i, asked, answer, window, cx),
+            Reply::Kept => stack(),
         };
         page.when(!last, |d| d.child(self.fold(i, "Show less", Fold::Whole, cx).1))
             .when(last && asked.done && known && !helped, |d| {
@@ -153,6 +166,7 @@ impl Help {
     fn short(&self, i: usize, reply: &Reply, cx: &mut Context<Self>) -> Div {
         let (icon, tone, text, sure) = match reply {
             Reply::Changes(c) => (IconName::Calendar, Tone::Quiet, super::changed::title(c), None),
+            Reply::Kept => return div(),
             Reply::Cause(answer) => match answer.causes.first() {
                 Some(c) => (
                     question::icon(&c.thing),
@@ -251,7 +265,7 @@ impl Help {
         let (open, line) = self.fold(i, "Details", Fold::Details(c.thing.clone()), cx);
         let details = stack().child(line).when(open, |d| d.child(details(c, cx)));
         let card = card
-            .children(bullets("Why sysman thinks so", &why, cx))
+            .children(bullets(WHY, &why, cx))
             .children(from_log(c, cx).filter(|_| !c.why.is_empty()))
             .child(self.tries(i, c, cx))
             .child(details);
@@ -275,7 +289,7 @@ impl Help {
             }
         });
         let rows: Vec<Div> = rows.collect();
-        part("What to try", cx).gap(gpui::px(2.)).children(rows).children(none)
+        part(TRIES, cx).gap(gpui::px(2.)).children(rows).children(none)
     }
 
     fn attempt(&self, i: usize, n: usize, c: &Cause, act: &Action, says: &str, cx: &mut Context<Self>) -> Div {
@@ -356,20 +370,12 @@ impl Help {
             detail,
         } = question::said(answer);
         let done = answer.reading.is_empty();
-        let looked = (!answer.read.is_empty()).then(|| {
-            let text = question::list(&answer.read);
-            let text = text[..1].to_uppercase() + &text[1..] + ".";
-            part("What was looked at", cx).child(body_said(text, cx))
-        });
+        let looked = looked(answer).map(|text| part(LOOKED_AT, cx).child(body_said(text, cx)));
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
-        let search = "Search the web for the exact message. Add the name of the program that wrote it.".to_owned();
         let tries = match &answer.outcome {
             _ if !done => None,
             Outcome::NotKnown(_) => Some(part("Or is it one of these?", cx).child(self.often(window, cx))),
-            Outcome::NotPresent(_) if answer.outside.is_empty() => None,
-            Outcome::NotExplained => Some(outside("What to try", &[search], cx)),
-            _ if answer.outside.is_empty() => Some(outside("What to try", &[], cx)),
-            _ => Some(outside("What to try outside the computer", &answer.outside, cx)),
+            _ => tips(answer).map(|(label, tips)| outside(label, &tips, cx)),
         };
         let (open, line) = self.fold(i, "Details", Fold::LookedAt, cx);
         let details = (done && !unknown && !answer.looked_at.is_empty()).then(|| {
@@ -391,10 +397,10 @@ impl Help {
         frame(cx)
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
             .when(!detail.is_empty(), |d| d.child(body_said(detail, cx)))
-            .children(bullets("What sysman sees", &answer.about, cx))
+            .children(bullets(SEES, &answer.about, cx))
             .children(around(&answer.beside, cx))
             .children(looked.filter(|_| done && !unknown))
-            .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
+            .children(bullets(UNREAD, &question::unread(&answer.unread), cx).filter(|_| done))
             .children(tries)
             .children(details)
     }
@@ -443,7 +449,12 @@ impl Help {
 }
 
 /// What can be done with an answer, in one line under it.
-fn next(title: impl Into<SharedString>, note: impl Into<SharedString>, button: impl IntoElement, cx: &App) -> Div {
+pub(super) fn next(
+    title: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    button: impl IntoElement,
+    cx: &App,
+) -> Div {
     let t = theme(cx);
     div()
         .flex()
@@ -482,12 +493,29 @@ fn before(asked: &Asked, cx: &App) -> Option<Div> {
     )
 }
 
-fn outside(label: &str, tips: &[String], cx: &App) -> Div {
+pub(super) fn looked(answer: &Answer) -> Option<String> {
+    let text = question::list(&answer.read);
+    (!answer.read.is_empty()).then(|| text[..1].to_uppercase() + &text[1..] + ".")
+}
+
+/// What to try when there is no cause.
+pub(super) fn tips(answer: &Answer) -> Option<(&'static str, Vec<String>)> {
+    let search = "Search the web for the exact message. Add the name of the program that wrote it.";
     let later = [
-        "Ask again while it happens. Many faults leave a sign only while they last.".to_owned(),
-        "Ask by name. The name of the program, service or device tells sysman where to look closer.".to_owned(),
+        "Ask again while it happens. Many faults leave a sign only while they last.",
+        "Ask by name. The name of the program, service or device tells sysman where to look closer.",
     ];
-    let tips = if tips.is_empty() { &later[..] } else { tips };
+    let all = |tips: &[&str]| tips.iter().map(|&tip| tip.to_owned()).collect();
+    match &answer.outcome {
+        Outcome::NotKnown(_) => None,
+        Outcome::NotPresent(_) if answer.outside.is_empty() => None,
+        Outcome::NotExplained => Some((TRIES, all(&[search]))),
+        _ if answer.outside.is_empty() => Some((TRIES, all(&later))),
+        _ => Some((TRY_OUTSIDE, answer.outside.clone())),
+    }
+}
+
+fn outside(label: &str, tips: &[String], cx: &App) -> Div {
     part(label, cx)
         .gap(gpui::px(2.))
         .children(tips.iter().enumerate().map(|(n, tip)| {
@@ -498,12 +526,12 @@ fn outside(label: &str, tips: &[String], cx: &App) -> Div {
 
 /// What belongs to the whole answer and not to one of its causes.
 fn beside(answer: &Answer, cx: &App) -> Option<Div> {
-    let about = bullets("What sysman sees", &answer.about, cx);
-    let elsewhere = (!answer.outside.is_empty() && answer.reading.is_empty())
-        .then(|| outside("If it is not that: outside the computer", &answer.outside, cx));
+    let about = bullets(SEES, &answer.about, cx);
+    let elsewhere =
+        (!answer.outside.is_empty() && answer.reading.is_empty()).then(|| outside(ELSE_OUTSIDE, &answer.outside, cx));
     let unread = answer.unread.iter().filter(|u| question::matters(answer, u));
     let unread = question::unread(&unread.cloned().collect::<Vec<_>>());
-    let unread = bullets("What could not be read", &unread, cx).filter(|_| answer.reading.is_empty());
+    let unread = bullets(UNREAD, &unread, cx).filter(|_| answer.reading.is_empty());
     let around = around(&answer.beside, cx);
     let parts: Vec<Div> = [about, around, elsewhere, unread].into_iter().flatten().collect();
     (!parts.is_empty()).then(|| frame(cx).children(parts))
@@ -523,7 +551,7 @@ fn around(lines: &[Beside], cx: &App) -> Option<Div> {
             cx,
         )
     });
-    (!lines.is_empty()).then(|| part("Around that time in the log", cx).child(log_lines(rows)))
+    (!lines.is_empty()).then(|| part(AROUND, cx).child(log_lines(rows)))
 }
 
 fn opens_log(id: (&'static str, usize), name: String, line: Div, link: Link, cx: &App) -> Div {
@@ -552,7 +580,7 @@ fn from_log(c: &Cause, cx: &App) -> Option<Div> {
         let line = log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx);
         opens_log(("help-log", n), name, line, logs(&c.thing, e.at_us), cx)
     });
-    Some(part("From the log", cx).child(log_lines(rows)))
+    Some(part(FROM_LOG, cx).child(log_lines(rows)))
 }
 
 fn details(c: &Cause, cx: &App) -> Div {
@@ -618,7 +646,15 @@ fn details(c: &Cause, cx: &App) -> Div {
         )
 }
 
-fn after(before: &Before, answer: &Answer, cx: &App) -> Vec<Div> {
+/// What became of what was wrong before.
+pub(super) struct Since {
+    icon: IconName,
+    tone: Tone,
+    pub title: &'static str,
+    pub detail: String,
+}
+
+pub(super) fn since(before: &Before, answer: &Answer) -> Vec<Since> {
     let mut signs: Vec<(Sign, &Cause)> = (before.causes.iter())
         .map(|c| (compare(c, before.at_us, answer), c))
         .collect();
@@ -656,10 +692,18 @@ fn after(before: &Before, answer: &Answer, cx: &App) -> Vec<Div> {
                     "What it was seen in could not be read:",
                 ),
             };
-            (!of.is_empty()).then(|| {
-                let detail = format!("{note} {}", of.join(" "));
-                callout(icon, tone.colour(theme(cx)), title, detail, cx)
+            (!of.is_empty()).then(|| Since {
+                icon,
+                tone,
+                title,
+                detail: format!("{note} {}", of.join(" ")),
             })
         })
+        .collect()
+}
+
+fn after(before: &Before, answer: &Answer, cx: &App) -> Vec<Div> {
+    let all = since(before, answer).into_iter();
+    all.map(|s| callout(s.icon, s.tone.colour(theme(cx)), s.title, s.detail, cx))
         .collect()
 }

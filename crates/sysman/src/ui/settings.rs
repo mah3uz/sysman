@@ -209,6 +209,11 @@ pub fn open_can_see(cx: &mut App) {
     open_at(Some(Target::Page(Tab::CanSee)), cx);
 }
 
+/// Opens Settings at how much is kept, and for how long.
+pub fn open_storage(cx: &mut App) {
+    open_at(Some(Target::Page(Tab::Storage)), cx);
+}
+
 /// Opens Settings at what is recorded of connections and the names of their networks.
 pub fn open_connections(cx: &mut App) {
     open_at(Some(Target::Connections), cx);

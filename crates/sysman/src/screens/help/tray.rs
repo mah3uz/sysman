@@ -209,6 +209,11 @@ impl Tray {
         self.quiet();
     }
 
+    /// As in [`Tray::clear`], where this one takes the place of another.
+    pub fn go_on_after(&mut self, other: &Self) {
+        self.next = self.next.max(other.next);
+    }
+
     pub fn quiet(&mut self) {
         self.refused.clear();
         self.named.clear();

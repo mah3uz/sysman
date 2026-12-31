@@ -4,18 +4,24 @@ mod assistant;
 mod cards;
 pub mod cases;
 mod changed;
+mod earlier;
 mod files;
 mod guard;
+mod history;
+mod kept;
 mod offer;
 mod page;
 #[cfg(debug_assertions)]
 pub mod picture;
 mod question;
+mod shown;
+mod so_far;
 mod start;
 mod talk;
 #[cfg(test)]
 mod tests;
 mod tray;
+mod written;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -48,12 +54,15 @@ use crate::ui::views;
 use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
-use crate::ui::widgets::layout::stacked;
+use crate::ui::widgets::layout::{place, stacked, stacked_in};
+use crate::ui::widgets::permission::note;
+use crate::ui::widgets::sidebar::{self, Sidebar, sidebar};
 use crate::ui::widgets::text::{announced, body};
-use crate::ui::widgets::toolbar::{field, toolbar};
+use crate::ui::widgets::toolbar::{field, sidebar_button, toolbar};
 use crate::ui::windows;
 
 use assistant::{Assistant, assistant};
+use history::{Chosen, History};
 use page::{Page, Row, column, spoken_by};
 
 const COLUMN: f32 = 860.;
@@ -61,6 +70,7 @@ const COLUMN: f32 = 860.;
 const SAID: f32 = 168.;
 const POLL: Duration = Duration::from_millis(100);
 const CHANGES: &str = "What changed since yesterday?";
+const CHECK_AGAIN: &str = "Check again";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Question {
@@ -72,6 +82,8 @@ enum Question {
 enum Reply {
     Cause(cause::Answer),
     Changes(SinceYesterday),
+    /// Of an earlier day or long ago: only its text is left, in the conversation.
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,12 +116,15 @@ struct Next {
     said: SharedString,
     question: Question,
     before: Option<Rc<Before>>,
+    /// In a conversation of its own.
+    anew: bool,
 }
 
 /// What waits until the user agrees to end the talk.
 enum Pending {
     Ask(Box<Next>),
-    StartOver,
+    /// What is offered in another conversation.
+    Send,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,10 +193,13 @@ pub struct Help {
     page: Page,
     /// What to bring to the top of the page with the next drawing.
     bring: Option<Row>,
+    /// The next drawing begins at the end of the page.
+    at_end: bool,
     seen: Seen,
     /// The last answer came while this was open, so it is worth telling.
     news: bool,
     assistant: Entity<Assistant>,
+    history: Entity<History>,
     open: HashSet<Open>,
     boxes: Option<offer::Boxes>,
     writing: Option<Entity<TextareaState>>,
@@ -192,7 +210,11 @@ pub struct Help {
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
     watches_focus: bool,
+    /// The field takes the keys with the next drawing, when it is there.
+    wants_keys: bool,
     alone: bool,
+    /// The width beside the history.
+    across: Pixels,
     /// The height of the page, as it was drawn last.
     room: Pixels,
 }
@@ -200,6 +222,7 @@ pub struct Help {
 /// What the page was last brought in line with.
 #[derive(Clone, Copy, PartialEq)]
 struct Seen {
+    turn: u64,
     round: u64,
     replied: bool,
     offered: bool,
@@ -216,6 +239,10 @@ struct Agreed {
 
 impl Help {
     pub fn new(live: Entity<Live>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Self::of(live, link, false, cx)
+    }
+
+    fn of(live: Entity<Live>, link: &Link, alone: bool, cx: &mut Context<Self>) -> Self {
         Icons::want(cx);
         let watch = follow(cx);
         cx.observe(&watch, |this: &mut Self, _, cx| this.read_findings(cx))
@@ -228,11 +255,24 @@ impl Help {
             cx.notify();
         })
         .detach();
+        cx.on_release(|this, cx| this.assistant.update(cx, |a, _| a.save_shown()))
+            .detach();
+        let turn = assistant.read(cx).turn;
+        let history = cx.new(|cx| History::new(alone, cx));
+        let sidebar = history.read(cx).sidebar.clone();
+        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&history, |this: &mut Self, _, _: &Chosen, cx| {
+            this.wants_keys = true;
+            cx.notify();
+        })
+        .detach();
         let talk = &assistant.read(cx).talk;
         let asked = talk.asked.len().checked_sub(1).map(Row::Asked);
         let mut this = Self {
             bring: asked,
+            at_end: false,
             seen: Seen {
+                turn,
                 round: talk.round,
                 replied: false,
                 offered: false,
@@ -247,6 +287,7 @@ impl Help {
             input: None,
             page: Page::new(),
             assistant,
+            history,
             open: HashSet::new(),
             boxes: None,
             writing: None,
@@ -256,7 +297,9 @@ impl Help {
             guard: Rc::default(),
             pending: None,
             watches_focus: false,
-            alone: false,
+            wants_keys: false,
+            alone,
+            across: Pixels::ZERO,
             room: Pixels::ZERO,
         };
         this.read_findings(cx);
@@ -270,16 +313,24 @@ impl Help {
                 None => this.ask_words(&text, cx),
             };
         }
+        #[cfg(debug_assertions)]
+        picture::show_earlier(&this.assistant, cx);
         this.ask_link(link, cx);
         this.catch_up(cx);
         this
     }
 
     pub fn in_own_window(live: Entity<Live>, link: &Link, cx: &mut Context<Self>) -> Self {
-        Self {
-            alone: true,
-            ..Self::new(live, link, cx)
-        }
+        Self::of(live, link, true, cx)
+    }
+
+    pub fn sidebar(&self, cx: &App) -> Entity<Sidebar> {
+        self.history.read(cx).sidebar.clone()
+    }
+
+    /// Takes the history away where it lies over the talk; false when it does not.
+    pub fn lower_history(&self, cx: &mut App) -> bool {
+        self.history.update(cx, |history, cx| history.lower(cx))
     }
 
     /// A yes waits again: the window came up by itself, maybe under a pointer that was about to click.
@@ -312,12 +363,26 @@ impl Help {
         let assistant = self.assistant.read(cx);
         let last = assistant.talk.asked.last();
         let now = Seen {
+            turn: assistant.turn,
             round: assistant.talk.round,
             replied: last.is_some_and(|a| a.reply.is_some()),
             offered: assistant.offer.is_some(),
         };
-        self.news |= last.is_some_and(|a| !a.done);
+        let looks = last.is_some_and(|a| !a.done);
+        self.news |= looks;
         let before = std::mem::replace(&mut self.seen, now);
+        if now.turn != before.turn {
+            self.page = Page::new();
+            // a card that comes back into sight waits as a new one does
+            *self.guard.borrow_mut() = guard::Guard::default();
+            (self.at_end, self.news) = (!looks, looks);
+            (self.pending, self.bring) = (None, None);
+            self.open.clear();
+            self.only_text = false;
+            if !looks {
+                return;
+            }
+        }
         if now.round != before.round {
             self.open.clear();
             self.only_text = false;
@@ -353,7 +418,13 @@ impl Help {
         let Some((said, start)) = question::of_link(link, now_us()) else {
             return false;
         };
-        self.ask(said, Question::Cause(start), None, cx);
+        let next = Next {
+            said: said.into(),
+            question: Question::Cause(start),
+            before: None,
+            anew: true,
+        };
+        self.leave_talk(Pending::Ask(Box::new(next)), cx);
         true
     }
 
@@ -381,6 +452,7 @@ impl Help {
             said: said.into(),
             question,
             before,
+            anew: false,
         };
         self.leave_talk(Pending::Ask(Box::new(next)), cx);
     }
@@ -396,12 +468,12 @@ impl Help {
     }
 
     fn go_on(&mut self, pending: Pending, cx: &mut Context<Self>) {
-        self.assistant.update(cx, |a, cx| {
-            a.clear(cx);
-            match pending {
-                Pending::Ask(next) => a.ask_now(*next, cx),
-                Pending::StartOver => a.start_over(cx),
+        self.assistant.update(cx, |a, cx| match pending {
+            Pending::Ask(next) => {
+                a.clear(cx);
+                a.ask_now(*next, cx);
             }
+            Pending::Send => a.send(cx),
         });
     }
 
@@ -441,11 +513,12 @@ impl Help {
             at_us: asked.at_us,
         };
         let question = asked.question.clone();
-        self.ask("Check again", question, Some(Rc::new(before)), cx);
+        self.ask(CHECK_AGAIN, question, Some(Rc::new(before)), cx);
     }
 
     pub fn start_over(&mut self, cx: &mut Context<Self>) {
-        self.leave_talk(Pending::StartOver, cx);
+        self.wants_keys = true;
+        self.assistant.update(cx, |a, cx| a.show_new(cx));
     }
 
     fn turn(&mut self, open: Open, cx: &mut Context<Self>) {
@@ -515,9 +588,11 @@ impl Help {
         });
         self.ensure_boxes(window, cx);
         self.ensure_writing(window, cx);
-        if new {
+        if new || self.wants_keys {
             self.focus_field(window, cx);
         }
+        // the field of a conversation that is still being read comes with it
+        self.wants_keys &= self.assistant.read(cx).opening.is_some();
         if !std::mem::replace(&mut self.watches_focus, true) {
             // what had the keys is gone, such as the button of a card that was answered
             cx.on_focus_lost(window, |this, window, cx| {
@@ -529,6 +604,11 @@ impl Help {
             .detach();
         }
         self.agree(window, cx);
+    }
+
+    fn trouble(&self, cx: &App) -> Option<Div> {
+        let why = self.assistant.read(cx).trouble.clone()?;
+        Some(note(IconName::Info, Some(theme(cx).orange), why, cx).pb(rem_px(8.)))
     }
 
     fn field(&self, cx: &Context<Self>) -> Div {
@@ -572,6 +652,7 @@ impl Help {
         let before = answer::seen_before(asked).map(|said| format!("Seen before: {said} "));
         let before = before.unwrap_or_default();
         let said = match reply {
+            Reply::Kept => return None,
             Reply::Changes(changes) => changed::title(changes),
             Reply::Cause(answer) => match answer.causes.split_first() {
                 Some((first, rest)) => {
@@ -593,7 +674,7 @@ impl Help {
         let asked = &assistant.talk.asked[i];
         // with an assistant at work, what sysman said shrinks to one line
         let last = i + 1 == assistant.talk.asked.len() && assistant.talking.is_none() && assistant.offer.is_none();
-        let stacked = stacked(window);
+        let stacked = stacked_in(self.across, window);
         let (asked, at_us) = (asked.said.clone(), asked.at_us);
         let said = body(asked.clone(), cx)
             .id(("help-said", i))
@@ -637,7 +718,12 @@ pub struct AtWork {
 }
 
 pub fn at_work(cx: &mut App) -> Option<AtWork> {
-    assistant(cx).read(cx).at_work()
+    assistant(cx).read(cx).would_lose()
+}
+
+/// They were deleted elsewhere, so an open list reads again.
+pub fn conversations_removed(cx: &mut App) {
+    assistant(cx).update(cx, |a, cx| a.all_removed(cx));
 }
 
 pub fn end_talk(cx: &mut App) {
@@ -661,14 +747,17 @@ impl Render for Help {
             self.page.show(&row);
         }
         let started = self.started(cx);
+        let left = self.sidebar(cx);
+        self.across = place(Some(&left), None, window, cx);
         let narrow = stacked(window);
         let mut running = self.running(cx);
         let bar = toolbar(cx)
             .children(views::switch(Tab::Help, cx))
+            .child(sidebar_button(&left, cx))
             .child(div().flex_1())
             .children(running.take_if(|_| !narrow && !self.alone))
             .child(pop_out(cx))
-            .when(started, |d| {
+            .when(started && !left.read(cx).open(), |d| {
                 d.child(
                     button("help-new", "New question", cx)
                         .debug_selector(|| "help-new".into())
@@ -687,12 +776,13 @@ impl Render for Help {
         } else {
             self.first_question(cx)
         };
-        let foot = hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot));
+        let foot = hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx))
+            .child(column(cx).children(self.trouble(cx)).child(foot));
         let rows = cx.processor(|this, i, window, cx| this.row(i, window, cx));
-        div()
-            .id("help")
-            .relative()
-            .size_full()
+        let talk = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .capture_action(cx.listener(|this, _: &Paste, _, cx| {
@@ -700,19 +790,11 @@ impl Render for Help {
                     cx.stop_propagation();
                 }
             }))
-            .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
-                let files = dropped.paths().iter().cloned();
-                this.take_in(files.map(tray::Source::File).collect(), cx);
-                this.focus_field(window, cx);
-            }))
-            .when(!self.alone, |d| d.child(bar))
             .children(running.map(|running| {
                 let row = toolbar(cx).child(running.w_full());
                 // the title bar above has no line of its own
                 if self.alone { hairline_top(row, theme(cx)) } else { row }
             }))
-            .children(self.spoken(cx).map(|said| announced("help-announce", said)))
-            .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(
                 div()
                     .relative()
@@ -721,7 +803,31 @@ impl Render for Help {
                     .child(list(self.page.list.clone(), rows).size_full())
                     .vertical_scrollbar(&self.page.list),
             )
-            .child(foot)
+            .child(foot);
+        let history = sidebar::showing(&left, cx).then(|| self.history.clone().into_any_element());
+        div()
+            .id("help")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
+                let files = dropped.paths().iter().cloned();
+                this.take_in(files.map(tray::Source::File).collect(), cx);
+                this.focus_field(window, cx);
+            }))
+            .when(!self.alone, |d| d.child(bar))
+            .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(sidebar(&left, history, window, cx))
+                    .child(talk),
+            )
             .child(self.drop_area(cx))
     }
 }
