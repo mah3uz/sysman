@@ -11,6 +11,9 @@ sysman-config.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
 journal.workspace = true
+grep-matcher.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
@@ -33,3 +36,4 @@ uuid.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 tempfile = "3"
+zstd.workspace = true

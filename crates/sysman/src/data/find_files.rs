@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ignore::{DirEntry, WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkParallel, WalkState};
 use schema::open_files::mounts::Table;
 
 use super::diskmap;
@@ -20,9 +20,9 @@ use super::diskmap;
 mod tests;
 
 pub const LIMIT: usize = 10_000;
-const EXAMPLES: usize = 5;
-const UPDATE: Duration = Duration::from_millis(300);
-const POLL: Duration = Duration::from_millis(20);
+pub(super) const EXAMPLES: usize = 5;
+pub(super) const UPDATE: Duration = Duration::from_millis(300);
+pub(super) const POLL: Duration = Duration::from_millis(20);
 const SYSTEM: [&str; 18] = [
     "autofs",
     "binder",
@@ -204,7 +204,7 @@ impl Query {
                 .collect();
             words.push(format!(r"\( {} \) -prune -o", paths.join(" -o ")));
         }
-        if let Some(pattern) = self.pattern() {
+        if let Some(pattern) = pattern(&self.name) {
             words.push(format!("-iname {}", quoted(&pattern)));
         }
         if let Some(kind) = self.kind {
@@ -235,20 +235,6 @@ impl Query {
         words.join(" ")
     }
 
-    fn pattern(&self) -> Option<OsString> {
-        let name = OsStr::new(&self.name);
-        if name.is_empty() {
-            None
-        } else if self.name.contains(['*', '?', '[']) {
-            Some(name.to_owned())
-        } else {
-            let mut part = OsString::from("*");
-            part.push(literal(name));
-            part.push("*");
-            Some(part)
-        }
-    }
-
     fn accepts(&self, meta: &Metadata) -> bool {
         let changed = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
         self.min_size.is_none_or(|min| meta.len() >= min)
@@ -256,6 +242,21 @@ impl Query {
             && self.changed_after.is_none_or(|t| changed >= nanos(t))
             && self.changed_before.is_none_or(|t| changed <= nanos(t))
             && self.owner.is_none_or(|uid| meta.uid() == uid)
+    }
+}
+
+/// Part of a name becomes a glob that holds it; a glob stays as typed.
+pub(super) fn pattern(name: &str) -> Option<OsString> {
+    let text = OsStr::new(name);
+    if text.is_empty() {
+        None
+    } else if name.contains(['*', '?', '[']) {
+        Some(text.to_owned())
+    } else {
+        let mut part = OsString::from("*");
+        part.push(literal(text));
+        part.push("*");
+        Some(part)
     }
 }
 
@@ -273,7 +274,7 @@ fn seconds(nanos: i128) -> String {
 }
 
 /// A pattern that matches `text` and nothing else.
-fn literal(text: &OsStr) -> OsString {
+pub(super) fn literal(text: &OsStr) -> OsString {
     let mut out = Vec::new();
     for &b in text.as_bytes() {
         if b"*?[\\".contains(&b) {
@@ -284,7 +285,7 @@ fn literal(text: &OsStr) -> OsString {
     OsString::from_vec(out)
 }
 
-fn quoted(word: &OsStr) -> String {
+pub(super) fn quoted(word: &OsStr) -> String {
     match word.to_str() {
         Some(word) if !word.chars().any(char::is_control) => {
             let safe = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+,".contains(c);
@@ -311,7 +312,7 @@ fn quoted(word: &OsStr) -> String {
 }
 
 /// `find` matches names by the characters of a UTF-8 locale, which this process has not set.
-fn matches(pattern: &CString, name: &OsStr) -> bool {
+pub(super) fn matches(pattern: &CString, name: &OsStr) -> bool {
     static UTF8: LazyLock<usize> = LazyLock::new(|| unsafe {
         libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) as usize
     });
@@ -328,19 +329,19 @@ fn matches(pattern: &CString, name: &OsStr) -> bool {
     }
 }
 
-fn resolved(start: &Path) -> PathBuf {
+pub(super) fn resolved(start: &Path) -> PathBuf {
     // mount points are listed by their real paths, so the start must be one too
     fs::canonicalize(start)
         .or_else(|_| std::path::absolute(start))
         .unwrap_or_else(|_| start.to_path_buf())
 }
 
-fn mounts() -> Table {
+pub(super) fn mounts() -> Table {
     Table::own().unwrap_or_default()
 }
 
 /// The outermost mounts below `start` that are not entered.
-fn skipped(start: &Path, cross: Cross, table: &Table) -> Vec<Skipped> {
+pub(super) fn skipped(start: &Path, cross: Cross, table: &Table) -> Vec<Skipped> {
     let mut out: Vec<Skipped> = table
         .all()
         .filter_map(|mount| {
@@ -374,7 +375,7 @@ fn skipped(start: &Path, cross: Cross, table: &Table) -> Vec<Skipped> {
     out
 }
 
-fn lower_priority() {
+pub(super) fn lower_priority() {
     const WHO_PROCESS: libc::c_int = 1;
     const BEST_EFFORT_LAST: libc::c_int = (2 << 13) | 7;
     // both act on the calling thread, and the threads it starts inherit them
@@ -462,8 +463,7 @@ struct Shared {
     folders: AtomicU64,
     files: AtomicU64,
     found: AtomicU64,
-    unreadable: AtomicU64,
-    examples: Mutex<Vec<PathBuf>>,
+    failures: Failures,
     best: Mutex<Best>,
 }
 
@@ -475,19 +475,36 @@ impl Shared {
             found: self.found.load(Ordering::Relaxed),
         }
     }
+}
 
-    fn failed(&self, error: &ignore::Error, path: Option<&Path>) {
+/// What could not be read, counted, with a few of the paths.
+#[derive(Default)]
+pub(super) struct Failures {
+    count: AtomicU64,
+    examples: Mutex<Vec<PathBuf>>,
+}
+
+impl Failures {
+    pub(super) fn add(&self, path: Option<&Path>) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        let mut examples = self.examples.lock().unwrap();
+        if examples.len() < EXAMPLES
+            && let Some(path) = path
+        {
+            examples.push(path.to_path_buf());
+        }
+    }
+
+    pub(super) fn walk(&self, error: &ignore::Error, path: Option<&Path>) {
         // what vanished during the walk is not an error
         if error.io_error().is_some_and(|e| e.kind() == ErrorKind::NotFound) {
             return;
         }
-        self.unreadable.fetch_add(1, Ordering::Relaxed);
-        let mut examples = self.examples.lock().unwrap();
-        if examples.len() < EXAMPLES
-            && let Some(path) = path.or_else(|| error_path(error))
-        {
-            examples.push(path.to_path_buf());
-        }
+        self.add(path.or_else(|| error_path(error)));
+    }
+
+    pub(super) fn into_parts(self) -> (u64, Vec<PathBuf>) {
+        (self.count.into_inner(), self.examples.into_inner().unwrap())
     }
 }
 
@@ -535,6 +552,19 @@ fn start_with(query: Query, setup: Setup) -> Search {
     Search { events, cancel }
 }
 
+/// Every entry below `start`, hidden and ignored ones too, without the mounts left out.
+pub(super) fn walker(start: &Path, skipped: &[Skipped], cancel: &Arc<AtomicBool>) -> WalkParallel {
+    let closed: HashSet<PathBuf> = skipped.iter().map(|s| s.path.clone()).collect();
+    let stop = cancel.clone();
+    WalkBuilder::new(start)
+        .standard_filters(false)
+        .follow_links(false)
+        .threads(diskmap::Options::default().threads)
+        // refused here, a mount point is never opened or asked about, so a dead server cannot stall the walk
+        .filter_entry(move |e| !stop.load(Ordering::Relaxed) && !closed.contains(e.path()))
+        .build_parallel()
+}
+
 fn run(mut query: Query, setup: Setup, cancel: &Arc<AtomicBool>, tx: &SyncSender<Event>) {
     lower_priority();
     query.start = resolved(&query.start);
@@ -550,10 +580,11 @@ fn run(mut query: Query, setup: Setup, cancel: &Arc<AtomicBool>, tx: &SyncSender
     }
     let looked = shared.looked();
     let best = shared.best.into_inner().unwrap();
+    let (unreadable, examples) = shared.failures.into_parts();
     let summary = Summary {
         looked,
-        unreadable: shared.unreadable.into_inner(),
-        examples: shared.examples.into_inner().unwrap(),
+        unreadable,
+        examples,
         skipped,
         limited: looked.found > best.heap.len() as u64,
         cancelled: cancel.load(Ordering::Relaxed),
@@ -574,16 +605,8 @@ fn walk(
     cancel: &Arc<AtomicBool>,
     tx: &SyncSender<Event>,
 ) {
-    let pattern = query.pattern().map(|p| CString::new(p.into_vec()).unwrap_or_default());
-    let closed: HashSet<PathBuf> = skipped.iter().map(|s| s.path.clone()).collect();
-    let stop = cancel.clone();
-    let walker = WalkBuilder::new(&query.start)
-        .standard_filters(false)
-        .follow_links(false)
-        .threads(diskmap::Options::default().threads)
-        // refused here, a mount point is never opened or asked about, so a dead server cannot stall the walk
-        .filter_entry(move |e| !stop.load(Ordering::Relaxed) && !closed.contains(e.path()))
-        .build_parallel();
+    let pattern = pattern(&query.name).map(|p| CString::new(p.into_vec()).unwrap_or_default());
+    let walker = walker(&query.start, skipped, cancel);
     let visit = |entry: Result<DirEntry, ignore::Error>| {
         if cancel.load(Ordering::Relaxed) {
             return WalkState::Quit;
@@ -591,7 +614,7 @@ fn walk(
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                shared.failed(&e, None);
+                shared.failures.walk(&e, None);
                 return WalkState::Continue;
             }
         };
@@ -625,7 +648,7 @@ fn walk(
         let meta = match entry.metadata() {
             Ok(meta) => meta,
             Err(e) => {
-                shared.failed(&e, Some(entry.path()));
+                shared.failures.walk(&e, Some(entry.path()));
                 return WalkState::Continue;
             }
         };
