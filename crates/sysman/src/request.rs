@@ -380,7 +380,8 @@ mod tests {
         assert!(got.ends_with("[Only the first 64 KB were taken.]"));
         assert_eq!(text(&got), got, "once more on the other side changes nothing");
         // what is not text grows when it is replaced
-        let Text(got) = Text::with_note(&String::from_utf8_lossy(&vec![0xff; TEXT_MAX]), None);
+        let got = Text::with_note(&String::from_utf8_lossy(&vec![0xff; TEXT_MAX]), None);
+        let got = got.as_str();
         assert!(got.len() <= TEXT_MAX && got.ends_with("taken.]"));
         assert_eq!(text("short"), "short");
     }

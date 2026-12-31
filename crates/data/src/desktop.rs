@@ -394,19 +394,19 @@ mod tests {
         );
         let index = IconIndex::build(&[user, system], &icons);
         assert_eq!(
-            index.program(Program::new("own-editor", "/usr/share/own/own-editor --type=renderer")),
-            Shown::Icon(theme.join("scalable/apps/vscode.svg"))
+            index.by_name.get("own-editor"),
+            Some(&theme.join("scalable/apps/vscode.svg"))
         );
         assert_eq!(
-            index.program(Program::new("own-chat", "")),
-            Shown::Icon(theme.join("16x16/apps/chat.png")),
+            index.by_name.get("own-chat"),
+            Some(&theme.join("16x16/apps/chat.png")),
             "by StartupWMClass"
         );
         assert_eq!(
-            index.program(Program::new("own-term", "own-term")),
-            Shown::Icon(theme.join("scalable/apps/kitty-custom.svg")),
+            index.by_name.get("own-term"),
+            Some(&theme.join("scalable/apps/kitty-custom.svg")),
             "a user entry whose icon is missing falls through to the next user entry, before the system one"
         );
-        assert_eq!(index.program(Program::new("own-tool", "/bin/own-tool")), Shown::Nothing);
+        assert_eq!(index.by_name.get("own-tool"), None);
     }
 }

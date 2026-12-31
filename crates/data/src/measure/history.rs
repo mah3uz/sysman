@@ -221,7 +221,7 @@ impl History {
         Self::at(history::db_path().with_file_name("measured.jsonl"))
     }
 
-    pub(crate) fn at(path: PathBuf) -> Self {
+    pub fn at(path: PathBuf) -> Self {
         Self { path }
     }
 

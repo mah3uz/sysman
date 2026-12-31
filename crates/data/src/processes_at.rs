@@ -319,7 +319,6 @@ pub fn changes(now: &[Process], then: &Snapshot, value: impl Fn(&Process) -> f64
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod tests {
     use std::path::PathBuf;
 
@@ -329,14 +328,14 @@ pub mod tests {
     use super::*;
 
     /// In the past, so that no read asks a running collector to write.
-    pub(crate) const T: i64 = 1_700_000_000;
+    pub const T: i64 = 1_700_000_000;
     pub(crate) const NOW: i64 = T + 3600;
 
     /// (id, pid, start, comm)
     pub(crate) type Who = (i64, u32, i64, &'static str);
 
     /// A made-up history: each process with the scans it was in and the minutes it has an average for.
-    pub(crate) fn history(who: &[(Who, Vec<i64>, Vec<i64>)], extra: &str) -> (tempfile::TempDir, PathBuf) {
+    pub fn history(who: &[(Who, Vec<i64>, Vec<i64>)], extra: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.db");
         let mut conn = Connection::open(&path).unwrap();
@@ -389,7 +388,7 @@ pub mod tests {
         (dir, path)
     }
 
-    pub(crate) fn scans(from: i64, to: i64) -> Vec<i64> {
+    pub fn scans(from: i64, to: i64) -> Vec<i64> {
         (from..=to).step_by(10).collect()
     }
 

@@ -193,6 +193,8 @@ pub fn app_connections(comm: &str, instance: (u32, u64)) -> (Tab, Link) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::events::EventPlace as _;
+    use crate::ui::now::ItemPlace as _;
     use crate::data::events::{Alert, Event, Kind};
     use crate::data::insights::Severity;
     use crate::data::logs::Query;

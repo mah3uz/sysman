@@ -1220,7 +1220,7 @@ pub fn bucket_span(i: usize, (from, to): (u64, u64), n: usize) -> (u64, u64) {
     (start(i), (start(i + 1) - 1).max(start(i)))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) mod tests {
     use super::*;
     use crate::logs::query::{Moment, Near, Pattern};

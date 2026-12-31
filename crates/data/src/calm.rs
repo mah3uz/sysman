@@ -1,6 +1,5 @@
 mod live;
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod tests;
 
 use std::path::Path;

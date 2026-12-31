@@ -243,7 +243,6 @@ pub fn length(seconds: i64) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
@@ -255,14 +254,14 @@ pub mod tests {
     use super::*;
 
     /// A collector that writes down every request and answers it with what `answer` says.
-    pub(crate) struct Fake {
+    pub struct Fake {
         dir: tempfile::TempDir,
         asked: Arc<Mutex<Vec<Value>>>,
         answer: Arc<Mutex<Value>>,
     }
 
     impl Fake {
-        pub(crate) fn new(answer: Value) -> Self {
+        pub fn new(answer: Value) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let listener = UnixListener::bind(dir.path().join("sysman.sock")).unwrap();
             let (asked, answer) = (Arc::<Mutex<Vec<Value>>>::default(), Arc::new(Mutex::new(answer)));
@@ -284,22 +283,22 @@ pub mod tests {
             Self { dir, asked, answer }
         }
 
-        pub(crate) fn socket(&self) -> PathBuf {
+        pub fn socket(&self) -> PathBuf {
             self.dir.path().join("sysman.sock")
         }
 
-        pub(crate) fn answers(&self, answer: Value) {
+        pub fn answers(&self, answer: Value) {
             *self.answer.lock().unwrap() = answer;
         }
 
         /// The deletes asked for; asking how one is going changes nothing.
-        pub(crate) fn deletes(&self) -> Vec<Value> {
+        pub fn deletes(&self) -> Vec<Value> {
             let asked = self.asked.lock().unwrap();
             asked.iter().filter(|r| r["cmd"] == "delete").cloned().collect()
         }
     }
 
-    pub(crate) fn job(id: u64, state: DeletionState) -> Deletion {
+    pub fn job(id: u64, state: DeletionState) -> Deletion {
         Deletion {
             id,
             state,
@@ -316,7 +315,7 @@ pub mod tests {
         }
     }
 
-    pub(crate) fn history(kinds: &[(&str, u64, Option<i64>)]) -> History {
+    pub fn history(kinds: &[(&str, u64, Option<i64>)]) -> History {
         History {
             limit_bytes: 500 << 20,
             limit_set: false,

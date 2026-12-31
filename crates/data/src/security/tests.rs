@@ -20,7 +20,7 @@ const SDDM: Writer = &[
     ("_EXE", "/usr/lib/sddm/sddm-helper"),
     ("_COMM", "sddm-helper"),
 ];
-pub(crate) const SUDO: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/sudo"), ("_COMM", "sudo")];
+pub const SUDO: Writer = &[("_UID", "1000"), ("_EXE", "/usr/bin/sudo"), ("_COMM", "sudo")];
 const DOAS: Writer = &[("_UID", "0"), ("_EXE", "/usr/bin/doas"), ("_COMM", "doas")];
 const POLKIT: Writer = &[
     ("_UID", "102"),
@@ -35,7 +35,7 @@ const MANAGER: Writer = &[
 ];
 const WRONG_SUDO: &str = "pam_unix(sudo:auth): authentication failure; logname=alex uid=1000 euid=0 tty=/dev/pts/1 ruser=alex rhost=  user=alex";
 
-pub(crate) fn line(ago_s: u64, writer: Writer, message: &str) -> Entry {
+pub fn line(ago_s: u64, writer: Writer, message: &str) -> Entry {
     let mut e = Entry {
         t_us: NOW - ago_s * SECOND,
         fields: Default::default(),
@@ -46,7 +46,7 @@ pub(crate) fn line(ago_s: u64, writer: Writer, message: &str) -> Entry {
     e
 }
 
-pub(crate) fn read(mut lines: Vec<Entry>) -> Book {
+pub fn read(mut lines: Vec<Entry>) -> Book {
     lines.sort_by_key(|e| std::cmp::Reverse(e.t_us));
     digest(lines.into_iter().map(Ok), &demo::names(), usize::MAX).unwrap()
 }

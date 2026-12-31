@@ -152,7 +152,8 @@ mod tests {
 
     use super::*;
     use crate::data::insights::Severity;
-    use crate::data::now::{Check, Item, Kind, Subject, Target, fake};
+    use crate::data::now::{Check, Item, Kind, Subject, Target};
+    use crate::ui::now::fake;
     use crate::screens::help::Help;
     use crate::ui::shell::{settle, test_window};
     use crate::ui::widgets::{met, nameless, press};

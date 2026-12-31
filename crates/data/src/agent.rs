@@ -6,7 +6,6 @@ pub(super) mod message;
 pub(super) mod step;
 pub(super) mod talk;
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod tests;
 pub(super) mod tree;
 

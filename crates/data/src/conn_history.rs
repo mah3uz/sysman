@@ -96,7 +96,7 @@ pub struct Owner {
 }
 
 impl Owner {
-    pub(crate) fn new(uid: Option<u32>, unit: Option<String>, program: Option<(String, String)>) -> Self {
+    pub fn new(uid: Option<u32>, unit: Option<String>, program: Option<(String, String)>) -> Self {
         let clean = |mut text: String| {
             text.retain(|c| !c.is_control());
             text
@@ -509,7 +509,6 @@ pub fn contacts(path: &Path, past: &Past, told: &Told) -> Result<Contacts, Probl
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod tests {
     use rusqlite::{Connection, params};
 
@@ -519,13 +518,13 @@ pub mod tests {
     /// 2026-12-30 12:00 UTC.
     const NOW: i64 = 1_798_632_000;
 
-    pub(crate) struct Recorded {
+    pub struct Recorded {
         dir: tempfile::TempDir,
         conn: Connection,
     }
 
     impl Recorded {
-        pub(crate) fn new() -> Self {
+        pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let conn = Connection::open(dir.path().join("history.db")).unwrap();
             conn.execute_batch(schema::db::SCHEMA).unwrap();
@@ -539,12 +538,12 @@ pub mod tests {
             Self { dir, conn }
         }
 
-        pub(crate) fn path(&self) -> std::path::PathBuf {
+        pub fn path(&self) -> std::path::PathBuf {
             self.dir.path().join("history.db")
         }
 
         /// As the daemon does it: each minute is in its hour too.
-        pub(crate) fn add(&self, t: i64, owner: i64, dir: &str, remote: &str, bytes: i64) -> &Self {
+        pub fn add(&self, t: i64, owner: i64, dir: &str, remote: &str, bytes: i64) -> &Self {
             let remote = match remote.parse::<IpAddr>() {
                 Ok(IpAddr::V4(a)) => a.octets().to_vec(),
                 Ok(IpAddr::V6(a)) => a.octets().to_vec(),

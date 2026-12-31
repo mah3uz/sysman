@@ -1,3 +1,5 @@
+#![cfg_attr(all(feature = "test-support", not(test)), allow(dead_code, unused_imports))]
+
 pub mod about;
 pub mod activity;
 pub mod agent;

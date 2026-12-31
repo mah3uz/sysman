@@ -24,7 +24,7 @@ mod with_files;
 
 macro_rules! machine {
     ($name:literal) => {
-        include_str!(concat!("../../data/cause/cases/", $name, ".toml"))
+        include_str!(concat!("../../../../data/src/cause/cases/", $name, ".toml"))
     };
 }
 

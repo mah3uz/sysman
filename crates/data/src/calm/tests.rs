@@ -666,15 +666,15 @@ thread_local! {
 }
 
 /// Stands in for the desktop under the Processes screen on this test's thread: Firefox, whose first pid is 10.
-pub(crate) fn on_screen() {
+pub fn on_screen() {
     SCREEN.set(Some(std::rc::Rc::new(firefox())));
 }
 
-pub(crate) fn installed() -> Option<std::rc::Rc<dyn Desk>> {
+pub fn installed() -> Option<std::rc::Rc<dyn Desk>> {
     SCREEN.with_borrow(|desk| desk.clone().map(|desk| desk as std::rc::Rc<dyn Desk>))
 }
 
 /// What was done to it.
-pub(crate) fn done() -> Vec<String> {
+pub fn done() -> Vec<String> {
     SCREEN.with_borrow(|desk| desk.as_ref().map(|d| d.done.borrow().clone()).unwrap_or_default())
 }
