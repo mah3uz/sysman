@@ -46,7 +46,7 @@ use crate::data::live::Live;
 use crate::data::logs::now_us;
 use crate::data::units::{ActError, Id, Verb};
 use crate::screens::processes::Icons;
-use crate::ui::assistants::{Assistants, assistants};
+use crate::ui::assistants::{Assistants, assistants, told};
 use crate::ui::context::Link;
 use crate::ui::now::{Returned, Watch, cases_changed, follow, follow_cases};
 use crate::ui::shell::Tab;
@@ -330,6 +330,8 @@ impl Help {
         picture::show_earlier(&this.assistant, cx);
         this.ask_link(link, cx);
         this.catch_up(cx);
+        #[cfg(debug_assertions)]
+        picture::show_files(&mut this, cx);
         this
     }
 
@@ -839,6 +841,11 @@ impl Render for Help {
             }))
             .when(!self.alone, |d| d.child(bar))
             .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(
+                told(self.assistants.read(cx))
+                    .filter(|_| self.set_up_here)
+                    .map(|said| announced("help-announce-assistant", said)),
+            )
             .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(
                 div()

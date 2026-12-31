@@ -95,8 +95,11 @@ pub fn ready(offer: Offer) -> Offer {
 pub fn others() -> Vec<Offer> {
     vec![
         to_install("Codex", "OpenAI", "npm", 118, 402),
-        to_install("OpenCode", "Anomaly", "github.com", 44, 152),
-        to_install("goose", "Block", "github.com", 61, 188),
+        to_install("Antigravity", "Google", "antigravity.google", 96, 340),
+        Offer {
+            download: download("Local model", vec![part("Ollama", "ollama.com", 820)], 2_100),
+            ..to_install("Local model", "Ollama", "ollama.com", 0, 0)
+        },
     ]
 }
 
@@ -108,6 +111,13 @@ pub fn offers(scene: &str) -> Vec<Offer> {
     };
     let mut all = vec![claude];
     all.extend(others());
+    if scene == "ready" {
+        all[1] = Offer {
+            step: Step::Update,
+            installed: installed("Codex", false),
+            ..all[1].clone()
+        };
+    }
     if scene == "all" {
         let node = vec![part("the connector", "npm", 22), part("Node.js", "nodejs.org", 29)];
         all[1] = Offer {
@@ -117,23 +127,14 @@ pub fn offers(scene: &str) -> Vec<Offer> {
             ..all[1].clone()
         };
         all[2] = Offer {
-            step: Step::Update,
-            installed: installed("OpenCode", false),
+            step: Step::Problem(Problem::TooOld {
+                name: "Antigravity",
+                oldest: 1,
+            }),
+            program: Some("/usr/bin/antigravity".into()),
+            download: None,
             ..all[2].clone()
         };
-        let old = Problem::TooOld {
-            name: "Gemini",
-            oldest: 1,
-        };
-        let gemini = Offer {
-            name: "Gemini",
-            maker: "Google",
-            step: Step::Problem(old),
-            program: Some("/usr/bin/gemini".into()),
-            download: None,
-            installed: None,
-        };
-        all.insert(3, gemini);
     }
     all
 }

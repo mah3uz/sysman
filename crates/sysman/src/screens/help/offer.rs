@@ -95,6 +95,7 @@ impl Help {
             all: &self.assistants,
             ready: None,
             close: None,
+            as_step: true,
         };
         (!self.lacks_reader(cx)).then(|| line(shown, cx)).flatten()
     }

@@ -20,9 +20,11 @@ use crate::ui::windows::{self, Which};
 
 mod two_windows;
 mod with_assistant;
+
 mod with_cases;
 mod with_files;
 mod with_history;
+mod with_none;
 
 macro_rules! machine {
     ($name:literal) => {

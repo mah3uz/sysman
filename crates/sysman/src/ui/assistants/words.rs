@@ -76,6 +76,19 @@ pub fn came_of_it(name: &str, came: &Came) -> (IconName, Tone, String) {
     }
 }
 
+/// What a screen reader is told while one is set up, and how that ended.
+pub fn told(all: &Assistants) -> Option<String> {
+    if let Some((name, now)) = all.at_work().zip(all.progress()) {
+        return Some(format!("Setting up {name}. {}.", now.phase.text()));
+    }
+    let ended = |came: &&Came| matches!(came, Came::Ready | Came::Failed(_) | Came::Stopped);
+    let (name, came) = all
+        .offers()?
+        .iter()
+        .find_map(|o| Some((o.name, all.came(o.name).filter(ended)?)))?;
+    Some(format!("{name}: {}", came_of_it(name, came).2))
+}
+
 pub fn removing(name: &str, installed: &Installed) -> Confirm {
     let folder = installed.folder.display();
     let (title, explain) = match installed.connector_only {

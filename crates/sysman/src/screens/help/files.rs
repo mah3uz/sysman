@@ -512,6 +512,7 @@ impl Help {
                     all: &self.assistants,
                     ready: None,
                     close: None,
+                    as_step: false,
                 },
                 cx,
             );
@@ -534,6 +535,7 @@ impl Help {
             all: &self.assistants,
             ready: self.set_up_here.then_some("Ask a question, then continue with it."),
             close: Some(close.into_any_element()),
+            as_step: false,
         };
         let shown = wanted.then(|| line(shown, cx)).flatten();
         shown.map(|line| line.px(rem_px(2.)))

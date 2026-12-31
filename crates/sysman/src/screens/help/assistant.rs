@@ -1038,6 +1038,13 @@ impl Assistant {
         })
     }
 
+    #[cfg(debug_assertions)]
+    pub fn wait_with(&mut self, files: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.camera = Some(true);
+        self.tray.put_back(files, || cx.focus_handle());
+        self.show_files(cx);
+    }
+
     #[cfg(any(test, debug_assertions))]
     pub fn made_up(&mut self, scene: &'static str, asked: &Asked, cx: &mut Context<Self>) {
         use crate::data::assist::made_up;

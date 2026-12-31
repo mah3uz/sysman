@@ -20,7 +20,7 @@ mod words;
 
 pub use drawn::{next_step, progress};
 pub use line::{Line, line};
-pub use words::{came_of_it, fetches, removing, state};
+pub use words::{came_of_it, fetches, removing, state, told};
 
 const POLL: Duration = Duration::from_millis(150);
 pub const FIRST: &str = "ask.assistant";

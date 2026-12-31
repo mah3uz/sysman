@@ -124,7 +124,7 @@ const PLACES: [(&str, &str, Tab); 23] = [
     ),
     (
         "Assistants",
-        "assistant Claude Codex Gemini OpenCode goose AI connect install update remove disconnect sign in account Ask",
+        "assistant Claude Codex Antigravity Gemini local model AI connect install update remove disconnect sign in account Ask",
         Tab::Assistants,
     ),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
