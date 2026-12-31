@@ -50,11 +50,16 @@ fn stop(mut collector: Collector) -> ExitStatus {
     collector.0.wait().unwrap()
 }
 
+/// By a child: a write fd open in this process leaks into other tests' forks, and starting the copy fails with ETXTBSY.
+fn copy(from: &str, to: &Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success());
+}
+
 /// A program with a name and arguments of its own that runs until `end`; the kernel has told of its start.
 fn begin(dir: &Path, name: &str, args: &[&str]) -> Child {
     let program = dir.join(name);
     if !program.exists() {
-        std::fs::copy("/bin/sh", &program).unwrap();
+        copy("/bin/sh", &program);
     }
     let mut child = Command::new(program)
         .args(["-c", "echo; read _; :"])
@@ -193,7 +198,7 @@ fn a_program_held_when_its_time_is_deleted_is_in_no_file_afterwards() {
         ask(home.path(), &json!({"cmd": "latest"}))["cpu"].is_object()
     });
     let program = bin.path().join("shortgone");
-    std::fs::copy("/usr/bin/sleep", &program).unwrap();
+    copy("/usr/bin/sleep", &program);
     let mut long = Command::new(&program).arg("60").spawn().unwrap();
     let gone = run(bin.path(), &name, &[&argument]);
     let asked = ask(home.path(), &json!({"cmd": "delete", "kinds": ["processes"]}));
