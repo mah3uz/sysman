@@ -1180,11 +1180,16 @@ pub(super) mod tests {
             (NOON + 90) as f64,
         );
         let to = to.unwrap().to;
-        write(&mut db, NOON + 100);
         finish(&mut db);
         std::mem::forget(db);
         let mut db = open(&dir);
         db.refill(&log).unwrap();
+        assert_eq!(
+            readings(&db.conn, Kind::Points).len(),
+            0,
+            "the crash log still has them"
+        );
+        write(&mut db, NOON + 100);
         db.write(&sample(NOON + 180, 1.0)).unwrap();
         let times = |db: &Db, kind| readings(&db.conn, kind).keys().iter().map(|k| k.1).collect::<Vec<_>>();
         assert_eq!(times(&db, Kind::Points), [NOON + 100, NOON + 180]);
@@ -1228,6 +1233,8 @@ pub(super) mod tests {
         finish(&mut db);
         let left = [("alert".to_string(), NOON - 600), ("boot".to_string(), NOON - 9000)];
         assert_eq!(told(&db), left, "a crash loop that goes on into the range goes with it");
+        db.write(&unit).unwrap();
+        assert_eq!(told(&db), left, "one that was still on its way");
         let mut db = {
             drop(db);
             open(&dir)
@@ -1279,5 +1286,59 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(count(&db, "procs"), 2);
         assert_eq!(readings(&db.conn, Kind::ProcPoints).len(), 2);
+    }
+
+    #[test]
+    fn what_is_recorded_between_the_steps_of_a_delete_keeps_its_readings_and_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        recorded(&mut db, 3);
+        // each is met before the delete, and again only at one of its steps
+        let met = |t: i64, n: i64| {
+            let mut s = proc_sample(t, vec![proc_row(1000 + n as u32, 50, t as f64)]);
+            s["hwmon"] = json!({"chip": {format!("met{n}"): t}});
+            s
+        };
+        for n in 0..200 {
+            db.write(&met(NOON + n, n)).unwrap();
+        }
+        db.write(&sample(NOON + 200, 1.0)).unwrap();
+        db.begin_erasure(request(&[], None, None), (NOON + 200) as f64).unwrap();
+        let mut steps = 0;
+        while db.erase_some().unwrap() != Next::Done {
+            steps += 1;
+            db.write(&met(NOON + 240 + steps * 60, steps)).unwrap();
+            db.write(&conns(NOON + 240 + steps * 60, vec![conn(1, 5)])).unwrap();
+            if steps % 7 == 0 {
+                work(&mut db);
+            }
+        }
+        db.flush().unwrap();
+        assert!((20..200).contains(&steps), "{steps} steps");
+        let named = |kind, sql: &str| {
+            let rows = readings(&db.conn, kind);
+            let mut name = db.conn.prepare(sql).unwrap();
+            let named = rows.keys().iter().map(|(id, t)| {
+                let name: Option<String> = name.query_row([id], |r| r.get(0)).ok();
+                (*t, name.unwrap_or_default())
+            });
+            let mut named: Vec<_> = named.collect();
+            named.sort();
+            named
+        };
+        let want =
+            |name: &dyn Fn(i64) -> String| -> Vec<_> { (1..=steps).map(|n| (NOON + 240 + n * 60, name(n))).collect() };
+        assert_eq!(
+            named(
+                Kind::Points,
+                "SELECT path FROM series WHERE id = ?1 AND path LIKE '%met%'"
+            ),
+            want(&|n| format!("hwmon.chip.met{n}"))
+        );
+        assert_eq!(
+            named(Kind::ProcPoints, "SELECT CAST(pid AS TEXT) FROM procs WHERE id = ?1"),
+            want(&|n| (1000 + n).to_string())
+        );
+        assert_eq!(stored(&db, "conn_1m").len(), steps as usize);
     }
 }
