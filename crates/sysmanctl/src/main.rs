@@ -196,6 +196,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             "--compare" if command == Some(Command::Boot) => options.compare = true,
             "--deleted" if command == Some(Command::Files) => options.deleted = true,
             "--similar" if command == Some(Command::Logs) => options.similar = true,
+            "--files" if command == Some(Command::Logs) => options.files = true,
             word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
                 options.words.push(word.to_owned());
             }

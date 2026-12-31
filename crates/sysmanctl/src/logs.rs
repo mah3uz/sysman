@@ -1,12 +1,14 @@
 use std::fmt::Write;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use journal::Entry;
 use journal::categories::source_checked;
-use journal::files::Refused;
+use journal::files::{Refused, Source};
 use journal::reader::{Access, Boot, Fields, Journal, Seek};
 use serde::Serialize;
+use sysman_data::format::{bytes, plural};
 use sysman_data::logs::files::{self as log_files, FileRead, Files, LogFilesPref};
 use sysman_data::logs::similar::Gather;
 use sysman_data::logs::{self, Query, Status};
@@ -15,6 +17,7 @@ use sysman_data::prefs::{self, Prefs};
 use crate::common::{self, More, NotRead, Options, Report, Stop, named, outside, rfc3339, short, unit_named, word};
 
 pub const HELP: &str = "sysmanctl logs [QUERY] [--similar] [--limit N] [--json]
+sysmanctl logs --files [WORD…] [--limit N] [--json]
 The system log, searched as in the app. Without a time: the last hour. Newest last.
 QUERY: words all have to be in the message; \"two words\" keeps them together; -word leaves
 out; /regex/ or /regex/i. Also unit:sshd source:sudo prio:warning (that level and worse)
@@ -24,6 +27,8 @@ file: reads only logs that sysman knows: below /var/log, in the usual places of 
 in a program, or added by you in sysman, in Logs under Log files.
 Time: since:1h until:10m since:yesterday since:\"2026-12-01 14:00\" around:14:00~10m
 --similar shows groups of alike messages, most frequent first: ask this first in a noisy log.
+--files lists the log files that sysman knows, to name one in file:, without what is in them;
+WORDs narrow it by path or program.
 Package installs and removals: sysmanctl changes
 Example: sysmanctl logs unit:sshd since:1h prio:warning";
 
@@ -33,6 +38,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 const HOUR_US: u64 = 3_600_000_000;
 const WARNING: u8 = 4;
 const FIELD_BYTES: usize = 64 * 1024;
+const FOLDERS: usize = 3;
 
 #[derive(Debug, Serialize)]
 pub struct Line {
@@ -136,7 +142,9 @@ fn files(query: &Query, options: &journal::files::Options) -> Result<Files, Stri
             let path = named(&path.to_string_lossy());
             match why {
                 Refused::NoLog => format!(
-                    "file: {path} is not a log that sysman knows; a person can add it in sysman, in Logs under Log files."
+                    "file: {path} is not a log that sysman knows; a person can add it in sysman, in Logs under Log files \
+                     ({}).",
+                    common::see("sysmanctl logs --files")
                 ),
                 Refused::NotAllSeen => format!(
                     "file: could not look everywhere in time, so it is not known whether {path} is a log; a person can \
@@ -356,10 +364,7 @@ pub fn read(
     now_us: u64,
     tz: &TimeZone,
 ) -> Result<(Data, bool), String> {
-    // read each time, as the user may add a file while this runs for an agent
-    let added = Prefs::load(prefs::default_path()).get::<LogFilesPref>(LogFilesPref::KEY);
-    let options = log_files::options(added.unwrap_or_default().added);
-    read_from(&options, typed, similar, limit, stop, (now_us, tz))
+    read_from(&file_options(), typed, similar, limit, stop, (now_us, tz))
 }
 
 fn read_from(
@@ -420,9 +425,168 @@ fn read_from(
     Ok((data, answered))
 }
 
+#[derive(Debug, Serialize)]
+pub struct LogFile {
+    pub path: String,
+    pub program: String,
+    pub size: u64,
+    pub parts: usize,
+    pub changed: Option<String>,
+    pub readable: bool,
+    pub why_not: Option<&'static str>,
+    #[serde(skip)]
+    real: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileList {
+    pub files: Vec<LogFile>,
+    pub more: Option<More>,
+    pub not_read: Vec<NotRead>,
+}
+
+fn log_file(s: &Source, home: &Path, tz: &TimeZone) -> LogFile {
+    let real = s.path.to_string_lossy().into_owned();
+    let path = outside(&real);
+    // what was hidden or cut out of a path leaves it naming no file
+    let same = path
+        .strip_prefix("~/")
+        .map_or_else(|| path.clone().into(), |rest| home.join(rest))
+        == s.path;
+    let why_not = s
+        .closed
+        .map(|why| why.text())
+        .or_else(|| (!same).then_some("its path can't be written here"));
+    LogFile {
+        path,
+        program: outside(&s.program),
+        size: s.total(),
+        parts: s.parts.len(),
+        changed: (s.modified_us > 0).then(|| rfc3339(s.modified_us, tz)),
+        readable: why_not.is_none(),
+        why_not,
+        real,
+    }
+}
+
+fn listing(options: &journal::files::Options, words: &[String], limit: Option<usize>, tz: &TimeZone) -> FileList {
+    let found = journal::files::allowed_sources(options);
+    let words: Vec<String> = words
+        .iter()
+        .flat_map(|w| w.split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    let mut files: Vec<LogFile> = found
+        .sources
+        .iter()
+        .map(|s| log_file(s, &options.places.home, tz))
+        .filter(|f| {
+            let all = format!("{}\n{}\n{}", f.real, f.path, f.program).to_lowercase();
+            words.iter().all(|w| all.contains(w))
+        })
+        .collect();
+    files.sort_by_key(|f| !f.readable);
+    let mut asked = "sysmanctl logs --files".to_owned();
+    for w in &words {
+        let _ = write!(asked, " {}", word(w));
+    }
+    let more = common::cut(&mut files, limit.unwrap_or(LIMIT), "files", &asked);
+    let mut not_read = Vec::new();
+    if found.cut_short {
+        let why = format!(
+            "looking for them stopped after {} s, so there may be more",
+            options.limit.as_secs()
+        );
+        not_read.push(NotRead::new("log files", why));
+    }
+    if !found.closed.is_empty() {
+        let count = found.closed.len();
+        let first = |quote: fn(&str) -> String| {
+            let names: Vec<String> = found
+                .closed
+                .iter()
+                .take(FOLDERS)
+                .map(|f| quote(&f.to_string_lossy()))
+                .collect();
+            let rest = count.saturating_sub(FOLDERS);
+            let more = if rest > 0 {
+                format!(" and {rest} more")
+            } else {
+                String::new()
+            };
+            format!("{}: {}{more}", plural(count, "folder", "folders"), names.join(", "))
+        };
+        not_read.push(NotRead::listed(
+            first(outside),
+            first(named),
+            "not readable by this user",
+        ));
+    }
+    FileList { files, more, not_read }
+}
+
+/// The path as a condition of a query.
+fn condition(path: &str) -> String {
+    if path.contains(|c: char| c.is_whitespace() || c == '"') {
+        format!("file:\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        format!("file:{path}")
+    }
+}
+
+fn files_text(data: &FileList) -> String {
+    let mut out = String::new();
+    if data.files.is_empty() {
+        out.push_str("No log file found.\n");
+    }
+    for f in &data.files {
+        let changed = f.changed.as_deref().map_or_else(|| "unknown time".into(), short);
+        let parts = if f.parts > 1 {
+            format!(" in {} parts", f.parts)
+        } else {
+            String::new()
+        };
+        let why = f.why_not.map_or_else(String::new, |why| format!(" ({why})"));
+        let _ = writeln!(
+            out,
+            "{changed}, {}{parts}, {}: {}{why}",
+            bytes(f.size as f64),
+            named(&f.program),
+            named(&f.real)
+        );
+    }
+    if let Some(more) = &data.more {
+        let _ = writeln!(out, "{}", more.line());
+    }
+    let readable = || data.files.iter().filter(|f| f.readable);
+    let plain = |f: &&LogFile| !f.path.contains(|c: char| c.is_whitespace() || c == '"');
+    if let Some(one) = readable().find(plain).or_else(|| readable().next()) {
+        let command = format!("sysmanctl logs {}", word(&format!("{} since:1d", condition(&one.path))));
+        let _ = writeln!(out, "To read one, {}", common::see(&command));
+    }
+    common::not_read_text(&mut out, &data.not_read);
+    out
+}
+
+/// The files the user added in the app, read each time, as one may be added while this runs for an agent.
+fn file_options() -> journal::files::Options {
+    let added = Prefs::load(prefs::default_path()).get::<LogFilesPref>(LogFilesPref::KEY);
+    log_files::options(added.unwrap_or_default().added)
+}
+
 pub fn run(options: &Options) -> Result<Report, String> {
     let now_us = common::now_us();
     let tz = TimeZone::system();
+    if options.files {
+        if options.similar {
+            return Err("--files lists log files and reads none, so it takes no --similar.".into());
+        }
+        let data = listing(&file_options(), &options.words, options.limit, &tz);
+        return Ok(Report {
+            answered: true,
+            text: common::render(options, "logs", (now_us, &tz), &data, || files_text(&data)),
+        });
+    }
     let typed = options.words.join(" ");
     let (data, answered) = read(&typed, options.similar, options.limit, &options.stop, now_us, &tz)?;
     Ok(Report {
@@ -455,7 +619,7 @@ mod tests {
     use crate::common::tests::{HOSTILE, only_quoted};
     use std::cell::Cell;
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use journal::files::Places;
@@ -732,6 +896,7 @@ mod tests {
                 why.contains("is not a log that sysman knows; a person can add it"),
                 "{why}"
             );
+            assert!(why.contains("see: sysmanctl logs --files"), "{why}");
             assert!(why.ends_with('.') && !why.contains("4711"), "{why}");
         }
 
@@ -842,6 +1007,98 @@ mod tests {
         fs::remove_file(made.at("srv/a/report")).unwrap();
         made.link("srv/a/report", KEY);
         made.refused("srv/a/report");
+    }
+
+    #[test]
+    fn the_listed_log_files_are_those_that_file_reads() {
+        let mut made = Computer::new();
+        for path in [
+            "var/log/app/app.log",
+            "var/log/app/app.log.1",
+            "home/alex/.local/state/player/player.log",
+            "home/alex/.xsession-errors",
+            "srv/my jobs/run.log",
+            "var/log/shut.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
+        ] {
+            made.file(path, LOG);
+        }
+        let shut = made.at("var/log/shut.log");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        made.link("home/alex/.cache/x/a.log", KEY);
+        made.link("home/alex/shop/storage/logs/b.log", PLAIN);
+        made.link("var/log/out.log", "etc/passwd");
+        made.file("home/alex/.ssh/other", SECRET);
+        fs::create_dir_all(made.at("home/alex/.cache/y")).unwrap();
+        fs::hard_link(made.at("home/alex/.ssh/other"), made.at("home/alex/.cache/y/c.log")).unwrap();
+        made.writes(8, 1, PLAIN);
+        // found twice: at its usual place and open in a program
+        made.writes(9, 1, "run/user/1000/hypr/a_1/hyprland.log");
+        made.added = vec![made.at("srv/my jobs")];
+        let list = |words: &[&str], limit| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            listing(&made.options(), &words, limit, &TimeZone::UTC)
+        };
+        let all = list(&[], None);
+        let readable: Vec<&LogFile> = all.files.iter().filter(|f| f.readable).collect();
+        let mut paths: Vec<&str> = readable.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        let mut good = [
+            "var/log/app/app.log",
+            "home/alex/.local/state/player/player.log",
+            "home/alex/.xsession-errors",
+            "srv/my jobs/run.log",
+            "run/user/1000/hypr/a_1/hyprland.log",
+        ]
+        .map(|p| made.at(p).display().to_string());
+        good.sort();
+        assert_eq!(paths, good);
+        for f in &readable {
+            let query = format!("{} since:2000-01-01", condition(&f.path));
+            let (stop, tz) = (Stop::default(), TimeZone::UTC);
+            let (data, _) = read_from(&made.options(), &query, false, None, &stop, (NOW, &tz)).expect(&f.path);
+            assert!(text(&data).contains("\"started\""), "{}", f.path);
+        }
+        assert_eq!(all.files.iter().find(|f| f.path.ends_with("app.log")).unwrap().parts, 2);
+        let last = all.files.last().unwrap();
+        assert_eq!(last.why_not, Some("not readable by this user"), "{}", last.path);
+        let out = files_text(&all);
+        assert!(!out.contains("4711") && !out.contains("started"), "{out}");
+        assert!(
+            !out.contains(".ssh") && !out.contains(".env") && !out.contains("passwd"),
+            "{out}"
+        );
+        assert!(out.contains("To read one, see: sysmanctl logs 'file:/"), "{out}");
+
+        let narrowed = list(&["PLAYER"], None);
+        assert_eq!(narrowed.files.len(), 1, "{}", files_text(&narrowed));
+        assert!(list(&["player", "app"], None).files.is_empty());
+        let cut = list(&["log"], Some(1)).more.unwrap();
+        assert!(
+            cut.command.starts_with("sysmanctl logs --files log --limit "),
+            "{}",
+            cut.command
+        );
+    }
+
+    #[test]
+    fn a_listed_file_with_a_hostile_name_stays_in_quotes() {
+        let mut made = Computer::new();
+        made.file(&format!("srv/p/{HOSTILE}.log"), LOG);
+        made.file("var/log/app/app.log", LOG);
+        made.added = vec![made.at("srv/p")];
+        let data = listing(&made.options(), &[], None, &TimeZone::UTC);
+        only_quoted(&files_text(&data));
+    }
+
+    #[test]
+    fn files_reads_nothing_and_so_takes_no_similar() {
+        let options = Options {
+            files: true,
+            similar: true,
+            ..Options::default()
+        };
+        assert!(run(&options).err().unwrap().contains("--similar"));
     }
 
     #[test]

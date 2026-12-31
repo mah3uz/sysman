@@ -251,7 +251,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         command: "logs",
-        about: "The system log, searched, the newest line last. In a noisy log ask with similar first. Passwords are \
+        about: "The system log, searched, the newest line last. In a noisy log ask with similar first. When a log file is \
+                wanted, ask with files first, which lists their paths. Passwords are \
                 taken out and long lines cut. Reading stops after 10 seconds and the answer then says how far back \
                 it got. Installed packages are in sysman_changes.",
         by_others: true,
@@ -270,6 +271,12 @@ const TOOLS: &[Tool] = &[
             Arg {
                 name: "similar",
                 about: "Groups of alike messages with their number, most frequent first; at most 20 without a limit.",
+                kind: Kind::Flag,
+            },
+            Arg {
+                name: "files",
+                about: "Lists the log files that file: can name, without what is in them; the words of query narrow \
+                        it by path or program. Not with similar.",
                 kind: Kind::Flag,
             },
             limit(logs::LIMIT),

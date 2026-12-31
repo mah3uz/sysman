@@ -9,7 +9,7 @@
 - **`sysmanctl`:** names that programs and files chose are in quotation marks, so they can't pass for its own words; a log
   source that is only the program's own word has `"program_checked": false` in JSON, and `logs` no longer gives `cursor`.
   `file:` reads any log sysman knows, in `/var/log`, your home folder, `/run/user` or a place you added on the Logs page,
-  and refuses files that are no logs.
+  and refuses files that are no logs. `sysmanctl logs --files` lists those logs, without what is in them.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
   In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.
@@ -140,6 +140,7 @@
   `[general] battery_interval` in `config.toml` sets it; the same number as `interval` turns it off.
 - The history database's write-ahead file is cut back to 64 MB after a large write.
 - **Processes:** a program whose name or command line is not valid text is listed too; before, it was left out.
+- **Logs:** a log file that a running program has open is listed once, not twice.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
   the crash log and history; labels show in Hardware, Energy and Explorer and leave the sensor's history where it was.

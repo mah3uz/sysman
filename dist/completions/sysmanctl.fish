@@ -33,7 +33,7 @@ __sysmanctl_command files 'who uses a file, what is open' deleted json limit hel
 __sysmanctl_command boot 'how the last start went' compare json limit help
 __sysmanctl_command why 'why it runs, or what is wrong' json limit help
 __sysmanctl_command changes 'what changed, newest first' since json limit help
-__sysmanctl_command logs 'search the system log' similar json limit help
+__sysmanctl_command logs 'search the system log' similar files json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help
 __sysmanctl_command case 'problems and what helped' title moment unit report what command helped cause fix by json limit help
 __sysmanctl_command agent 'teach your AI agents this computer' for replace help

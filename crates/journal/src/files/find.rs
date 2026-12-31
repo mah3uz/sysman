@@ -220,24 +220,15 @@ pub fn only_logs(paths: &[PathBuf], options: &Options) -> Result<Vec<Source>, (P
                 continue;
             }
         };
-        if !real.starts_with(&real_var_log) {
+        may_be_read(&real, &real_var_log, || {
             let (logs, cut) = listed.get_or_insert_with(|| {
                 let mut s = everywhere(options);
                 s.siblings();
                 (std::mem::take(&mut s.own), s.walk.cut)
             });
-            if !logs.contains(&real) {
-                let why = if *cut { Refused::NotAllSeen } else { Refused::NoLog };
-                return Err((path.clone(), why));
-            }
-        }
-        let meta = fs::symlink_metadata(&real).map_err(|_| no_log())?;
-        if !meta.is_file() {
-            return Err(no_log());
-        }
-        if meta.nlink() > 1 && !real.starts_with(&real_var_log) {
-            return Err((path.clone(), Refused::TwoNames));
-        }
+            (logs.contains(&real), *cut)
+        })
+        .map_err(|why| (path.clone(), why))?;
         let mut source = one(&real, options).ok_or_else(no_log)?;
         for part in &mut source.parts {
             part.guard = if part.path.starts_with(&real_var_log) {
@@ -253,8 +244,45 @@ pub fn only_logs(paths: &[PathBuf], options: &Options) -> Result<Vec<Source>, (P
     Ok(out)
 }
 
+/// The rule for a file that is there; `listed` says whether it is a log by its own path, and whether the look was cut.
+fn may_be_read(real: &Path, real_var_log: &Path, listed: impl FnOnce() -> (bool, bool)) -> Result<(), Refused> {
+    let below = real.starts_with(real_var_log);
+    if !below {
+        let (is_log, cut) = listed();
+        if !is_log {
+            return Err(if cut { Refused::NotAllSeen } else { Refused::NoLog });
+        }
+    }
+    let meta = fs::symlink_metadata(real).map_err(|_| Refused::NoLog)?;
+    if !meta.is_file() {
+        return Err(Refused::NoLog);
+    }
+    if meta.nlink() > 1 && !below {
+        return Err(Refused::TwoNames);
+    }
+    Ok(())
+}
+
 pub fn sources(options: &Options) -> Listing {
     everywhere(options).finish()
+}
+
+/// `sources` without those that `only_logs` would refuse.
+pub fn allowed_sources(options: &Options) -> Listing {
+    let mut s = everywhere(options);
+    s.siblings();
+    let (own, cut) = (s.own.clone(), s.walk.cut);
+    let var_log = options.places.root.join("var/log");
+    let mut walk = Walk::new(options);
+    let real_var_log = walk.resolve(&var_log, LINKS).unwrap_or(var_log);
+    let mut listing = s.finish();
+    listing
+        .sources
+        .retain(|source| match walk.resolve(&source.path, LINKS) {
+            Ok(real) => may_be_read(&real, &real_var_log, || (own.contains(&real), cut)).is_ok(),
+            Err(_) => source.closed.is_some(),
+        });
+    listing
 }
 
 fn everywhere(options: &Options) -> Search<'_> {
@@ -506,6 +534,7 @@ struct Search<'a> {
     places: &'a Places,
     logs: Vec<Log>,
     by_key: HashMap<String, usize>,
+    by_path: HashMap<PathBuf, usize>,
     /// The files that are logs by their own path or name, not only by that of a link to them.
     own: HashSet<PathBuf>,
 }
@@ -517,6 +546,7 @@ impl<'a> Search<'a> {
             places: &options.places,
             logs: Vec::new(),
             by_key: HashMap::new(),
+            by_path: HashMap::new(),
             own: HashSet::new(),
         }
     }
@@ -670,8 +700,9 @@ impl<'a> Search<'a> {
         let key = h
             .one
             .map_or_else(|| format!("{}/{base}", runs.display()), str::to_string);
-        let log = match self.by_key.get(&key) {
-            Some(at) => &mut self.logs[*at],
+        // a file found at its usual place may be found again in another way, which gives it another key
+        let at = match self.by_path.get(h.path).or_else(|| self.by_key.get(&key)) {
+            Some(at) => *at,
             None => {
                 self.by_key.insert(key.clone(), self.logs.len());
                 self.logs.push(Log {
@@ -684,9 +715,10 @@ impl<'a> Search<'a> {
                     old_folder: None,
                     parts: Vec::new(),
                 });
-                self.logs.last_mut().unwrap()
+                self.logs.len() - 1
             }
         };
+        let log = &mut self.logs[at];
         if !log.found.contains(&h.found) {
             log.found.push(h.found);
         }
@@ -716,6 +748,7 @@ impl<'a> Search<'a> {
                 guard: Guard::None,
             };
             log.parts.push((order, part));
+            self.by_path.insert(h.path.to_path_buf(), at);
         }
     }
 

@@ -412,6 +412,8 @@ fn a_command_an_answer_names_becomes_the_call_that_asks_the_same() {
         "sysmanctl why 'disk full' --limit 7",
         "sysmanctl case show c12",
         "sysmanctl case list --limit 40",
+        "sysmanctl logs --files",
+        "sysmanctl logs player --files --limit 90",
     ] {
         let call = as_call(command).expect(command);
         let (name, arguments) = call.split_once(' ').unwrap();

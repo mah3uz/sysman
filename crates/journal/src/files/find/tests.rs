@@ -175,6 +175,17 @@ fn files_held_open_for_writing_are_found_whatever_the_program() {
 }
 
 #[test]
+fn a_known_log_that_is_open_too_is_one_log() {
+    let m = Machine::new();
+    let log = m.file("run/user/1000/hypr/a_1/hyprland.log", LINE);
+    m.open(41, 1, &log, "0102001");
+    let found = m.sources();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].found, [Found::Known, Found::Open(41)]);
+    assert_eq!((found[0].parts.len(), found[0].program.as_str()), (1, "Hyprland"));
+}
+
+#[test]
 fn a_path_that_means_another_file_inside_a_container_is_not_shown() {
     let m = Machine::new();
     let log = m.file("srv/app.log", LINE);
@@ -188,6 +199,7 @@ fn a_path_that_means_another_file_inside_a_container_is_not_shown() {
         places: &places,
         logs: vec![],
         by_key: HashMap::new(),
+        by_path: HashMap::new(),
         own: HashSet::new(),
     };
     let flags = libc::O_APPEND | libc::O_WRONLY;
