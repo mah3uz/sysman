@@ -259,7 +259,7 @@ fn watched(case: &Case, tz: &TimeZone, cx: &App) -> Option<Div> {
     let (title, says) = case.watch_says(tz)?;
     let Some((_, lines)) = case.came_back() else {
         let says = div().child(body_said(title, cx)).child(footnote_said(says, cx));
-        return Some(section(IconName::Eye, "Whether it comes back", cx).child(says));
+        return Some(section(IconName::RotateCcw, "Whether it comes back", cx).child(says));
     };
     let (own, read): (Vec<&Line>, Vec<&Line>) = lines.iter().partition(|l| l.source == SYSMAN);
     let own = own.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
