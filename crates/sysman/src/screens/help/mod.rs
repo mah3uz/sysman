@@ -26,14 +26,12 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    accesskit::Live as Politeness, div, list,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, list,
 };
-use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, Paste, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Icon, Sizable, WindowExt};
+use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::data::cause::{self, Cause, SinceYesterday, Start, Thing, only_changes};
@@ -42,6 +40,7 @@ use crate::data::live::Live;
 use crate::data::logs::now_us;
 use crate::data::now::{Watch, follow};
 use crate::data::units::{ActError, Id, Verb};
+use crate::ui::closing::{self, Loss};
 use crate::ui::context::Link;
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::Tab;
@@ -51,7 +50,7 @@ use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::layout::stacked;
-use crate::ui::widgets::text::body;
+use crate::ui::widgets::text::{announced, body};
 use crate::ui::widgets::toolbar::{field, toolbar};
 
 use assistant::{Assistant, assistant};
@@ -674,18 +673,6 @@ impl Help {
         })
     }
 
-    /// A node of its own, since all inside a live region is read out piece by piece.
-    fn announcer(id: &'static str, spoken: String) -> impl IntoElement {
-        div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(spoken)
-            .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
-            .absolute()
-            .size_0()
-            .test_support()
-    }
-
     fn entry(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let asked = &self.talk.asked[i];
         let assistant = self.assistant.read(cx);
@@ -720,23 +707,14 @@ fn ending(why: &'static str) -> Confirm {
 
 /// Closing the window ends the assistant, which can lose a command that runs.
 fn ask_before_closing(window: &mut Window, cx: &mut App) {
-    window.on_window_should_close(cx, |window, cx| {
-        let assistant = assistant(cx);
-        let Some(why) = assistant.read(cx).unfinished() else {
-            return true;
-        };
-        if !window.has_active_dialog(cx) {
-            ending(why).ask(
-                move |window, cx| {
-                    assistant.update(cx, |a, cx| a.clear(cx));
-                    window.remove_window();
-                },
-                window,
-                cx,
-            );
-        }
-        false
-    });
+    let loss = |cx: &mut App| {
+        let why = assistant(cx).read(cx).unfinished()?;
+        Some(Loss {
+            question: ending(why),
+            end: |cx| assistant(cx).update(cx, |a, cx| a.clear(cx)),
+        })
+    };
+    closing::ask_before_closing("assistant", loss, window, cx);
 }
 
 impl Render for Help {
@@ -793,11 +771,8 @@ impl Render for Help {
             }))
             .child(bar)
             .children(running.map(|running| toolbar(cx).child(running.w_full())))
-            .children(self.spoken(cx).map(|said| Self::announcer("help-announce", said)))
-            .children(
-                self.spoken_files(cx)
-                    .map(|said| Self::announcer("help-announce-files", said)),
-            )
+            .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(
                 div()
                     .relative()

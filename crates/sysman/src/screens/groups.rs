@@ -1008,7 +1008,7 @@ impl Groups {
                     )
                     .child(
                         div()
-                            .text_size(rem_px(34.))
+                            .text_size(t.figure)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
                             .child(headline),

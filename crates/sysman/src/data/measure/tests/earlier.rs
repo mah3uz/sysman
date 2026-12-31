@@ -181,3 +181,18 @@ fn two_at_once_lose_no_run() {
     });
     assert_eq!(history.read().unwrap().len(), 20);
 }
+
+// an undo that made an old run the newest would compare the next one with the wrong run
+#[test]
+fn a_run_that_is_put_back_has_its_old_place() {
+    let (_dir, history) = history();
+    for ms in [1, 2, 3] {
+        history.add(kept(&format!("run {ms}"), &[ms])).unwrap();
+    }
+    let all = history.read().unwrap();
+    history.remove(all[1].id).unwrap();
+    assert_eq!(history.put_back(all[1].clone(), 1).unwrap(), all);
+    assert_eq!(history.put_back(all[1].clone(), 1).unwrap(), all, "once is enough");
+    history.remove_all().unwrap();
+    assert_eq!(history.put_back(all[2].clone(), 2).unwrap(), all[2..]);
+}

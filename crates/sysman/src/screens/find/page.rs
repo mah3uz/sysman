@@ -5,7 +5,6 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
     prelude::FluentBuilder,
 };
-use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Escape;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -27,9 +26,9 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::button::labelled;
 use crate::ui::widgets::popover::popover;
-use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows as list;
 use crate::ui::widgets::segmented::segmented;
+use crate::ui::widgets::start_card::start_card;
 use crate::ui::widgets::state::{self, State};
 use crate::ui::widgets::table as grid;
 use crate::ui::widgets::text::{body, caption, footnote, mono};
@@ -298,42 +297,8 @@ impl Find {
     }
 
     fn start_card(&self, i: usize, start: &'static Start, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = theme(cx);
-        let card = div()
-            .id(("find-start", i))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(12.))
-            .px(rem_px(14.))
-            .py(rem_px(10.))
-            .rounded(t.card_radius)
-            .bg(t.card)
-            .cursor_pointer()
-            .hover(|d| d.bg(t.card_hover))
-            .child(
-                Icon::new(start.icon)
-                    .size(rem_px(18.))
-                    .flex_shrink_0()
-                    .text_color(t.text_secondary),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(body(start.title, cx))
-                    .child(footnote(start.detail, cx)),
-            )
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(rem_px(14.))
-                    .flex_shrink_0()
-                    .text_color(t.text_tertiary),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.begin(start, cx)));
-        ring(card, t.blue).test_support()
+        start_card(("find-start", i), start.icon, start.title, start.detail, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.begin(start, cx)))
     }
 
     fn folder(&self) -> std::path::PathBuf {

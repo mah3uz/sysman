@@ -1,9 +1,10 @@
 use std::panic::Location;
 
 use gpui::{
-    App, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Text, div,
+    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Text, accesskit::Live as Politeness, div,
 };
+use gpui_base::TestSupportExt as _;
 
 use crate::ui::theme::{rem_px, theme};
 
@@ -14,6 +15,18 @@ pub fn said(text: impl Into<SharedString>) -> Text {
     // two of the same words from one line of code need a parent with an id of its own
     let id = ElementId::Name(format!("{}/{text}", Location::caller()).into());
     Text::new(id, text)
+}
+
+/// What a screen reader says once it changes. A node of its own, as all inside a live region is read piece by piece.
+pub fn announced(id: &'static str, spoken: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(spoken)
+        .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
+        .absolute()
+        .size_0()
+        .test_support()
 }
 
 fn small(cx: &App) -> Div {

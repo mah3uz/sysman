@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::agent::step::quoted;
 
+#[cfg(test)]
+pub mod fake;
 pub mod history;
 mod output;
 mod run;
@@ -221,6 +223,10 @@ pub fn start(command: &str, folder: &Path, options: Options) -> Result<Run, Stri
     if rustix::process::geteuid().is_root() {
         return Err("sysman runs as root here, and does not run commands as root.".into());
     }
+    // no test of a view can run a command by mistake
+    #[cfg(test)]
+    return fake::start(command, folder, options);
+    #[cfg(not(test))]
     start_with(Tools::real(), command, folder, options)
 }
 

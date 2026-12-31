@@ -164,6 +164,8 @@ pub struct Theme {
     pub mono: SharedString,
     /// Tabular digits, for every number so columns and live values do not jitter.
     pub numbers: FontFeatures,
+    /// The one number a page is about.
+    pub figure: Pixels,
     pub panel_title: Pixels,
     pub card_label: Pixels,
     pub card_value: Pixels,
@@ -328,6 +330,7 @@ impl Theme {
             font: system_fonts().0.clone(),
             mono: system_fonts().1.clone(),
             numbers: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
+            figure: sz(34.),
             panel_title: sz(13.),
             card_label: sz(10.),
             card_value: sz(15.),

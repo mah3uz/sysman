@@ -32,6 +32,7 @@ pub mod segmented;
 pub mod sheet;
 pub mod sidebar;
 pub mod sidebar_list;
+pub mod start_card;
 pub mod state;
 pub mod table;
 pub mod tally;
