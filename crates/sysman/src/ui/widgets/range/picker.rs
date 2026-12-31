@@ -130,6 +130,7 @@ impl RenderOnce for RangePicker {
             .map(|d| match now {
                 Period::Last(current) => d.children(Range::ALL.into_iter().map(|range| {
                     control(range.short(), range == current, range.over(), cx)
+                        .px(rem_px(7.))
                         .child(range.short())
                         .on_click(move |_, _, cx| pick(scope, Period::Last(range), cx))
                 })),
