@@ -15,6 +15,7 @@ pub struct Danger {
     failing: BTreeSet<String>,
     cpu_pct: Option<f64>,
     last: Option<f64>,
+    every: f64,
     seen: f64,
     synced: f64,
 }
@@ -24,13 +25,24 @@ impl Danger {
         self.limits = meta["modules"]["hwmon"]["info"]["limits"].clone();
     }
 
+    /// The seconds between samples, so that a slow pace is not taken for a sleep.
+    pub fn expect(&mut self, every: u64) {
+        self.every = every as f64;
+    }
+
+    /// Danger now or lately.
+    pub fn near(&self) -> bool {
+        self.last.is_none_or(|t| t - self.seen <= HOLD_S)
+    }
+
     /// Whether this sample is to be on disk before the next: danger now or lately, or 30 s since the last time.
     pub fn must_sync(&mut self, sample: &Value, kernel_error: bool) -> bool {
         let Some(t) = sample["t"].as_f64() else {
             return true;
         };
         // a start, a wake-up or a clock step: what came before says nothing about now
-        let resumed = self.last.replace(t).is_none_or(|last| t < last || t - last > CALM_S);
+        let away = CALM_S.max(self.every * 1.5);
+        let resumed = self.last.replace(t).is_none_or(|last| t < last || t - last > away);
         if self.dangerous(sample) || kernel_error || resumed {
             self.seen = t;
         }
@@ -437,5 +449,34 @@ mod tests {
                 "a clock set back by hours must not force until it catches up"
             );
         }
+    }
+
+    #[test]
+    fn a_slow_pace_is_not_taken_for_waking_up_again_and_again() {
+        for every in [5, 60] {
+            let mut d = settled();
+            d.expect(every);
+            for t in (1000 + every as i64..3000).step_by(every as usize) {
+                d.must_sync(&calm(t), false);
+                assert!(!d.near(), "every {every} s, at {t}");
+            }
+            d.must_sync(&calm(4000), false);
+            assert!(d.near(), "a sleep still is one");
+        }
+    }
+
+    #[test]
+    fn danger_stays_near_for_two_minutes_and_a_start_counts() {
+        assert!(Danger::default().near());
+        let mut d = settled();
+        assert!(!d.near());
+        d.must_sync(&with(1002, "/cpu/temp_c", json!(95.0)), false);
+        assert!(d.near());
+        for t in (1004..=1130).step_by(2) {
+            d.must_sync(&calm(t), false);
+            assert_eq!(d.near(), t <= 1122, "{t}");
+        }
+        d.must_sync(&calm(1132), true);
+        assert!(d.near(), "an error of the kernel");
     }
 }

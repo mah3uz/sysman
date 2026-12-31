@@ -19,9 +19,9 @@ use crate::sys::Sys;
 /// Takes the arguments one by one, since once joined a password with spaces in it has no visible end.
 pub type Redact = fn(&[&str]) -> String;
 
-/// A burst of thousands a second fills two between two looks at the queue.
-pub const QUEUE: usize = 4;
-/// The database looks for a batch with each sample, every 2 s, so one that comes with a sample waits for nothing.
+/// A burst of thousands a second fills two between two looks at the queue, and five when samples are slow.
+pub const QUEUE: usize = 8;
+/// The database looks for a batch with each sample, so one that comes with a sample waits for nothing.
 const BATCH_EVERY: Duration = Duration::from_secs(6);
 const BATCH_MAX: usize = 5000;
 const LONG_NS: i64 = 10 * SEC;

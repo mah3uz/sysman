@@ -974,14 +974,14 @@ fn group_title(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .child(text)
 }
 
-fn footnote(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .px(rem_px(4.))
         .text_size(t.small_caption)
         .line_height(rem_px(14.))
         .text_color(t.text_secondary)
-        .child(text)
+        .child(text.into())
 }
 
 impl Render for Settings {

@@ -64,11 +64,17 @@ impl Hub {
         });
     }
 
-    fn subscribe(&self) -> (Option<Arc<String>>, Receiver<Arc<String>>) {
+    pub fn subscribe(&self) -> (Option<Arc<String>>, Receiver<Arc<String>>) {
         let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
         let mut state = self.state.lock().expect("hub lock");
         state.subscribers.push(tx);
+        crate::pace::wake();
         (state.meta.clone(), rx)
+    }
+
+    /// Whether a client follows the samples.
+    pub fn watched(&self) -> bool {
+        !self.state.lock().expect("hub lock").subscribers.is_empty()
     }
 }
 

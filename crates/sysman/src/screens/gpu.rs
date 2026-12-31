@@ -482,16 +482,8 @@ impl Gpu {
             .is_some_and(|pci| !field.source(pci, &self.known).paths.is_empty())
     }
 
-    /// Missing buckets wider than this are gaps: a bucket and a half, or a few collector intervals.
     fn gap_s(&self, cx: &App) -> f64 {
-        let interval = self
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get("gpu"))
-            .map_or(2, |m| m.interval_s);
-        (self.width_s as f64 * 1.5).max(interval as f64 * 2.5)
+        self.live.read(cx).gap_s("gpu", self.width_s as f64)
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>, cx: &App) -> TrendChart {

@@ -448,16 +448,8 @@ impl Dashboard {
             .unwrap_or_else(|| Rc::from(Vec::new()))
     }
 
-    /// Missing buckets wider than this are gaps: a bucket and a half, or a few collector intervals.
     fn gap_s(&self, metric: Metric, cx: &App) -> f64 {
-        let interval = self
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get(metric.module()))
-            .map_or(2, |m| m.interval_s);
-        (self.width_s as f64 * 1.5).max(interval as f64 * 2.5)
+        self.live.read(cx).gap_s(metric.module(), self.width_s as f64)
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>, metric: Metric, cx: &App) -> TrendChart {

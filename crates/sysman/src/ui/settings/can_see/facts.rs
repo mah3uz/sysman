@@ -121,6 +121,8 @@ pub struct Facts {
     pub gpu_error: Option<String>,
     pub gpu_awaited: bool,
     pub history: Option<History>,
+    /// The collector's seconds between samples on battery while sysman is closed, where that is longer.
+    pub on_battery: Option<u64>,
     /// `None` until it was read once.
     pub read: Option<Read>,
 }
@@ -140,6 +142,7 @@ impl Facts {
             gpu_error: latest.and_then(|s| s.errors.get("gpu")).or(failed).cloned(),
             gpu_awaited: live.awaits("gpu", |s| s.gpu.is_some()),
             history: live.meta.as_ref().and_then(|m| m.history.as_deref().cloned()),
+            on_battery: live.battery_interval_s(),
             read,
         }
     }

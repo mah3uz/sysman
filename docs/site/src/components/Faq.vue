@@ -3,6 +3,7 @@ import CodeBlock from './CodeBlock.vue'
 
 const config = `[general]
 interval = 2            # base tick in whole seconds
+battery_interval = 5    # on battery, while sysman is closed and all is calm
 fsync = true            # force each crash-log line to disk
 
 [retention]

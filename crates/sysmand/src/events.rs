@@ -931,6 +931,9 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
             }
         }
         let (mut events, end) = rec.read(&mut src, now_us().saturating_sub(LATE_US))?;
+        if out.kernel_error.load(Ordering::Relaxed) {
+            crate::pace::wake();
+        }
         if Instant::now() >= packages_due {
             events.extend(packages.poll(&mut rec.state, from_us));
             packages_due = Instant::now() + PACKAGES_EVERY;

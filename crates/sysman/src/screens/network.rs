@@ -61,7 +61,6 @@ const CHART_HEIGHT: f32 = 170.;
 const RAIL_CHART_HEIGHT: f32 = 100.;
 const ADAPTER_CHART_HEIGHT: f32 = 120.;
 const HEADER_VALUE: Rems = rem_px(17.);
-const NET_INTERVAL_S: u64 = 2;
 const PREFIX: &str = "/net/interfaces/";
 const TOP_APPS: usize = 8;
 const PER_APP_HINT: &str = "The kernel counts traffic per process only for an eBPF program, which needs the \
@@ -189,6 +188,7 @@ pub struct Network {
     merged: HashMap<Key, Rc<[Bucket]>>,
     span: (f64, f64),
     width_s: i64,
+    gap_s: f64,
     version: u64,
     charts: Charts,
     expanded: Option<String>,
@@ -234,6 +234,7 @@ impl Network {
             merged: HashMap::new(),
             span: (0., 0.),
             width_s: 1,
+            gap_s: 0.,
             version: 0,
             charts: Charts::default(),
             #[cfg(debug_assertions)]
@@ -333,6 +334,7 @@ impl Network {
         let live = self.live.read(cx);
         let (from, to) = self.period.bounds(now);
         self.width_s = bucket_width(from, to, BUCKETS);
+        self.gap_s = live.gap_s("net", self.width_s as f64);
         let stored = self.stored.as_ref().filter(|s| s.period == self.period);
         let known: Vec<&str> = stored
             .map(|s| s.known.iter().map(String::as_str).collect::<Vec<_>>())
@@ -367,8 +369,7 @@ impl Network {
     }
 
     fn chart(&self, state: &Rc<RefCell<ChartState>>) -> TrendChart {
-        let gap = (self.width_s as f64 * 1.5).max(NET_INTERVAL_S as f64 * 2.5);
-        TrendChart::new(state.clone(), self.version, self.span, self.width_s as f64, gap)
+        TrendChart::new(state.clone(), self.version, self.span, self.width_s as f64, self.gap_s)
             .picks(Scope::Network)
             .reading(self.loading)
     }

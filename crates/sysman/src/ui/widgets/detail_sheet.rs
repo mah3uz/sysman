@@ -242,15 +242,7 @@ impl Sheet {
             .and_then(|l| l.source.paths.first())
             .and_then(|p| p.split('/').nth(1))
             .unwrap_or_default();
-        let interval = self
-            .detail
-            .live
-            .read(cx)
-            .meta
-            .as_ref()
-            .and_then(|m| m.modules.get(module))
-            .map_or(2, |m| m.interval_s);
-        (self.width_s as f64 * 1.5).max(interval as f64 * 2.5)
+        self.detail.live.read(cx).gap_s(module, self.width_s as f64)
     }
 
     fn statistics(&self, cx: &App) -> impl IntoElement {

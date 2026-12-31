@@ -140,7 +140,10 @@ fn collector(f: &Facts) -> Row {
         1 => "every second".into(),
         n => format!("every {n} seconds"),
     });
-    let about = format!("Reads this computer {every} and writes the history, also while sysman is closed.");
+    let on_battery = f
+        .on_battery
+        .map_or(String::new(), |n| format!(" ({n} on battery while sysman is closed)"));
+    let about = format!("Reads this computer {every}{on_battery} and writes the history, also while sysman is closed.");
     let row = Row::new("Collector", COLLECTOR, about);
     if f.connected {
         return row.is(State::On);

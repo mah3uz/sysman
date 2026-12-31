@@ -63,6 +63,7 @@ struct State {
     firing: Option<Alert>,
     clearing: Option<f64>,
     read: Option<f64>,
+    gap_s: f64,
 }
 
 struct Reading {
@@ -96,6 +97,8 @@ pub struct Alerts {
     last_t: Option<f64>,
     chip_intervals: BTreeMap<String, u64>,
     intervals: BTreeMap<String, u64>,
+    /// The seconds between samples, when no module can be read more often.
+    every: u64,
     /// Keyed by block device name.
     drives: BTreeMap<String, Drive>,
     /// `max` of each temperature sensor on a drive chip; `None` until a meta record has hwmon info.
@@ -161,6 +164,7 @@ impl Alerts {
             last_t: None,
             chip_intervals,
             intervals: BTreeMap::new(),
+            every: 0,
             drives: BTreeMap::new(),
             limits: None,
             states,
@@ -215,6 +219,19 @@ impl Alerts {
                 .collect();
             self.limits = Some(limits);
         }
+    }
+
+    /// The seconds since the last sample, unless one was missed.
+    pub fn expect(&mut self, every: u64) {
+        self.every = every;
+    }
+
+    /// Whether a value is past its limit, but not yet for as long as its rule asks.
+    pub fn waiting(&self) -> bool {
+        let fresh = |s: &State| self.last_t.zip(s.read).is_some_and(|(t, read)| t - read <= s.gap_s);
+        self.states
+            .values()
+            .any(|s| s.pending.is_some() && s.firing.is_none() && fresh(s))
     }
 
     pub fn observe(&mut self, record: &Value) -> Vec<Change> {
@@ -280,7 +297,7 @@ impl Alerts {
     }
 
     fn interval(&self, module: &str) -> f64 {
-        self.intervals.get(module).map_or(60.0, |s| *s as f64)
+        self.intervals.get(module).map_or(60.0, |s| (*s).max(self.every) as f64)
     }
 
     /// The configured read interval of an hwmon chip when it is slower than the module's.
@@ -332,7 +349,7 @@ impl Alerts {
         if state.read.is_some_and(|last| t < last || t - last > r.gap_s) {
             (state.pending, state.clearing) = (None, None);
         }
-        state.read = Some(t);
+        (state.read, state.gap_s) = (Some(t), r.gap_s);
         if let Some(alert) = &mut state.firing {
             if r.cleared {
                 if t - *state.clearing.get_or_insert(t) >= r.clear_s {
@@ -1434,5 +1451,55 @@ mod tests {
         let back = DAY - 1e7;
         assert_eq!(a.observe(&sample(back, json!({}))), [Change::Rewound], "to be saved");
         assert!(!quiet.hides("disk_space", "/", Severity::Normal, back + 90_000.0));
+    }
+
+    #[test]
+    fn a_rule_measures_time_and_not_samples_over_a_change_of_pace() {
+        let mut a = alerts(CPU_HOT, Vec::new(), HashMap::new());
+        a.expect(5);
+        assert_eq!(run(&mut a, 0, 95, 5, &cpu(50.0)), []);
+        assert!(!a.waiting());
+        assert_eq!(run(&mut a, 100, 100, 5, &cpu(95.0)), []);
+        assert!(a.waiting(), "the usual pace is needed to see it through");
+        a.expect(2);
+        assert_eq!(run(&mut a, 102, 158, 2, &cpu(95.0)), []);
+        assert_eq!(
+            fired(&run(&mut a, 160, 160, 2, &cpu(95.0))).len(),
+            1,
+            "60 s after it was seen"
+        );
+        assert!(!a.waiting(), "told, so it can last at any pace");
+
+        assert_eq!(run(&mut a, 162, 170, 2, &cpu(50.0)), []);
+        a.expect(5);
+        assert_eq!(run(&mut a, 175, 220, 5, &cpu(50.0)), []);
+        assert_eq!(
+            ended(&run(&mut a, 225, 225, 5, &cpu(50.0))),
+            1,
+            "at the first sample 60 s after it cooled"
+        );
+    }
+
+    #[test]
+    fn one_missed_sample_of_a_slow_pace_does_not_start_a_rule_over() {
+        // at 2 s two can be missed; without the slow pace known, one at 5 s would already look like a sleep
+        let mut a = alerts(CPU_HOT, Vec::new(), HashMap::new());
+        a.expect(5);
+        assert_eq!(run(&mut a, 0, 50, 10, &cpu(95.0)), []);
+        assert_eq!(fired(&run(&mut a, 60, 60, 5, &cpu(95.0))).len(), 1);
+        let mut a = alerts(CPU_HOT, Vec::new(), HashMap::new());
+        a.expect(5);
+        run(&mut a, 0, 50, 5, &cpu(95.0));
+        assert_eq!(run(&mut a, 70, 125, 5, &cpu(95.0)), [], "a sleep still does");
+    }
+
+    #[test]
+    fn a_value_that_is_gone_does_not_hold_the_usual_pace_for_ever() {
+        let mut a = alerts(CPU_HOT, Vec::new(), HashMap::new());
+        run(&mut a, 0, 10, 2, &cpu(95.0));
+        a.observe(&sample(12.0, json!({"cpu": {}})));
+        assert!(a.waiting(), "it can come back");
+        run(&mut a, 14, 18, 2, &json!({"cpu": {}}));
+        assert!(!a.waiting());
     }
 }

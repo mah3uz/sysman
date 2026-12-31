@@ -28,6 +28,8 @@ struct File {
 #[serde(deny_unknown_fields, default)]
 pub struct General {
     pub interval: u64,
+    /// Seconds between samples on battery while nobody looks; no more than `interval` switches this off.
+    pub battery_interval: u64,
     pub fsync: bool,
     pub fsync_every_sample: bool,
 }
@@ -36,6 +38,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             interval: 2,
+            battery_interval: 5,
             fsync: true,
             fsync_every_sample: false,
         }
@@ -287,6 +290,9 @@ impl Config {
         if file.general.interval == 0 {
             bail!("[general] interval must be at least 1 second");
         }
+        if file.general.battery_interval == 0 {
+            bail!("[general] battery_interval must be at least 1 second");
+        }
         if file.retention.log_days == 0 {
             bail!("[retention] log_days must be at least 1 (today's file)");
         }
@@ -387,7 +393,7 @@ mod tests {
     #[test]
     fn empty_file_gives_defaults() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.general.interval, 2);
+        assert_eq!((c.general.interval, c.general.battery_interval), (2, 5));
         assert!(c.general.fsync, "crash evidence depends on fsync being on by default");
         assert!(
             !c.general.fsync_every_sample,
@@ -546,6 +552,8 @@ mod tests {
     fn fractional_or_zero_intervals_are_rejected() {
         // the database stores whole seconds
         assert!(Config::parse("[general]\ninterval = 0").is_err());
+        assert!(Config::parse("[general]\nbattery_interval = 0").is_err());
+        assert!(Config::parse("[general]\nbattery_interval = 2.5").is_err());
         assert!(Config::parse("[modules.cpu]\ninterval = 1.5").is_err());
         assert!(Config::parse("[modules.cpu]\ninterval = 0").is_err());
     }

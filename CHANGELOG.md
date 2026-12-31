@@ -128,6 +128,8 @@
   lines for `jq` and `tail`; text files of earlier versions are still read, and deleted after `log_days`.
 - **The collector writes about five times less to disk:** samples are saved once a minute instead of at every reading.
   After a crash, the last minute is read back from the crash log.
+- **On battery** the collector reads every 5 seconds instead of 2 while sysman is closed and all is calm.
+  `[general] battery_interval` in `config.toml` sets it; the same number as `interval` turns it off.
 - The history database's write-ahead file is cut back to 64 MB after a large write.
 - **Sensor labels and scaling:** `[modules.hwmon.sensors]` in `config.toml` names a sensor (`fan7 = { label = "Pump" }`)
   and turns a Super I/O chip's pin voltage into the rail's voltage (`in1 = { multiply = 12.0 }`). Scaled values reach
