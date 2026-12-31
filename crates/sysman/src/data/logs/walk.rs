@@ -305,6 +305,40 @@ mod tests {
     const SECOND: u64 = 1_000_000;
 
     #[test]
+    fn a_row_from_when_the_clock_was_ahead_is_looked_for_from_before_it() {
+        let row = |t_us| Row {
+            t_us,
+            hash: 0,
+            source: 0,
+            extra: 0,
+            origin: 0,
+            pid: 0,
+            categories: Default::default(),
+            boot: 0,
+            priority: 6,
+            package: false,
+            file: false,
+        };
+        let rows: Vec<Row> = [10, 20, 50, 60, 30, 40, 70, 80].map(row).into();
+        let around = set_back(&rows);
+        assert_eq!(
+            around,
+            [2..6],
+            "from the first that is too late to the last that is too early"
+        );
+        assert_eq!(
+            seek_from(&around, 4),
+            1,
+            "30 is also between 20 and 50, where it is not"
+        );
+        assert_eq!(seek_from(&around, 6), 6);
+        assert!(
+            set_back(&rows[..4]).is_empty(),
+            "a clock that only goes on costs nothing"
+        );
+    }
+
+    #[test]
     #[ignore = "needs systemd-journal-remote to write a journal"]
     fn every_chosen_row_gets_its_own_entry_and_one_that_is_gone_says_so() {
         let dir = tempfile::tempdir().unwrap();

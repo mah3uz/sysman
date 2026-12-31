@@ -738,6 +738,12 @@ mod tests {
         }
         assert_eq!(alike("12:30 0x7f"), None, "it would match every message");
         assert_eq!(pattern_words("/a b|c/"), "/a b|c/");
+        let grouped = r"/^\s*usb\s+\S+(\s+\S*\d\S*)*:\s+read\/\S+\s*(\n|$)/";
+        assert_eq!(
+            pattern_words(grouped),
+            "“usb …: read/…”",
+            "no chip is to be read as a regex"
+        );
     }
 
     #[test]

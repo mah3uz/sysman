@@ -286,14 +286,8 @@ impl Logs {
             return;
         }
         let progress = Arc::new(Progress::default());
-        let mut across = self.view.across;
-        let ids = {
-            let index = self.scan.index();
-            if index.dropped() > 0 {
-                across.0 = index.rows().first().map_or(across.0, |r| r.t_us);
-            }
-            data::newest_first(index.len() as u32)
-        };
+        let across = (self.since_us(), self.view.across.1);
+        let ids = data::newest_first(self.scan.index().len() as u32);
         let mut query = self.query.clone();
         if ask.new {
             query.only.max_priority = Some(query.only.max_priority.map_or(WARNING, |p| p.min(WARNING)));
@@ -409,11 +403,17 @@ impl Logs {
         .detach();
     }
 
-    /// What the range on screen begins with.
+    /// Where the range on screen begins, or the entries kept of it.
+    fn since_us(&self) -> u64 {
+        let index = self.scan.index();
+        let oldest = index.rows().first().filter(|_| index.dropped() > 0);
+        oldest.map_or(self.view.across.0, |r| r.t_us.max(self.view.across.0))
+    }
+
     fn since_name(&self) -> String {
-        let from = self.view.across.0;
+        let from = self.since_us();
         let at = clock(from, DAY_AND_TIME, &self.tz);
-        if self.controls.window.is_some() {
+        if self.controls.window.is_some() || from != self.view.across.0 {
             return at;
         }
         match &self.span {
@@ -1018,4 +1018,143 @@ fn bar() -> Div {
 
 fn alike(g: &Group) -> Choice {
     Choice::new("Similar text", Part::Pattern, g.pattern())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::super::testing::{entries, focus, open, shown};
+    use super::*;
+    use crate::data::logs::similar::Update;
+    use crate::ui::shell::settle;
+
+    const SECOND: u64 = 1_000_000;
+
+    /// A log file, as the made-up journal has no messages to read.
+    fn grouped(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Logs>, &mut VisualTestContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("shop.log");
+        let said = [
+            "INFO order 1 was paid",
+            "INFO order 22 was paid",
+            "ERROR the till is stuck",
+            "INFO order 3 was paid",
+        ];
+        let line = |(i, text): (usize, &&str)| {
+            let at = now_us() - (10 - i as u64) * SECOND;
+            format!("{} {text}\n", jiff::Timestamp::from_microsecond(at as i64).unwrap())
+        };
+        fs::write(&path, said.iter().enumerate().map(line).collect::<String>()).unwrap();
+        let (logs, cx) = open(entries(), cx);
+        logs.update(cx, |l, cx| l.edit(format!("file:{}", path.display()), cx));
+        settle(cx);
+        logs.update(cx, |l, cx| l.show_similar(true, cx));
+        settle(cx);
+        (dir, logs, cx)
+    }
+
+    fn groups(logs: &Entity<Logs>, cx: &VisualTestContext) -> Vec<(u64, String)> {
+        logs.read_with(cx, |l, _| {
+            let group = |i| l.similar.group(i).map(|g| (g.count, g.text.clone()));
+            (0..l.similar.lines.len()).filter_map(group).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_group_opens_as_its_lines_and_back_leads_to_the_groups_again(cx: &mut TestAppContext) {
+        let (_dir, logs, cx) = grouped(cx);
+        let all = groups(&logs, cx);
+        assert_eq!(
+            all,
+            [
+                (3, "order ‹#› was paid".to_string()),
+                (1, "the till is stuck".to_string())
+            ]
+        );
+        let before = logs.read_with(cx, |l, _| l.text.clone());
+        focus(&logs, cx);
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(shown(&logs, cx), 3, "as many lines as the group said");
+        logs.read_with(cx, |l, _| assert!(!l.similar.on));
+        logs.update(cx, |l, cx| l.close_group(cx));
+        settle(cx);
+        assert_eq!(groups(&logs, cx), all);
+        logs.read_with(cx, |l, _| assert_eq!(l.text, before));
+    }
+
+    #[gpui::test]
+    fn a_hidden_group_leaves_the_others(cx: &mut TestAppContext) {
+        let (_dir, logs, cx) = grouped(cx);
+        logs.update(cx, |l, cx| {
+            let choice = l.similar.group(0).map(alike).unwrap();
+            l.choose(super::super::menu::Verb::Hide, &choice, cx);
+        });
+        settle(cx);
+        assert_eq!(groups(&logs, cx), [(1, "the till is stuck".to_string())]);
+    }
+
+    #[gpui::test]
+    fn a_log_file_is_never_said_to_have_nothing_new(cx: &mut TestAppContext) {
+        let (_dir, logs, cx) = grouped(cx);
+        logs.update(cx, |l, cx| l.show_new(true, cx));
+        settle(cx);
+        logs.read_with(cx, |l, _| {
+            assert!(l.uncomparable(), "what came before is not read of a file");
+            assert!(l.similar.asked.as_ref().is_some_and(|a| !a.new), "and it was not tried");
+        });
+    }
+
+    #[gpui::test]
+    fn the_keys_move_in_the_groups_and_leave_the_picked_line_alone(cx: &mut TestAppContext) {
+        let (_dir, logs, cx) = grouped(cx);
+        focus(&logs, cx);
+        cx.simulate_keystrokes("down down down");
+        logs.read_with(cx, |l, _| {
+            assert_eq!(l.similar.at(), Some(1), "the last group holds");
+            assert_eq!(l.selected, None);
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some("the till is stuck"));
+        cx.simulate_keystrokes("escape");
+        logs.read_with(cx, |l, _| assert_eq!(l.similar.at(), None));
+    }
+
+    #[test]
+    fn an_update_stands_once_above_what_was_first_seen_after_it() {
+        let group = |first_us: u64| Group {
+            text: first_us.to_string(),
+            marks: vec![],
+            source: "app".into(),
+            from: None,
+            example: String::new(),
+            worst: 4,
+            count: 1,
+            first_us,
+            last_us: first_us,
+            bars: Default::default(),
+        };
+        let update = |from_us| Update {
+            from_us,
+            what: String::new(),
+            more: 0,
+            upgrade: true,
+        };
+        let new = New {
+            groups: Groups {
+                list: [45, 5, 40].map(group).into(),
+                ..Default::default()
+            },
+            updates: [10, 20, 60].map(update).into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            with_updates(&new),
+            [Line::Group(1), Line::Update(1), Line::Group(2), Line::Group(0)],
+            "the last one before it, and none that nothing new followed"
+        );
+    }
 }

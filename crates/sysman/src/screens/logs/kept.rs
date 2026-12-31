@@ -270,6 +270,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_groups_are_still_there_after_a_look_at_another_page(cx: &mut TestAppContext) {
+        fake::install(entries(4));
+        let (shell, cx) = test_window(cx);
+        go(Tab::Logs, Link::default(), cx);
+        logs(&shell, cx).update(cx, |logs, cx| logs.show_similar(true, cx));
+        go(Tab::Gpu, Link::default(), cx);
+        go(Tab::Logs, Link::default(), cx);
+        assert!(kept(&shell, cx).similar);
+        go(Tab::Logs, Link::from(Subject::LogQuery("source:odd".into())), cx);
+        assert!(!kept(&shell, cx).similar, "a link points at lines");
+    }
+
+    #[gpui::test]
     fn back_returns_to_the_place_as_it_was_left_there(cx: &mut TestAppContext) {
         fake::install(entries(400));
         let (shell, cx) = test_window(cx);

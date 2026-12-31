@@ -482,8 +482,127 @@ pub fn last_update(now_us: u64) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Query, Scan, Scope, now_us, only};
+    use super::super::{Query, Scan, Scope, fake, now_us, only};
     use super::*;
+
+    const SECOND: u64 = 1_000_000;
+
+    fn grouping(messages: &[(&str, u8, &str)]) -> Grouping {
+        let mut out = Grouping::new((0, messages.len() as u64 * SECOND));
+        for (i, (source, priority, message)) in messages.iter().enumerate() {
+            let e = fake::entry(i as u64 * SECOND, *priority, source, message, &[]);
+            out.add(source, *priority, &e);
+        }
+        out
+    }
+
+    fn before(messages: &[(&str, u8, &str)]) -> Earlier {
+        Earlier {
+            patterns: grouping(messages).patterns,
+            entries: messages.len() as u64,
+            from_us: 0,
+            whole: true,
+        }
+    }
+
+    /// Names without a digit, which would make them one kind.
+    fn word(mut n: usize) -> String {
+        let mut out = String::from("x");
+        for _ in 0..4 {
+            out.push(char::from(b'a' + (n % 26) as u8));
+            n /= 26;
+        }
+        out
+    }
+
+    #[test]
+    fn opening_a_group_finds_its_messages_and_none_of_the_others() {
+        let kinds = [
+            vec![
+                "usb 1-2: device descriptor read/64, error -71",
+                "usb 3-1: device descriptor read/8, error -110",
+            ],
+            vec![
+                "\u{1b}[33mWARN\u{1b}[0m Unable to open file:///home/a/x.png",
+                "\u{1b}[33mWARN\u{1b}[0m Unable to open file:///home/b/c/y.png",
+            ],
+            vec![
+                "job done at 2026-12-31 13:05:01 by \"root\" (a+b) [x]",
+                "job done at 2026-12-30 03:15:41 by \"root\" (a+b) [x]",
+            ],
+            vec![
+                "Stopping: 3 jobs left\n  in the queue",
+                "Stopping: 14 jobs left\n  in the queue",
+            ],
+            vec!["Reloaded"],
+        ];
+        let all: Vec<(&str, u8, &str)> = kinds.iter().flatten().map(|m| ("app", 6, *m)).collect();
+        let groups = grouping(&all).groups(None);
+        assert_eq!(groups.list.len(), kinds.len(), "{:?}", groups.list);
+        for (group, kind) in groups.list.iter().zip(&kinds) {
+            let written = group.pattern();
+            let query = Query::parse(&written, 0, &jiff::tz::TimeZone::UTC);
+            assert_eq!(query.problems, [], "{written}");
+            for (.., message) in &all {
+                let found = query.only.patterns[0].matches(&plain(message));
+                assert_eq!(found, kind.contains(message), "{written} for {message:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_not_told_apart_is_still_counted() {
+        let words: Vec<String> = (0..6_000).map(|n| format!("{} was started", word(n))).collect();
+        let all: Vec<(&str, u8, &str)> = words.iter().map(|w| ("app", 6, w.as_str())).collect();
+        let groups = grouping(&all).groups(None);
+        assert!(groups.rest > 0, "more kinds than are kept");
+        let listed: u64 = groups.list.iter().map(|g| g.count).sum();
+        assert_eq!(listed + groups.rest, 6_000, "no message goes missing without a word");
+    }
+
+    #[test]
+    fn only_kinds_of_warnings_that_were_not_there_before_are_new() {
+        let earlier = [("db", 4, "slow query took 12 ms")];
+        let now = [
+            ("db", 4, "slow query took 900 ms"),
+            ("db", 3, "disk sda is full"),
+            ("web", 4, "slow query took 7 ms"),
+        ];
+        let new = compared(&grouping(&now), before(&earlier));
+        let names: Vec<_> = new.groups.list.iter().map(|g| (&*g.source, &*g.text)).collect();
+        assert_eq!(
+            names,
+            [("db", "disk sda is full"), ("web", "slow query took ‹#› ms")],
+            "another kind and one from elsewhere are new, another number is not"
+        );
+        assert_eq!(new.groups.list[0].first_us, SECOND);
+        assert!(!new.incomplete);
+    }
+
+    #[test]
+    fn a_list_that_may_lack_what_the_earlier_time_lost_says_so() {
+        let words: Vec<String> = (0..6_000).map(|n| format!("{} has failed", word(n))).collect();
+        let earlier: Vec<(&str, u8, &str)> = words.iter().map(|w| ("app", 4, w.as_str())).collect();
+        let new = compared(&grouping(&[earlier[5_999]]), before(&earlier));
+        assert!(
+            new.groups.list.is_empty(),
+            "it was there, though not told apart from others"
+        );
+        assert!(new.incomplete, "so nobody can say that this is all");
+    }
+
+    #[test]
+    fn the_newest_parts_come_first_and_no_row_is_left_out() {
+        for len in [0, 1, CHUNK, CHUNK * 2 + 7] {
+            let mut parts = newest_first(len);
+            assert!(parts.first().is_none_or(|p| p.end == len));
+            parts.reverse();
+            assert_eq!(
+                parts.into_iter().flatten().collect::<Vec<_>>(),
+                (0..len).collect::<Vec<_>>()
+            );
+        }
+    }
 
     #[test]
     #[ignore = "reads this machine's journal; run with --release and --nocapture"]
