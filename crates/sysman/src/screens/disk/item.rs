@@ -19,7 +19,6 @@ use crate::ui::widgets::text::{footnote, mono};
 
 const WHO_MAX: f32 = 220.;
 
-/// The line below a list that says what is selected and what can be done with it.
 pub(crate) fn strip(cx: &App) -> Div {
     hairline_top(
         div()
@@ -226,7 +225,6 @@ pub(crate) fn ask_trash(
     .ask(on_ok, window, cx);
 }
 
-/// Moves it and says how that went.
 pub(crate) fn trash(path: &Path, name: &str, window: &mut Window, cx: &mut App) -> bool {
     let moved = diskmap::trash(path);
     let told = match &moved {

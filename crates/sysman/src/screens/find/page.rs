@@ -33,7 +33,6 @@ use crate::ui::widgets::table as grid;
 use crate::ui::widgets::text::{body, caption, footnote, mono};
 use crate::ui::widgets::toolbar::{field, search_field, status_bar, toolbar};
 
-/// Below this the actions on a result are icons.
 const NARROW: f32 = 1100.;
 const NUMBER: f32 = 52.;
 const DAY: i64 = 86_400;
@@ -306,7 +305,7 @@ impl Find {
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
             .child(
-                Icon::new(start.icon.clone())
+                Icon::new(start.icon)
                     .size(rem_px(18.))
                     .flex_shrink_0()
                     .text_color(t.text_secondary),
@@ -614,7 +613,6 @@ fn file_row(row: gpui::Stateful<Div>, group: &Group, cx: &App) -> gpui::Stateful
         )))
 }
 
-/// One line for all that was not looked at, which opens the list of it.
 fn notes(notes: &[Note], cx: &App) -> Option<impl IntoElement + use<>> {
     let first = notes.first()?.line.clone();
     let label = match notes.len() - 1 {

@@ -86,7 +86,6 @@ impl Changed {
     }
 }
 
-/// What is asked, as the fields and menus have it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
     pub what: What,
@@ -95,7 +94,6 @@ pub struct Form {
     pub picked: Option<PathBuf>,
     pub name: String,
     pub text: String,
-    /// The names of the files whose text is searched.
     pub inside: String,
     pub size: u64,
     pub changed: Changed,
@@ -158,7 +156,6 @@ impl Form {
         on.into_iter().filter(|on| *on).count()
     }
 
-    /// `None` while nothing is asked.
     pub fn asked(&self, order: Order, now: &Zoned) -> Result<Option<Asked>, &'static str> {
         if !self.asks() {
             return Ok(None);
@@ -201,7 +198,6 @@ impl Asked {
     }
 }
 
-/// A search to begin with while nothing is asked.
 pub struct Start {
     pub icon: IconName,
     pub title: &'static str,
@@ -270,7 +266,6 @@ fn unindented(line: Shown) -> Shown {
     }
 }
 
-/// The folder something is in, with the home folder as `~`.
 pub fn folder_of(path: &Path) -> String {
     brief(path.parent().unwrap_or(path))
 }
@@ -285,7 +280,6 @@ pub fn brief(folder: &Path) -> String {
     }
 }
 
-/// A folder as a sentence names it.
 pub fn place(folder: &Path) -> String {
     match brief(folder) {
         home if home == "~" => "your home folder".into(),
@@ -330,7 +324,6 @@ impl Results {
 pub enum Row {
     File(usize),
     Line(usize, usize),
-    /// Lines of the file that are counted and not listed.
     More(usize, u64),
 }
 
@@ -344,7 +337,6 @@ pub fn rows(groups: &[Rc<Group>]) -> Vec<Row> {
     groups.iter().enumerate().flat_map(of).collect()
 }
 
-/// Something that was not looked at, and where.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub line: String,
@@ -360,12 +352,10 @@ pub enum Stage {
     Done,
 }
 
-/// What a search has said so far, apart from what it found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     pub what: What,
     pub folder: PathBuf,
-    /// The text searched for.
     pub words: String,
     pub order: Order,
     pub stage: Stage,
@@ -463,7 +453,6 @@ enum Search {
     Text(find_text::Search, Vec<Rc<Group>>),
 }
 
-/// A running search. Dropping it stops it.
 pub struct Run(Search);
 
 impl Run {
@@ -655,8 +644,8 @@ pub fn arrange(hits: &mut [Arc<Hit>], (col, descending): (Col, bool), people: &H
     match col {
         Col::Name => hits.sort_by_cached_key(|h| h.name().to_lowercase()),
         Col::Folder => hits.sort_by_cached_key(|h| folder_of(&h.path).to_lowercase()),
-        Col::Size => hits.sort_by(|a, b| a.size.cmp(&b.size)),
-        Col::Changed => hits.sort_by(|a, b| a.modified.cmp(&b.modified)),
+        Col::Size => hits.sort_by_key(|h| h.size),
+        Col::Changed => hits.sort_by_key(|h| h.modified),
         Col::Owner => hits.sort_by(|a, b| match people.get(&a.owner).cmp(&people.get(&b.owner)) {
             Ordering::Equal => a.owner.cmp(&b.owner).then_with(|| by_name(a, b)),
             other => other,

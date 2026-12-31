@@ -43,7 +43,6 @@ struct Found {
     results: Results,
     /// Moved to the Trash since, which the results still name.
     gone: Vec<PathBuf>,
-    /// Finds and files that `gone` took out of the list.
     removed: (u64, u64),
 }
 
@@ -62,11 +61,9 @@ struct Inputs {
     inside: Entity<InputState>,
 }
 
-/// What is selected, with what it takes to say what can be done with it.
 struct Chosen {
     path: PathBuf,
     hit: Option<Arc<Hit>>,
-    /// The line of the file, and its text as it is shown.
     line: Option<(u64, String)>,
     refusal: Option<&'static str>,
     mapped: bool,
@@ -81,7 +78,6 @@ pub struct Find {
     watching: Option<Task<()>>,
     soon: Option<Task<()>>,
     shown: Option<Found>,
-    /// What the other of the two searches found.
     aside: Option<Found>,
     /// Came while the pointer was in the list, which stays as it is until then.
     later: Option<Results>,
@@ -186,7 +182,6 @@ impl Find {
         self.form.asked(order, &Zoned::now())
     }
 
-    /// Nothing of the search before is left once this returns.
     fn start(&mut self, cx: &mut Context<Self>) {
         (self.run, self.soon, self.watching, self.later) = (None, None, None, None);
         (self.shown, self.problem, self.pointing) = (None, None, false);
@@ -280,7 +275,6 @@ impl Find {
         }
     }
 
-    /// Fills the list from what was found.
     fn list_again(&mut self, cx: &mut Context<Self>) {
         let was = self.row.and_then(|row| self.at(*self.rows.get(row)?));
         let mut hits: Rc<Vec<Arc<Hit>>> = Rc::default();
@@ -305,7 +299,6 @@ impl Find {
         }
     }
 
-    /// The file a row belongs to, and the number of the line it shows.
     fn at(&self, row: Row) -> Option<(PathBuf, Option<u64>)> {
         let (group, line) = match row {
             Row::File(group) => (group, None),
@@ -387,7 +380,7 @@ impl Find {
         let (selected, sort) = (files.selected.clone(), files.sort);
         if selected.as_ref() != self.chosen.as_ref().map(|c| &c.path) && self.form.what == What::Files {
             let hit = files.chosen().cloned();
-            self.settle(hit.map(|hit| (hit.path.clone(), Some(hit), None)), cx);
+            self.settle(hit.as_ref().map(|hit| hit.path.clone()), hit, None, cx);
         }
         if self.shown.as_ref().is_some_and(|found| asks_again(&found.answer, sort)) {
             self.start(cx);
@@ -405,12 +398,18 @@ impl Find {
             _ => None,
         });
         let path = row.and_then(|row| self.at(*self.rows.get(row)?)).map(|(path, _)| path);
-        self.settle(path.map(|path| (path, None, line)), cx);
+        self.settle(path, None, line, cx);
     }
 
-    fn settle(&mut self, of: Option<(PathBuf, Option<Arc<Hit>>, Option<(u64, String)>)>, cx: &mut Context<Self>) {
+    fn settle(
+        &mut self,
+        path: Option<PathBuf>,
+        hit: Option<Arc<Hit>>,
+        line: Option<(u64, String)>,
+        cx: &mut Context<Self>,
+    ) {
         self.who = None;
-        self.chosen = of.map(|(path, hit, line)| Chosen {
+        self.chosen = path.map(|path| Chosen {
             refusal: match diskmap::home_trash() {
                 Some(trash) => diskmap::trash_refusal(&path, &trash),
                 None => Some("No home folder, so no Trash."),
@@ -451,7 +450,6 @@ impl Find {
         }
     }
 
-    /// Takes what is gone out of both lists.
     fn forget(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         for found in [&mut self.shown, &mut self.aside].into_iter().flatten() {
             found.gone.push(path.clone());
@@ -588,7 +586,6 @@ impl Find {
         cx.stop_propagation();
     }
 
-    /// The line as it is shown, or the path.
     fn copy(&self, cx: &mut Context<Self>) {
         if let Some(chosen) = &self.chosen {
             let text = match &chosen.line {
