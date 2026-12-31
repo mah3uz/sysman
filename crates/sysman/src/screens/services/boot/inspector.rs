@@ -2,7 +2,6 @@ use gpui::{
     AnyElement, App, Context, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder,
 };
-use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 
 use super::super::frame::Framed;
@@ -11,14 +10,17 @@ use super::Boot;
 use super::list::{Axis, display_name, kind};
 use super::said::{is_last, noun, time};
 use crate::data::boot::Activation;
+use crate::data::desktop::Who;
 use crate::data::why::unescape;
+use crate::screens::processes::Icons;
 use crate::screens::processes::unit_logs_query;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::{service_icon, title_icon};
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, state_line, title};
-use crate::ui::widgets::link_line::link_line;
+use crate::ui::widgets::link_line::link_line_of;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said};
 
 const CHAIN: &str = "What the end of the start waited for, one after the other. Each came after the one above it.";
@@ -61,7 +63,7 @@ impl Boot {
             return body.into_any_element();
         };
         let t = theme(cx);
-        let icon = Icon::new(kind(&name).icon()).size_6().text_color(t.text_secondary);
+        let icon = title_icon(Some(Who::Unit(&name)), kind(&name).icon(), cx);
         let close = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.select(None, cx)).ok();
         };
@@ -136,7 +138,8 @@ impl Boot {
             Some(took) => format!("{}, took {took}", display_name(name)),
             None => display_name(name),
         };
-        link_line(id, kind(name).icon(), t.text_secondary, display_name(name), cx)
+        let card = service_icon(name, kind(name).icon(), &Icons::index(cx), 16.);
+        link_line_of(id, [card], display_name(name), cx)
             .aria_label(name_said)
             .aria_selected(selected)
             .when(selected, |d| d.bg(t.row_selected))

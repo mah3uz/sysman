@@ -2,14 +2,17 @@ use gpui::App;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use gpui::{AnyElement, Context, IntoElement, Styled, div};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_kit_assets::IconName;
 
 use crate::charts::trend::clock;
+use crate::data::desktop::{Program, Who};
 use crate::data::startup::{self, Item, Kind, Marks, OWNERSHIP, Owner, Set, Unreadable, clean};
 use crate::data::why::unescape;
+use crate::screens::processes::Icons;
 use crate::screens::processes::wall_clock;
-use crate::ui::theme::{Theme, theme};
+use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::app_icon::{Looks, card, no_app_icon};
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::table::{self, absent, number, text};
 use crate::ui::widgets::text::mono;
@@ -190,6 +193,16 @@ impl For {
 }
 
 impl Row {
+    /// The unit or the program that starts, where it is one.
+    pub fn who(&self) -> Option<Who<'_>> {
+        let item = self.item()?;
+        match item.kind {
+            Kind::Unit | Kind::Timer => item.id.rsplit_once(':').map(|(_, name)| Who::Unit(name)),
+            Kind::Cron | Kind::Autostart => Program::run_by(&item.runs).map(Who::Program),
+            _ => None,
+        }
+    }
+
     pub fn item(&self) -> Option<&Item> {
         match &self.what {
             What::Item(item) => Some(item),
@@ -431,6 +444,7 @@ pub struct Counts {
 }
 
 pub struct StartupRows {
+    pub looks: Looks<usize>,
     pub all: Vec<Row>,
     pub filter: Filter,
     pub selected: Option<String>,
@@ -442,6 +456,7 @@ pub struct StartupRows {
 impl StartupRows {
     pub fn new(filter: Filter, selected: Option<String>) -> Self {
         Self {
+            looks: Looks::default(),
             all: Vec::new(),
             filter,
             selected,
@@ -452,6 +467,7 @@ impl StartupRows {
     }
 
     pub fn rebuild(&mut self) {
+        self.looks = Looks::default();
         let mut shown: Vec<usize> = (0..self.all.len())
             .filter(|i| self.filter.takes(&self.all[*i]))
             .collect();
@@ -519,6 +535,8 @@ pub fn colour(tone: Tone, t: &Theme) -> gpui::Hsla {
     }
 }
 
+const ICON: f32 = 18.;
+
 impl table::Rows for StartupRows {
     type Col = Col;
     type Key = String;
@@ -580,7 +598,23 @@ impl table::Rows for StartupRows {
                     .text_color(t.ink(colour(tone, t)))
                     .into_any_element()
             }
-            Col::Name => text(r.name(), if r.is(Show::Off) { t.text_secondary } else { t.text }),
+            Col::Name => {
+                let kind = icon(r.kind());
+                let card = match r.who() {
+                    Some(who) => card(self.looks.of(row, who, &Icons::index(cx)), kind, ICON),
+                    None => no_app_icon(kind, ICON),
+                };
+                let name = text(r.name(), if r.is(Show::Off) { t.text_secondary } else { t.text });
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(6.))
+                    .child(card)
+                    .child(name)
+                    .into_any_element()
+            }
             Col::From if r.is(Show::Changed) => quiet(format!("{}, changed", r.from())),
             Col::From => quiet(r.from()),
             Col::Runs => match r.item() {

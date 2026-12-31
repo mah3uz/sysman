@@ -52,6 +52,7 @@ use crate::data::logs::{
     Reach, Scan, ScanState, Search, Split, Status, Stop, now_us, only, without_times,
 };
 use crate::data::prefs::prefs;
+use crate::screens::processes::Icons;
 use crate::ui::actions::{
     BookmarkRow, CopyRow, FollowLog, GoToTime, HideApp, NextError, NextFinding, OnlyApp, PreviousError,
     PreviousFinding, SelectAbove, SelectAll, SelectBelow, SelectRow,
@@ -319,6 +320,7 @@ pub struct Logs {
 
 impl Logs {
     pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
+        Icons::want(cx);
         let left = cx.new(|_| Sidebar::new("logs.left", Side::Left, SIDEBAR));
         let right = cx.new(|_| Sidebar::on_demand("logs.right", Side::Right, INSPECTOR).or_under());
         cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {

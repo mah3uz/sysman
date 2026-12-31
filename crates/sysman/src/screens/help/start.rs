@@ -9,18 +9,21 @@ use gpui_kit_assets::IconName;
 
 use super::page::column;
 use super::{CHANGES, Help, Question};
+use crate::data::desktop::Behind;
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
 use crate::data::marks::{self, Mark};
 use crate::data::now::{Now, Verdict};
 use crate::screens::energy::is_system_battery;
 use crate::screens::insights::{destination, kind_icon};
+use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::answer::part_title;
+use crate::ui::widgets::app_icon::known_icon;
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
@@ -54,11 +57,15 @@ pub fn findings(ram: Option<f64>) -> Vec<Insight> {
     insights::headline(recent.findings(&board, ram.unwrap_or(0.), now, None), FINDINGS)
 }
 
+/// To the right, away from the icon that tells what is wrong.
+const CARD: f32 = 22.;
+
 pub struct Noticed {
     pub icon: IconName,
     pub tone: Tone,
     pub title: String,
     pub detail: String,
+    pub behind: Option<Behind>,
     pub to: (Tab, Link),
 }
 
@@ -68,6 +75,7 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
         tone: item.severity.tone(),
         title: item.text.clone(),
         detail: item.means().into(),
+        behind: item.who().map(Behind::from),
         to: explained(item),
     });
     let findings = findings.iter().map(|insight| Noticed {
@@ -75,6 +83,7 @@ pub fn noticed(now: Option<&Now>, findings: &[Insight]) -> Vec<Noticed> {
         tone: insight.severity.tone(),
         title: insight.title.clone(),
         detail: insight.detail.clone(),
+        behind: insight.target.who().map(Behind::from),
         to: match (&insight.target, destination(insight)) {
             (insights::Target::Process { .. }, (_, link)) => ask::way(link),
             (insights::Target::None, _) => ask::way(Subject::Computer.into()),
@@ -260,6 +269,8 @@ impl Help {
     fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui_base::ObservedElement<gpui::Stateful<Div>> {
         let t = theme(cx);
         let tint = n.tone.colour(t);
+        let icons = Icons::index(cx);
+        let card = n.behind.as_ref().and_then(|b| known_icon(b.who(), &icons, CARD));
         let (tab, link) = n.to;
         let detail = if ask::asks(tab) {
             n.detail
@@ -286,6 +297,7 @@ impl Help {
                     navigate(tab, View::Main, link.clone(), cx);
                 }
             }))
+            .children(card.map(|card| div().my_auto().child(card)))
             .child(
                 Icon::new(IconName::ChevronRight)
                     .small()

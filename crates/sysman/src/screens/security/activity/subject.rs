@@ -275,7 +275,7 @@ impl Activity {
                 .when(marked, |d| {
                     d.child(match words::who(&offer.subject, None) {
                         who @ Some(_) => who_icon(who, &icons, ICON),
-                        None => room(ICON),
+                        None => room(ICON).into_any_element(),
                     })
                 })
                 .child(div().flex_1().min_w_0().truncate().child(offer.label.clone()))

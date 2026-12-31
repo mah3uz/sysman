@@ -2,6 +2,7 @@ use gpui_kit_assets::IconName;
 
 use crate::charts::trend::clock;
 use crate::data::cause::{Answer, AskedLine, Cause, Outcome, Source, Start, Sure, Thing, Unread};
+use crate::data::desktop::{Program, Who};
 use crate::data::why::unescape;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
@@ -156,6 +157,15 @@ pub fn screen(thing: &Thing, label: &str) -> (Tab, Link) {
             _ => (Tab::Hardware, Link::default()),
         },
         Thing::Mount(mount) => (Tab::Disk, Subject::Mount(mount.clone()).into()),
+    }
+}
+
+/// Whose card stands above an answer about it.
+pub fn who(thing: &Thing) -> Option<Who<'_>> {
+    match thing {
+        Thing::Unit { name, .. } => Some(Who::Unit(name)),
+        Thing::Program(name) => Some(Who::Program(Program::new(name, ""))),
+        _ => None,
     }
 }
 

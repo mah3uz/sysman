@@ -212,6 +212,7 @@ pub(super) fn snapshots(env: &Env, out: &Out) {
             continue;
         }
         let item = Item::new(id, format!("System snapshots ({program})"), Group::LookFirst)
+            .of(&program.to_lowercase())
             .says(
                 "Earlier states of this computer, kept so you can go back after something breaks.",
                 "You can no longer go back to the states you remove.",

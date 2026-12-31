@@ -7,7 +7,7 @@ use appmarks::Look;
 use schema::processes::Process;
 use serde_json::Value;
 
-use super::{IconIndex, file_name};
+use super::{IconIndex, exec_words, file_name};
 use crate::data::about::{Runs, is_interpreter, script};
 use crate::data::why::unescape;
 
@@ -44,6 +44,19 @@ impl<'a> Program<'a> {
         Self::new(comm, if exe.contains(char::is_whitespace) { "" } else { exe })
     }
 
+    /// What a line of a configuration file runs; `None` where that is several programs.
+    pub fn run_by(command: &'a str) -> Option<Self> {
+        let (program, _) = exec_words(command.trim())?;
+        let name = file_name(program);
+        if command.contains(['|', '&', ';']) {
+            return None;
+        }
+        Some(match program.contains(char::is_whitespace) {
+            true => Self::file(name, program),
+            false => Self::new(name, &command[command.find(program)?..]),
+        })
+    }
+
     /// From the history, which has no command line only for a kernel thread.
     pub fn recorded(comm: &'a str, cmdline: Option<&'a str>) -> Self {
         Self {
@@ -73,18 +86,34 @@ pub enum Who<'a> {
 /// The program or the service something happened to or came from, kept with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Behind {
-    /// `exe` is empty where only the name is known.
+    /// As [`Program`] has them.
     Program {
         name: String,
-        exe: String,
+        cmdline: String,
     },
     Unit(String),
 }
 
+impl From<Who<'_>> for Behind {
+    fn from(who: Who) -> Self {
+        match who {
+            Who::Program(p) => Self::program(p),
+            Who::Unit(name) => Self::Unit(name.to_owned()),
+        }
+    }
+}
+
 impl Behind {
+    pub fn program(p: Program) -> Self {
+        Self::Program {
+            name: p.comm.to_owned(),
+            cmdline: p.cmdline.to_owned(),
+        }
+    }
+
     pub fn who(&self) -> Who<'_> {
         match self {
-            Self::Program { name, exe } => Who::Program(Program::file(name, exe)),
+            Self::Program { name, cmdline } => Who::Program(Program::new(name, cmdline)),
             Self::Unit(name) => Who::Unit(name),
         }
     }
@@ -94,10 +123,7 @@ impl Behind {
         let text = |name: &str| data[name].as_str().filter(|text| !text.is_empty());
         let exe = text("exe").or(text("program"));
         match text("comm").or(exe.map(file_name)) {
-            Some(name) => Some(Self::Program {
-                name: name.to_owned(),
-                exe: exe.unwrap_or_default().to_owned(),
-            }),
+            Some(name) => Some(Self::program(Program::file(name, exe.unwrap_or_default()))),
             None => text("unit").map(|unit| Self::Unit(unit.to_owned())),
         }
     }

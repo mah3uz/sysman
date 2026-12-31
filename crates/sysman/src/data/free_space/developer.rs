@@ -175,7 +175,9 @@ pub(super) fn caches(env: &Env, out: &Out) {
         }
         let again = "They are downloaded or built again when needed, if still published and you are online.";
         let loses = tool.also.map_or(again.into(), |also| format!("{again} {also}"));
-        let item = Item::new(tool.id, tool.name, Group::ComesBack).says(tool.what, loses);
+        let item = Item::new(tool.id, tool.name, Group::ComesBack)
+            .says(tool.what, loses)
+            .of(tool.programs[0]);
         let folder = match find(env, tool) {
             Ok(Some(folder)) => folder,
             Ok(None) => continue,

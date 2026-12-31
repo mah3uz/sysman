@@ -10,15 +10,19 @@ use super::{Asked, Before, Fold, Help, Reply, Tried};
 use crate::data::cause::{Action, Answer, Beside, Cause, Outcome, Source, Thing, Try};
 use crate::data::logs::now_us;
 use crate::data::units::Verb;
+use crate::screens::processes::Icons;
 use crate::screens::processes::unit_logs_query;
 use crate::screens::services::{came_of, verb_label};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::answer::headline_of;
 use crate::ui::widgets::answer::{bullet, headline, log_line, log_lines, part, step};
+use crate::ui::widgets::app_icon::{self, known_icon};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
+use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::chain::{Part, chain};
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
@@ -219,7 +223,9 @@ impl Help {
         if so_far {
             sure += ", so far";
         }
-        let head = headline(question::icon(&c.thing), tone.colour(t), c.sentence.clone(), cx).child(
+        let card = question::who(&c.thing).and_then(|who| known_icon(who, &Icons::index(cx), app_icon::TITLE));
+        let front = card.unwrap_or_else(|| tile(question::icon(&c.thing), tone.colour(t)).into_any_element());
+        let head = headline_of(front, c.sentence.clone(), cx).child(
             badge(sure.clone(), t.text_secondary, cx)
                 .id(("sure", n))
                 .role(Role::Label)

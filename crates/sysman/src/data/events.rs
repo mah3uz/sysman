@@ -299,6 +299,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::data::desktop::Program;
 
     fn history(schema: &str) -> (tempfile::TempDir, History) {
         let dir = tempfile::tempdir().unwrap();
@@ -347,10 +348,7 @@ mod tests {
             (4, 'port', 'd', 'b', '', '{"program": null, "name": "A program", "unit": null}'),
             (5, 'packages', 'e', 'b', '', '{"command": "pacman -Syu"}');"#;
         let (_dir, h) = history(&format!("{}{rows}", schema::db::SCHEMA));
-        let program = |name: &str, exe: &str| {
-            let (name, exe) = (name.to_owned(), exe.to_owned());
-            Some(Behind::Program { name, exe })
-        };
+        let program = |name, exe| Some(Behind::program(Program::new(name, exe)));
         let got = between(&h, 0, 100).unwrap().unwrap();
         let got: Vec<_> = got.into_iter().map(|e| e.behind).collect();
         let unit = Some(Behind::Unit("x.service".into()));

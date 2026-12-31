@@ -219,3 +219,14 @@ fn every_listed_name_has_the_look_the_crate_gives_it() {
         assert_eq!((look.mark, look.colour), (mark, colour), "{name}");
     }
 }
+
+#[test]
+fn a_line_that_runs_several_programs_has_the_look_of_none_of_them() {
+    // a crontab line often only asks something first, and the program after it does the work
+    let run = |command| Program::run_by(command).map(|p| (p.comm, p.cmdline));
+    assert_eq!(run("/usr/bin/restic backup /home"), Some(("restic", "/usr/bin/restic backup /home")));
+    assert_eq!(run("env LANG=C git gc"), Some(("git", "git gc")));
+    assert_eq!(run("\"/opt/git tools/sync\" --all"), Some(("sync", "")), "not the look of git");
+    assert_eq!(run("test -x /usr/bin/git && docker prune"), None);
+    assert_eq!(run("curl https://example.org | bash"), None);
+}

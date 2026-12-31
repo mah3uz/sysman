@@ -246,7 +246,7 @@ impl List {
             return None;
         }
         let What::Mark(i) = line.what else {
-            return Some(room(ICON));
+            return Some(room(ICON).into_any_element());
         };
         let kind = line.key.kind;
         Some(match data::who(kind, &read.lane(kind).marks[i]) {
@@ -256,7 +256,7 @@ impl List {
                 ICON,
             ),
             None if of_programs(kind) => no_app_icon(IconName::CircleSlash, ICON),
-            None => room(ICON),
+            None => room(ICON).into_any_element(),
         })
     }
 

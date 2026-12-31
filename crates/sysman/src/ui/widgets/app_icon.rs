@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use appmarks::{CARD_RADIUS_OVER_H, CARD_W_OVER_H, Look, card_svg_of};
 use gpui::{
-    AnyElement, App, Asset, DevicePixels, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce,
+    AnyElement, App, Asset, DevicePixels, Div, InteractiveElement, IntoElement, ParentElement, RenderImage, RenderOnce,
     Styled, SvgRenderer, SvgSize, Window, div, img, px, size, swap_rgba_pa_to_bgra,
 };
 use gpui_component::Icon;
@@ -15,6 +15,7 @@ use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
 
 use crate::data::desktop::{IconIndex, Program, Shown, Who};
+use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
 
 /// The size a card is drawn for; any other is a scaled one, so that its edge stays in proportion.
@@ -69,6 +70,17 @@ pub fn who_icon(who: Option<Who>, icons: &IconIndex, height: f32) -> AnyElement 
     }
 }
 
+/// Above the details of a program or service, instead of `kind`, the icon of what sort of thing it is.
+pub fn title_icon(who: Option<Who>, kind: IconName, cx: &App) -> AnyElement {
+    match who {
+        Some(who) => card(Icons::index(cx).who(who), kind, TITLE),
+        None => {
+            let kind = Icon::new(kind).size_6().flex_shrink_0();
+            kind.text_color(theme(cx).text_secondary).into_any_element()
+        }
+    }
+}
+
 /// Beside an icon that tells a state, where a card with only a glyph on it would say nothing.
 pub fn known_icon(who: Who, icons: &IconIndex, height: f32) -> Option<AnyElement> {
     let look = icons.who(who);
@@ -86,9 +98,8 @@ pub fn card(shown: Shown, glyph: IconName, height: f32) -> AnyElement {
 }
 
 /// As wide as a card, before a name in a list of names with cards that is of no program.
-pub fn room(height: f32) -> AnyElement {
-    let width = rem_px(height * CARD_W_OVER_H);
-    div().flex_shrink_0().w(width).into_any_element()
+pub fn room(height: f32) -> Div {
+    div().flex_shrink_0().w(rem_px(height * CARD_W_OVER_H))
 }
 
 #[derive(IntoElement)]

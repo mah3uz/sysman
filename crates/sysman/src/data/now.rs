@@ -14,7 +14,7 @@ use journal::findings::{Detector, Finding, FindingKind};
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
 
-use super::desktop::{Behind, Who};
+use super::desktop::{Behind, Program, Who};
 use super::events::{self, Event, Kind as EventKind};
 use super::history::{Bucket, History, bucket_width, db_path};
 use super::insights::{self, Severity};
@@ -386,10 +386,7 @@ fn names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
 fn behind(findings: &[&Finding]) -> Option<Behind> {
     let of = |f: &Finding| {
         let text = |name: &str| f.data.get(name).filter(|text| !text.is_empty()).cloned();
-        let program = text("comm").map(|name| Behind::Program {
-            name,
-            exe: String::new(),
-        });
+        let program = text("comm").map(|name| Behind::program(Program::new(&name, "")));
         program.or_else(|| text("unit").map(Behind::Unit))
     };
     let first = of(findings.first()?)?;

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::charts::format::{bytes, plural};
 use crate::data::conn_history::{HOUR, MINUTES_S};
-use crate::data::desktop::Behind;
+use crate::data::desktop::{Behind, Program};
 use crate::data::history::History;
 
 const CHECK_EVERY: u64 = 4096;
@@ -129,10 +129,9 @@ fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> 
         };
         if is {
             let behind = match &program {
-                Some((exe, comm)) => (called(comm, exe) != UNNAMED).then(|| Behind::Program {
-                    name: called(comm, exe).to_owned(),
-                    exe: exe.clone(),
-                }),
+                Some((exe, comm)) => {
+                    (called(comm, exe) != UNNAMED).then(|| Behind::program(Program::file(called(comm, exe), exe)))
+                }
                 None => unit.clone().map(Behind::Unit),
             };
             let program = program.map(|(exe, comm)| called(&comm, &exe).to_owned());

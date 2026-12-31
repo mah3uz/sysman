@@ -14,6 +14,7 @@ use crate::ui::context::Subject;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::title_icon;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::inspector::{
     Outcome, action, actions, copyable, fact, facts_card, outcome, section, sections, state_line, title,
@@ -240,21 +241,27 @@ impl Startup {
             _ => row.path(),
         };
         let said = [cause(item), origin(item)].join(" ");
-        body.child(title(large(icon(Some(item.kind))), row.name(), detail, close, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(rem_px(8.))
-                    .child(state_line(colour(tone, t), word, noun(item.kind), String::new(), cx))
-                    .child(div().text_size(t.caption).child(said))
-                    .child(self.buttons(&row, item, cx))
-                    .children(instead(item).map(|text| caption_said(text, cx)))
-                    .children(self.outcome(key, Some(item), cx)),
-            )
-            .child(facts(&row, item, cx))
-            .child(place(&row, item, cx))
-            .into_any_element()
+        body.child(title(
+            title_icon(row.who(), icon(Some(item.kind)), cx),
+            row.name(),
+            detail,
+            close,
+            cx,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(rem_px(8.))
+                .child(state_line(colour(tone, t), word, noun(item.kind), String::new(), cx))
+                .child(div().text_size(t.caption).child(said))
+                .child(self.buttons(&row, item, cx))
+                .children(instead(item).map(|text| caption_said(text, cx)))
+                .children(self.outcome(key, Some(item), cx)),
+        )
+        .child(facts(&row, item, cx))
+        .child(place(&row, item, cx))
+        .into_any_element()
     }
 
     fn outcome(&self, key: &str, item: Option<&Item>, cx: &App) -> Option<Div> {

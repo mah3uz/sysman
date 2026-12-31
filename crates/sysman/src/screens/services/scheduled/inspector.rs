@@ -19,6 +19,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::app_icon::title_icon;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::inspector::{
     action, actions, copyable, fact, facts_card, outcome, section, sections, state_line, title,
@@ -230,7 +231,7 @@ impl Scheduled {
             (Item::Bad(_), _) => "line for cron".into(),
             (_, kind) => kind.to_lowercase().trim_end_matches('s').to_owned(),
         };
-        let icon = Icon::new(row.kind().icon()).size_6().text_color(t.text_secondary);
+        let icon = title_icon(row.who(), row.kind().icon(), cx);
         let colour = match tone {
             Tone::Quiet => t.text_secondary,
             tone => tone.colour(t),
