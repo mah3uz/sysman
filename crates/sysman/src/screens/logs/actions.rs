@@ -490,6 +490,22 @@ mod tests {
     }
 
     #[test]
+    fn a_question_about_an_entry_takes_its_writer_along() {
+        let e = entry(&[
+            ("_SYSTEMD_UNIT", "bluetooth.service"),
+            ("SYSLOG_IDENTIFIER", "bluetoothd"),
+            ("_PID", "712"),
+        ]);
+        let expected = Subject::Entry {
+            message: "Failed to set mode".to_owned().into(),
+            source: "bluetooth".to_owned().into(),
+            unit: Some(("bluetooth.service".into(), false)),
+            pid: Some(712),
+        };
+        assert_eq!(entry_subject(&e, "Failed to set mode", 1000), expected);
+    }
+
+    #[test]
     fn only_failures_are_offered_a_restart() {
         let failed = entry(&[("UNIT", "keyd.service"), ("_PID", "1")]);
         assert_eq!(

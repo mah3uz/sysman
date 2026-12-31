@@ -38,7 +38,7 @@ use crate::ui::places::{self, Keep};
 use crate::ui::shell::Tab;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::button::{button, labelled};
+use crate::ui::widgets::button::{button, labelled, named};
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::text::{body, caption};
 use crate::ui::widgets::toolbar::{field, toolbar};
@@ -405,7 +405,12 @@ impl Help {
                         this.ask_words(&text, cx);
                     }
                     // an emptied field starts afresh
-                    InputEvent::Change if input.read(cx).value().is_empty() => this.talk.about = None,
+                    InputEvent::Change => {
+                        if input.read(cx).value().is_empty() {
+                            this.talk.about = None;
+                        }
+                        cx.notify();
+                    }
                     _ => {}
                 }
             })
@@ -432,7 +437,23 @@ impl Help {
     }
 
     fn field(&self, cx: &Context<Self>) -> Div {
-        field(IconName::Search, self.input.as_ref(), Vec::new(), None, cx)
+        // the input's own button to empty it has no name
+        let filled = self.input.as_ref().is_some_and(|i| !i.read(cx).value().is_empty());
+        let clear = filled.then(|| {
+            named(Button::new("help-clear"), "Clear the question")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::X))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(input) = &this.input {
+                        input.update(cx, |s, cx| s.set_value("", window, cx));
+                    }
+                    this.talk.about = None;
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+        field(IconName::Search, self.input.as_ref(), Vec::new(), clear, cx)
             .h(rem_px(40.))
             .max_w_full()
             .pr(rem_px(6.))
