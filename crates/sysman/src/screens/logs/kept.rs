@@ -16,6 +16,8 @@ pub struct Kept {
     pub(super) follow: bool,
     pub(super) folded: bool,
     pub(super) files_open: bool,
+    pub(super) similar: bool,
+    pub(super) new: bool,
     pub(super) at_us: Option<u64>,
     pub(super) back: Back,
 }
@@ -43,6 +45,8 @@ impl Default for Kept {
             follow: true,
             folded: false,
             files_open: false,
+            similar: false,
+            new: false,
             at_us: None,
             back: Back::default(),
         }
@@ -99,6 +103,8 @@ impl Keep for Logs {
             follow: self.follow,
             folded: self.folded,
             files_open: self.files.is_open(),
+            similar: self.similar.on,
+            new: self.similar.new,
             at_us: self.pending.map(|(Pending::Scope(t) | Pending::Row(t))| t),
             back: self.back.clone().unwrap_or_else(|| self.place()),
         }

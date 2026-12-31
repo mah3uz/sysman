@@ -55,7 +55,7 @@ pub struct Group {
     /// What stands in `text` for the parts that differ.
     pub marks: Vec<Range<usize>>,
     pub source: String,
-    /// The source as a filter names it, where they all have the same.
+    /// Their identifier, which is what a filter calls a source, where they all have the same.
     pub from: Option<String>,
     pub example: String,
     /// The lowest priority number among them.
@@ -208,11 +208,12 @@ impl Grouping {
             .add(source, e.get("MESSAGE_ID"), e.message(), priority, e.t_us);
         self.messages += 1;
         self.oldest_us = self.oldest_us.min(e.t_us);
+        let from = e.get("SYSLOG_IDENTIFIER");
         let seen = self.seen.entry(id).or_insert_with(|| Seen {
-            from: Some(source.to_string()),
+            from: from.map(str::to_string),
             bars: Default::default(),
         });
-        seen.from.take_if(|s| s != source);
+        seen.from.take_if(|s| Some(s.as_str()) != from);
         if let Some(b) = bucket_of(e.t_us, self.across.0, self.across.1, BARS) {
             seen.bars[b].add(priority);
         }
@@ -449,10 +450,14 @@ fn demo_updates(dir: &std::path::Path, from_us: u64, to_us: u64) -> Vec<Update> 
     let all = journal::packages::read_history_in(dir, from_us, &jiff::tz::TimeZone::system());
     let update = |t: journal::packages::Transaction| {
         let first = t.changes.first()?;
-        let versions = [&first.old, &first.new].map(|v| v.clone().unwrap_or_default());
+        let what = match (&first.old, &first.new) {
+            (Some(old), Some(new)) => format!("{} was updated from {old} to {new}", first.name),
+            (None, Some(new)) => format!("{} {new} was installed", first.name),
+            _ => format!("{} was removed", first.name),
+        };
         Some(Update {
             from_us: t.start_us,
-            what: format!("{} was updated from {} to {}", first.name, versions[0], versions[1]),
+            what,
             more: t.changes.len() - 1,
             upgrade: true,
         })
@@ -470,8 +475,9 @@ pub fn last_update(now_us: u64) -> Result<u64, String> {
         return Ok(u.from_us);
     }
     let checked = changes::load_packages(from, now_us, &AtomicBool::new(false)).checked;
-    let unread = checked.into_iter().filter_map(|c| c.unread).collect::<Vec<_>>();
-    Err(unread.join(". "))
+    let unread = checked.into_iter().filter_map(|c| c.unread);
+    let nothing = format!("No package update was found in the last {} days", UPDATES_US / DAY_US);
+    Err([nothing].into_iter().chain(unread).collect::<Vec<_>>().join(". "))
 }
 
 #[cfg(test)]
@@ -539,7 +545,7 @@ mod tests {
             chosen("", only(0..len))
                 .read(false, &Stop::default(), |r| {
                     if let Of::Entry(e) = &r.of {
-                        messages.push((r.source, plain(e.message())));
+                        messages.push((e.get("SYSLOG_IDENTIFIER").map(str::to_string), plain(e.message())));
                     }
                     Ok(())
                 })
@@ -550,7 +556,7 @@ mod tests {
                 let p = Pattern::new(&written[1..written.len() - 1], false).unwrap();
                 let found = messages
                     .iter()
-                    .filter(|(s, m)| g.from.as_ref().is_none_or(|f| f == s) && p.matches(m))
+                    .filter(|(s, m)| (g.from.is_none() || g.from == *s) && p.matches(m))
                     .count() as u64;
                 if found == g.count {
                     exact += 1;

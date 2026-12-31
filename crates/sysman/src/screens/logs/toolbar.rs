@@ -102,6 +102,21 @@ impl Logs {
             )
     }
 
+    /// Over the list, as it says what the list shows.
+    pub(super) fn view_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        segmented(
+            "logs-view",
+            [(false, "Lines"), (true, "Similar")],
+            &self.similar.on,
+            move |similar, _, cx| {
+                this.update(cx, |this, cx| this.show_similar(similar, cx)).ok();
+            },
+            cx,
+        )
+        .flex_shrink_0()
+    }
+
     fn search(&self, window: &Window, cx: &Context<Self>) -> Div {
         let mut chips: Vec<AnyElement> = self.finding_chip(cx).into_iter().collect();
         chips.extend(self.chips(cx));

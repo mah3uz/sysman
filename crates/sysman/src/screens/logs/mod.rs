@@ -22,6 +22,7 @@ mod recorded;
 mod report;
 mod runs;
 mod selection;
+mod similar;
 mod sources;
 mod strip;
 mod suggest;
@@ -68,6 +69,7 @@ use model::{
 };
 use recorded::{Ask, Recorded};
 use selection::Several;
+use similar::Similar;
 use strip::Strip;
 use suggest::Suggest;
 
@@ -247,6 +249,7 @@ pub struct Logs {
     in_flight: HashSet<u32>,
     selected: Option<u32>,
     several: Several,
+    similar: Similar,
     marks: bookmarks::Marks,
     inspected: Option<Inspected>,
     /// Stops what is read for the selected row once another is selected.
@@ -394,6 +397,7 @@ impl Logs {
             in_flight: HashSet::new(),
             selected: None,
             several: Several::default(),
+            similar: Similar::showing(kept.similar, kept.new),
             marks: Default::default(),
             inspected: None,
             stop: Stop::default(),
@@ -473,6 +477,7 @@ impl Logs {
     /// (`7day@6`: change to that range after so many seconds).
     /// `_FILES` opens the list of log files and this program in it, `_ROOT` is where they are looked for in place of `/`.
     /// `_TYPED` goes into the field and keeps the focus; `_GAPS` shows the times between rows, `_REACH` is the nth reach around the entry; `_EVENTS` (see [`Dev::events`]) are sent once the scan ends; `_SLOW` saves files slowly.
+    /// `_SIMILAR` shows similar messages together: `1`, or those new since `boot`, `yesterday` or `update`.
     #[cfg(debug_assertions)]
     fn dev_setup(&mut self, cx: &mut Context<Self>) {
         use crate::ui::widgets::range::Range;
@@ -501,6 +506,15 @@ impl Logs {
         if let Some(text) = var("QUERY") {
             self.text = text;
             self.apply_text(cx);
+        }
+        if let Some(since) = var("SIMILAR") {
+            self.similar.on = true;
+            match since.as_str() {
+                "boot" => self.new_since(similar::Since::Boot, cx),
+                "yesterday" => self.new_since(similar::Since::Yesterday, cx),
+                "update" => self.new_since(similar::Since::Update, cx),
+                _ => {}
+            }
         }
         if let Some(program) = var("FILES") {
             self.dev_files(program, cx);
@@ -1188,6 +1202,7 @@ impl Logs {
         self.count_facets(cx);
         self.count_chart(cx);
         self.count_suggestions(cx);
+        self.read_similar(cx);
         #[cfg(debug_assertions)]
         self.dev_apply(cx);
         cx.notify();
@@ -1273,7 +1288,7 @@ impl Logs {
     }
 
     fn has_details(&self) -> bool {
-        self.selected.is_some() || self.several.many()
+        !self.similar.on && (self.selected.is_some() || self.several.many())
     }
 
     fn inspector_open(&self) -> bool {
@@ -1783,15 +1798,26 @@ impl Render for Logs {
         let banner = self.banner(cx);
         let sources = sidebar::showing(&self.left, cx).then(|| self.sources(cx).into_any_element());
         let sources = sidebar::sidebar(&self.left, sources, window, cx);
-        let header = self.header(cx).into_any_element();
-        let findings = self.findings(window, cx);
+        let header = self.header(window, cx).into_any_element();
+        let lines = !self.similar.on;
+        let findings = lines.then(|| self.findings(window, cx)).flatten();
         let strip = self.over_time(window, cx);
         let strip = div().flex_shrink_0().relative().child(strip).when(self.stale(), |d| {
             d.opacity(list::STALE)
                 .child(div().id("logs-strip-stale").absolute().inset_0().occlude())
         });
         let group = self.finding_header(cx);
-        let list = self.list(cx);
+        let list = match lines {
+            true => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(self.back_to_similar(cx))
+                .child(self.list(cx))
+                .into_any_element(),
+            false => self.similar(window, cx),
+        };
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(cx));
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
         let status = self.status_bar(cx).into_any_element();
@@ -1803,10 +1829,17 @@ impl Render for Logs {
             .flex_col()
             .bg(t.window)
             .track_focus(&self.keys)
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &SelectAbove, _, cx| this.extend_by(-1, cx)))
-            .on_action(cx.listener(|this, _: &SelectBelow, _, cx| this.extend_by(1, cx)))
-            .when(self.selected.is_some(), |d| {
+            .when(lines, |d| {
+                d.on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+                    .on_action(cx.listener(|this, _: &SelectAbove, _, cx| this.extend_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &SelectBelow, _, cx| this.extend_by(1, cx)))
+            })
+            .when(!lines, |d| {
+                d.on_action(cx.listener(|this, _: &CopyRow, _, cx| {
+                    this.similar_key(ListKey::Copy, cx);
+                }))
+            })
+            .when(lines && self.selected.is_some(), |d| {
                 d.on_action(cx.listener(|this, _: &SelectRow, _, cx| this.mark_row(cx)))
                     .on_action(cx.listener(|this, _: &BookmarkRow, window, cx| this.toggle_mark(window, cx)))
             })
@@ -1818,6 +1851,11 @@ impl Render for Logs {
                     return;
                 }
                 match list_key(e) {
+                    Some(key) if this.similar.on => {
+                        if !this.similar_key(key, cx) {
+                            return;
+                        }
+                    }
                     Some(ListKey::Close) if this.has_details() => this.select(None, cx),
                     Some(ListKey::Step(by)) if e.keystroke.modifiers.shift => this.extend_by(by, cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),

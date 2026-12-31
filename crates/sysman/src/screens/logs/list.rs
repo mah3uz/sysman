@@ -2,8 +2,8 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, Modifiers, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, Context, Div, IntoElement, Modifiers, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::ContextMenuExt;
@@ -26,9 +26,9 @@ use crate::ui::widgets::text::mono;
 pub(super) const STALE: f32 = 0.6;
 const FADE: Duration = Duration::from_millis(160);
 
-const TIME_WIDTH: f32 = 56.;
-const DATED_TIME_WIDTH: f32 = 96.;
-const SOURCE_WIDTH: f32 = 120.;
+pub(super) const TIME_WIDTH: f32 = 56.;
+pub(super) const DATED_TIME_WIDTH: f32 = 96.;
+pub(super) const SOURCE_WIDTH: f32 = 120.;
 const GAP_WIDTH: f32 = 82.;
 
 /// Info and debug stay unmarked so the eye goes to what matters.
@@ -270,7 +270,6 @@ impl Logs {
 
     /// The end of a finished boot: how it ended, in red when it never shut down.
     fn boot_divider(&self, b: usize, cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
         let boots: &[BootSummary] = &self.view.boots;
         let Some(boot) = boots.get(b) else {
             return div().h(rem_px(ROW)).into_any_element();
@@ -293,22 +292,27 @@ impl Logs {
             text.push_str(&format!(" · {gap}"));
         }
         let abrupt = boot.end == BootEnd::Abrupt;
-        let colour = if abrupt { t.red } else { t.text_tertiary };
-        let rule = || div().flex_1().h(px(1.)).bg(colour.opacity(0.35));
-        div()
-            .w_full()
-            .h(rem_px(ROW))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(10.))
-            .px(rem_px(14.))
-            .text_size(t.small_caption)
-            .text_color(if abrupt { t.red } else { t.text_secondary })
-            .child(rule())
-            .when(abrupt, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
-            .child(text)
-            .child(rule())
-            .into_any_element()
+        divider(text, abrupt, cx).into_any_element()
     }
+}
+
+/// A line across the list that says what happened between two rows, in red when it is bad.
+pub(super) fn divider(text: String, bad: bool, cx: &App) -> Div {
+    let t = theme(cx);
+    let colour = if bad { t.red } else { t.text_tertiary };
+    let rule = || div().flex_1().min_w(rem_px(10.)).h(px(1.)).bg(colour.opacity(0.35));
+    div()
+        .w_full()
+        .h(rem_px(ROW))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(10.))
+        .px(rem_px(14.))
+        .text_size(t.small_caption)
+        .text_color(if bad { t.red } else { t.text_secondary })
+        .child(rule())
+        .when(bad, |d| d.child(Icon::new(IconName::TriangleAlert).xsmall()))
+        .child(div().min_w_0().truncate().child(text))
+        .child(rule())
 }

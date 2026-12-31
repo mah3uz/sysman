@@ -33,6 +33,8 @@ const SPLITS: [Option<Field>; 5] = [
 const AXIS: f32 = 34.;
 pub(super) const ERRORS_LEAST: f32 = 3.;
 const UNLIT: f32 = 0.25;
+/// The room the list has once the count of its entries can be read beside the ranges; the sidebar has it too.
+const SUMMED: f32 = 700.;
 /// The room one name needs to have its count beside it.
 const COUNTED: f32 = 90.;
 
@@ -75,6 +77,18 @@ fn places(before: &[Option<String>; PARTS], now: &[&str]) -> [Option<usize>; PAR
         }
     }
     out
+}
+
+/// How far a reading is, along the bottom of what is above its results.
+pub(super) fn progress_line(fraction: f32, t: &Theme) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(2.))
+        .bg(t.blue.opacity(0.12))
+        .child(div().h_full().w(relative(fraction)).bg(t.blue))
 }
 
 /// The levels a bar is made of, the worst first, and the filter each stands for.
@@ -124,7 +138,7 @@ impl Logs {
             .map_or_else(|| "Earlier boot".into(), |i| model::boot_label(i, boots))
     }
 
-    pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn header(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mut options: Vec<(Span, String)> = Range::ALL
             .into_iter()
@@ -184,20 +198,12 @@ impl Logs {
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
-                    .child(self.summary()),
+                    .when(self.list_width(window, cx) >= SUMMED, |d| d.child(self.summary())),
             )
-            .child(self.gaps_buttons(cx))
+            .children((!self.similar.on).then(|| self.gaps_buttons(cx)))
+            .child(self.view_switch(cx))
             .child(self.command_button(cx))
-            .children(progress.map(|f| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(2.))
-                    .bg(t.blue.opacity(0.12))
-                    .child(div().h_full().w(relative(f)).bg(t.blue))
-            }))
+            .children(progress.map(|f| progress_line(f, t)))
     }
 
     /// The span the scan being read covers, for its progress.
