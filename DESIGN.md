@@ -1448,7 +1448,7 @@ are not offered.
 
 What stays possible: a program of the same user can swap a folder between the last check and the moment cargo opens it by
 its path. Such a program could remove the files itself. Names are all that tells what is in a cache folder, so a history
-under an unusual name in one that a rule names is not noticed; it goes to the Trash and can be put back.
+under an unusual name in one that a rule names is not noticed. It can be put back, unless the Trash can't take it.
 
 ## One running program
 
