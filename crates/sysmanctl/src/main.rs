@@ -121,22 +121,25 @@ fn main() -> ExitCode {
     };
     let report = match asked {
         Asked::Print(text) => Report { text, answered: true },
-        Asked::Run(command, options) => match command {
-            Command::About => about::run(&options),
-            Command::Now => now::run(&options),
-            Command::Changes => match changes::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-            Command::Logs => match logs::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-            Command::Moment => match moment::run(&options) {
-                Ok(report) => report,
-                Err(why) => return bad(&why),
-            },
-        },
+        Asked::Run(command, mut options) => {
+            options.here = here::look();
+            match command {
+                Command::About => about::run(&options),
+                Command::Now => now::run(&options),
+                Command::Changes => match changes::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+                Command::Logs => match logs::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+                Command::Moment => match moment::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
+            }
+        }
     };
     let mut out = std::io::stdout().lock();
     match writeln!(out, "{}", report.text).and_then(|()| out.flush()) {

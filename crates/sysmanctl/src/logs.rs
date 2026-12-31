@@ -372,7 +372,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
     let (data, answered) = read(&typed, options.similar, options.limit, now_us, &tz)?;
     Ok(Report {
         answered,
-        text: common::render(options.format, "logs", (now_us, &tz), &data, || text(&data)),
+        text: common::render(options, "logs", (now_us, &tz), &data, || text(&data)),
     })
 }
 
@@ -447,7 +447,16 @@ mod tests {
     }
 
     fn shown(data: &Data, format: Format) -> String {
-        common::render(format, "logs", (NOW, &TimeZone::UTC), data, || text(data))
+        common::render(
+            &Options {
+                format,
+                ..Options::default()
+            },
+            "logs",
+            (NOW, &TimeZone::UTC),
+            data,
+            || text(data),
+        )
     }
 
     #[test]

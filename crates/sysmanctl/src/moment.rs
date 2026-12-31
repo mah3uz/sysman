@@ -281,7 +281,7 @@ fn report(ask: &Ask, options: &Options, log: impl FnOnce(&str, usize) -> Result<
     let (data, answered) = data(ask, log);
     Report {
         answered,
-        text: common::render(options.format, "moment", (ask.now_us, ask.tz), &data, || text(&data)),
+        text: common::render(options, "moment", (ask.now_us, ask.tz), &data, || text(&data)),
     }
 }
 
@@ -309,7 +309,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
             };
             return Ok(Report {
                 answered: false,
-                text: common::render(options.format, "moment", (now_us, &tz), &data, || state),
+                text: common::render(options, "moment", (now_us, &tz), &data, || state),
             });
         }
     };

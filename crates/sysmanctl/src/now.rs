@@ -3,10 +3,11 @@ use std::fmt::Write;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 use sysman_data::insights::Severity;
-use sysman_data::now::{Item, Kind, Now, Target, Verdict};
+use sysman_data::now::{Item, Kind, Now, Subject, Target, Verdict};
 use sysman_data::units::{Id, log};
 
 use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
+use crate::here::{Here, REFUSED};
 
 pub const HELP: &str = "sysmanctl now [--limit N] [--json]
 What needs attention now, worst first, with what shows it and a command that shows the same.
@@ -262,18 +263,27 @@ fn report(now: &Now, options: &Options, now_us: u64, tz: &TimeZone, failed: impl
     let data = data(now, options.limit.unwrap_or(LIMIT), tz, failed);
     Report {
         answered: now.verdict() != Verdict::Unknown,
-        text: common::render(options.format, "now", (now_us, tz), &data, || text(&data)),
+        text: common::render(options, "now", (now_us, tz), &data, || text(&data)),
+    }
+}
+
+fn say_refused(now: &mut Now, here: &Here) {
+    for check in &mut now.checked {
+        let refused = match check.subject {
+            Subject::SystemUnits => here.system_bus_refused,
+            Subject::UserUnits => here.session_bus_refused,
+            _ => false,
+        };
+        if let (true, Some(why)) = (refused, &mut check.unread) {
+            *why = REFUSED.into();
+        }
     }
 }
 
 pub fn run(options: &Options) -> Report {
-    report(
-        &sysman_data::now::load(),
-        options,
-        common::now_us(),
-        &TimeZone::system(),
-        failure,
-    )
+    let mut now = sysman_data::now::load();
+    say_refused(&mut now, &options.here);
+    report(&now, options, common::now_us(), &TimeZone::system(), failure)
 }
 
 #[cfg(test)]

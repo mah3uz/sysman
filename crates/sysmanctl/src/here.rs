@@ -1,7 +1,100 @@
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+
+pub const LIMITED: &str = "This runs in a sandbox: programs of the rest of the computer, its services, its log \
+                           and the collector can't be seen from here, or only in part.";
+pub const REFUSED: &str = "not allowed from here";
+
+/// What keeps this program from seeing the whole computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Here {
+    pub limited: bool,
+    pub own_processes: bool,
+    pub collector_refused: bool,
+    pub system_bus_refused: bool,
+    pub session_bus_refused: bool,
+}
+
+const INITS: [&str; 12] = [
+    "systemd",
+    "init",
+    "openrc-init",
+    "runit",
+    "runit-init",
+    "s6-svscan",
+    "dinit",
+    "shepherd",
+    "finit",
+    "initng",
+    "sinit",
+    "minit",
+];
+
+#[derive(Default)]
+struct Seen {
+    pid1: Option<String>,
+    pid2: Option<String>,
+    container: bool,
+    refused: [bool; 3],
+}
+
+fn judge(seen: &Seen) -> Here {
+    // the kernel's own thread is process 2 only where all processes are seen; an unreadable process 1 is hidepid
+    let own_processes =
+        seen.pid2.as_deref() != Some("kthreadd") && seen.pid1.as_deref().is_some_and(|init| !INITS.contains(&init));
+    let [collector_refused, system_bus_refused, session_bus_refused] = seen.refused;
+    Here {
+        limited: own_processes || seen.container || seen.refused.contains(&true),
+        own_processes,
+        collector_refused,
+        system_bus_refused,
+        session_bus_refused,
+    }
+}
+
+fn refused(socket: &Path) -> bool {
+    UnixStream::connect(socket).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied)
+}
+
+/// Another user's folder refuses anyone else, sandbox or not.
+fn refused_own(socket: &Path) -> bool {
+    let uid = rustix::process::getuid().as_raw();
+    let own = socket
+        .parent()
+        .is_some_and(|dir| fs::metadata(dir).is_ok_and(|m| m.uid() == uid));
+    own && refused(socket)
+}
+
+pub fn look() -> Here {
+    let comm = |pid: u32| {
+        let comm = fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(comm.trim().to_owned())
+    };
+    let marks = [
+        "/.dockerenv",
+        "/run/.containerenv",
+        "/run/systemd/container",
+        "/.flatpak-info",
+    ];
+    let session = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().and_then(|address| {
+        let path = address.strip_prefix("unix:path=")?;
+        Some(PathBuf::from(path.split([',', ';']).next()?))
+    });
+    judge(&Seen {
+        pid1: comm(1),
+        pid2: comm(2),
+        container: std::env::var_os("container").is_some() || marks.iter().any(|m| Path::new(m).exists()),
+        refused: [
+            sysman_config::socket_path().is_some_and(|p| refused_own(&p)),
+            refused(Path::new("/run/dbus/system_bus_socket")),
+            session.is_some_and(|p| refused_own(&p)),
+        ],
+    })
+}
 
 fn missing(
     set: impl Fn(&str) -> Option<OsString>,
@@ -57,6 +150,61 @@ pub unsafe fn restore_environment() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seen(pid1: &str, pid2: &str) -> Seen {
+        let comm = |c: &str| (!c.is_empty()).then(|| c.to_owned());
+        Seen {
+            pid1: comm(pid1),
+            pid2: comm(pid2),
+            ..Seen::default()
+        }
+    }
+
+    #[test]
+    fn a_normal_system_with_any_init_is_not_called_a_sandbox() {
+        // an agent told so for nothing would stop trusting every answer
+        for (pid1, pid2) in [
+            ("systemd", "kthreadd"),
+            ("init", "kthreadd"),
+            ("runit", "kthreadd"),
+            ("an-init-nobody-listed", "kthreadd"),
+            ("init", "init(Ubuntu)"),
+            ("", ""),
+        ] {
+            assert!(!judge(&seen(pid1, pid2)).limited, "{pid1} {pid2}");
+        }
+    }
+
+    #[test]
+    fn own_processes_container_marks_and_refused_sockets_are_each_enough() {
+        // without this an agent believes that nothing else runs
+        for (pid1, pid2) in [("bwrap", ""), ("sh", ""), ("sysmanctl", "sh"), ("bash", "ps")] {
+            assert!(judge(&seen(pid1, pid2)).limited, "{pid1} {pid2}");
+        }
+        let toolbox = Seen {
+            container: true,
+            ..seen("systemd", "kthreadd")
+        };
+        assert!(judge(&toolbox).limited);
+        let blocked = Seen {
+            refused: [true, false, false],
+            ..seen("systemd", "kthreadd")
+        };
+        let here = judge(&blocked);
+        assert!(here.limited && here.collector_refused && !here.system_bus_refused);
+    }
+
+    #[test]
+    fn a_socket_that_may_not_be_opened_is_refused_and_a_missing_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        assert!(!refused_own(&path));
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(!refused_own(&path));
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        // root may open anything
+        assert_eq!(refused_own(&path), !rustix::process::getuid().is_root());
+    }
 
     #[test]
     fn an_empty_environment_is_filled_in_only_from_folders_that_are_the_users_own() {

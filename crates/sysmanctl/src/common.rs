@@ -4,6 +4,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
+use crate::here::{self, Here};
+
 const TEXT_CHARS: usize = 300;
 // Redaction comes before the cut, so this only bounds its cost.
 const REDACT_CHARS: usize = 4000;
@@ -23,6 +25,7 @@ pub struct Options {
     /// The query of `logs`, or the time of `moment`.
     pub words: Vec<String>,
     pub similar: bool,
+    pub here: Here,
 }
 
 pub struct Report {
@@ -71,7 +74,7 @@ pub fn cut<T>(list: &mut Vec<T>, limit: usize, of: &'static str, command: &str) 
 }
 
 pub fn render<T: Serialize>(
-    format: Format,
+    options: &Options,
     command: &str,
     (now_us, tz): (u64, &TimeZone),
     data: &T,
@@ -82,16 +85,23 @@ pub fn render<T: Serialize>(
         version: u32,
         command: &'a str,
         at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limited: Option<&'static str>,
         #[serde(flatten)]
         data: &'a T,
     }
-    match format {
-        Format::Text => text().trim_end().to_owned(),
+    let limited = options.here.limited.then_some(here::LIMITED);
+    match options.format {
+        Format::Text => {
+            let said = limited.map_or_else(String::new, |l| format!("{l}\n"));
+            format!("{said}{}", text().trim_end())
+        }
         Format::Json => {
             let document = Document {
                 version: 1,
                 command,
                 at: rfc3339(now_us, tz),
+                limited,
                 data,
             };
             serde_json::to_string(&document).expect("only strings, numbers and lists")
