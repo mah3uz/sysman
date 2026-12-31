@@ -87,7 +87,7 @@ crates/sysman/src/
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map · Find in Disk, Ask · Findings in Ask. The switch stands first in the header, in place
+  Overview · Disk Map · Find · Free Up Space in Disk, Ask · Findings in Ask. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -227,6 +227,9 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | When in the day something happens | `charts::heatmap::heatmap`: a row for each day, a cell for each hour, one hue, darker is more, with `shades` as its scale. An hour that was not measured is blank, not a zero |
 | Something to know or to act on, above the rest | `callout::callout`: a tinted panel with an icon tile, a title and one sentence. `tile` and `tinted` are its parts |
 | One line that leads somewhere (an event, a thing to look at) | `link_line::link_line`: an icon, the text, a click and keyboard focus. Add `truncate` where it may take only one line |
+| A choice of many rows | `tick::tick`: a box with a name, pressed with the pointer; Space ticks the row the arrow keys are on |
+| How full something is, by parts | `meter::meter`: a thin track with a part for each colour; what is left is free |
+| A dialog as high as what it holds | `sheet::growing`: one view from edge to edge, which scrolls inside itself. Enter does not close it |
 | What needs attention now | `now`: `lines` for the items, `checks` for what was and was not read, `reading` before the first answer, `verdict` for the mark and words when there is nothing |
 | Details most people do not need | `fold::fold`: a line that opens and closes what is under it |
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
@@ -591,7 +594,7 @@ that is turned off, and a past range reads those records in the same list.
   country column. Without a file there is no such column, and the inspector
   offers to choose one.
 
-### 6.6 Disk, Disk Map and Find
+### 6.6 Disk, Disk Map, Find and Free Up Space
 - Disk: device picker; cards READ, WRITE, IOPS, FREE SPACE; panels Throughput,
   Operations and latency (await, busy % with 60/90 tint, queue depth); Devices
   list (model, serial, firmware, state). Rail: Health (NVMe temperature from
@@ -608,7 +611,23 @@ that is turned off, and a past range reads those records in the same list.
   running programs, which explain no full disk. It never offers to end a program.
 - **Who uses a file or folder**: a path that is typed or picked, and "Who uses
   this…" for the item selected in Disk Map or Find.
-- Overview / Disk Map / Find view switch, first in the header of each.
+- Overview / Disk Map / Find / Free Up Space view switch, first in the header of
+  each.
+- **Free Up Space**: what can be cleared, by what losing it means: Comes back by
+  itself, You only lose the past, Look first. It looks only when it is opened.
+  Nothing is ticked in advance and there is no "clean all". Only what would break
+  the system has no box; what sysman can't judge has one, with its warning in the
+  row, and counts as "Your decision", never as something that comes back.
+- Its review lists the steps in their order, then asks one question for "your
+  decision" and one for "deleted for good". A yes needs its own button, which
+  works only once the whole list was on the screen. Enter is never a yes, and no
+  button has the focus by itself.
+- A clearing goes on when the page is left; every list with boxes shows it in the
+  line at its foot. Closing the window asks first. The result is what was
+  measured. What the Trash refused is offered again as a new review.
+- Disk Map marks what comes back and has boxes too, once Free Up Space has looked;
+  it never starts a look. A folder with a warning gets its box when it is
+  selected, because its warning stands in the line below.
 - Disk Map: an in-app scanner (background threads, `openat`/`statx`, stays on
   one filesystem, skips unreadable directories and counts them). Views Map /
   Blocks / Largest / Oldest / Kinds; the last one used is kept.
