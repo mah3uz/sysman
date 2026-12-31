@@ -144,6 +144,11 @@
     box-shadow: var(--shot-shadow);
     background: #21232f;
   }
+  .shot.loading {
+    color: transparent;
+    background: linear-gradient(100deg, transparent 30%, var(--line-strong) 50%, transparent 70%) 150% 0 / 200% 100% no-repeat var(--surface);
+    animation: shimmer 1.4s ease-in-out infinite;
+  }
   .inline-code {
     font-family: var(--font-mono);
     font-size: 0.85em;
@@ -186,6 +191,12 @@
 .js [data-reveal].is-visible {
   opacity: 1;
   transform: none;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -50% 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

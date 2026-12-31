@@ -30,11 +30,13 @@ use crate::ui::widgets::sheet::sheet;
 use crate::ui::widgets::state;
 use crate::ui::windows;
 
+mod assistants;
 mod can_see;
 mod collector;
 mod owners;
 mod storage;
 
+use assistants::Page as AssistantsPage;
 use can_see::CanSee;
 use collector::CollectorForm;
 pub use owners::NetworkOwners;
@@ -58,6 +60,7 @@ const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU packag
 enum Tab {
     General,
     CanSee,
+    Assistants,
     Collector,
     Storage,
     Modules,
@@ -66,9 +69,10 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [
+    const ALL: [Tab; 8] = [
         Self::General,
         Self::CanSee,
+        Self::Assistants,
         Self::Collector,
         Self::Storage,
         Self::Modules,
@@ -80,6 +84,7 @@ impl Tab {
         match self {
             Self::General => "General",
             Self::CanSee => "Access",
+            Self::Assistants => "Assistants",
             Self::Collector => "Collector",
             Self::Storage => "Storage",
             Self::Modules => "Modules",
@@ -92,6 +97,7 @@ impl Tab {
         match self {
             Self::General => IconName::Settings,
             Self::CanSee => IconName::Eye,
+            Self::Assistants => IconName::Bot,
             Self::Collector => IconName::Database,
             Self::Storage => IconName::HardDrive,
             Self::Modules => IconName::Blocks,
@@ -102,7 +108,7 @@ impl Tab {
 }
 
 /// What the palette finds: a row or a group of rows by its label, other words for it, and its page.
-const PLACES: [(&str, &str, Tab); 22] = [
+const PLACES: [(&str, &str, Tab); 23] = [
     ("Appearance", "dark light theme colours", Tab::General),
     ("Text size", "font bold bigger zoom", Tab::General),
     ("Temperature", "celsius fahrenheit units", Tab::General),
@@ -115,6 +121,11 @@ const PLACES: [(&str, &str, Tab); 22] = [
         "What sysman can see",
         "access permission rights privacy recorded kept helper journal missing",
         Tab::CanSee,
+    ),
+    (
+        "Assistants",
+        "assistant Claude Codex Antigravity Gemini OpenCode goose local model AI connect install update remove disconnect sign in account Ask",
+        Tab::Assistants,
     ),
     ("Start at login", "collector sysmand autostart", Tab::Collector),
     ("Sampling", "collector interval seconds", Tab::Collector),
@@ -207,6 +218,10 @@ pub fn open_helper(cx: &mut App) {
 /// Opens Settings at what sysman can read here and what it keeps.
 pub fn open_can_see(cx: &mut App) {
     open_at(Some(Target::Page(Tab::CanSee)), cx);
+}
+
+pub fn open_assistants(cx: &mut App) {
+    open_at(Some(Target::Page(Tab::Assistants)), cx);
 }
 
 /// Opens Settings at how much is kept, and for how long.
@@ -323,6 +338,7 @@ pub struct Settings {
     storage: Entity<Storage>,
     owners: owners::OwnerTable,
     can_see: CanSee,
+    assistants: AssistantsPage,
     /// Of the Collector page, whose last groups are about connections.
     scroll: ScrollHandle,
     /// "Reset layout" was pressed and waits for its confirmation.
@@ -393,6 +409,7 @@ impl Settings {
             storage,
             owners: Default::default(),
             can_see: Default::default(),
+            assistants: AssistantsPage::new(cx),
             scroll: ScrollHandle::new(),
             confirm_reset: false,
         };
@@ -1004,6 +1021,7 @@ impl Render for Settings {
         let body = match self.tab {
             Tab::General => self.general(cx),
             Tab::CanSee => self.can_see_page(cx),
+            Tab::Assistants => self.assistants_page(cx),
             Tab::Collector => self.collector(window, cx),
             Tab::Storage => {
                 let keeping = self.form.update(cx, |form, cx| form.keeping(window, cx));

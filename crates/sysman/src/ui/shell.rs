@@ -46,6 +46,7 @@ use crate::screens::processes::Processes;
 use crate::screens::security::Security;
 use crate::screens::services::{Boot, Scheduled, Services, Startup};
 use crate::ui::actions::{GoBack, GoForward};
+use crate::ui::assistants::{CLOSED, FIRST};
 use crate::ui::context::{Link, Subject};
 use crate::ui::palette;
 use crate::ui::places::{Keep, Kept, Mounted, Place, Places, restored};
@@ -478,7 +479,7 @@ fn view_for(link: &Link, view: View) -> View {
 
 /// A choice, and not how something looks: a history that was turned off stays off.
 fn outlasts_reset(key: &str) -> bool {
-    key.starts_with("app.") || key.starts_with("display.") || key == "ask.history"
+    key.starts_with("app.") || key.starts_with("display.") || ["ask.history", FIRST, CLOSED].contains(&key)
 }
 
 impl Shell {
@@ -1480,7 +1481,7 @@ mod tests {
     // Nothing would tell the user that what they ask is kept again.
     #[test]
     fn a_reset_of_the_layout_turns_no_history_on_again() {
-        crate::data::asks::set_on(true);
+        crate::data::asks::set_on(true).ok();
         let kept: Option<bool> = prefs().lock().unwrap().get("ask.history");
         assert_eq!(kept, Some(true), "it is kept under another name now");
         assert!(outlasts_reset("ask.history"));

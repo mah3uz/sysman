@@ -28,6 +28,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use async_channel::Receiver;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
@@ -46,6 +47,7 @@ use crate::data::live::Live;
 use crate::data::logs::now_us;
 use crate::data::units::{ActError, Id, Verb};
 use crate::screens::processes::Icons;
+use crate::ui::assistants::{Assistants, assistants, told};
 use crate::ui::context::Link;
 use crate::ui::now::{Returned, Watch, cases_changed, follow, follow_cases};
 use crate::ui::shell::Tab;
@@ -63,6 +65,7 @@ use crate::ui::windows;
 
 use assistant::{Assistant, assistant};
 use history::{Chosen, History};
+pub use kept::{tidy_every_day, write_the_rest};
 use page::{Page, Row, column, spoken_by};
 
 const COLUMN: f32 = 860.;
@@ -204,8 +207,11 @@ pub struct Help {
     boxes: Option<offer::Boxes>,
     writing: Option<Entity<TextareaState>>,
     agreed: Agreed,
-    /// Something was added where only words help.
-    only_text: bool,
+    assistants: Entity<Assistants>,
+    /// It is said that only an assistant looks at files, before one is picked for nobody.
+    explains: bool,
+    /// One was set up while the first page was open, so its end is said there too.
+    set_up_here: bool,
     ready: Option<cards::Ready>,
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
@@ -249,7 +255,14 @@ impl Help {
             .detach();
         let returned = follow_cases(cx, |_, cx| cx.notify());
         cases_changed(cx);
+        let assistants = assistants(cx);
+        cx.observe(&assistants, |this: &mut Self, all, cx| {
+            this.set_up_here |= all.read(cx).at_work().is_some();
+            cx.notify();
+        })
+        .detach();
         let assistant = assistant(cx);
+        assistant.update(cx, |a, cx| a.look_ahead(cx));
         cx.observe(&assistant, |this: &mut Self, _, cx| {
             this.catch_up(cx);
             cx.notify();
@@ -292,7 +305,9 @@ impl Help {
             boxes: None,
             writing: None,
             agreed: Agreed::default(),
-            only_text: false,
+            set_up_here: assistants.read(cx).at_work().is_some(),
+            assistants,
+            explains: false,
             ready: None,
             guard: Rc::default(),
             pending: None,
@@ -317,6 +332,8 @@ impl Help {
         picture::show_earlier(&this.assistant, cx);
         this.ask_link(link, cx);
         this.catch_up(cx);
+        #[cfg(debug_assertions)]
+        picture::show_files(&mut this, cx);
         this
     }
 
@@ -378,14 +395,14 @@ impl Help {
             (self.at_end, self.news) = (!looks, looks);
             (self.pending, self.bring) = (None, None);
             self.open.clear();
-            self.only_text = false;
+            (self.explains, self.set_up_here) = (false, false);
             if !looks {
                 return;
             }
         }
         if now.round != before.round {
             self.open.clear();
-            self.only_text = false;
+            (self.explains, self.set_up_here) = (false, false);
         }
         if now.offered && !before.offered {
             self.bring = Some(Row::Offer);
@@ -470,7 +487,7 @@ impl Help {
     fn go_on(&mut self, pending: Pending, cx: &mut Context<Self>) {
         self.assistant.update(cx, |a, cx| match pending {
             Pending::Ask(next) => {
-                a.clear(cx);
+                a.make_room(cx);
                 a.ask_now(*next, cx);
             }
             Pending::Send => a.send(cx),
@@ -499,9 +516,15 @@ impl Help {
         });
     }
 
-    /// The field for a question, and why nothing but words goes into it when something else was tried.
-    fn question_field(&self, cx: &Context<Self>) -> Div {
-        div().child(self.field(cx)).children(self.only_text(cx))
+    /// The field for a question, with the files that wait at it and the way to somebody who can look at them.
+    fn question_field(&self, window: &Window, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(8.))
+            .children(self.tray(window, cx))
+            .child(self.field(cx))
+            .children(self.way_to_assistant(cx))
     }
 
     fn check_again(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -629,6 +652,7 @@ impl Help {
             .h(rem_px(40.))
             .max_w_full()
             .pr(rem_px(6.))
+            .children(self.adding(false, cx))
             .child(
                 labelled(Button::new("help-ask").small().primary(), "Ask", cx).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -699,7 +723,7 @@ fn moment(start: &Start) -> Option<u64> {
         Start::Thing { at_us, .. } => *at_us,
         Start::Line(line) => line.at_us,
         Start::Moment(us) => Some(*us),
-        Start::Words(_) => None,
+        Start::Words(_) | Start::Output(_) => None,
     }
 }
 
@@ -721,9 +745,9 @@ pub fn at_work(cx: &mut App) -> Option<AtWork> {
     assistant(cx).read(cx).would_lose()
 }
 
-/// They were deleted elsewhere, so an open list reads again.
-pub fn conversations_removed(cx: &mut App) {
-    assistant(cx).update(cx, |a, cx| a.all_removed(cx));
+/// Deletes all conversations, and tells how that went.
+pub fn remove_conversations(cx: &mut App) -> Receiver<Result<usize, String>> {
+    assistant(cx).update(cx, |a, cx| a.remove_all(cx))
 }
 
 pub fn end_talk(cx: &mut App) {
@@ -770,11 +794,12 @@ impl Render for Help {
             self.offer_foot(cx)
         } else if assistant.talking.is_some() {
             // after the end only a new question can follow, or a new start
-            self.write_foot(window, cx).unwrap_or_else(|| self.question_field(cx))
+            self.write_foot(window, cx)
+                .unwrap_or_else(|| self.question_field(window, cx))
         } else if started {
-            self.question_field(cx)
+            self.question_field(window, cx)
         } else {
-            self.first_question(cx)
+            self.first_question(window, cx)
         };
         let foot = hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx))
             .child(column(cx).children(self.trouble(cx)).child(foot));
@@ -818,6 +843,11 @@ impl Render for Help {
             }))
             .when(!self.alone, |d| d.child(bar))
             .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(
+                told(self.assistants.read(cx))
+                    .filter(|_| self.set_up_here)
+                    .map(|said| announced("help-announce-assistant", said)),
+            )
             .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
             .child(
                 div()

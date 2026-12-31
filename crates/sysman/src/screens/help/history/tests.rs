@@ -367,8 +367,15 @@ fn what_was_deleted_in_the_settings_leaves_the_open_list(cx: &mut TestAppContext
     three();
     let (_, cx) = ask(cx);
     assert_eq!(listed_now(cx).len(), 3);
-    asks::remove_all().unwrap();
-    cx.update(|_, cx| crate::screens::help::conversations_removed(cx));
+    drop(cx.update(|_, cx| crate::screens::help::remove_conversations(cx)));
     settle(cx);
     assert_eq!(listed_now(cx), [""; 0]);
+}
+
+#[test]
+fn who_deletes_a_conversation_is_told_what_of_it_stays() {
+    for works in [true, false] {
+        let explain = delete_question("no sound", works).explain;
+        assert!(explain.contains("cases and the old texts of files"), "{explain}");
+    }
 }

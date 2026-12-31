@@ -132,6 +132,8 @@ pub struct Storage {
     not_forgotten: Option<String>,
     /// Why a conversation is still there after a yes.
     not_removed: Option<String>,
+    /// Why the choice to keep them or not holds only for now.
+    not_chosen: Option<String>,
 }
 
 struct Files {
@@ -161,6 +163,7 @@ impl Storage {
             reading: false,
             not_forgotten: None,
             not_removed: None,
+            not_chosen: None,
         }
     }
 
