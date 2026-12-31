@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::hold::{self, Id, Seen};
 use super::{Env, Group, Item, Out, Place, Removal, bytes_path, measure};
@@ -84,6 +85,7 @@ fn bin(env: &Env, out: &Out, trash: PathBuf, id: String, name: String, seen: &mu
     }
     let listed = Id::at(&trash).map(|id| Seen {
         id,
+        at: SystemTime::now(),
         inside: hold::listed(&trash),
     });
     let files = trash.join("files");

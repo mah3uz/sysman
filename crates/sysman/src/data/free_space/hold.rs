@@ -1,16 +1,16 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fstat, fsync,
-    mkdirat, openat, openat2, renameat_with, statat, statx, unlinkat,
+    linkat, mkdirat, openat, openat2, renameat, renameat_with, statat, statx, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -29,8 +29,13 @@ const NO_LINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS.union(ResolveFlags::NO_
 /// Each level holds a folder open, and a program may only have so many.
 const DEEPEST: usize = 200;
 const NAMES: usize = 10_000;
+const NOTE: u64 = 64 << 10;
 
 pub(super) const STOPPED: &str = "You stopped it before this was done.";
+const LATER: &str = "It came after sysman looked, so it was left.";
+const CHANGED: &str = "It changed after sysman looked, so it was left.";
+const TAKEN: &str =
+    "It was taken out of the Trash meanwhile, so sysman stopped there. What was removed before that is gone.";
 
 /// The time of birth tells a folder from a later one that was given the same number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +88,7 @@ impl Id {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Seen {
     pub id: Id,
+    pub at: SystemTime,
     pub inside: Vec<(OsString, Id)>,
 }
 
@@ -117,6 +123,7 @@ fn why(e: Errno) -> String {
         Errno::NOSPC | Errno::DQUOT | Errno::FBIG => {
             "The disk is too full even for the note the Trash keeps. Empty the Trash first."
         }
+        Errno::NOTEMPTY => "Something was put into it meanwhile, so it was left.",
         Errno::NOSYS => "This system is too old for sysman to check a folder safely.",
         _ => return format!("The system refused it ({}).", std::io::Error::from(e)),
     }
@@ -302,7 +309,7 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
             1 => held.name.clone(),
             n => with(&held.name, &format!(".{n}")),
         };
-        let note = with(&name, ".trashinfo");
+        let note = note(&name);
         // made first and never over another, the note is what claims the name
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let file = match openat(&bin.info, &note, flags, Mode::RUSR | Mode::WUSR) {
@@ -348,6 +355,10 @@ pub(super) fn to_trash(held: &Held, path: &Path, bin: &Bin, deleted_at: &str) ->
 #[derive(Default)]
 pub(super) struct Emptied {
     pub gone: u64,
+    /// Why it ended before all was seen to.
+    pub ended: Option<String>,
+    /// Things thrown away after the look are still there.
+    pub newer: bool,
     pub left: Vec<(PathBuf, String)>,
 }
 
@@ -363,58 +374,207 @@ pub(super) fn listed(path: &Path) -> Vec<(OsString, Id)> {
         .collect()
 }
 
-/// Removes for good what was `inside` when it was listed, and nothing that came later.
-pub(super) fn empty(held: &Held, inside: &[(OsString, Id)], uid: u32, stop: &Stop) -> Result<Emptied, String> {
+/// Counts no time that is not later, so that a thing listed is not taken for one that came since.
+fn changed_since(stat: &Stat, at: SystemTime) -> bool {
+    let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    (stat.st_ctime as i128, stat.st_ctime_nsec as i128) > (at.as_secs().into(), at.subsec_nanos().into())
+}
+
+fn note(name: &OsStr) -> OsString {
+    with(name, ".trashinfo")
+}
+
+/// `Ok(false)` when there is no such note.
+fn copy_note(info: &OwnedFd, from: &OsStr, to: &OsStr) -> Result<bool, Errno> {
+    match linkat(info, from, info, to, AtFlags::empty()) {
+        Ok(()) => return Ok(true),
+        Err(Errno::NOENT) => return Ok(false),
+        Err(Errno::EXIST) => return Err(Errno::EXIST),
+        Err(_) => {}
+    }
+    let read = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let from = openat(info, from, read, Mode::empty())?;
+    if FileType::from_raw_mode(fstat(&from)?.st_mode) != FileType::RegularFile {
+        return Err(Errno::INVAL);
+    }
+    let new = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let made = File::from(openat(info, to, new, Mode::RUSR | Mode::WUSR)?);
+    let copied = std::io::copy(&mut File::from(from).take(NOTE), &mut &made);
+    copied.map(|_| true).map_err(|e| {
+        let _ = unlinkat(info, to, AtFlags::empty());
+        Errno::from_io_error(&e).unwrap_or(Errno::IO)
+    })
+}
+
+fn rename_free(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> Result<(), Errno> {
+    match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
+        // NTFS and some others can't be asked to never replace
+        Err(Errno::INVAL) => rename_if_free(dir, from, to),
+        done => done,
+    }
+}
+
+pub(super) fn rename_if_free(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> Result<(), Errno> {
+    match stat(dir, to) {
+        Err(Errno::NOENT) => renameat(dir, from, dir, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(Errno::EXIST),
+    }
+}
+
+/// Gives a thing in the Trash another name and tells which note is its own then. It has one at every moment.
+fn relocate(files: &OwnedFd, info: Option<&OwnedFd>, from: &OsStr, to: &OsStr) -> Result<Option<OsString>, Errno> {
+    let copied = info.map_or(Ok(false), |info| copy_note(info, &note(from), &note(to)));
+    if copied == Err(Errno::EXIST) {
+        return Err(Errno::EXIST);
+    }
+    let moved = rename_free(files, from, to);
+    if let (Some(info), Ok(true)) = (info, copied) {
+        let spare = if moved.is_ok() { from } else { to };
+        let _ = unlinkat(info, note(spare), AtFlags::empty());
+    }
+    moved?;
+    Ok(match copied {
+        Ok(true) => Some(note(to)),
+        Ok(false) => None,
+        // a full disk has no room for a second note, so the first one stays
+        Err(_) => Some(note(from)),
+    })
+}
+
+/// A name that a file manager shows, so that nothing is hidden when sysman is ended half way.
+fn aside() -> OsString {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("sysman is removing this {}-{}", std::process::id(), now.as_nanos()).into()
+}
+
+/// Removes for good what was `inside` when it was listed, and nothing that came or changed later.
+pub(super) fn empty(held: &Held, seen: &Seen, uid: u32, stop: &Stop) -> Result<Emptied, String> {
     let files = match below(&held.dir, OsStr::new("files"), LIST) {
         Err(Errno::NOENT) => return Ok(Emptied::default()),
         found => found.map_err(why)?,
     };
     let info = below(&held.dir, OsStr::new("info"), LIST).ok();
-    let stat = fstat(&files).map_err(why)?;
-    if stat.st_uid != uid {
+    let found = fstat(&files).map_err(why)?;
+    if found.st_uid != uid {
         return Err("It belongs to another user.".into());
     }
+    let trash = Level::of(&held.parent, &held.name, &fstat(&held.dir).map_err(why)?, None);
+    let within = Level::of(&held.dir, OsStr::new("files"), &found, Some(&trash));
     let mut out = Emptied::default();
     let mut remover = Remover {
         uid,
-        dev: stat.st_dev,
+        dev: found.st_dev,
+        since: seen.at,
         stop,
         gone: 0,
+        linked: HashSet::new(),
     };
-    for (name, id) in inside {
-        if stop.check().is_err() {
+    for (name, id) in &seen.inside {
+        if let Err(why) = stop.check() {
+            out.ended = Some(why);
             break;
         }
-        match Id::inside(&files, name) {
-            Err(Errno::NOENT) => continue,
-            Ok(now) if now == *id => {}
-            _ => {
-                out.left
-                    .push((name.into(), "It came after sysman looked, so it was left.".into()));
-                continue;
-            }
-        }
-        match remover.remove(&files, name, 0) {
-            Ok(()) => {
-                if let Some(info) = &info {
-                    let _ = unlinkat(info, with(name, ".trashinfo"), AtFlags::empty());
-                }
-            }
-            Err(why) => out.left.push((name.into(), why)),
+        if let Err(why) = empty_one(&files, info.as_ref(), (name, id), &within, &mut remover) {
+            out.left.push((name.into(), why));
         }
     }
     out.gone = remover.gone;
+    if out.ended.is_none() {
+        let left: HashSet<&OsStr> = out.left.iter().map(|(name, _)| name.as_os_str()).collect();
+        let now = openat(&files, ".", LIST, Mode::empty()).and_then(names);
+        out.newer = now.is_ok_and(|mut now| now.any(|name| name.is_ok_and(|n| !left.contains(n.as_os_str()))));
+    }
     Ok(out)
+}
+
+fn empty_one(
+    files: &OwnedFd,
+    info: Option<&OwnedFd>,
+    (name, id): (&OsStr, &Id),
+    within: &Level,
+    remover: &mut Remover,
+) -> Result<(), String> {
+    match Id::inside(files, name) {
+        Err(Errno::NOENT) => return Ok(()),
+        Ok(now) if now == *id => {}
+        _ => return Err(LATER.into()),
+    }
+    match stat(files, name) {
+        Err(Errno::NOENT) => return Ok(()),
+        found if remover.changed(&found.map_err(why)?) => return Err(CHANGED.into()),
+        _ => {}
+    }
+    // Restore finds nothing under the old name from here on, instead of a folder that is half gone
+    let aside = aside();
+    let own_note = match relocate(files, info, name, &aside) {
+        Err(Errno::NOENT) => return Ok(()),
+        moved => moved.map_err(why)?,
+    };
+    let done = if Id::inside(files, &aside).as_ref() == Ok(id) {
+        remover.remove(files, &aside, Some(id.ino), within, 0)
+    } else {
+        Err(LATER.into())
+    };
+    let forget = |name: &OsStr| {
+        if let Some(info) = info {
+            let _ = unlinkat(info, name, AtFlags::empty());
+        }
+    };
+    let Err(because) = done else {
+        if let Some(own_note) = own_note {
+            forget(&own_note);
+        }
+        return Ok(());
+    };
+    match relocate(files, info, &aside, name) {
+        Ok(_) => Err(because),
+        Err(Errno::NOENT) => {
+            forget(&note(&aside));
+            Err(because)
+        }
+        Err(_) => Err(format!(
+            "{because} It is in the Trash as \u{201c}{}\u{201d}, and can be restored from there.",
+            aside.display()
+        )),
+    }
+}
+
+/// A folder and those above it, to tell whether it is still where it was found.
+pub(super) struct Level<'a> {
+    dir: &'a OwnedFd,
+    name: &'a OsStr,
+    number: (u64, u64),
+    up: Option<&'a Level<'a>>,
+}
+
+impl<'a> Level<'a> {
+    pub(super) fn of(dir: &'a OwnedFd, name: &'a OsStr, stat: &Stat, up: Option<&'a Level<'a>>) -> Self {
+        let number = (stat.st_dev, stat.st_ino);
+        Self { dir, name, number, up }
+    }
+
+    fn in_place(&self) -> bool {
+        let here = stat(self.dir, self.name).is_ok_and(|s| (s.st_dev, s.st_ino) == self.number);
+        here && self.up.is_none_or(Level::in_place)
+    }
 }
 
 pub(super) struct Remover<'a> {
     pub uid: u32,
     pub dev: u64,
+    pub since: SystemTime,
     pub stop: &'a Stop<'a>,
     pub gone: u64,
+    /// Files with several names, whose time changes as one of them goes.
+    pub linked: HashSet<u64>,
 }
 
 impl Remover<'_> {
+    fn changed(&self, stat: &Stat) -> bool {
+        changed_since(stat, self.since) && !self.linked.contains(&stat.st_ino)
+    }
+
     fn unlink(&mut self, dir: &OwnedFd, name: &OsStr, flags: AtFlags) -> Result<(), String> {
         match unlinkat(dir, name, flags) {
             Ok(()) => self.gone += 1,
@@ -424,16 +584,35 @@ impl Remover<'_> {
         Ok(())
     }
 
-    pub(super) fn remove(&mut self, dir: &OwnedFd, name: &OsStr, depth: usize) -> Result<(), String> {
+    /// `number` is that of the thing itself when it was checked before.
+    pub(super) fn remove(
+        &mut self,
+        dir: &OwnedFd,
+        name: &OsStr,
+        number: Option<u64>,
+        up: &Level,
+        depth: usize,
+    ) -> Result<(), String> {
         self.stop.check()?;
         let found = match stat(dir, name) {
+            Err(Errno::NOENT) if number.is_some() => return Err(TAKEN.into()),
             Err(Errno::NOENT) => return Ok(()),
             found => found.map_err(why)?,
         };
         if found.st_uid != self.uid {
             return Err("Some of it belongs to another user.".into());
         }
+        if number.is_none() && self.changed(&found) {
+            return Err(CHANGED.into());
+        }
+        // a person can take it out at any time, and open folders would go along
+        if number.is_some_and(|n| n != found.st_ino) || !up.in_place() {
+            return Err(TAKEN.into());
+        }
         if !is_dir(&found) {
+            if found.st_nlink > 1 {
+                self.linked.insert(found.st_ino);
+            }
             return self.unlink(dir, name, AtFlags::empty());
         }
         if depth > DEEPEST {
@@ -444,14 +623,18 @@ impl Remover<'_> {
         if (now.st_uid, now.st_dev) != (self.uid, self.dev) {
             return Err("Another disk or another user's folder is inside it.".into());
         }
+        if now.st_ino != found.st_ino {
+            return Err(TAKEN.into());
+        }
         // some programs write-protect their own folders, and nothing in one can be removed until that is lifted
         if now.st_mode & 0o300 != 0o300 {
             fchmod(&inner, Mode::RWXU).map_err(why)?;
         }
+        let here = Level::of(dir, name, &now, Some(up));
         let mut first = Ok(());
         let inside: Result<Vec<OsString>, Errno> = names(&inner).and_then(|names| names.collect());
         for name in inside.map_err(why)? {
-            let done = self.remove(&inner, &name, depth + 1);
+            let done = self.remove(&inner, &name, None, &here, depth + 1);
             self.stop.check()?;
             first = first.and(done);
         }

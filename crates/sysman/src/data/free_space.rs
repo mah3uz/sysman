@@ -550,7 +550,14 @@ impl Out<'_> {
         }
         if item.place.is_some() && item.seen.is_empty() {
             let ids = item.paths.iter().filter_map(|p| hold::Id::at(p));
-            item.seen = ids.map(|id| hold::Seen { id, inside: Vec::new() }).collect();
+            let at = self.env.now;
+            item.seen = ids
+                .map(|id| hold::Seen {
+                    id,
+                    at,
+                    inside: Vec::new(),
+                })
+                .collect();
         }
         if item.removal == Removal::Trash && item.refused.is_none() {
             item.refused = trash::refuses(self.env, &item.seen);

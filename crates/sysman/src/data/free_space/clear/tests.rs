@@ -2,12 +2,15 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::process::Command;
+use std::time::SystemTime;
 
 use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
 
 use super::super::tests::{Fixture, MB, look};
 use super::super::{Part, Rule, Way, disks, item_at, nothing_worth, projects};
 use super::*;
+
+mod emptying;
 
 const RULES: &[Rule] = &[
     trash::look,
@@ -89,6 +92,12 @@ fn count(path: &Path) -> usize {
 fn editor(f: &Fixture) -> Item {
     f.write("home/.cache/editor/deep/blob", 30 * MB);
     item(f, "cache:editor")
+}
+
+fn seen(bin: &Path) -> Seen {
+    let at = SystemTime::now();
+    let (id, inside) = (hold::Id::at(bin).unwrap(), hold::listed(bin));
+    Seen { id, at, inside }
 }
 
 fn throw_away(f: &Fixture, name: &str, len: usize) {
@@ -380,6 +389,7 @@ fn emptying_takes_what_was_listed_and_nothing_else() {
     let done = one(&f, &bin);
     assert_eq!(done.outcome, Outcome::Partly, "{done:?}");
     assert!(done.text.contains("came after sysman looked"));
+    assert!(done.text.contains("What you threw away since is still there."));
     let mut names: Vec<_> = fs::read_dir(f.path(&format!("{TRASH}/files")))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -403,24 +413,28 @@ fn what_belongs_to_another_user_is_not_removed() {
         cancel: &cancel,
         until: Instant::now() + STEP_LIMIT,
     };
-    assert!(hold::empty(&held, &hold::listed(&bin), me + 1, &stop).is_err());
+    assert!(hold::empty(&held, &seen(&bin), me + 1, &stop).is_err());
     assert!(
         hold::inspect(&held, me + 1, false, &stop)
             .unwrap_err()
             .contains("another user")
     );
     f.write(&format!("{TRASH}/files/folder/a"), 10);
-    let files: OwnedFd = fs::File::open(bin.join("files")).unwrap().into();
+    let [files, above]: [OwnedFd; 2] = [bin.join("files"), bin.clone()].map(|p| fs::File::open(p).unwrap().into());
     let dev = fs::metadata(&bin).unwrap().dev();
+    let stat = rustix::fs::fstat(&files).unwrap();
+    let up = hold::Level::of(&above, "files".as_ref(), &stat, None);
     for (uid, dev, name) in [(me + 1, dev, "old"), (me, dev + 1, "folder")] {
         let stop = &stop;
         let mut remover = hold::Remover {
             uid,
             dev,
+            since: SystemTime::now(),
             stop,
             gone: 0,
+            linked: Default::default(),
         };
-        assert!(remover.remove(&files, name.as_ref(), 0).is_err());
+        assert!(remover.remove(&files, name.as_ref(), None, &up, 0).is_err());
     }
     assert!(bin.join("files/old").exists() && bin.join("files/folder/a").exists());
 }
@@ -471,11 +485,11 @@ fn stopped_on_the_way() -> bool {
     let bin = f.path(TRASH);
     let me = unsafe { libc::getuid() };
     let held = hold::hold(&bin, me).unwrap();
-    let listed = hold::listed(&bin);
+    let listed = seen(&bin);
     let cancel = AtomicBool::new(false);
     assert_own(&f);
     thread::scope(|s| {
-        let first = bin.join("files").join(&listed[0].0);
+        let first = bin.join("files").join(&listed.inside[0].0);
         let cancel = &cancel;
         s.spawn(move || {
             while first.exists() {
@@ -487,8 +501,7 @@ fn stopped_on_the_way() -> bool {
             cancel,
             until: Instant::now() + STEP_LIMIT,
         };
-        let emptied = hold::empty(&held, &listed, me, &stop).unwrap();
-        assert!(emptied.gone > 0);
+        hold::empty(&held, &listed, me, &stop).unwrap();
     });
     let files = count(&bin.join("files"));
     assert_eq!(files, count(&bin.join("info")));

@@ -91,7 +91,7 @@ impl Step {
             Does::Trash if self.paths.len() == 1 => "This folder moves to the Trash:".into(),
             Does::Trash => "These folders move to the Trash:".into(),
             Does::Tool { .. } => format!("{} This runs:", self.loses),
-            Does::Empty => format!("{} What is in this Trash now goes:", self.loses),
+            Does::Empty => format!("{} What was in this Trash when sysman looked goes:", self.loses),
         }
     }
 
@@ -368,6 +368,7 @@ struct Did {
     removed: bool,
     in_trash: u64,
     left: Vec<(PathBuf, String)>,
+    newer: bool,
 }
 
 impl Did {
@@ -386,7 +387,7 @@ impl Did {
             (false, false) => Outcome::Left,
         };
         let why = self.left.first().map_or("", |l| l.1.as_str());
-        let text = match outcome {
+        let mut text = match outcome {
             Outcome::InTrash => IN_TRASH.into(),
             Outcome::Left => format!("Not cleared: nothing was removed. {why}"),
             Outcome::Partly if step.undo() => format!("{IN_TRASH} Some of it was left: {why}"),
@@ -396,6 +397,9 @@ impl Did {
                 .map(|_| less(step))
                 .unwrap_or_default(),
         };
+        if self.newer {
+            text = format!("{text} {NEWER}").trim_start().into();
+        }
         Done {
             outcome,
             freed,
@@ -406,6 +410,7 @@ impl Did {
     }
 }
 
+const NEWER: &str = "What you threw away since is still there.";
 const IN_TRASH: &str =
     "In the Trash. To put it back, open the Trash and choose Restore. The space comes free when you empty it.";
 
@@ -454,6 +459,7 @@ impl Step {
             };
             did.removed |= one.removed;
             did.in_trash += one.in_trash;
+            did.newer |= one.newer;
             did.left.extend(one.left);
         }
         did
@@ -549,22 +555,23 @@ impl Step {
             Ok(()) => Did {
                 removed: true,
                 in_trash: ready.bytes,
-                left: Vec::new(),
+                ..Did::default()
             },
             Err(why) => Did::left(path, why),
         }
     }
 
     fn empty(&self, env: &Env, path: &Path, seen: &Seen, ready: Ready, stop: &Stop) -> Did {
-        match hold::empty(&ready.held, &seen.inside, env.uid, stop) {
+        match hold::empty(&ready.held, seen, env.uid, stop) {
             Ok(mut emptied) => {
-                if stop.cancelled() {
-                    emptied.left.insert(0, (path.to_path_buf(), STOPPED.into()));
+                if let Some(why) = emptied.ended {
+                    emptied.left.insert(0, (path.to_path_buf(), why));
                 }
                 Did {
                     removed: emptied.gone > 0,
                     in_trash: 0,
                     left: emptied.left,
+                    newer: emptied.newer,
                 }
             }
             Err(why) => Did::left(path, why),
