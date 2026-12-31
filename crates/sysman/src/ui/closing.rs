@@ -8,6 +8,10 @@ use crate::ui::widgets::confirm::Confirm;
 pub struct Loss {
     pub question: Confirm,
     pub end: fn(&mut App),
+    /// Whether it has ended, which can take a moment after `end`.
+    pub over: fn(&App) -> bool,
+    /// Its progress may be shown in a dialog, in whose place the question comes.
+    pub in_dialog: bool,
 }
 
 type Look = fn(&mut App) -> Option<Loss>;

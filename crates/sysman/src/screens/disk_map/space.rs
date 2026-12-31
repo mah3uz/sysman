@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use gpui::{
-    App, Div, Hsla, InteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px, relative,
-};
+use gpui::{App, Div, Hsla, InteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -14,6 +12,7 @@ use crate::data::diskmap::{OTHER_FS, ROOT, Tree};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend::square;
+use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::text::{body, footnote};
 
@@ -88,23 +87,8 @@ pub(super) struct Part {
 
 pub(super) fn bar(parts: Vec<Part>, whole: u64, end: Div, cx: &App) -> Div {
     let t = theme(cx);
-    let filled = parts.iter().filter(|p| p.fills && p.bytes > 0).map(|p| {
-        div()
-            .h_full()
-            .min_w(px(3.))
-            .bg(p.colour)
-            .w(relative((p.bytes as f64 / whole.max(1) as f64) as f32))
-    });
-    let track = div()
-        .flex()
-        .flex_row()
-        .gap(px(2.))
-        .h(rem_px(6.))
-        .w_full()
-        .rounded_full()
-        .overflow_hidden()
-        .bg(t.text.opacity(0.08))
-        .children(filled);
+    let filled = parts.iter().filter(|p| p.fills).map(|p| (p.colour, p.bytes));
+    let track = meter(filled, whole, cx);
     let names = parts.iter().map(|p| {
         div()
             .flex()

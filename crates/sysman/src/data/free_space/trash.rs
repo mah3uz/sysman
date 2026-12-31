@@ -100,18 +100,20 @@ pub(super) fn look(env: &Env, out: &Out) {
         out.send(item("trash".into(), "Trash".into()).cant_tell(why));
     }
     for (trash, top) in places {
-        let (id, name) = match top {
+        let (id, name) = match &top {
             None => ("trash".into(), "Trash".into()),
             Some(top) => (
                 format!("trash:{}", trash.display()),
                 format!("Trash on {}", super::find_files::shown(top)),
             ),
         };
-        bin(env, out, trash, id, name, &mut seen);
+        bin(env, out, (trash, top), id, name, &mut seen);
     }
 }
 
-fn bin(env: &Env, out: &Out, trash: PathBuf, id: String, name: String, seen: &mut HashSet<(u64, u64)>) {
+type At = (PathBuf, Option<PathBuf>);
+
+fn bin(env: &Env, out: &Out, (trash, top): At, id: String, name: String, seen: &mut HashSet<(u64, u64)>) {
     let Ok(meta) = fs::symlink_metadata(&trash) else {
         return;
     };
@@ -122,7 +124,7 @@ fn bin(env: &Env, out: &Out, trash: PathBuf, id: String, name: String, seen: &mu
         id,
         at: SystemTime::now(),
         told: Default::default(),
-        inside: hold::listed(&trash),
+        inside: hold::listed(&trash, top.as_deref()),
     });
     let files = trash.join("files");
     let mut size = measure::folder(env, &files, 0);

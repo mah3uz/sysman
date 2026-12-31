@@ -21,6 +21,9 @@ pub mod clear;
 mod developer;
 mod handling;
 mod hold;
+#[cfg(any(test, debug_assertions))]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) mod made_up;
 mod measure;
 mod own;
 mod system;
@@ -28,6 +31,7 @@ mod tools;
 mod trash;
 
 pub use handling::{Handling, Way};
+pub use hold::Thrown;
 
 #[cfg(test)]
 mod tests;
@@ -128,7 +132,7 @@ impl Space {
 
 impl Disk {
     /// Several mounts can show the same disk.
-    fn same(&self, other: &Disk) -> bool {
+    pub fn same(&self, other: &Disk) -> bool {
         self.mount == other.mount
             || (self.source == other.source
                 && self.fstype == other.fstype

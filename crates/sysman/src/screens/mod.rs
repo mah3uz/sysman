@@ -5,6 +5,7 @@ pub mod disk_map;
 pub mod energy;
 pub mod explorer;
 pub mod find;
+pub mod free_space;
 pub mod gpu;
 pub mod groups;
 pub mod hardware;

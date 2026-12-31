@@ -104,7 +104,7 @@ fn editor(f: &Fixture) -> Item {
 
 fn seen(bin: &Path) -> Seen {
     let mut seen = Seen::of(bin, SystemTime::now(), Default::default()).unwrap();
-    seen.inside = hold::listed(bin);
+    seen.inside = hold::listed(bin, None);
     seen
 }
 
@@ -302,7 +302,7 @@ fn an_odd_path_stops_and_widens_nothing() {
     let mut bin = item(&f, "trash");
     let folder = f.path("home/Documents");
     bin.seen[0].id = hold::Id::at(&folder).unwrap();
-    bin.seen[0].inside = hold::listed(&folder);
+    bin.seen[0].inside = hold::listed(&folder, None);
     bin.paths = vec![folder];
     assert_eq!(one(&f, &bin).outcome, Outcome::Left);
     assert!(precious.exists(), "a folder that is no Trash was emptied");
@@ -346,7 +346,7 @@ fn strange_names_go_and_come_back_as_they_are() {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join(&name), "x").unwrap();
     }
-    let done = one(&f, &item(&f, "cache:other"));
+    let done = one(&f, &item(&f, "cache:/small"));
     assert_eq!(done.outcome, Outcome::InTrash, "{done:?}");
     for name in strange() {
         assert!(f.path(&format!("{TRASH}/files")).join(&name).join(&name).exists());
@@ -503,7 +503,7 @@ fn stopped_on_the_way() -> bool {
     let cancel = AtomicBool::new(false);
     assert_own(&f);
     thread::scope(|s| {
-        let first = bin.join("files").join(&listed.inside[0].0);
+        let first = bin.join("files").join(&listed.inside[0].name);
         let cancel = &cancel;
         s.spawn(move || {
             while first.exists() {
@@ -879,7 +879,7 @@ fn the_screen_finds_its_disks_projects_and_places() {
     let big = format!("build:{}", f.path("home/big/node_modules").display());
     assert_eq!(at("home/big/node_modules"), Some((big.clone(), Part::Whole)));
     assert_eq!(at("home/big/node_modules/x"), Some((big, Part::Inside)));
-    assert_eq!(at("home/.cache/a"), Some(("cache:other".into(), Part::OneOf)));
+    assert_eq!(at("home/.cache/a"), Some(("cache:/small".into(), Part::OneOf)));
     assert_eq!(at("home/big"), None);
     let mut outer = Item::new("outer", "outer", super::super::Group::ComesBack);
     outer.paths = vec![f.path("home/big")];

@@ -7,9 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::handling::line;
-use super::hold::{self, Bin, Found, Held, Refused, STOPPED, Seen, Stop};
+use super::hold::{self, Bin, Found, Held, Refused, STOPPED, Seen, Stop, Thrown};
 use super::{Disk, Doubt, Env, Item, Level, Place, Removal, Space, caches, cargo, developer, find_files, own, trash};
 
+#[cfg(any(test, debug_assertions))]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) mod made_up;
 #[cfg(test)]
 mod tests;
 
@@ -86,7 +89,7 @@ impl Step {
 
     fn needs(&self) -> Option<Kind> {
         match self.does {
-            Does::Delete => Some(Kind::ForGood),
+            Does::Delete | Does::Empty => Some(Kind::ForGood),
             _ if !self.warnings.is_empty() => Some(Kind::YourDecision),
             _ => None,
         }
@@ -99,6 +102,13 @@ impl Step {
             bytes: self.bytes,
             paths: self.paths.clone(),
             warnings: self.warnings.clone(),
+            undo: self.undo(),
+            because: match &self.item.removal {
+                Removal::Delete { why } => Some(why.clone()),
+                _ => None,
+            },
+            thrown: (self.does == Does::Empty)
+                .then(|| self.seen.iter().flat_map(|s| s.inside.iter().cloned()).collect()),
         }
     }
 
@@ -155,6 +165,11 @@ pub struct Ask {
     pub bytes: u64,
     pub paths: Vec<PathBuf>,
     pub warnings: Vec<String>,
+    pub undo: bool,
+    /// Why the Trash can't take it.
+    pub because: Option<String>,
+    /// For a Trash, all that is removed from it.
+    pub thrown: Option<Arc<[Thrown]>>,
 }
 
 /// What a person has to be shown; only its `yes` lets the plan it came from begin.
@@ -174,11 +189,28 @@ impl Question {
         self.asks.iter().map(|a| a.bytes).sum()
     }
 
-    pub fn text(&self) -> &'static str {
-        match self.kind {
-            Kind::YourDecision => "Read this first. What goes to the Trash can be put back until that is emptied.",
-            Kind::ForGood => "The Trash can't take these. They are deleted for good and can't be put back.",
-        }
+    pub fn text(&self) -> String {
+        let emptied = self.asks.iter().filter(|a| a.thrown.is_some()).count();
+        let undo = self.asks.iter().any(|a| a.undo);
+        let says = match self.kind {
+            Kind::YourDecision => [
+                (true, "Read this first."),
+                (undo, "What goes to the Trash can be put back until that is emptied."),
+            ],
+            Kind::ForGood => [
+                (
+                    emptied > 0,
+                    "What is in the Trash is deleted for good and can't be put back. What came into it after sysman \
+                     looked stays there.",
+                ),
+                (
+                    emptied < self.asks.len(),
+                    "What the Trash can't take is deleted for good and can't be put back.",
+                ),
+            ],
+        };
+        let says = says.into_iter().filter(|s| s.0).map(|s| s.1);
+        says.collect::<Vec<_>>().join(" ")
     }
 
     /// To be called only when the person was shown every one of `asks` and agreed.
@@ -243,7 +275,7 @@ impl Plan {
         self.question(Kind::YourDecision)
     }
 
-    /// What can't be put back, as the Trash can't take it.
+    /// What can't be put back: what the Trash can't take, and what is in it when it is emptied.
     pub fn for_good(&self) -> Option<Question> {
         self.question(Kind::ForGood)
     }
@@ -300,6 +332,14 @@ pub struct Done {
     pub text: String,
     /// The part the Trash could not take, to be offered for deleting; that is a new plan with a new yes.
     pub for_good: Option<Box<Item>>,
+}
+
+impl Done {
+    /// The Trash refused it only because the disk is full, which emptying a Trash changes.
+    pub fn too_full(&self) -> bool {
+        let why = self.for_good.as_ref().map(|item| &item.removal);
+        matches!(why, Some(Removal::Delete { why }) if why.ends_with(hold::FULL))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -578,7 +618,13 @@ impl Did {
                 text = format!("{text} {}", more.1).trim_start().into();
             }
         }
-        let for_good = (!self.refused.is_empty()).then(|| Box::new(step.again(&self.refused, why)));
+        let refused = self.refused.first().map(|r| &r.0);
+        let because = self
+            .left
+            .iter()
+            .find(|l| Some(&l.0) == refused)
+            .map_or(why, |l| l.1.as_str());
+        let for_good = refused.map(|_| Box::new(step.again(&self.refused, because)));
         Done {
             outcome,
             freed,

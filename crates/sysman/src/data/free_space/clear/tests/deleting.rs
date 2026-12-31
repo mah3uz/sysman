@@ -68,7 +68,7 @@ fn deleting_follows_no_link_and_keeps_what_came_since() {
     assert_eq!(fs::metadata(&thesis).unwrap().len(), 100);
 
     // another folder at the same place, and a link to one
-    let editor = for_good(&item(&f, "cache:other"));
+    let editor = for_good(&item(&f, "cache:/small"));
     fs::rename(f.path("home/.cache/editor"), f.path("home/moved")).unwrap();
     f.write("home/.cache/editor/work", 10);
     left(&one(&f, &editor), "Another folder has taken its place");

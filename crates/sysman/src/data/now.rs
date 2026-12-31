@@ -26,7 +26,7 @@ use crate::ui::shell::Tab;
 
 #[cfg(test)]
 pub use watch::fake;
-pub use watch::{Watch, follow};
+pub use watch::{Watch, again, follow};
 
 const DAY_S: f64 = 86400.;
 const JOURNAL_WINDOW_S: u64 = 86400;
@@ -134,6 +134,15 @@ impl Item {
             Kind::DiskFilling => "On a full disk programs can no longer save.",
             Kind::Restart => "Until then some programs still use the old parts.",
             Kind::Clock => "With a wrong clock, websites and sign-ins can fail.",
+        }
+    }
+
+    /// Whether clearing something would help.
+    pub fn wants_space(&self) -> bool {
+        match &self.target {
+            Target::Alert(event) => event.alert.as_ref().is_some_and(|a| a.active && a.rule == "disk_space"),
+            Target::Mount(_) => self.kind == Kind::DiskFilling,
+            _ => false,
         }
     }
 

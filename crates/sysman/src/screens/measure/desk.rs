@@ -153,6 +153,8 @@ pub fn loss(cx: &mut App) -> Option<Loss> {
             danger: false,
         },
         end: |cx| self::desk(cx).update(cx, |desk, cx| desk.give_up(cx)),
+        over: |_| true,
+        in_dialog: false,
     })
 }
 

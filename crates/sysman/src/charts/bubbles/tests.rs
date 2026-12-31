@@ -176,6 +176,7 @@ mod moving {
             growing: false,
             pointed: None,
             selected: None,
+            ticked: Vec::new(),
             still,
         }
     }

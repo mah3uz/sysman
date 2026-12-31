@@ -1,14 +1,16 @@
 use gpui::{
-    App, Div, ElementId, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    App, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;
 
 use crate::data::now::{Item, Now, Verdict};
 use crate::ui::ask;
-use crate::ui::context::Link;
-use crate::ui::shell::Tab;
+use crate::ui::context::{Link, free_space};
+use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::inspector::action;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::spinner;
@@ -33,6 +35,21 @@ pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx:
         .on_click(move |_, _, cx| ask::follow((tab, link.clone()), cx))
 }
 
+/// A line and, where clearing something would help, the way to that.
+pub fn with_way(id: impl Into<ElementId>, line: impl IntoElement + Styled, item: &Item, stop: bool) -> Div {
+    let way = item.wants_space().then(|| {
+        action(id, IconName::ArrowRight, "Free up space")
+            .flex_shrink_0()
+            .tab_stop(stop)
+            .on_click(|_, _, cx| {
+                let (tab, view, link) = free_space(None);
+                navigate(tab, view, link, cx);
+            })
+    });
+    let row = div().flex().flex_row().items_center().max_w_full().gap(rem_px(6.));
+    row.child(line.min_w_0()).children(way)
+}
+
 /// To the screen that shows it.
 pub fn seen(item: &Item) -> (Tab, Link) {
     item.screen()
@@ -50,7 +67,10 @@ pub fn lines(id: &'static str, now: &Now, to: fn(&Item) -> (Tab, Link), cx: &App
         .flex_col()
         .gap(rem_px(2.))
         .mx(rem_px(-6.))
-        .children(lines.map(|(i, item)| line((id, i), item, to(item), cx).test_support()))
+        .children(lines.map(|(i, item)| {
+            let line = line((id, i), item, to(item), cx).test_support();
+            with_way((id, 1000 + i), line, item, true)
+        }))
 }
 
 pub fn checks(now: &Now, cx: &App) -> Div {

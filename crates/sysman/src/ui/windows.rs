@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels, SharedString, Size, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, AsyncWindowContext, Bounds, Entity, Global, Pixels, SharedString, Size,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 use gpui_component::notification::Notification;
 use gpui_component::{Root, WindowExt};
@@ -13,6 +15,9 @@ use crate::ui::raise;
 use crate::ui::shell::{self, Shell, Tab};
 use crate::ui::views::View;
 use crate::ui::widgets::confirm::Confirm;
+
+/// How often it is looked whether what was asked to end has ended.
+const ENDS: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
@@ -215,18 +220,47 @@ pub fn close(which: Which, window: &mut Window, cx: &mut App) {
     }
 }
 
+type End = (fn(&mut App), fn(&App) -> bool);
+
+fn remove_after(over: Vec<fn(&App) -> bool>, window: &mut Window, cx: &mut App) {
+    if over.iter().all(|over| over(cx)) {
+        return window.remove_window();
+    }
+    let wait = async move |cx: &mut AsyncWindowContext| {
+        loop {
+            cx.background_executor().timer(ENDS).await;
+            let over = cx.update(|window, cx| {
+                let over = over.iter().all(|over| over(cx));
+                if over {
+                    window.remove_window();
+                }
+                over
+            });
+            if over.unwrap_or(true) {
+                return;
+            }
+        }
+    };
+    window.spawn(cx, wait).detach();
+}
+
 /// What runs ends with the last window; nobody could see or stop it any more.
 fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
     let last = move |cx: &App| handle(which.other(), cx).is_none();
     let shown = help(which.other(), cx).is_some();
     let work = help::at_work(cx).filter(|_| !shown);
-    let (question, ends) = if last(cx) {
+    let (question, ends): (_, Vec<End>) = if last(cx) {
         let mut losses = closing::losses(cx);
         losses.extend(work.map(|work| Loss {
             question: help::ending(work.why),
             end: help::end_talk,
+            over: |_| true,
+            in_dialog: false,
         }));
-        let ends = losses.iter().map(|loss| loss.end).collect();
+        if losses.iter().any(|loss| loss.in_dialog) {
+            window.close_all_dialogs(cx);
+        }
+        let ends = losses.iter().map(|loss| (loss.end, loss.over)).collect();
         (closing::one(losses), ends)
     } else {
         let question = work.map(|work| Confirm {
@@ -248,11 +282,12 @@ fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
     }
     question.ask(
         move |window, cx| {
-            if last(cx) {
-                ends.iter().for_each(|end: &fn(&mut App)| end(cx));
-                help::end_talk(cx);
+            if !last(cx) {
+                return window.remove_window();
             }
-            window.remove_window();
+            ends.iter().for_each(|(end, _)| end(cx));
+            help::end_talk(cx);
+            remove_after(ends.iter().map(|(_, over)| *over).collect(), window, cx);
         },
         window,
         cx,

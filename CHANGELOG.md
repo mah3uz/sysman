@@ -75,6 +75,7 @@
 - **Files and screenshots in Ask:** add them to a message to your assistant with the paper clip, by pasting or by dragging them in. You see exactly what is sent, and passwords sysman recognises are taken out of text files.
 - **Ask Sysman in a window of its own:** a small window with its own entry in the menu, `sysman ask`, and Pop out in the Ask tab. It shows the same talk as the tab.
 - **Programs that start:** sysman now records every program that starts, even very short ones: who started it, when, and how it ended. Passwords in command lines are removed as far as they can be recognised. Settings, Collector turns it off or changes how long it is kept. Needs Linux 6.6 or newer.
+- **Free Up Space**, a new view of Disk: what can be cleared and what losing it means. It clears only what you tick and confirm, uses the Trash where it can, and asks separately before anything is deleted for good.
 - **Activity**, in Logs under Security: what a user, program, service, process or session did, on one time axis: sign-ins, administrator rights, programs, connections, accounts, crashes and packages. With a list, what started what, and starts per hour.
 - **Run and Measure**, in Processes: run a command and see how long it took and what it and everything it started used, beside earlier runs. Two runs can be compared side by side.
 - **Programs and services have cards:** the same card for a program in every list, and a picture for what a system service does. An app without one shows its own icon on a plain card.

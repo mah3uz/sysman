@@ -11,7 +11,7 @@ use crate::data::now::{Now, Verdict};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
-use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict};
+use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict, with_way};
 use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::text::{footnote, footnote_said, said};
 
@@ -70,12 +70,12 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
                     .gap_x(rem_px(6.))
                     // a line that does not fit wraps out of sight, so only the first may take the focus
                     .children(now.items.iter().enumerate().map(|(i, item)| {
-                        line(("now-item", i), item, explained(item), cx)
+                        let line = line(("now-item", i), item, explained(item), cx)
                             .h(rem_px(LINE))
-                            .max_w_full()
                             .truncate()
                             .when(i > 0, |d| d.tab_stop(false))
-                            .test_support()
+                            .test_support();
+                        with_way(("now-way", i), line, item, i == 0).h(rem_px(LINE))
                     })),
             )
             .when(now.items.len() > 1, |d| d.child(all(now, cx)))

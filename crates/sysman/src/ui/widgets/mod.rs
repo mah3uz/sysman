@@ -18,6 +18,7 @@ pub mod lines;
 pub mod link_line;
 pub mod listening;
 pub mod mark;
+pub mod meter;
 pub mod now;
 pub mod open_files;
 pub mod panel;

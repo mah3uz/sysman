@@ -38,6 +38,7 @@ use crate::data::live::Live;
 use crate::data::prefs::prefs;
 use crate::data::process::ProcessFeed;
 use crate::screens::disk::{Question, WhoUses, item};
+use crate::screens::free_space::{self, known};
 use crate::ui::shell::{Tab, paused};
 use crate::ui::theme::theme;
 use crate::ui::views;
@@ -310,6 +311,7 @@ impl DiskMap {
             #[cfg(debug_assertions)]
             dev_select: std::env::var_os("SYSMAN_DEV_DISKMAP_SELECT").is_some(),
         };
+        known::follow(cx);
         // the rail's own hide button closes it; that is a deselect too
         cx.subscribe(&this.rail, |this, rail, _: &Toggled, cx| {
             if rail.read(cx).collapsed() && this.selected.is_some() {
@@ -863,6 +865,13 @@ impl DiskMap {
         }
         match e.keystroke.key.as_str() {
             _ if e.keystroke.modifiers.modified() => {}
+            "space" if self.focus.is_focused(window) => {
+                let chosen = self.tree.as_ref().zip(self.selected);
+                let known = chosen.and_then(|(tree, id)| page::known(tree, level::Item::Node(id), cx));
+                if let Some(known) = known {
+                    known.toggle(cx);
+                }
+            }
             "escape" if self.chosen().is_some() && (!map || self.zoom == ROOT) => self.select(None, cx),
             "escape" => self.back(cx),
             "backspace" if map => self.back(cx),
@@ -880,6 +889,7 @@ impl DiskMap {
             .child(self.header(narrow, cx))
             .children(space)
             .child(body)
+            .children(free_space::foot(cx))
     }
 }
 

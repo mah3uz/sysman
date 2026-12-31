@@ -9,6 +9,10 @@ use super::{Env, Group, Item, Out, Place, Removal, developer, find_files, measur
 const OWN_ITEM: u64 = 20 << 20;
 const UNKNOWN: &str = "sysman does not know this one.";
 const MOSTLY: &str = "Most programs make such files again; some also keep history or files not sent yet in here.";
+const KEEPS: &str = "Files that programs keep in the cache folder.";
+const PERHAPS: &str = "The program loses what it kept there.";
+/// No folder has a slash in its name.
+const SMALL: &str = "cache:/small";
 const LOCAL_HISTORY: &str = "To clear only the rest, choose Invalidate Caches in the program's File menu instead.";
 
 struct Rule {
@@ -320,11 +324,14 @@ pub(super) fn unknown(env: &Env, cache: &Path, path: &Path) -> bool {
 
 pub(super) fn apps(env: &Env, out: &Out) {
     let rest = |paths: usize| {
-        let name = format!("{paths} smaller folders in the cache folder");
-        Item::new("cache:other", name, Group::LookFirst).says("sysman does not know these.", MOSTLY)
+        let name = format!(
+            "{paths} smaller folder{} in the cache folder",
+            if paths == 1 { "" } else { "s" }
+        );
+        Item::new(SMALL, name, Group::LookFirst).says(KEEPS, PERHAPS)
     };
     let cant = |why: &str| {
-        let item = Item::new("cache:other", "Other folders in the cache folder", Group::LookFirst);
+        let item = Item::new(SMALL, "Other folders in the cache folder", Group::LookFirst);
         out.send(item.cant_tell(why));
     };
     let cache = match env.cache() {
@@ -401,9 +408,18 @@ pub(super) fn apps(env: &Env, out: &Out) {
             continue;
         }
         let name = find_files::shown(folder.file_name().unwrap_or_default());
-        let rest = if paths == [folder] { "" } else { ", what is left of it" };
+        let rest = if paths == std::slice::from_ref(&folder) {
+            ""
+        } else {
+            ", what is left of it"
+        };
         let title = format!("{name} (in the cache folder{rest})");
-        let mut item = Item::new(format!("cache:{name}"), title, Group::LookFirst).says(UNKNOWN, MOSTLY);
+        // two names that are shown alike are still two folders
+        let id = match folder.file_name().map(|n| n.to_str().ok_or(n)) {
+            Some(Ok(plain)) => format!("cache:{plain}"),
+            odd => format!("cache:/{odd:?}"),
+        };
+        let mut item = Item::new(id, title, Group::LookFirst).says(KEEPS, PERHAPS);
         item.decide(UNKNOWN);
         if size.kept.is_empty() {
             item.decide(MOSTLY);

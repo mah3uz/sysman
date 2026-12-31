@@ -41,7 +41,7 @@ fn what_no_program_makes_again_is_never_said_to_come_back() {
         ("cache:notes", "a database"),
         ("cache:work", "a git repository"),
         (
-            "cache:other",
+            "cache:/small",
             "sysman does not know these. Most programs make such files again; some also keep",
         ),
     ] {

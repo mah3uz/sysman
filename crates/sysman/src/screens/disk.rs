@@ -38,8 +38,9 @@ use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
 use crate::screens::find::{self, Find};
+use crate::screens::free_space::FreeSpace;
 use crate::ui::ask;
-use crate::ui::context::{self, Link, Subject};
+use crate::ui::context::{self, Link, Subject, free_space};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -321,6 +322,7 @@ pub struct Disk {
     /// There only while it is shown, so that leaving it ends its search.
     pub(super) find: Option<Entity<Find>>,
     found: Option<find::Kept>,
+    free: Option<Entity<FreeSpace>>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,
     /// The filesystem the user picked; without one the largest on the disk is shown.
@@ -416,6 +418,7 @@ impl Disk {
             map: None,
             find: None,
             found: kept.found,
+            free: None,
             focus: match &link.subject {
                 Some(Subject::Mount(mount)) => Some(mount.clone()),
                 _ => None,
@@ -433,6 +436,7 @@ impl Disk {
         match views::current(Tab::Disk, cx) {
             View::Find => self.finding(cx).update(cx, |find, cx| find.look_in(folder, cx)),
             View::DiskMap => self.mapped(cx).update(cx, |map, cx| map.show_folder(folder, cx)),
+            View::FreeSpace => self.clearing(cx).update(cx, |free, cx| free.show_folder(folder, cx)),
             _ => {}
         }
         cx.notify();
@@ -452,6 +456,10 @@ impl Disk {
             .find
             .get_or_insert_with(|| cx.new(|cx| Find::new(feed, kept.take(), cx)));
         find.clone()
+    }
+
+    fn clearing(&mut self, cx: &mut Context<Self>) -> Entity<FreeSpace> {
+        self.free.get_or_insert_with(|| cx.new(FreeSpace::new)).clone()
     }
 
     /// Every module the screen shows is in, and the history read for the current disk and range has returned.
@@ -825,7 +833,7 @@ impl Disk {
             .child(
                 div()
                     .flex_1()
-                    .min_w(rem_px(240.))
+                    .min_w(rem_px(180.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -862,6 +870,7 @@ impl Disk {
             .child(self.view_switch(cx).ml_auto())
             .child(
                 div()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .items_end()
@@ -915,16 +924,25 @@ impl Disk {
                 self.spark(Metric::Iops, t.text, cx),
                 cx,
             ))
-            .child(self.detail_card(
-                Metric::Free,
-                "card-free",
-                "Free space",
-                t.blue,
-                fs.as_ref().map_or("–".into(), |f| bytes(f.avail_bytes as f64)),
-                fs.as_ref().map(|f| format!("of {}", bytes(f.total_bytes as f64))),
-                free_spark,
-                cx,
-            ))
+            .child(
+                self.detail_card(
+                    Metric::Free,
+                    "card-free",
+                    "Free space",
+                    t.blue,
+                    fs.as_ref().map_or("–".into(), |f| bytes(f.avail_bytes as f64)),
+                    fs.as_ref().map(|f| format!("of {}", bytes(f.total_bytes as f64))),
+                    free_spark,
+                    cx,
+                )
+                .child(div().flex().ml(rem_px(-6.)).child(
+                    action("card-free-up", IconName::ArrowRight, "Free up space").on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                        let (tab, view, link) = free_space(None);
+                        navigate(tab, view, link, cx);
+                    }),
+                )),
+            )
     }
 
     fn throughput_panel(&self, cx: &App) -> impl IntoElement {
@@ -1642,7 +1660,7 @@ impl Disk {
         detail: Option<String>,
         spark: Sparkline,
         cx: &App,
-    ) -> impl IntoElement {
+    ) -> impl ParentElement + IntoElement + use<> {
         let t = theme(cx);
         card(id, label, color, cx)
             .role(Role::Button)
@@ -1817,11 +1835,15 @@ impl Render for Disk {
         {
             self.found = Some(find.read(cx).keep(cx));
         }
+        if view != View::FreeSpace {
+            self.free = None;
+        }
         // most samples change nothing on these two, and a map of a whole disk is not drawn again for them
         let whole = StyleRefinement::default().size_full();
         let body = match view {
             View::DiskMap => AnyView::from(self.mapped(cx)).cached(whole).into_any_element(),
             View::Find => AnyView::from(self.finding(cx)).cached(whole).into_any_element(),
+            View::FreeSpace => AnyView::from(self.clearing(cx)).cached(whole).into_any_element(),
             _ => self.overview(sample.as_deref(), window, cx).into_any_element(),
         };
         div().size_full().flex().flex_col().child(body)
