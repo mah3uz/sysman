@@ -191,7 +191,7 @@ impl Assistant {
         let (Some(Reply::Cause(answer)), Question::Cause(start)) = (found.reply.as_deref(), &found.question) else {
             return;
         };
-        let title = same().next().unwrap_or(shown).said.to_string();
+        let title = cases::title_of(&same().next().unwrap_or(shown).said);
         let (answer, about) = (answer.clone(), moment(start).unwrap_or(found.at_us));
         let at_us = shown.at_us;
         self.talk.asked[i].keeping = Some(Keeping::Saving);

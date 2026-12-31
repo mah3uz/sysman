@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, prelude::FluentBuilder,
+    SharedString, Styled, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -8,7 +8,7 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable, Sizable};
 
 use super::Cases;
-use crate::data::cases::{Case, LINE_MAX, Note, State, Tried, WORDS_MAX};
+use crate::data::cases::{Case, Note, Part, State, Tried};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::mark::Tone;
@@ -30,15 +30,14 @@ pub enum Form {
 }
 
 impl Form {
-    /// What each field is for, and how much of it a case keeps.
-    fn fields(self) -> &'static [(&'static str, usize)] {
+    fn fields(self) -> &'static [(&'static str, Part)] {
         match self {
-            Self::Note => &[("Note", WORDS_MAX)],
+            Self::Note => &[("Note", Part::Note)],
             Self::Tried => &[
-                ("What was tried", WORDS_MAX),
-                ("The command, if there was one", LINE_MAX),
+                ("What was tried", Part::Tried),
+                ("The command, if there was one", Part::Command),
             ],
-            Self::Close => &[("What was wrong", WORDS_MAX), ("What was done", WORDS_MAX)],
+            Self::Close => &[("What was wrong", Part::Cause), ("What was done", Part::Fix)],
         }
     }
 
@@ -102,13 +101,12 @@ impl Draft {
                 helped: self.helped,
             }),
             Form::Close => {
-                (case.cause, case.fix) = (first, second);
-                case.state = match self.helped {
+                let state = match self.helped {
                     Some(true) => State::Helped,
                     Some(false) => State::DidNotHelp,
                     None => State::Unknown,
                 };
-                case.closed_us.get_or_insert(now_us);
+                case.close(None, [first, second], state, now_us);
                 if case.state != State::Helped || self.watch == Some(false) {
                     case.stop_watching();
                 } else if self.watch == Some(true) && case.watched().is_none() {
@@ -118,12 +116,12 @@ impl Draft {
         }
     }
 
-    fn too_long(&self, field: usize) -> bool {
-        self.texts[field].chars().count() > self.form.fields()[field].1
+    fn too_long(&self, field: usize) -> Option<String> {
+        self.form.fields()[field].1.too_long(&self.texts[field])
     }
 
     fn ready(&self) -> bool {
-        let long = (0..self.form.fields().len()).any(|i| self.too_long(i));
+        let long = (0..self.form.fields().len()).any(|i| self.too_long(i).is_some());
         !long && (self.form == Form::Close || !self.texts[0].trim().is_empty())
     }
 }
@@ -185,7 +183,7 @@ impl Cases {
         let form = draft.form;
         let inputs = fields.inputs.iter().zip(form.fields()).enumerate();
         let inputs: Vec<Div> = inputs
-            .map(|(i, (input, field))| labelled_field(input, *field, draft.too_long(i), cx))
+            .map(|(i, (input, field))| labelled_field(input, field.0, draft.too_long(i), cx))
             .collect();
         let this = cx.entity().downgrade();
         let id = fields.id.clone();
@@ -250,12 +248,7 @@ impl Cases {
     }
 }
 
-fn labelled_field(
-    input: &Entity<TextareaState>,
-    (label, most): (&'static str, usize),
-    too_long: bool,
-    cx: &gpui::App,
-) -> Div {
+fn labelled_field(input: &Entity<TextareaState>, label: &'static str, too_long: Option<String>, cx: &gpui::App) -> Div {
     let t = theme(cx);
     let field = tab_leaves(div())
         .relative()
@@ -272,8 +265,8 @@ fn labelled_field(
         .gap(rem_px(4.))
         .child(caption_said(label, cx))
         .child(field)
-        .when(too_long, |d| {
-            let says = format!("That is too long. A case keeps {most} characters of it.");
-            d.child(caption_said(says, cx).text_color(t.ink(Tone::Bad.colour(t))))
-        })
+        .children(too_long.map(|why| {
+            let says = caption_said(why, cx).text_color(t.ink(Tone::Bad.colour(t)));
+            says.debug_selector(|| "case-too-long".into())
+        }))
 }

@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-use super::{Case, LINE_MAX, Line, State, change, clean, date, lines_of, list, tidy_lines};
+use super::{Case, LINE_MAX, Line, State, change, clean, date, lines_of, store, tidy_lines};
 use crate::cause::{Again, Thing, again, can_look};
 use crate::logs::now_us;
 
@@ -210,7 +210,7 @@ fn moment(us: u64, tz: &TimeZone) -> String {
 /// Says whether any case was written. May block for a minute for each: call it off the UI thread.
 pub fn look_due(cancel: &AtomicBool) -> Result<bool, String> {
     let mut written = Ok(false);
-    for case in list()?.cases {
+    for case in store::one_by_one()? {
         if !case.watched().is_some_and(|w| w.is_due(now_us())) {
             continue;
         }

@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 
 use super::page::column;
 use super::{CHANGES, Help, Question};
-use crate::data::cases::Case;
+use crate::data::cases::{Case, writer};
 use crate::data::desktop::Behind;
 use crate::data::insights::{self, Insight};
 use crate::data::logs::now_us;
@@ -101,11 +101,13 @@ fn came_back(cases: &[Case]) -> Vec<Noticed> {
     let tz = TimeZone::system();
     let all = cases.iter().filter_map(|case| {
         let (when, _) = case.watch_says(&tz)?;
+        let by = case.by.as_deref();
+        let by = by.map_or_else(String::new, |_| format!(" Its title is by {}.", writer(by)));
         Some(Noticed {
             icon: IconName::RotateCcw,
             tone: Tone::Warning,
             title: format!("“{}” came back", case.title),
-            detail: format!("{when}. The case shows what was seen, and what helped before."),
+            detail: format!("{when}. The case shows what was seen, and what helped before.{by}"),
             behind: None,
             to: (Tab::Help, Subject::Case(case.id.clone()).into()),
         })

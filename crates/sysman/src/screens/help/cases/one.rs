@@ -8,7 +8,8 @@ use jiff::tz::TimeZone;
 
 use super::fields::{Form, WATCH};
 use super::{Cases, Row, ended, quoted};
-use crate::data::cases::{Broken, Case, Line, Note, State, Tried, date};
+use crate::charts::format::sentence_case;
+use crate::data::cases::{Broken, Case, Line, Note, State, Tried, date, writer};
 use crate::data::logs::now_us;
 use crate::screens::help::question::{icon, subject, when};
 use crate::ui::ask;
@@ -52,28 +53,33 @@ impl Cases {
     fn case(&self, case: &Case, cx: &mut Context<Self>) -> [Div; 2] {
         let t = theme(cx);
         let tz = TimeZone::system();
-        let by = case.by.as_ref().map_or_else(String::new, |by| format!(" by {by}"));
+        let by = |by: Option<&str>| by.map_or_else(String::new, |_| format!(" by {}", writer(by)));
+        let closed_by = case.closed_by.as_deref();
         let (tone, word) = ended(case.state);
         let since = match case.closed_us {
-            Some(us) => format!("closed on {}", date(us, &tz)),
+            Some(us) => format!("closed on {}{}", date(us, &tz), by(closed_by)),
             None => "not closed yet".into(),
         };
-        // who closed it is not kept, so both are quoted where an assistant had a hand in the case
-        let other = case.by.as_deref();
-        let other = other.or_else(|| case.tried.iter().find_map(|t| t.by.as_deref()));
-        let text =
-            |icon, title, text: &str, by, cx: &App| section(icon, title, cx).child(body_said(quoted(text, by), cx));
+        let text = |icon, title, text: &str, by: Option<&str>, cx: &App| {
+            section(icon, title, cx).child(match by {
+                None => body_said(text.to_owned(), cx),
+                by => {
+                    let said = words(sentence_case(&writer(by)), text.to_owned(), cx);
+                    said.debug_selector(|| "case-by-another".into())
+                }
+            })
+        };
         let cause = case.cause.as_deref();
-        let cause = cause.map(|c| text(IconName::Search, "What was wrong", c, other, cx));
-        let fix = case.fix.as_deref().filter(|_| case.state != State::Helped);
-        let fix = fix.map(|f| text(IconName::PencilLine, "What was done", f, other, cx));
+        let cause = cause.map(|c| text(IconName::Search, "What was wrong", c, closed_by, cx));
         let helped = case.helped();
-        let helped = helped.map(|h| text(IconName::CircleCheck, "What helped", h, other, cx));
+        let fix = case.fix.as_deref().filter(|f| helped != Some((f, closed_by)));
+        let fix = fix.map(|f| text(IconName::PencilLine, "What was done", f, closed_by, cx));
+        let helped = helped.map(|(h, by)| text(IconName::CircleCheck, "What helped", h, by, cx));
         let head = sections()
             .child(title_whole(
                 Icon::new(case.things.first().map_or(IconName::LifeBuoy, icon)).text_color(t.text_secondary),
                 quoted(&case.title, case.by.as_deref()),
-                format!("Opened on {}{by}", date(case.opened_us, &tz)),
+                format!("Opened on {}{}", date(case.opened_us, &tz), by(case.by.as_deref())),
                 self.closes(cx),
                 cx,
             ))
@@ -307,7 +313,7 @@ fn note(i: usize, note: &Note, cx: &App) -> impl IntoElement + use<> {
 fn wrote(by: Option<&str>, text: &str, at_us: u64, cx: &App) -> Div {
     let at = when(at_us, now_us());
     match by {
-        Some(name) => words(format!("{name}, {at}"), text.to_owned(), cx),
+        Some(_) => words(format!("{}, {at}", sentence_case(&writer(by))), text.to_owned(), cx),
         None => div().child(caption_said(at, cx)).child(body_said(text.to_owned(), cx)),
     }
 }

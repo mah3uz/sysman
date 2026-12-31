@@ -10,25 +10,89 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::cause::{Answer, Evidence, Thing};
+use crate::format::thousands;
 use crate::logs;
 
 pub use like::{Match, like};
 pub use report::report;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::INSTEAD;
-pub use store::{All, Broken, add, change, clear_before, list, path, read, remove, save, size};
+pub use store::{All, Broken, Head, add, change, clear_before, heads, list, path, read, remove, save, size};
 pub use watch::{Ended, Watch, look_due};
 
 pub const COUNT_MAX: usize = 1000;
 pub const FILE_MAX: usize = 1_000_000;
+/// Of all cases together, in bytes.
+pub const ALL_MAX: u64 = 20_000_000;
 pub const LINES_MAX: usize = 200;
 pub const LINE_MAX: usize = 500;
 const TITLE_MAX: usize = 200;
 pub const WORDS_MAX: usize = 2000;
 const NAME_MAX: usize = 100;
+const BY_MAX: usize = 40;
+// A note made of what stood in a case before also says what it was.
+const KEPT_MAX: usize = WORDS_MAX + 100;
 // Redaction comes before the cut, so this only bounds its cost.
 const REDACT_MAX: usize = 4000;
 const VERSION: u32 = 1;
+/// Stands for the name of a program that wrote without giving one.
+pub const NOT_SAID: &str = "not said";
+
+/// Who wrote something, for a sentence; `None` is a person.
+pub fn writer(by: Option<&str>) -> String {
+    match by {
+        None => "a person".into(),
+        Some(NOT_SAID) => "a program that did not say its name".into(),
+        Some(name) => format!("\"{}\"", name.replace('"', "'")),
+    }
+}
+
+fn not_said() -> Option<String> {
+    Some(NOT_SAID.into())
+}
+
+/// What is written into a case by a person or an assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Title,
+    Name,
+    Note,
+    Tried,
+    Command,
+    Cause,
+    Fix,
+}
+
+impl Part {
+    fn limit(self) -> (&'static str, usize) {
+        match self {
+            Self::Title => ("A title", TITLE_MAX),
+            Self::Name => ("A name", BY_MAX),
+            Self::Note => ("A note", WORDS_MAX),
+            Self::Tried => ("What was tried", WORDS_MAX),
+            Self::Command => ("A command", LINE_MAX),
+            Self::Cause => ("A cause", WORDS_MAX),
+            Self::Fix => ("A fix", WORDS_MAX),
+        }
+    }
+
+    /// Why a case does not take this text, which it would otherwise have to cut.
+    pub fn too_long(self, text: &str) -> Option<String> {
+        let (what, most) = self.limit();
+        let flat = flat(text);
+        let mut long = flat.chars().count();
+        if long <= most {
+            // what hides a password can be longer than the password
+            let hidden = match self {
+                Self::Command => redact::command(&flat),
+                _ => redact::line(&flat),
+            };
+            long = hidden.chars().count();
+        }
+        let number = |n: usize| thousands(n as i64);
+        (long > most).then(|| format!("{what} holds {} characters; this has {}.", number(most), number(long)))
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -100,6 +164,9 @@ pub struct Case {
     pub closed_us: Option<u64>,
     /// An assistant's name; `None` is a person.
     pub by: Option<String>,
+    /// Whose the cause, the fix and the state are; `None` is a person.
+    #[serde(default = "not_said")]
+    pub closed_by: Option<String>,
     pub from_us: u64,
     pub to_us: u64,
     pub things: Vec<Thing>,
@@ -114,16 +181,68 @@ pub struct Case {
 }
 
 impl Case {
-    /// What helped, in the words kept: the fix of a case that helped, else the last thing tried that did.
-    pub fn helped(&self) -> Option<&str> {
+    /// What helped and who wrote so: the fix, else the last thing tried that did; a person's words come first.
+    pub fn helped(&self) -> Option<(&str, Option<&str>)> {
         let fix = self.fix.as_deref().filter(|_| self.state == State::Helped);
-        let tried = || self.tried.iter().rev().find(|t| t.helped == Some(true));
-        fix.or_else(|| tried().map(|t| t.what.as_str()))
+        let fix = fix.map(|f| (f, self.closed_by.as_deref()));
+        let tried = self.tried.iter().rev().filter(|t| t.helped == Some(true));
+        let tried = tried.map(|t| (t.what.as_str(), t.by.as_deref()));
+        let all = fix.into_iter().chain(tried);
+        all.clone().find(|(_, by)| by.is_none()).or_else(|| all.clone().next())
+    }
+
+    /// Ends the case. How it ended before stays as notes of whoever wrote that.
+    pub fn close(&mut self, by: Option<String>, texts: [Option<String>; 2], state: State, now_us: u64) {
+        let [cause, fix] = texts.map(|t| t.filter(|t| !flat(t).is_empty()));
+        let ended = self.state != State::Open || self.cause.is_some() || self.fix.is_some();
+        if ended && (&self.closed_by, &self.cause, &self.fix, self.state) == (&by, &cause, &fix, state) {
+            self.closed_us.get_or_insert(now_us);
+            return;
+        }
+        if ended {
+            let at_us = self.closed_us.unwrap_or(self.opened_us);
+            let was = format!("Until then: {}.", self.state.words());
+            let texts = [("Cause", self.cause.take()), ("Fix", self.fix.take())];
+            let mut kept: Vec<String> = texts
+                .into_iter()
+                .filter_map(|(name, text)| Some(format!("{was} {name}: {}", text?)))
+                .collect();
+            if kept.is_empty() {
+                kept.push(was);
+            }
+            let whose = &self.closed_by;
+            self.notes.extend(kept.into_iter().map(|text| Note {
+                at_us,
+                by: whose.clone(),
+                text,
+            }));
+        }
+        (self.closed_by, self.cause, self.fix, self.state) = (by, cause, fix, state);
+        self.closed_us = Some(now_us);
+    }
+
+    fn too_long(&self) -> Option<String> {
+        let by = [&self.by, &self.closed_by].into_iter();
+        let by = by.chain(self.tried.iter().map(|t| &t.by));
+        let by = by.chain(self.notes.iter().map(|n| &n.by));
+        let tried = self.tried.iter().flat_map(|t| {
+            let command = t.command.iter().map(|c| (Part::Command, c));
+            std::iter::once((Part::Tried, &t.what)).chain(command)
+        });
+        let notes = self.notes.iter().map(|n| (Part::Note, &n.text));
+        std::iter::once((Part::Title, &self.title))
+            .chain(by.flatten().map(|n| (Part::Name, n)))
+            .chain(self.cause.iter().map(|c| (Part::Cause, c)))
+            .chain(self.fix.iter().map(|f| (Part::Fix, f)))
+            .chain(tried)
+            .chain(notes.filter(|(_, text)| text.chars().count() > KEPT_MAX))
+            .find_map(|(part, text)| part.too_long(text))
     }
 
     fn tidy(&mut self) {
         self.title = clean(&self.title, TITLE_MAX);
         tidy_name(&mut self.by);
+        tidy_name(&mut self.closed_by);
         for s in &mut self.signs {
             s.label = clean(&s.label, NAME_MAX);
         }
@@ -134,14 +253,17 @@ impl Case {
         for t in &mut self.tried {
             tidy_name(&mut t.by);
             t.what = clean(&t.what, WORDS_MAX);
-            t.command = t.command.as_deref().map(|c| cut(&redact::command(&flat(c)), LINE_MAX));
+            t.command = t
+                .command
+                .as_deref()
+                .map(|c| cut(&redact::command(&cut(&flat(c), REDACT_MAX)), LINE_MAX));
         }
         for text in [&mut self.cause, &mut self.fix] {
             *text = text.as_deref().map(|t| clean(t, WORDS_MAX)).filter(|t| !t.is_empty());
         }
         for n in &mut self.notes {
             tidy_name(&mut n.by);
-            n.text = clean(&n.text, WORDS_MAX);
+            n.text = clean(&n.text, KEPT_MAX);
         }
     }
 }
@@ -155,7 +277,12 @@ fn tidy_lines(lines: &mut Vec<Line>) {
 }
 
 fn tidy_name(name: &mut Option<String>) {
-    *name = name.as_deref().map(|n| clean(n, NAME_MAX)).filter(|n| !n.is_empty());
+    let Some(given) = name else { return };
+    *given = clean(given, BY_MAX);
+    // a name of nothing must not turn a program into a person
+    if given.is_empty() {
+        *name = not_said();
+    }
 }
 
 // One line, with nothing that a terminal obeys or that turns text around.
@@ -164,7 +291,6 @@ fn flat(text: &str) -> String {
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !c.is_control() && !crate::text::invisible(*c))
-        .take(REDACT_MAX)
         .collect::<String>()
         .trim()
         .to_owned()
@@ -175,7 +301,16 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 fn clean(text: &str, max: usize) -> String {
-    cut(&redact::line(&flat(text)), max)
+    cut(&redact::line(&cut(&flat(text), REDACT_MAX)), max)
+}
+
+/// A title made of what was asked; one that is too long ends in dots.
+pub fn title_of(asked: &str) -> String {
+    let title = clean(asked, REDACT_MAX);
+    if title.chars().count() <= TITLE_MAX {
+        return title;
+    }
+    cut(&title, TITLE_MAX - 1) + "…"
 }
 
 /// What an answer of `cause::find` saw, as a case keeps it.
