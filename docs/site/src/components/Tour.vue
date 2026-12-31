@@ -6,78 +6,106 @@ import Shot from './Shot.vue'
 
 const screens = [
   {
+    id: 'ask',
+    label: 'Ask',
+    title: 'Ask what is wrong',
+    text: 'Say it in your own words. sysman looks for the cause in services, programs, hardware, logs and what changed, and says why it thinks so, how sure it is and what to try. Findings beside it looks after memory, processor and graphics over time, and Cases keeps problems with what was tried and what helped.',
+    alt: 'The Ask screen: the question “no sound since the update”, a card that the same thing was seen in October and what helped then, and the answer that the PipeWire service failed, with the log line behind it and a Restart button.',
+  },
+  {
     id: 'dashboard',
     label: 'Dashboard',
-    title: 'The whole machine at a glance',
-    text: 'CPU, memory pressure, memory composition, swap, thermals, network and disk on one page, each with its history. Every card and chart opens a detail sheet that explains what the number means and how it is calculated. Crashes, OOM kills, failed services, reboots and package changes are marked on the charts, and the rail lists the recent ones.',
-    alt: 'The Dashboard: CPU model and uptime, memory cards for pressure, available, app, cached, compressed and swap, a memory pressure chart, a processor chart, and a rail with per-core CPU bars and memory composition.',
+    title: 'The whole computer at a glance',
+    text: 'The first line says what needs attention now, and each item opens the place that explains it. Below are memory, processor, temperatures, network and disk with their history. Every card explains what its number means, and crashes, failed services and updates are marked on the charts.',
+    alt: 'The Dashboard: a line that says /mnt/backup is almost full and backup.service has failed, cards for memory pressure, available, app, cached, compressed and swap memory, a memory pressure chart, and the use of each processor core.',
+  },
+  {
+    id: 'services',
+    label: 'Services',
+    title: 'What runs in the background, and what failed',
+    text: 'Failed services come first, each with its reason and its last log lines, and start, stop and restart are there too. Scheduled lists every timer and cron job with when it ran and how that went. Startup lists all that starts by itself, and Boot Time says what the last start spent its time on.',
+    alt: 'The Services screen with the failed backup service selected: its last log lines say that the backup drive had no space left, above the buttons Ask about this, Start and Clear failure.',
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    title: 'What happened, and what the computer was doing',
+    text: 'The system’s log and the log files of programs on one timeline, with a search that knows apps, services, users and times. Worth a look picks out crashes, failed services, disk and graphics errors and starts that did not end well. Bookmark entries, or put several into a report for a bug tracker.',
+    alt: 'The Logs screen: log sources on the left, a chart of messages by level, three Worth a look cards with a crash of Firefox and a service that keeps restarting, and the list of log entries.',
+  },
+  {
+    id: 'security',
+    label: 'Security',
+    title: 'Who got in, and what is open',
+    text: 'Sign-ins, administrator rights, changes to accounts, what the firewall and AppArmor or SELinux blocked, and what a user or program did, on one time axis. Checks goes through ports, firewall, SSH, updates and encryption: fine, look at this, or can’t tell.',
+    alt: 'Security, Checks, for a made-up server: ten checks to look at, such as a firewall that is switched off and SSH sign-in as root with a password, one it can’t tell, and two that are fine.',
+  },
+  {
+    id: 'diskmap',
+    label: 'Disk Map',
+    title: 'What fills the disk',
+    text: 'Folders as bubbles beside a list, coloured by what is in them. Click one to go in. Other views list the largest and the oldest files and the kinds of files. Disk also shows speed, health and free space of each drive, finds files by name, size, age or the text in them, and says which program keeps a drive busy.',
+    alt: 'Disk Map of a home folder: a list of folders by size on the left, and bubbles for Pictures, Videos, Virtual Machines, Music and others, coloured by the kind of files they hold.',
+  },
+  {
+    id: 'freespace',
+    label: 'Free Up Space',
+    title: 'What can go, and what you would lose',
+    text: 'Caches that come back by themselves, old logs, build folders, container data and the Trash, sorted by what losing them means. Nothing is ticked for you, and what only you should clear says how. What is deleted for good is asked about separately.',
+    alt: 'Free Up Space: up to 94.9 GB could go, in the groups “Comes back by itself”, “You only lose the past” and “Look first”, each entry with what happens when it is cleared, who clears it and its size.',
   },
   {
     id: 'processes',
     label: 'Processes',
-    title: 'Every process, and why it’s running',
-    text: 'Select a process and the inspector says in one sentence why it is running: a service enabled at boot, a socket or timer, an app you opened, a command in a terminal, a container. It shows the chain that led to it, whether it comes back if you end it, and the ports it listens on, then charts its memory, CPU, open files and disk I/O over time. The table has over twenty columns, a hierarchy view and a search that also finds which process holds a port.',
-    alt: 'The Processes screen searched for port:631, which names cupsd as the holder. The inspector says why cupsd is running: started when something connected to cups.socket, through cups.socket, cups.service and cupsd, and what happens if you end it, with Stop, Restart, Disable and Logs for this unit, its details, and the two local addresses it listens on.',
+    title: 'Every program, and why it’s running',
+    text: 'Select one and read what it is, which package it came from, what started it and whether it comes back if you end it. The table has over twenty columns, a tree and a search that finds which program holds a port. Pause a program or give it less of the processor instead of ending it, or run a command and measure what it used.',
+    alt: 'The Processes screen with cupsd selected. The side panel says that it belongs to the CUPS package, that it was started when something connected to cups.socket, and that it stays stopped until something connects again.',
+  },
+  {
+    id: 'connections',
+    label: 'Connections',
+    title: 'Which program talks to whom',
+    text: 'Each program with the addresses it is connected to, how much goes each way, and what waits for others to connect. Look back over the last 7 days, or see which addresses a program contacted for the first time. The Network page says where a slow connection is slow.',
+    alt: 'Connections: Firefox with ten addresses, then Syncthing, Rhythmbox, SSH and Thunderbird, each with its speed down and up, total, direction and how long it has been open.',
+  },
+  {
+    id: 'explorer',
+    label: 'Explorer',
+    title: 'Any reading, any time',
+    text: 'Put recorded readings and programs side by side, also programs that have ended, with one shared cursor and the events marked. Step back in time, zoom, follow live, export what you see as CSV, or set an alert on any of them.',
+    alt: 'Explorer: a list of metrics on the left, charts for the processor, one program, memory and network over the last hour with a crash marked on each, and the values at the cursor on the right.',
+  },
+  {
+    id: 'cases',
+    label: 'Cases',
+    title: 'What was wrong last time, and what helped',
+    text: 'Keep a problem with what sysman saw at the time, what you tried and what helped. When the same signs come back, the old case is shown first. Watch for a week tells you whether the trouble returns, and a case can be copied as a report for a bug tracker.',
+    alt: 'Cases: a list of three problems, two of them closed, and the open one, “The nightly backup fails”, with the log lines sysman saw, two things that were tried and a note.',
   },
   {
     id: 'gpu',
     label: 'GPU',
     title: 'Every GPU, whoever made it',
-    text: 'Utilisation, VRAM, power against its limit, temperature, clocks and video engines for each device, with the PCIe link, performance states, throttle reasons and per-process use. Machines with several GPUs get a device picker.',
-    alt: 'The GPU screen with an NVIDIA and an AMD GPU in the device picker, showing utilisation, power, VRAM, temperature, clock and video cards and a 30-minute utilisation chart.',
+    text: 'Use, memory, power against its limit, temperature, clocks and video engines of each one, with the PCIe link, why it slows down, and what each program uses.',
+    alt: 'The GPU screen with an NVIDIA and an AMD GPU to choose from: cards for use, power, memory, temperature, clock and video, and a chart of the last 30 minutes with a render that used all of it.',
   },
   {
     id: 'energy',
     label: 'Energy',
     title: 'Where the watts go',
-    text: 'Power measured at the CPU and each GPU, drawn as a flow from the wall to the components to the processes using them. On a laptop: battery charge, draw, estimated runtime and health. Wireless accessories such as mice show their charge too.',
-    alt: 'The Energy screen: CPU and GPU power cards, an energy flow diagram from AC power through the CPU and two GPUs to the top processes, and a rail with accessories and electrical readings.',
-  },
-  {
-    id: 'network',
-    label: 'Network',
-    title: 'Traffic, per adapter and per app',
-    text: 'Download and upload history, per-app traffic (with the optional helper), adapters with addresses, link speed and Wi-Fi signal, TCP segments and retransmits, and socket counts.',
-    alt: 'The Network screen: download and upload rates, a throughput chart, per-app traffic, and TCP and socket charts in the rail.',
-  },
-  {
-    id: 'diskmap',
-    label: 'Disk',
-    title: 'Drives, health and what fills them',
-    text: 'Throughput, IOPS, latency and queue depth per drive, NVMe temperature, btrfs error counters, free space, and SMART health with the optional helper. Disk Map scans a folder into a treemap, with Largest, Oldest and Kinds views and Move to Trash.',
-    alt: 'Disk Map scanning /usr: a treemap of folders and files coloured by kind, with Map, Largest, Oldest and Kinds views.',
+    text: 'Power measured at the processor and each GPU, drawn as a flow from the wall to the parts and the programs that use them. On a laptop: charge, draw, time left and the health of the battery. Wireless mice and headsets show their charge too.',
+    alt: 'The Energy screen: power of the processor and two GPUs, a flow from the wall socket through them to the programs that use the processor most, and the charge of a wireless mouse.',
   },
   {
     id: 'hardware',
     label: 'Hardware',
-    title: 'A full inventory of the machine',
-    text: 'System, processor topology, graphics, memory, storage, displays, sensors, network, Wi-Fi, Bluetooth, USB, PCI, audio and input devices, searchable, and exportable as a Markdown report or JSON.',
-    alt: 'The Hardware screen: an outline of hardware categories on the left and overview cards for the computer, processor, memory and storage.',
-  },
-  {
-    id: 'explorer',
-    label: 'Explorer',
-    title: 'Any metric, any time range',
-    text: 'Pick recorded metrics and processes, including ones that have exited, and chart them side by side with one shared cursor and recorded events marked; a recorded process says why it ran. Step back in time, zoom, jump to a date, follow live, and export what you see as CSV.',
-    alt: 'Explorer: a metric list on the left, a grid of charts for total CPU, pressure, memory composition and network throughput, and values at the cursor on the right.',
-  },
-  {
-    id: 'insights',
-    label: 'Insights',
-    title: 'What needs attention',
-    text: 'Plain-language callouts from recent history: swap climbing, a process hogging the CPU, memory growing steadily, OOM kills, GPU throttling, disks filling up. Plus memory pressure events and the top consumers over a day or a week.',
-    alt: 'Insights: a “Nothing needs attention” callout, a pressure events chart for the last two hours, and a memory growth card for a process.',
-  },
-  {
-    id: 'logs',
-    label: 'Logs',
-    title: 'What happened, and what the machine was doing',
-    text: 'Kernel, hardware, services, apps, scheduled jobs, sign-ins, boot and power, crashes and package history on one timeline, with search, filters and live follow. Worth a look picks out crashes, OOM kills, failed units, GPU and disk errors and boots that ended without a shutdown. Open any entry to see the lines around it and what sysman recorded at that moment.',
-    alt: 'The Logs screen: a sidebar of log sources, a boot timeline across the top, Worth a look cards for the findings, and the list of log entries.',
+    title: 'All that is in the computer',
+    text: 'Processor, graphics, memory, drives, displays, sensors, network, USB, PCI, audio and input devices, with a search, and as a report in Markdown or JSON.',
+    alt: 'The Hardware screen: kinds of hardware on the left, and cards for the computer, processor, memory and storage of a made-up computer.',
   },
 ]
 
-const active = ref('dashboard')
+const active = ref('ask')
 const current = computed(() => screens.find((s) => s.id === active.value))
 const lightbox = ref(null)
 
@@ -96,15 +124,15 @@ function onKey(e, i) {
     <div class="wrap">
       <div class="mx-auto max-w-2xl text-center">
         <p v-reveal class="eyebrow">Screen tour</p>
-        <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">Eleven screens, one native app.</h2>
+        <h2 v-reveal="60" class="mt-3 text-3xl font-semibold tracking-tight text-balance sm:text-5xl">One native app for all of it.</h2>
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
-          A native Linux app built with GPUI and drawn on the GPU. Every image here is a real screenshot
-          of sysman reading a live collector; Logs shows a sample week, so no one’s own logs are on the page.
+          Eleven tabs, drawn on the GPU, in dark and light, and usable without a mouse. Every picture is the real
+          app. The computer in them is made up, so nobody’s files, names or logs are on this page.
         </p>
       </div>
 
       <div v-reveal="160" class="mt-12">
-        <div class="-mx-4 overflow-x-auto px-4 pb-2 [mask-image:linear-gradient(90deg,transparent,#000_1rem,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none] sm:mx-0 sm:px-0 lg:[mask-image:none]">
+        <div class="-mx-4 overflow-x-auto px-4 pb-2 [mask-image:linear-gradient(90deg,transparent,#000_1rem,#000_calc(100%-1.5rem),transparent)] [scrollbar-width:none] sm:mx-0 sm:px-0 xl:[mask-image:none]">
           <div
             role="tablist"
             aria-label="App screens"
@@ -119,7 +147,7 @@ function onKey(e, i) {
               :aria-selected="active === s.id"
               :aria-controls="`panel-${s.id}`"
               :tabindex="active === s.id ? 0 : -1"
-              class="rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition"
+              class="rounded-full px-3.5 py-1.5 xl:px-2.5 text-sm font-medium whitespace-nowrap transition"
               :class="active === s.id ? 'bg-accent-solid text-white shadow' : 'text-muted hover:bg-line hover:text-ink'"
               @click="active = s.id"
               @keydown="onKey($event, i)"
@@ -171,10 +199,6 @@ function onKey(e, i) {
 
         <Lightbox ref="lightbox" v-model="active" :screens="screens" />
 
-        <p class="mt-12 text-center text-sm text-subtle">
-          Plus <span class="text-ink">Groups</span>: sets of processes you define, such as a browser and its
-          helpers, with their combined memory and CPU over time.
-        </p>
       </div>
     </div>
   </section>

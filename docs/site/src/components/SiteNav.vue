@@ -7,6 +7,7 @@ import logo from '@repo/assets/logo.svg'
 const links = [
   { href: '#features', label: 'Features' },
   { href: '#tour', label: 'Tour' },
+  { href: '#admins', label: 'Administrators' },
   { href: '#architecture', label: 'How it works' },
   { href: '#hardware', label: 'Hardware' },
   { href: '#faq', label: 'FAQ' },
@@ -32,7 +33,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
         <img :src="logo" alt="" width="30" height="30" class="h-[30px] w-[30px]" />
         <span class="text-[1.05rem]">sysman</span>
       </a>
-      <ul class="hidden items-center gap-1 text-sm text-muted md:flex">
+      <ul class="hidden items-center gap-1 text-sm text-muted lg:flex">
         <li v-for="l in links" :key="l.href">
           <a :href="l.href" class="rounded-md px-3 py-1.5 transition hover:bg-line hover:text-ink">{{ l.label }}</a>
         </li>
