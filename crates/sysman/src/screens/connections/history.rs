@@ -76,11 +76,9 @@ impl When {
     pub(super) fn following(self, shared: Option<range::Period>) -> Self {
         match shared {
             Some(range::Period::Exact(from, to)) => Self::Exact(from, to),
-            Some(range::Period::Last(range)) if self != Self::Now => Self::Last(if range.span_s() < HOUR {
-                Range::H1
-            } else {
-                range
-            }),
+            Some(range::Period::Last(range)) if self != Self::Now => {
+                Self::Last(if range.span_s() < HOUR { Range::H1 } else { range })
+            }
             None if matches!(self, Self::Exact(..)) => Self::Now,
             _ => self,
         }

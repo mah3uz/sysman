@@ -82,8 +82,7 @@ impl Kept {
         }
     }
 
-    /// A range picked elsewhere since this was left takes the place of the one kept here, as picking it in Logs
-    /// would; with `own` the place keeps the time it asks for itself.
+    /// Takes over a range picked elsewhere since this was left; with `own` the place asks for a time itself.
     pub(super) fn following(mut self, shared: Option<Period>, own: bool, tz: &TimeZone) -> Self {
         if shared == self.seen {
             return self;

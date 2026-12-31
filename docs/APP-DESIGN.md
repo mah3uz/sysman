@@ -219,7 +219,20 @@ place with a picker of its own; Processes and Services have two, one for their i
   time stands still and is read again only until all of it has been written. Live rings are cut at its end.
 - `not_kept` says when the time is older than the collector keeps, with the limit from its settings.
   `TrendChart::reading` tells "Reading…" from "Nothing was recorded in this time"; neither is a line at zero.
-- Findings, Explorer, Connections and Logs keep a time of their own.
+- Logs, Security, Findings, Connections and Explorer follow the same time through controls of their own. Each keeps
+  what it was showing until the shared time is changed elsewhere.
+  - Logs: "This boot" or a finished boot is an exact time to the others; `since:`, `until:` and `around:` are too, except
+    that a range with no start stays in Logs. An exact time from elsewhere is written into the question as `since:` and
+    `until:`. Its Custom form is the same one, taking spans down to a second. Before anything is picked it opens on
+    This boot.
+  - Security: 24 hr and 7 day are shared presets, 30 day and This boot exact times, All its own. A shorter shared preset
+    shows as 24 hr, and it says so.
+  - Findings (the top consumers) and Connections' past view start at 1 hr: a shorter shared preset shows as 1 hr, said
+    beside it, and is not changed. Connections stays on Now when a preset is picked elsewhere, and goes to the past view
+    for an exact time. Now ends the exact time for the others too.
+  - Explorer: zoom, drag, Earlier/Later and go-to-time give an exact time, or the preset where the window is live and
+    matches one. Pausing and pinning a moment stay in Explorer. Going live from an exact time returns to the preset.
+  - Escape does not end an exact time in Logs or Security.
 
 Sparkline (card strip, 57 px, 1.5 px line, a dot at its end or, with `dot_at`, on one moment), core bars, stacked bar,
 treemap and energy flow are separate small elements.

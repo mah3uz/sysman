@@ -24,7 +24,6 @@ use gpui_kit_assets::IconName;
 use schema::connections::{Direction, Proto};
 
 use self::history::{History, When};
-use crate::ui::widgets::range::{self, Ranges, Scope, picked};
 use self::inspector::Inspected;
 use self::model::{Controls, Id, Key, Phase, PortControls, PortKey, Query, Reach, direction_label};
 use self::table::{Col, Listening, PortCol, Talking, plural};
@@ -46,6 +45,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::{Tone, status};
+use crate::ui::widgets::range::{self, Ranges, Scope, picked};
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::save::{Export, export_button};
 use crate::ui::widgets::segmented::segmented;
@@ -205,8 +205,8 @@ impl Keep for Connections {
 
 impl Connections {
     pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
-        #[allow(unused_mut)]
         let shared = picked(Scope::Connections, cx);
+        #[allow(unused_mut)]
         let mut kept = kept.unwrap_or_default().at(link).following(shared);
         #[cfg(debug_assertions)]
         {

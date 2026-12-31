@@ -31,7 +31,6 @@ use crate::charts::trend::{ChartState, GUTTER, TrendChart, clock};
 use crate::data::events::{self, Event};
 use crate::data::history::{Bucket, History, Proc, ProcPoint, bucket_width, db_path};
 use crate::data::live::Live;
-use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
 use crate::data::source::Source;
 use crate::data::why;
 use crate::ui::actions::GoToTime;
@@ -42,6 +41,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::key_value;
@@ -2304,9 +2304,8 @@ mod tests {
         let view = kept(&shell, cx).view;
         assert_eq!((view.live, view.span, view.end), (false, 3600, to as f64));
 
-        let explorer = |cx: &VisualTestContext| {
-            cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"))
-        };
+        let explorer =
+            |cx: &VisualTestContext| cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
         let others = |cx: &mut VisualTestContext| cx.update(|_, cx| period(Scope::Dashboard, cx));
         explorer(cx).update(cx, |this, cx| this.change_view(cx, |v, now| v.step(-1, now)));
         assert_eq!(others(cx), Period::Exact(from - 3600, to - 3600), "Earlier is shared");
@@ -2317,4 +2316,3 @@ mod tests {
         assert_eq!(others(cx), Period::Last(Range::H6), "pausing holds this screen only");
     }
 }
-

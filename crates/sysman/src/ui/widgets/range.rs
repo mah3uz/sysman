@@ -594,7 +594,11 @@ mod tests {
 
     #[test]
     fn a_time_still_to_come_is_refused_and_one_too_short_is_widened() {
-        assert_eq!(passed(100, 900, 500, LEAST_S), Some((100, 500)), "as far as it has passed");
+        assert_eq!(
+            passed(100, 900, 500, LEAST_S),
+            Some((100, 500)),
+            "as far as it has passed"
+        );
         assert_eq!(passed(600, 900, 500, LEAST_S), None);
         assert_eq!(passed(200, 210, 5000, LEAST_S), Some((175, 235)));
         assert_eq!(passed(490, 500, 500, LEAST_S), Some((440, 500)), "never past now");

@@ -17,8 +17,8 @@ use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
-use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::range::{Scope, link_mark};
+use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::timeline::{self, Brushed, brushable};
@@ -162,6 +162,7 @@ impl Logs {
             self.searching()
                 .map(|s| (s.rows_done() as f32 / self.view.key.rows.max(1) as f32).min(1.))
         };
+        let roomy = self.list_width(window, cx) >= SUMMED;
         div()
             .relative()
             .flex()
@@ -169,7 +170,7 @@ impl Logs {
             .flex_wrap()
             .items_center()
             .flex_shrink_0()
-            .gap_x(rem_px(12.))
+            .gap_x(rem_px(if roomy { 12. } else { 6. }))
             .gap_y(rem_px(4.))
             .min_h(rem_px(38.))
             .px(rem_px(14.))
@@ -199,7 +200,7 @@ impl Logs {
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
                     .font_features(t.numbers.clone())
-                    .when(self.list_width(window, cx) >= SUMMED, |d| d.child(self.summary())),
+                    .when(roomy, |d| d.child(self.summary())),
             )
             .children((!self.similar.on).then(|| self.gaps_buttons(cx)))
             .child(self.view_switch(cx))

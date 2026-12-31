@@ -1280,7 +1280,9 @@ mod tests {
         cx.update(|_, cx| navigate(Tab::Help, View::Findings, Link::default(), cx));
         settle(cx);
         let shown = |cx: &mut gpui::VisualTestContext| {
-            shell.read_with(cx, |shell, cx| shell.screen::<Insights>().expect("open").read(cx).window)
+            shell.read_with(cx, |shell, cx| {
+                shell.screen::<Insights>().expect("open").read(cx).window
+            })
         };
         assert_eq!(shown(cx), Period::Last(Range::H1));
         cx.update(|_, cx| assert_eq!(period(Scope::Dashboard, cx), Period::Last(Range::M5)));

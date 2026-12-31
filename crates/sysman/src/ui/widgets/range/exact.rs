@@ -9,7 +9,9 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::{Disableable, Sizable};
 use jiff::tz::TimeZone;
 
-use super::{LEAST_S, Period, Scope, passed, pick};
+use super::passed;
+#[cfg(debug_assertions)]
+use super::{LEAST_S, Period, Scope, pick};
 use crate::charts::trend::clock;
 use crate::data::logs::{now_us, time};
 use crate::ui::theme::{rem_px, theme};
@@ -19,11 +21,13 @@ const WIDTH: f32 = 300.;
 const HINT: &str = "03:00, yesterday 22:00, 2026-12-29 03:00, a pasted timestamp or 2h for two hours ago. \
                     Dragging across a chart picks a time too.";
 
+type Done = Rc<dyn Fn(Option<&Typed>, &mut App)>;
+
 /// The two times of an exact range, as typed. `done` gets `None` where the form is left without one.
 pub(crate) struct Form {
     pub(crate) open: bool,
     least_s: i64,
-    done: Rc<dyn Fn(Option<&Typed>, &mut App)>,
+    done: Done,
     from: Entity<InputState>,
     to: Entity<InputState>,
 }

@@ -216,7 +216,9 @@ impl Logs {
                     cx.notify();
                 }
             }))
-            .when_some(self.picker.as_ref(), |d, p| d.track_focus(&p.range.read(cx).focus_handle(cx)))
+            .when_some(self.picker.as_ref(), |d, p| {
+                d.track_focus(&p.range.read(cx).focus_handle(cx))
+            })
             .trigger(segment("logs-custom", "Custom…", active))
             .content(move |_, window, cx| {
                 me.upgrade()
@@ -268,12 +270,7 @@ impl Logs {
                 cx,
             )
         };
-        let panel = div()
-            .w(rem_px(WIDTH))
-            .flex()
-            .flex_col()
-            .gap(rem_px(10.))
-            .child(mode);
+        let panel = div().w(rem_px(WIDTH)).flex().flex_col().gap(rem_px(10.)).child(mode);
         if p.mode == Mode::Range {
             return panel.child(p.range.clone()).into_any_element();
         }
@@ -583,8 +580,10 @@ mod tests {
         cx.update(|_, cx| navigate(Tab::Logs, View::Main, link, cx));
         settle(cx);
         let logs: Entity<Logs> = shell.read_with(cx, |shell, _| shell.screen().expect("Logs is open"));
-        assert!(matches!(shown(&logs, cx).0, model::Span::ThisBoot | model::Span::Boot(_)));
+        assert!(matches!(
+            shown(&logs, cx).0,
+            model::Span::ThisBoot | model::Span::Boot(_)
+        ));
         assert_eq!(elsewhere(cx), Period::Last(Range::M5));
     }
 }
-
