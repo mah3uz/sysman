@@ -7098,6 +7098,7 @@ dependencies = [
  "sha2 0.10.9",
  "sysman-config",
  "sysman-journal",
+ "sysman-redact",
  "sysman-schema",
  "sysman-store",
  "tempfile",
