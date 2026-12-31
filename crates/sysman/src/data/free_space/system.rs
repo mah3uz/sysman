@@ -9,7 +9,10 @@ use super::{Doubt, Env, Group, Item, Out, Removal, measure};
 const JOURNAL_KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 fn command(line: &str) -> Removal {
-    Removal::Command { line: line.into(), root: true }
+    Removal::Command {
+        line: line.into(),
+        root: true,
+    }
 }
 
 fn unread(e: &std::io::Error) -> &'static str {
@@ -36,8 +39,10 @@ fn pacman_folders(env: &Env) -> Vec<PathBuf> {
 }
 
 fn downloads(group: Group, loses: &str) -> Item {
-    Item::new("packages", "Downloaded packages", group)
-        .says("Installers of software and updates, kept after they were installed.", loses)
+    Item::new("packages", "Downloaded packages", group).says(
+        "Installers of software and updates, kept after they were installed.",
+        loses,
+    )
 }
 
 pub(super) fn packages(env: &Env, out: &Out) {
@@ -194,13 +199,13 @@ pub(super) fn core_dumps(env: &Env, out: &Out) {
 }
 
 pub(super) fn snapshots(env: &Env, out: &Out) {
-    let has_entries = |path: &str| {
-        fs::read_dir(env.root.join(path)).is_ok_and(|mut d| d.next().is_some())
-    };
+    let has_entries = |path: &str| fs::read_dir(env.root.join(path)).is_ok_and(|mut d| d.next().is_some());
     let snapper = has_entries("etc/snapper/configs") || env.root.join(".snapshots").is_dir();
-    let timeshift =
-        env.root.join("etc/timeshift/timeshift.json").is_file() || has_entries("timeshift/snapshots");
-    for (there, id, program) in [(snapper, "snapshots:snapper", "Snapper"), (timeshift, "snapshots:timeshift", "Timeshift")] {
+    let timeshift = env.root.join("etc/timeshift/timeshift.json").is_file() || has_entries("timeshift/snapshots");
+    for (there, id, program) in [
+        (snapper, "snapshots:snapper", "Snapper"),
+        (timeshift, "snapshots:timeshift", "Timeshift"),
+    ] {
         if !there {
             continue;
         }
@@ -235,7 +240,9 @@ pub(super) fn kernels(env: &Env, out: &Out) {
     let running = running.trim();
     let found = match family {
         Family::Debian if env.has("apt-get") => debian(env, running),
-        Family::Fedora if env.has("rpm") => rpm(env, running, &["kernel-core", "kernel-modules", "kernel-modules-core"]),
+        Family::Fedora if env.has("rpm") => {
+            rpm(env, running, &["kernel-core", "kernel-modules", "kernel-modules-core"])
+        }
         Family::Suse if env.has("rpm") => rpm(env, running, &["kernel-default"]),
         _ => return,
     };
@@ -247,9 +254,8 @@ pub(super) fn kernels(env: &Env, out: &Out) {
     let mut item = match family {
         Family::Debian => {
             let mut item = kernel_item().by(command("apt-get autoremove"));
-            item.loses.push_str(
-                " The command also removes other packages that are no longer needed, so read its list.",
-            );
+            item.loses
+                .push_str(" The command also removes other packages that are no longer needed, so read its list.");
             item
         }
         Family::Suse => kernel_item().by(command("zypper purge-kernels")),
@@ -267,7 +273,11 @@ fn debian(env: &Env, running: &str) -> Result<Option<u64>, String> {
     let names: Vec<&str> = said
         .lines()
         .filter_map(|l| l.strip_prefix("Remv ")?.split_whitespace().next())
-        .filter(|n| ["linux-image-", "linux-modules-", "linux-headers-"].iter().any(|p| n.starts_with(p)))
+        .filter(|n| {
+            ["linux-image-", "linux-modules-", "linux-headers-"]
+                .iter()
+                .any(|p| n.starts_with(p))
+        })
         .collect();
     if names.is_empty() {
         return Ok(None);

@@ -1,5 +1,3 @@
-//! What on this computer takes space and may go. It only looks.
-
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -39,7 +37,10 @@ pub enum Group {
 /// How an item goes. Nothing here runs it: a command is only text to copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removal {
-    Command { line: String, root: bool },
+    Command {
+        line: String,
+        root: bool,
+    },
     /// The user's own files: `paths` may be moved to the Trash.
     Trash,
     InProgram(String),
@@ -61,9 +62,7 @@ impl Doubt {
     pub fn text(self) -> &'static str {
         match self {
             Doubt::SharedNames => "Some files are also used from somewhere else.",
-            Doubt::SharedData => {
-                "This disk can share data between copies and snapshots, so less may come free."
-            }
+            Doubt::SharedData => "This disk can share data between copies and snapshots, so less may come free.",
             Doubt::Open => "A running program has some of these files open.",
             Doubt::Unread => "Some of it could not be read, so there may be more.",
             Doubt::Estimate => "The size is worked out from a list, so it is rough.",
@@ -233,7 +232,8 @@ impl Programs {
             }
             let fds = fs::read_dir(dir.join("fd")).into_iter().flatten().flatten();
             let held = fds.map(|fd| fd.path()).chain([dir.join("cwd")]);
-            out.open.extend(held.filter_map(|p| fs::read_link(p).ok()).filter(|p| p.is_absolute()));
+            out.open
+                .extend(held.filter_map(|p| fs::read_link(p).ok()).filter(|p| p.is_absolute()));
         }
         out.open.sort();
         out.open.dedup();
@@ -321,7 +321,9 @@ impl Env {
         };
         let real = self.own(&path, name)?;
         if home.starts_with(&real) {
-            return Err(format!("{name} takes in the whole home folder, so nothing was looked at"));
+            return Err(format!(
+                "{name} takes in the whole home folder, so nothing was looked at"
+            ));
         }
         Ok(Some(real))
     }
@@ -338,7 +340,9 @@ impl Env {
     }
 
     fn is_mount(&self, path: &Path) -> bool {
-        self.mounts.all().any(|m| !m.point.is_empty() && bytes_path(&m.point) == path)
+        self.mounts
+            .all()
+            .any(|m| !m.point.is_empty() && bytes_path(&m.point) == path)
     }
 
     /// A real folder, not a link to one and not another disk.
@@ -389,16 +393,12 @@ pub fn start() -> Run {
         programs: Programs::read(Path::new("/proc")),
         now: SystemTime::now(),
         limit: TOOL_LIMIT,
-        run: Box::new(|limit, cancel, program, args| changes::run_within(limit, cancel, program, args)),
+        run: Box::new(changes::run_within),
         cancel: stop,
     })
 }
 
-fn start_with(
-    rules: &'static [Rule],
-    cancel: Arc<AtomicBool>,
-    env: impl FnOnce() -> Env + Send + 'static,
-) -> Run {
+fn start_with(rules: &'static [Rule], cancel: Arc<AtomicBool>, env: impl FnOnce() -> Env + Send + 'static) -> Run {
     let (tx, events) = mpsc::channel();
     let spawned = thread::Builder::new().name("free-space".into()).spawn(move || {
         find_files::lower_priority();
@@ -408,7 +408,10 @@ fn start_with(
             let running: Vec<_> = rules
                 .iter()
                 .map(|rule| {
-                    let out = Out { env: &env, events: tx.clone() };
+                    let out = Out {
+                        env: &env,
+                        events: tx.clone(),
+                    };
                     s.spawn(move || rule(out.env, &out))
                 })
                 .collect();

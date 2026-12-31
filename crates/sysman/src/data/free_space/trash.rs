@@ -40,7 +40,14 @@ pub(super) fn look(env: &Env, out: &Out) {
             bin(env, out, shared.join(uid.to_string()), id, name.clone(), &mut seen);
         }
         let own = top.join(format!(".Trash-{uid}"));
-        bin(env, out, own.clone(), format!("trash:{}", own.display()), name, &mut seen);
+        bin(
+            env,
+            out,
+            own.clone(),
+            format!("trash:{}", own.display()),
+            name,
+            &mut seen,
+        );
     }
 }
 

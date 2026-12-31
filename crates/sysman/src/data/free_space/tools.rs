@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
 
 use serde_json::Value;
 
@@ -151,10 +150,16 @@ fn docker(env: &Env, out: &Out) {
     match env.run("systemctl", &["is-active", "docker.service"]) {
         Ok(ran) if ran.stdout.trim() == "active" => {}
         Ok(_) => return cant("Docker is not running, so it was not asked"),
-        Err(e) if e.kind() == ErrorKind::NotFound => return cant("It is not known whether Docker runs"),
         Err(_) => return cant("It is not known whether Docker runs"),
     }
-    let args = ["--host", "unix:///run/docker.sock", "system", "df", "--format", "{{json .}}"];
+    let args = [
+        "--host",
+        "unix:///run/docker.sock",
+        "system",
+        "df",
+        "--format",
+        "{{json .}}",
+    ];
     let said = match env.ask("docker", &args) {
         Ok(said) => said,
         Err(_) => return cant("Docker did not answer, which needs permission to use it"),

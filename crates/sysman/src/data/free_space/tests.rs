@@ -49,7 +49,10 @@ impl Fixture {
         let vars = [("HOME", self.path("home")), ("PATH", self.path("bin"))];
         Env {
             root: self.path("sys"),
-            vars: vars.into_iter().map(|(k, v)| (k.to_string(), v.into_os_string())).collect(),
+            vars: vars
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.into_os_string()))
+                .collect(),
             uid: unsafe { libc::getuid() },
             mounts: Table::new(),
             programs: Programs::default(),
@@ -72,7 +75,13 @@ impl Fixture {
 fn look(env: &Env, rules: &[Rule]) -> Vec<Item> {
     let (tx, rx) = mpsc::channel();
     for rule in rules {
-        rule(env, &Out { env, events: tx.clone() });
+        rule(
+            env,
+            &Out {
+                env,
+                events: tx.clone(),
+            },
+        );
     }
     drop(tx);
     rx.iter()
@@ -90,7 +99,10 @@ fn ids(items: &[Item]) -> Vec<&str> {
 }
 
 fn find<'a>(items: &'a [Item], id: &str) -> &'a Item {
-    items.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("no {id} in {:?}", ids(items)))
+    items
+        .iter()
+        .find(|i| i.id == id)
+        .unwrap_or_else(|| panic!("no {id} in {:?}", ids(items)))
 }
 
 #[test]
@@ -109,7 +121,10 @@ fn a_build_folder_is_offered_only_with_its_project_file() {
     let app = format!("build:{}", f.path("home/code/app/target").display());
     let web = format!("build:{}", f.path("home/code/web/node_modules").display());
     assert_eq!(ids(&items), [app.as_str(), web.as_str()]);
-    let line = format!("cargo clean --manifest-path {}", f.path("home/code/app/Cargo.toml").display());
+    let line = format!(
+        "cargo clean --manifest-path {}",
+        f.path("home/code/app/Cargo.toml").display()
+    );
     assert_eq!(find(&items, &app).removal, Removal::Command { line, root: false });
     assert_eq!(find(&items, &web).removal, Removal::Trash);
     assert!(items.iter().all(|i| i.group == Group::LookFirst));
@@ -171,7 +186,10 @@ fn an_odd_folder_variable_stops_the_rule_and_widens_nothing() {
         let items = look(&env, rules);
         assert!(!items.is_empty());
         for item in items {
-            assert!(item.unknown.is_some() && item.bytes.is_none() && item.paths.is_empty(), "{home:?} {item:?}");
+            assert!(
+                item.unknown.is_some() && item.bytes.is_none() && item.paths.is_empty(),
+                "{home:?} {item:?}"
+            );
         }
     }
     for cache in [f.path("home").into_os_string(), f.path("").into_os_string(), "".into()] {
@@ -193,12 +211,19 @@ fn nothing_is_counted_twice() {
     f.write("home/.cache/nest/uv/a", 30 * MB);
     f.write("home/.cache/nest/own", 30 * MB);
     let mut env = f.env(&[]);
-    env.vars.insert("UV_CACHE_DIR".into(), f.path("home/.cache/nest/uv").into());
+    env.vars
+        .insert("UV_CACHE_DIR".into(), f.path("home/.cache/nest/uv").into());
     let items = look(&env, &[caches::thumbnails, caches::apps, developer::caches]);
-    assert_eq!(ids(&items), ["cache:editor", "cache:nest", "dev:pip", "dev:uv", "thumbnails"]);
+    assert_eq!(
+        ids(&items),
+        ["cache:editor", "cache:nest", "dev:pip", "dev:uv", "thumbnails"]
+    );
     let all = totals(&items).all();
     assert!((150 * MB..151 * MB).contains(&(all as usize)), "{all}");
-    let pip = Removal::Command { line: "pip cache purge".into(), root: false };
+    let pip = Removal::Command {
+        line: "pip cache purge".into(),
+        root: false,
+    };
     assert_eq!(find(&items, "dev:pip").removal, pip);
     // no uv to run, so only the files themselves can go
     assert_eq!(find(&items, "dev:uv").removal, Removal::Trash);
@@ -265,14 +290,32 @@ fn packaged(f: &Fixture, answers: Answers) -> Vec<Item> {
 fn each_distribution_gets_its_own_command_for_packages() {
     for (id, file, line) in [
         ("ubuntu", "sys/var/cache/apt/archives/a_1_amd64.deb", "apt-get clean"),
-        ("fedora", "sys/var/cache/libdnf5/repo/packages/a.rpm", "dnf clean packages"),
-        ("opensuse-tumbleweed", "sys/var/cache/zypp/packages/repo/a.rpm", "zypper clean"),
+        (
+            "fedora",
+            "sys/var/cache/libdnf5/repo/packages/a.rpm",
+            "dnf clean packages",
+        ),
+        (
+            "opensuse-tumbleweed",
+            "sys/var/cache/zypp/packages/repo/a.rpm",
+            "zypper clean",
+        ),
     ] {
         let f = Fixture::new();
-        f.text("sys/etc/os-release", &format!("ID={id}\nID_LIKE=\"{}\"\n", id.split('-').next().unwrap()));
+        f.text(
+            "sys/etc/os-release",
+            &format!("ID={id}\nID_LIKE=\"{}\"\n", id.split('-').next().unwrap()),
+        );
         f.write(file, MB);
         let items = packaged(&f, &[]);
-        assert_eq!(items[0].removal, Removal::Command { line: line.into(), root: true }, "{id}");
+        assert_eq!(
+            items[0].removal,
+            Removal::Command {
+                line: line.into(),
+                root: true
+            },
+            "{id}"
+        );
         assert_eq!(items[0].group, Group::ComesBack);
     }
 }
@@ -290,10 +333,17 @@ fn on_arch_old_packages_are_the_way_back() {
     assert!(all[0].bytes.unwrap() >= 3 * MB as u64);
 
     f.tool("paccache");
-    let said = "==> Candidate packages:\na-1.pkg.tar.zst\n\n==> finished dry run: 1 candidates (disk space saved: 1 MiB)\n";
+    let said =
+        "==> Candidate packages:\na-1.pkg.tar.zst\n\n==> finished dry run: 1 candidates (disk space saved: 1 MiB)\n";
     let answers: Answers = Box::leak(Box::new([("paccache -dv", said)]));
     let some = packaged(&f, answers);
-    assert_eq!(some[0].removal, Removal::Command { line: "paccache -r".into(), root: true });
+    assert_eq!(
+        some[0].removal,
+        Removal::Command {
+            line: "paccache -r".into(),
+            root: true
+        }
+    );
     assert_eq!(some[0].paths.len(), 2);
     assert!(some[0].bytes.unwrap() < 3 * MB as u64);
 
@@ -339,7 +389,10 @@ fn the_running_kernel_and_the_one_before_are_never_offered() {
     let bad: Answers = &[("apt-get -s autoremove", "Remv linux-image-6.1.0-20-amd64 [6.1]\n")];
     assert!(look(&f.env(bad), &[system::kernels])[0].unknown.is_some());
     let fine: Answers = &[
-        ("apt-get -s autoremove", "Remv linux-image-6.1.0-10-amd64 [6.1]\nRemv libfoo [1]\n"),
+        (
+            "apt-get -s autoremove",
+            "Remv linux-image-6.1.0-10-amd64 [6.1]\nRemv libfoo [1]\n",
+        ),
         ("dpkg-query -W", "2048\n"),
     ];
     let items = look(&f.env(fine), &[system::kernels]);
@@ -362,7 +415,10 @@ fn tools_say_their_own_totals() {
             "org.gnome.Platform/x86_64/46\t1.0\u{a0}GB\norg.gnome.Platform/x86_64/44\t900.5\u{a0}MB\n\
              org.gnome.Platform.Locale/x86_64/46\t5\u{a0}MB\n",
         ),
-        ("snap list --all", "Name Version Rev Tracking Publisher Notes\ncore 16 1 stable c disabled\ncore 16 2 stable c core\n"),
+        (
+            "snap list --all",
+            "Name Version Rev Tracking Publisher Notes\ncore 16 1 stable c disabled\ncore 16 2 stable c core\n",
+        ),
         ("systemctl is-active", "active\n"),
         (
             "docker --host",
@@ -386,7 +442,11 @@ fn a_stopped_docker_is_not_asked() {
     let mut env = f.env(&[]);
     env.run = Box::new(move |_, _, program, _| {
         log.lock().unwrap().push(program.to_string());
-        Ok(Ran { ok: false, stdout: "inactive\n".into(), stderr: String::new() })
+        Ok(Ran {
+            ok: false,
+            stdout: "inactive\n".into(),
+            stderr: String::new(),
+        })
     });
     let items = look(&env, &[tools::containers]);
     assert!(items[0].unknown.is_some());
@@ -404,9 +464,19 @@ fn a_missing_tool_gives_no_item() {
 #[test]
 fn every_command_is_one_of_the_fixed_ones() {
     let fixed = [
-        "apt-get clean", "apt-get autoremove", "dnf clean packages", "zypper clean", "zypper purge-kernels",
-        "paccache -r", "journalctl --vacuum-time=2weeks", "flatpak uninstall --unused", "docker system prune -a",
-        "podman system prune -a", "pip cache purge", "uv cache clean", "npm cache clean --force",
+        "apt-get clean",
+        "apt-get autoremove",
+        "dnf clean packages",
+        "zypper clean",
+        "zypper purge-kernels",
+        "paccache -r",
+        "journalctl --vacuum-time=2weeks",
+        "flatpak uninstall --unused",
+        "docker system prune -a",
+        "podman system prune -a",
+        "pip cache purge",
+        "uv cache clean",
+        "npm cache clean --force",
         "go clean -modcache",
     ];
     let source = [
@@ -415,7 +485,10 @@ fn every_command_is_one_of_the_fixed_ones() {
         include_str!("developer.rs"),
     ]
     .concat();
-    let written = source.split("command(\"").skip(1).chain(source.split("line: \"").skip(1));
+    let written = source
+        .split("command(\"")
+        .skip(1)
+        .chain(source.split("line: \"").skip(1));
     for line in written.map(|s| s.split('"').next().unwrap()) {
         assert!(fixed.contains(&line), "{line}");
     }
@@ -437,11 +510,8 @@ fn a_tool_that_hangs_is_given_up_and_holds_up_nothing() {
     let began = Instant::now();
     let run = start_with(&BOTH, Arc::default(), move || env);
     let mut got = Vec::new();
-    loop {
-        match run.events.recv_timeout(Duration::from_secs(10)).unwrap() {
-            Event::Item(item) => got.push((item.id.clone(), item.unknown.is_some(), began.elapsed())),
-            Event::Done => break,
-        }
+    while let Event::Item(item) = run.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+        got.push((item.id.clone(), item.unknown.is_some(), began.elapsed()));
     }
     assert_eq!(got[0].0, "thumbnails");
     assert!(got[0].2 < Duration::from_millis(900), "{got:?}");

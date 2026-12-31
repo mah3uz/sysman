@@ -21,30 +21,65 @@ enum Kind {
     Builds,
 }
 
-const fn known(
-    folder: &'static str,
-    name: &'static str,
-    processes: &'static [&'static str],
-    kind: Kind,
-) -> Known {
-    Known { folder, name, processes, kind }
+const fn known(folder: &'static str, name: &'static str, processes: &'static [&'static str], kind: Kind) -> Known {
+    Known {
+        folder,
+        name,
+        processes,
+        kind,
+    }
 }
 
 const KNOWN: [Known; 14] = [
-    known("mozilla", "Firefox cache", &["firefox", "firefox-bin", "firefox-esr"], Kind::Browser("Firefox")),
-    known("google-chrome", "Google Chrome cache", &["chrome"], Kind::Browser("Google Chrome")),
-    known("chromium", "Chromium cache", &["chromium", "chromium-browser", "chrome"], Kind::Browser("Chromium")),
-    known("BraveSoftware", "Brave cache", &["brave", "brave-browser"], Kind::Browser("Brave")),
-    known("microsoft-edge", "Microsoft Edge cache", &["msedge"], Kind::Browser("Microsoft Edge")),
+    known(
+        "mozilla",
+        "Firefox cache",
+        &["firefox", "firefox-bin", "firefox-esr"],
+        Kind::Browser("Firefox"),
+    ),
+    known(
+        "google-chrome",
+        "Google Chrome cache",
+        &["chrome"],
+        Kind::Browser("Google Chrome"),
+    ),
+    known(
+        "chromium",
+        "Chromium cache",
+        &["chromium", "chromium-browser", "chrome"],
+        Kind::Browser("Chromium"),
+    ),
+    known(
+        "BraveSoftware",
+        "Brave cache",
+        &["brave", "brave-browser"],
+        Kind::Browser("Brave"),
+    ),
+    known(
+        "microsoft-edge",
+        "Microsoft Edge cache",
+        &["msedge"],
+        Kind::Browser("Microsoft Edge"),
+    ),
     known("vivaldi", "Vivaldi cache", &["vivaldi-bin"], Kind::Browser("Vivaldi")),
     known("opera", "Opera cache", &["opera"], Kind::Browser("Opera")),
     known("spotify", "Spotify cache", &["spotify"], Kind::Music),
     known("huggingface", "Downloaded AI models (Hugging Face)", &[], Kind::Models),
     known("torch", "Downloaded AI models (PyTorch)", &[], Kind::Models),
     known("whisper", "Downloaded AI models (Whisper)", &["whisper"], Kind::Models),
-    known("lm-studio", "Downloaded AI models (LM Studio)", &["lm-studio"], Kind::Models),
+    known(
+        "lm-studio",
+        "Downloaded AI models (LM Studio)",
+        &["lm-studio"],
+        Kind::Models,
+    ),
     known("yay", "Software built on this computer (yay)", &["yay"], Kind::Builds),
-    known("paru", "Software built on this computer (paru)", &["paru"], Kind::Builds),
+    known(
+        "paru",
+        "Software built on this computer (paru)",
+        &["paru"],
+        Kind::Builds,
+    ),
 ];
 
 fn thumbs() -> Item {
