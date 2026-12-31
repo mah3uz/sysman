@@ -826,6 +826,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn samples_that_wait_are_written_before_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let (tx, batches) = sync_channel(QUEUE);
+        db.keep_programs(Activity::default(), Some(batches)).unwrap();
+        let shared = super::super::Shared(Arc::new(Mutex::new(db)));
+        let (samples, rx) = sync_channel(5);
+        (0..5).for_each(|n| samples.send(sample(TOP + n, 1.0)).unwrap());
+        tx.send(batch(vec![ran(TOP, 1, "cc")])).unwrap();
+        drop(samples);
+        super::super::serve(shared.clone(), rx, true);
+        shared.with(|db| {
+            assert_eq!((db.newest, count(db, "execs")), (TOP + 4, 1));
+            assert!(db.programs.now > Some(TOP + 4), "the batch came last");
+        });
+    }
+
+    #[test]
     fn what_cannot_be_written_is_counted_and_holds_up_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);
@@ -953,6 +971,32 @@ pub(super) mod tests {
         let lost = "SELECT count(*) FROM execs WHERE program_id NOT IN (SELECT id FROM programs)
                     OR parent_id NOT IN (SELECT id FROM programs) OR unit_id NOT IN (SELECT id FROM units)";
         assert_eq!(one::<i64>(&db, lost), 0, "its id would be given to another program");
+    }
+
+    #[test]
+    fn an_hour_stays_as_long_as_a_program_of_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        keep(&mut db, Activity::default());
+        db.write_programs(batch(vec![ran(TOP + 60, 1, "cc")]), TOP + 65)
+            .unwrap();
+        assert!(!db.drop_hour(TOP + HOUR).unwrap());
+        assert!(db.drop_programs(TOP + HOUR).unwrap() && db.drop_hour(TOP + HOUR).unwrap());
+        assert_eq!((count(&db, "exec_hourly"), count(&db, "programs")), (0, 0));
+    }
+
+    #[test]
+    fn an_hour_counted_again_does_not_count_twice_what_waited_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        keep(&mut db, Activity::default());
+        db.write_programs(batch(vec![ran(TOP + 60, 1, "cc")]), TOP + 65)
+            .unwrap();
+        db.write_programs(batch(vec![ran(TOP + 66, 2, "cc")]), TOP + 70)
+            .unwrap();
+        db.recount_hour(TOP, TOP + 10, i64::MIN).unwrap();
+        db.flush().unwrap();
+        assert_eq!(hours(&db)[0].2, 2);
     }
 
     #[test]
