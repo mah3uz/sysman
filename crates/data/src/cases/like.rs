@@ -1,6 +1,6 @@
 use jiff::tz::TimeZone;
 
-use super::{Case, State, date, list, signs_of};
+use super::{Case, State, date, signs_of, store, writer};
 use crate::cause::{Answer, Problem};
 
 const SAME: u32 = 10;
@@ -19,9 +19,13 @@ pub struct Match {
     /// The thing of the old case that matched.
     pub label: String,
     pub helped: Option<String>,
-    /// One sentence to show. It quotes words that a person or an assistant wrote.
+    /// Whose the title is, and whose the state; `None` is a person.
+    pub by: Option<String>,
+    pub closed_by: Option<String>,
+    /// One sentence to show. It quotes what helped, and says so where only an assistant claims it.
     pub said: String,
     score: u32,
+    confirmed: bool,
 }
 
 fn told(case: Case, score: u32, same_thing: bool, label: String, tz: &TimeZone) -> Match {
@@ -30,15 +34,22 @@ fn told(case: Case, score: u32, same_thing: bool, label: String, tz: &TimeZone) 
     } else {
         format!("The same kind of trouble was with {label}")
     };
-    let helped = case.helped().map(str::to_owned);
-    let what = match (&helped, case.state) {
-        (Some(what), _) => format!("\"{}\" helped", what.replace('"', "'")),
-        (None, State::DidNotHelp) => "what was tried then did not help".into(),
+    let claim = |by: Option<&str>, what: String| match by {
+        None => what,
+        Some(_) => format!("{} claims that {what}", writer(by)),
+    };
+    let helped = case.helped().map(|(what, by)| (what.to_owned(), by.is_none()));
+    let what = match (case.helped(), case.state) {
+        (Some((what, by)), _) => claim(by, format!("\"{}\" helped", what.replace('"', "'"))),
+        (None, State::DidNotHelp) => claim(case.closed_by.as_deref(), "what was tried then did not help".into()),
         (None, _) => "it is not noted what helped".into(),
     };
     Match {
         said: format!("{start} on {}; {what}.", date(case.opened_us, tz)),
-        helped,
+        confirmed: helped.as_ref().is_some_and(|h| h.1),
+        helped: helped.map(|h| h.0),
+        by: case.by,
+        closed_by: case.closed_by,
         id: case.id,
         title: case.title,
         state: case.state,
@@ -49,7 +60,7 @@ fn told(case: Case, score: u32, same_thing: bool, label: String, tz: &TimeZone) 
     }
 }
 
-pub(super) fn among(answer: &Answer, cases: Vec<Case>, tz: &TimeZone) -> Vec<Match> {
+pub(super) fn among(answer: &Answer, cases: impl IntoIterator<Item = Case>, tz: &TimeZone) -> Vec<Match> {
     let signs = signs_of(answer);
     let mut all: Vec<Match> = cases
         .into_iter()
@@ -74,12 +85,12 @@ pub(super) fn among(answer: &Answer, cases: Vec<Case>, tz: &TimeZone) -> Vec<Mat
             Some(told(case, score, worth == SAME, label, tz))
         })
         .collect();
-    all.sort_by_key(|m| std::cmp::Reverse((m.score, m.helped.is_some(), m.opened_us)));
+    all.sort_by_key(|m| std::cmp::Reverse((m.score, m.confirmed, m.helped.is_some(), m.opened_us)));
     all
 }
 
 /// The old cases whose signs overlap with these, best first. Words are never compared.
 pub fn like(answer: &Answer) -> Vec<Match> {
-    let cases = list().map(|all| all.cases).unwrap_or_default();
+    let cases = store::one_by_one().into_iter().flatten();
     among(answer, cases, &TimeZone::system())
 }

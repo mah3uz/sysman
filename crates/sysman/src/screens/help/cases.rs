@@ -16,7 +16,8 @@ use jiff::tz::TimeZone;
 
 use self::fields::{Draft, Fields};
 use super::question;
-use crate::data::cases::{self, Broken, Case, State as Ended};
+use crate::charts::format::sentence_case;
+use crate::data::cases::{self, Broken, Case, State as Ended, writer};
 use crate::data::logs::names::Names;
 use crate::data::logs::now_us;
 use crate::ui::context::{Link, Subject};
@@ -64,11 +65,13 @@ fn quoted(text: &str, by: Option<&str>) -> String {
     }
 }
 
-fn helped(case: &Case) -> &str {
-    case.helped().unwrap_or(match case.state {
-        Ended::Open => "Nothing yet",
-        _ => "Not noted",
-    })
+fn helped(case: &Case) -> String {
+    match (case.helped(), case.state) {
+        (Some((text, None)), _) => text.to_owned(),
+        (Some((text, by)), _) => format!("{} says: {}", sentence_case(&writer(by)), quoted(text, by)),
+        (None, Ended::Open) => "Nothing yet".into(),
+        (None, _) => "Not noted".into(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -392,8 +395,11 @@ impl Cases {
             Row::Case(c) => (
                 question::day_of(c.opened_us, now_us()),
                 c.things.first().map_or(IconName::LifeBuoy, question::icon),
-                quoted(&c.title, c.by.as_deref()),
-                helped(c).to_owned(),
+                match c.by.as_deref() {
+                    None => c.title.clone(),
+                    by => format!("{}, written by {}", quoted(&c.title, by), writer(by)),
+                },
+                helped(c),
                 stands(c),
             ),
             Row::Broken(b) => (

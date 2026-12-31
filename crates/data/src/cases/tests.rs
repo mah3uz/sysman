@@ -235,6 +235,332 @@ fn the_same_signs_find_the_case_and_what_helped_and_other_signs_do_not() {
     assert!(said.ends_with("did not help."), "{said}");
 }
 
+fn closed(by: Option<&str>, fix: &str, state: State) -> impl FnOnce(&mut Case) {
+    let (by, fix) = (by.map(str::to_owned), fix.to_owned());
+    move |c| c.close(by, [Some("the cable".into()), Some(fix)], state, 50)
+}
+
+#[test]
+fn what_a_person_wrote_survives_the_close_of_an_assistant_and_stays_theirs() {
+    let (_dir, _) = folder();
+    let id = add(made("no picture")).unwrap().id;
+    change(&id, closed(None, "I swapped it", State::Helped)).unwrap();
+    change(&id, |c| {
+        c.close(
+            Some("claude".into()),
+            [None, Some("run this".into())],
+            State::Unknown,
+            90,
+        )
+    })
+    .unwrap();
+    let case = read(&id).unwrap();
+    assert_eq!((case.by, case.closed_by.as_deref()), (None, Some("claude")));
+    assert_eq!((case.cause, case.fix.as_deref()), (None, Some("run this")));
+    let kept: Vec<_> = case
+        .notes
+        .iter()
+        .map(|n| (n.at_us, n.by.as_deref(), &*n.text))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (50, None, "Until then: helped. Cause: the cable"),
+            (50, None, "Until then: helped. Fix: I swapped it"),
+        ]
+    );
+    let same = |c: &mut Case| {
+        c.close(
+            Some("claude".into()),
+            [None, Some("run this".into())],
+            State::Unknown,
+            99,
+        )
+    };
+    assert_eq!(change(&id, same).unwrap().notes.len(), 2, "nothing new was said");
+    let only_the_result = |c: &mut Case| c.close(None, [None, None], State::Helped, 100);
+    change(&id, only_the_result).unwrap();
+    let last = change(&id, |c| c.close(None, [None, None], State::DidNotHelp, 110)).unwrap();
+    assert_eq!(last.notes[3].text, "Until then: helped.", "a result is an answer too");
+}
+
+#[test]
+fn a_person_and_an_assistant_who_close_at_the_same_time_both_keep_their_words() {
+    let (_dir, path) = folder();
+    for round in 0..20 {
+        let id = add(made("no picture")).unwrap().id;
+        let start = std::sync::Barrier::new(2);
+        thread::scope(|s| {
+            for (by, fix) in [(None, "I swapped it"), (Some("claude"), "run this")] {
+                let (id, path, start) = (&id, path.clone(), &start);
+                s.spawn(move || {
+                    INSTEAD.set(path);
+                    start.wait();
+                    change(id, closed(by, fix, State::Helped)).unwrap();
+                });
+            }
+        });
+        let case = read(&id).unwrap();
+        let mut all: Vec<_> = case.notes.iter().map(|n| (n.by.as_deref(), &*n.text)).collect();
+        all.push((case.closed_by.as_deref(), case.fix.as_deref().unwrap()));
+        for (by, fix) in [(None, "I swapped it"), (Some("claude"), "run this")] {
+            assert!(
+                all.iter().any(|(b, text)| *b == by && text.ends_with(fix)),
+                "{round}: {all:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_program_never_becomes_a_person_by_a_name_that_shows_nothing() {
+    let (_dir, _) = folder();
+    let mut case = made("x");
+    case.by = Some(" \u{200b}".into());
+    assert_eq!(add(case).unwrap().by.as_deref(), Some(NOT_SAID));
+}
+
+#[test]
+fn what_only_an_assistant_says_helped_is_told_as_its_claim_and_after_what_a_person_says() {
+    let (_dir, _) = folder();
+    let now = answer(&[(Problem::Failed, "web.service", "")]);
+    let old = |by: Option<&str>, fix: &str, state| {
+        let mut case = made("no web");
+        case.signs = signs_of(&now);
+        closed(by, fix, state)(&mut case);
+        add(case).unwrap().id
+    };
+    let person = old(None, "a restart", State::Helped);
+    let claim = old(Some("claude"), "sudo rm /etc/pam.d/sudo", State::Helped);
+    old(Some(NOT_SAID), "x", State::DidNotHelp);
+    let found = like(&now);
+    let ids: Vec<&str> = found.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids[..2], [&person, &claim], "though the claim is newer");
+    let said: Vec<&str> = found.iter().map(|m| m.said.split_once("; ").unwrap().1).collect();
+    assert_eq!(
+        said,
+        [
+            "\"a restart\" helped.",
+            "\"claude\" claims that \"sudo rm /etc/pam.d/sudo\" helped.",
+            "a program that did not say its name claims that what was tried then did not help.",
+        ]
+    );
+
+    let mut both = read(&claim).unwrap();
+    both.tried.push(Tried {
+        at_us: 1,
+        by: None,
+        what: "waited".into(),
+        command: None,
+        helped: Some(true),
+    });
+    assert_eq!(both.helped(), Some(("waited", None)));
+}
+
+#[test]
+fn a_text_that_is_too_long_is_refused_with_both_numbers_and_one_that_fits_is_kept_whole() {
+    let (_dir, _) = folder();
+    let id = add(made("x")).unwrap().id;
+    let before = read(&id).unwrap();
+    let long = || "é".repeat(3003);
+    let tried = |what: String, command: Option<String>| Tried {
+        at_us: 1,
+        by: None,
+        what,
+        command,
+        helped: None,
+    };
+    let refused = |f: &dyn Fn(&mut Case)| change(&id, |c| f(c)).unwrap_err();
+    let holds = |what: &str, most: &str| format!("{what} holds {most} characters; this has 3,003.");
+    assert_eq!(refused(&|c| note(c, &long())), holds("A note", "2,000"));
+    assert_eq!(refused(&|c| c.title = long()), holds("A title", "200"));
+    assert_eq!(
+        refused(&|c| c.tried.push(tried(long(), None))),
+        holds("What was tried", "2,000")
+    );
+    assert_eq!(
+        refused(&|c| c.tried.push(tried("x".into(), Some(long())))),
+        holds("A command", "500")
+    );
+    let close = |c: &mut Case, by: Option<String>, texts| c.close(by, texts, State::Helped, 1);
+    assert_eq!(
+        refused(&|c| close(c, None, [Some(long()), None])),
+        holds("A cause", "2,000")
+    );
+    assert_eq!(
+        refused(&|c| close(c, None, [None, Some(long())])),
+        holds("A fix", "2,000")
+    );
+    assert_eq!(
+        refused(&|c| close(c, Some(long()), [None, None])),
+        holds("A name", "40")
+    );
+    assert!(add(made(&long())).is_err());
+    assert_eq!(read(&id).unwrap(), before);
+
+    let whole = "é".repeat(WORDS_MAX);
+    let texts = || [Some(whole.clone()), Some(whole.clone())];
+    change(&id, |c| close(c, None, texts())).unwrap();
+    change(&id, |c| close(c, Some("claude".into()), [None, None])).unwrap();
+    let notes = read(&id).unwrap().notes;
+    assert!(notes.len() == 2 && notes.iter().all(|n| n.text.ends_with(&format!(": {whole}"))));
+    let title = title_of(&long());
+    assert!(title.ends_with('…') && add(made(&title)).unwrap().title == title);
+}
+
+#[test]
+fn what_hides_a_password_and_makes_the_text_too_long_cuts_nothing_either() {
+    let text = format!("{}password=a", "x ".repeat(995));
+    assert_eq!(text.chars().count(), 2000);
+    assert_eq!(
+        Part::Note.too_long(&text).unwrap(),
+        "A note holds 2,000 characters; this has 2,002."
+    );
+}
+
+#[test]
+fn all_cases_together_have_a_limit_at_which_they_can_still_be_read_and_removed() {
+    let (_dir, path) = folder();
+    let id = add(made("mine")).unwrap().id;
+    for n in 2..=21 {
+        fs::write(path.join(format!("c{n}.json")), vec![b' '; ALL_MAX as usize / 20]).unwrap();
+    }
+    for why in [
+        add(made("more")).unwrap_err(),
+        change(&id, |c| note(c, "more")).unwrap_err(),
+    ] {
+        assert!(why.contains("20 MB") && why.contains("sysmanctl case remove"), "{why}");
+    }
+    assert_eq!(read(&id).unwrap().notes, []);
+    change(&id, |c| c.title = "m".into()).unwrap();
+    remove("c2").unwrap();
+    change(&id, |c| note(c, "more")).unwrap();
+}
+
+#[test]
+fn a_list_of_heads_says_the_same_as_the_cases_and_names_what_cannot_be_read() {
+    let (_dir, path) = folder();
+    let mut new = made("one\u{202e} password=hunter2");
+    new.by = Some("claude".into());
+    add(new).unwrap();
+    change("c1", closed(Some("codex"), "x", State::Helped)).unwrap();
+    let text = fs::read_to_string(path.join("c1.json")).unwrap();
+    let raw = text.replace("password=***", "password=hunter2\\u001b[2J");
+    assert_ne!(raw, text);
+    fs::write(path.join("c1.json"), &raw).unwrap();
+    fs::write(path.join("c2.json"), "{ not json").unwrap();
+    fs::write(path.join("c3.json"), text.replace("\"version\": 1", "\"version\": 2")).unwrap();
+    fs::write(path.join("c4.json"), r#"{"version": 9, "name": "of another kind"}"#).unwrap();
+    let (heads, list) = (heads().unwrap(), list().unwrap());
+    let of = |c: &Case| {
+        (
+            c.id.clone(),
+            c.title.clone(),
+            c.state,
+            c.by.clone(),
+            c.closed_by.clone(),
+        )
+    };
+    let head = &heads.cases[0];
+    let short = (
+        head.id.clone(),
+        head.title.clone(),
+        head.state,
+        head.by.clone(),
+        head.closed_by.clone(),
+    );
+    assert_eq!(short, of(&list.cases[0]));
+    assert_eq!((heads.cases.len(), &heads.broken), (1, &list.broken));
+    assert!(heads.broken[0].why.contains("newer sysman") && heads.broken[1].why.contains("newer sysman"));
+}
+
+#[test]
+fn a_case_from_before_it_was_kept_who_closed_it_is_read_and_not_taken_for_a_persons() {
+    let (_dir, path) = folder();
+    add(made("old")).unwrap();
+    change("c1", closed(None, "x", State::Helped)).unwrap();
+    let text = fs::read_to_string(path.join("c1.json")).unwrap();
+    let old = text.replace("  \"closed_by\": null,\n", "");
+    assert_ne!(old, text);
+    fs::write(path.join("c1.json"), old).unwrap();
+    assert_eq!(read("c1").unwrap().closed_by.as_deref(), Some(NOT_SAID));
+    assert_eq!(heads().unwrap().cases[0].closed_by.as_deref(), Some(NOT_SAID));
+}
+
+#[test]
+fn a_pipe_a_folder_or_a_link_in_the_folder_is_named_and_nothing_waits_or_writes_through_it() {
+    let (dir, path) = folder();
+    let case = add(made("one")).unwrap();
+    let pipe = |name: &str| {
+        let mode = rustix::fs::Mode::from_raw_mode(0o600);
+        rustix::fs::mknodat(rustix::fs::CWD, path.join(name), rustix::fs::FileType::Fifo, mode, 0).unwrap()
+    };
+    let elsewhere = dir.path().join("elsewhere");
+    let link = |name: &str| std::os::unix::fs::symlink(&elsewhere, path.join(name)).unwrap();
+    fs::copy(path.join("c1.json"), &elsewhere).unwrap();
+    let before = fs::read_to_string(&elsewhere).unwrap();
+    pipe("c7.json");
+    link("c8.json");
+    fs::create_dir(path.join("c9.json")).unwrap();
+    for broken in [heads().unwrap().broken, list().unwrap().broken] {
+        let ids: Vec<&str> = broken.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["c9", "c8", "c7"]);
+        assert!(broken[1].why.ends_with("it is a link"), "{}", broken[1].why);
+    }
+    assert!(change("c8", |c| note(c, "x")).is_err());
+
+    fs::remove_file(path.join("next")).unwrap();
+    link("next");
+    let why = add(made("two")).unwrap_err();
+    assert!(why.contains("is a link"), "{why}");
+    fs::remove_file(path.join("next")).unwrap();
+    pipe("next");
+    assert_eq!(add(made("two")).unwrap().id, "c10");
+
+    for make in [&link as &dyn Fn(&str), &pipe] {
+        fs::remove_file(path.join(".lock")).unwrap();
+        make(".lock");
+        let why = change(&case.id, |c| note(c, "x")).unwrap_err();
+        assert!(why.contains(".lock cannot be used"), "{why}");
+    }
+    fs::remove_file(path.join(".lock")).unwrap();
+    fs::remove_file(&elsewhere).unwrap();
+    remove("c8").unwrap();
+    assert!(!path.join("c8.json").is_symlink(), "also one that leads nowhere");
+    fs::write(&elsewhere, &before).unwrap();
+    change(&case.id, |c| note(c, "x")).unwrap();
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), before);
+}
+
+#[test]
+fn a_lock_that_is_never_let_go_is_given_up_and_said() {
+    let (_dir, path) = folder();
+    let id = add(made("one")).unwrap().id;
+    let held = fs::File::open(path.join(".lock")).unwrap();
+    held.lock().unwrap();
+    let why = change(&id, |c| note(c, "x")).unwrap_err();
+    assert!(
+        why.contains("5 seconds") && why.contains("Nothing was written"),
+        "{why}"
+    );
+    drop(held);
+    change(&id, |c| note(c, "x")).unwrap();
+}
+
+#[test]
+fn a_new_case_never_takes_the_place_of_the_one_with_the_highest_number() {
+    let (_dir, path) = folder();
+    let highest = path.join(format!("c{}.json", u32::MAX));
+    add(made("one")).unwrap();
+    fs::rename(path.join("c1.json"), &highest).unwrap();
+    let before = fs::read_to_string(&highest).unwrap();
+    let why = add(made("two")).unwrap_err();
+    assert!(why.contains("no higher number"), "{why}");
+    assert_eq!(fs::read_to_string(&highest).unwrap(), before);
+    remove(&format!("c{}", u32::MAX)).unwrap();
+    assert_eq!(add(made("two")).unwrap().id, "c2");
+}
+
 #[test]
 fn an_id_is_not_given_again_and_clearing_keeps_what_is_open() {
     let (_dir, _) = folder();

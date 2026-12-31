@@ -39,7 +39,7 @@ lint:
 
 # Fail if two copies of gpui end up in the app's dependency graph
 gpui-guard:
-    ! cargo tree -d --depth 0 -p sysman | grep -q gpui
+    ! cargo tree -p sysman --prefix none | awk '/^gpui/ {print $1, $2}' | sort -u | cut -d' ' -f1 | uniq -d | grep .
 
 # Everything that must pass before a commit
 check: lint test gpui-guard

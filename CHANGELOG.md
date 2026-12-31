@@ -12,6 +12,7 @@
   and refuses files that are no logs. `sysmanctl logs --files` lists those logs, without what is in them.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
+  It says who wrote each text, and closing a case again keeps how it ended before.
   In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.
   Settings, Storage shows their size and deletes closed ones.
   **Watch for a week** looks for the same trouble while sysman is open, and the case and Ask's start page say if it came back.

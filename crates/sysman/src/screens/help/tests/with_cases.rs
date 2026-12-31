@@ -251,7 +251,7 @@ fn a_closed_case_says_what_was_wrong_and_what_helped(cx: &mut TestAppContext) {
     let case = &all()[0];
     assert_eq!(
         (case.cause.as_deref(), case.helped()),
-        (Some("old settings"), Some("put them aside"))
+        (Some("old settings"), Some(("put them aside", None)))
     );
     assert!(case.closed_us.is_some(), "or it is never cleared");
     press("Change how it ended", cx);
@@ -266,8 +266,38 @@ fn a_text_that_a_case_would_cut_is_not_taken(cx: &mut TestAppContext) {
     show(&id, cx);
     press("Add note", cx);
     write(&"x".repeat(data::WORDS_MAX + 1), cx);
+    assert!(cx.debug_bounds("case-too-long").is_some(), "said before it is sent");
     click("case-save", cx);
     assert_eq!(all()[0].notes, []);
+}
+
+#[gpui::test]
+fn what_an_assistant_wrote_is_shown_with_its_name_and_stays_when_the_person_closes_anew(cx: &mut TestAppContext) {
+    let (_dir, _) = folder();
+    let (_, cx) = test_window(cx);
+    let id = made(TITLE).id;
+    let close = |c: &mut Case| {
+        c.close(
+            Some("claude".into()),
+            [None, Some("run this".into())],
+            State::Helped,
+            AT,
+        )
+    };
+    data::change(&id, close).unwrap();
+    show(&id, cx);
+    assert!(says("\"claude\" says: “run this”", cx), "in the list: {:?}", labels(cx));
+    assert!(cx.debug_bounds("case-by-another").is_some(), "beside the text");
+    press("Change how it ended", cx);
+    press("No", cx);
+    click("case-save", cx);
+    let case = &all()[0];
+    assert_eq!((case.closed_by.as_deref(), case.state), (None, State::DidNotHelp));
+    let kept = &case.notes[0];
+    assert_eq!(
+        (kept.by.as_deref(), kept.text.as_str()),
+        (Some("claude"), "Until then: helped. Fix: run this")
+    );
 }
 
 #[gpui::test]
