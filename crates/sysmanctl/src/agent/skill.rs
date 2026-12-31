@@ -142,7 +142,7 @@ fn page(facts: &Facts, part: Part, date: &str) -> String {
             .iter()
             .any(|g| g.1.as_deref().is_some_and(|d| d.starts_with("nvidia")))
         {
-            out.push_str("- Check: `nvidia-smi`\n");
+            out.push_str("- Check the NVIDIA card: `nvidia-smi`\n");
         }
         out.push_str("- Log: `sysmanctl logs cat:hardware since:1h prio:warning`\n");
     }
@@ -154,7 +154,9 @@ fn page(facts: &Facts, part: Part, date: &str) -> String {
         for file in &program.files {
             let _ = write!(out, "- Settings: `{}`", file.path);
             if let Some(real) = &file.real {
-                let _ = write!(out, ", a link: the real one is `{real}`, edit that");
+                let own = file.generated.is_none() && real.starts_with("~/");
+                let advice = if own { ": edit that one" } else { "" };
+                let _ = write!(out, ", a link to `{real}`{advice}");
             }
             if let Some(by) = &file.generated {
                 let by = by.as_ref().map_or_else(String::new, |by| format!(" by {by}"));

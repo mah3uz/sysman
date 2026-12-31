@@ -23,11 +23,23 @@ fn processes() -> Vec<Process> {
                 pid,
                 comm: comm.trim_end().to_owned(),
                 exe: fs::read_link(entry.path().join("exe")).ok(),
+                unit: fs::read_to_string(entry.path().join("cgroup"))
+                    .ok()
+                    .and_then(|c| unit(&c)),
             })
         })
         .collect();
     all.sort_by_key(|p| p.pid);
     all
+}
+
+/// The innermost service of a process, if it has a lasting name of its own.
+pub(super) fn unit(cgroup: &str) -> Option<String> {
+    let name = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.rsplit('/').next()?;
+    let lasting = name.ends_with(".service")
+        && !name.starts_with("user@")
+        && (!name.starts_with("app-") || name.ends_with("@autostart.service"));
+    lasting.then(|| name.to_owned())
 }
 
 fn command(name: &str) -> Option<PathBuf> {

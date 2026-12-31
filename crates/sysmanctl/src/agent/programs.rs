@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::common::outside;
+use crate::common::{outside, word};
 
 const HEADER_BYTES: u64 = 2048;
 const HEADER_LINES: usize = 10;
@@ -72,7 +72,6 @@ struct Known {
     name: &'static str,
     seen: Seen,
     program: &'static str,
-    unit: Option<&'static str>,
     files: &'static [&'static str],
     check: Option<&'static str>,
     reload: Option<&'static str>,
@@ -84,7 +83,6 @@ const NONE: Known = Known {
     name: "",
     seen: Seen::Process(""),
     program: "",
-    unit: None,
     files: &[],
     check: None,
     reload: None,
@@ -136,28 +134,24 @@ const KNOWN: &[Known] = &[
     Known {
         files: &["~/.config/hypr/hypridle.conf"],
         restart: Some("systemctl --user restart hypridle"),
-        unit: Some("hypridle.service"),
         ..running(Part::Desktop, "hypridle", "hypridle")
     },
     Known {
         files: &["~/.config/DankMaterialShell/settings.json"],
         check: Some("dms doctor"),
         restart: Some("dms restart"),
-        unit: Some("dms.service"),
         ..running(Part::Desktop, "DankMaterialShell", "dms")
     },
     Known {
         files: &["~/.config/pipewire", "/etc/pipewire"],
         check: Some("wpctl status"),
         restart: Some("systemctl --user restart pipewire pipewire-pulse"),
-        unit: Some("pipewire.service"),
         ..running(Part::Sound, "PipeWire", "pipewire")
     },
     Known {
         files: &["~/.config/wireplumber", "/etc/wireplumber"],
         check: Some("wpctl status"),
         restart: Some("systemctl --user restart wireplumber"),
-        unit: Some("wireplumber.service"),
         ..running(Part::Sound, "WirePlumber", "wireplumber")
     },
     running(Part::Sound, "PulseAudio", "pulseaudio"),
@@ -166,7 +160,6 @@ const KNOWN: &[Known] = &[
         check: Some("nmcli general status"),
         reload: Some("nmcli general reload"),
         restart: Some("sudo systemctl restart NetworkManager"),
-        unit: Some("NetworkManager.service"),
         ..running(Part::Network, "NetworkManager", "NetworkManager")
     },
     Known {
@@ -174,7 +167,6 @@ const KNOWN: &[Known] = &[
         check: Some("networkctl status"),
         reload: Some("sudo networkctl reload"),
         restart: Some("sudo systemctl restart systemd-networkd"),
-        unit: Some("systemd-networkd.service"),
         program: "systemd-networkd",
         ..running(Part::Network, "systemd-networkd", "systemd-network")
     },
@@ -182,7 +174,6 @@ const KNOWN: &[Known] = &[
         files: &["/etc/systemd/resolved.conf", "/etc/resolv.conf"],
         check: Some("resolvectl status"),
         restart: Some("sudo systemctl restart systemd-resolved"),
-        unit: Some("systemd-resolved.service"),
         program: "systemd-resolved",
         ..running(Part::Network, "systemd-resolved (name lookup)", "systemd-resolve")
     },
@@ -190,7 +181,6 @@ const KNOWN: &[Known] = &[
         files: &["/etc/bluetooth/main.conf"],
         check: Some("bluetoothctl show"),
         restart: Some("sudo systemctl restart bluetooth"),
-        unit: Some("bluetooth.service"),
         ..running(Part::Bluetooth, "BlueZ", "bluetoothd")
     },
     running(Part::Startup, "SDDM (sign-in screen)", "sddm"),
@@ -211,7 +201,6 @@ const KNOWN: &[Known] = &[
         files: &["/etc/docker/daemon.json"],
         check: Some("docker info"),
         restart: Some("sudo systemctl restart docker"),
-        unit: Some("docker.service"),
         ..running(Part::Containers, "Docker", "dockerd")
     },
     Known {
@@ -242,6 +231,8 @@ pub struct Process {
     pub pid: u32,
     pub comm: String,
     pub exe: Option<PathBuf>,
+    /// The service that runs it.
+    pub unit: Option<String>,
 }
 
 /// What of the running computer the pages are made from.
@@ -313,17 +304,20 @@ fn one(known: &Known, machine: &Machine) -> Option<Program> {
             pid: process.as_ref().map_or(0, |p| p.pid),
             comm: known.program.to_owned(),
             exe: Some(exe),
+            unit: None,
         })
     });
-    let log = match (known.unit, known.seen) {
+    let unit = process.and_then(|p| p.unit);
+    let log = match (&unit, known.seen) {
         (Some(unit), _) => Some(format!(
-            "sysmanctl logs unit:{} since:1h",
-            unit.trim_end_matches(".service")
+            "sysmanctl logs {} since:1h",
+            word(&format!("unit:{}", unit.trim_end_matches(".service")))
         )),
-        (None, Seen::Process(comm)) => Some(format!("sysmanctl logs source:{comm} since:1h")),
         (None, Seen::Manager(_)) => Some("sysmanctl changes --since 7d".to_owned()),
         (None, _) => None,
     };
+    // without a unit of its own there is nothing systemctl could restart
+    let by_unit = |c: &&str| unit.is_some() || !c.contains("systemctl") || !c.contains("restart");
     Some(Program {
         part: known.part,
         name: known.name,
@@ -331,7 +325,7 @@ fn one(known: &Known, machine: &Machine) -> Option<Program> {
         files: known.files.iter().filter_map(|file| settings(file, machine)).collect(),
         check: known.check,
         reload: known.reload,
-        restart: known.restart,
+        restart: known.restart.filter(by_unit),
         log,
     })
 }
