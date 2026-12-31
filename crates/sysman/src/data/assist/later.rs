@@ -1,18 +1,25 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::card::Ground;
+use super::programs::{RAISERS, SHELLS, interprets};
 use super::rights::name;
-use super::shell::{Part, SHELLS, Script, Word};
-use super::source::{Places, from_home, interprets};
+use super::shell::{Part, Script, Word};
+use super::source::{Places, from_home};
 
 const TERMINAL: &str = "This runs by itself later, each time you open a terminal.";
 const LOGIN: &str = "This runs by itself later, each time you log in.";
+const HYPRLAND: &str = "This runs by itself at once, and later each time you log in.";
+const STAY: &str = "This can run by itself later, until you log out.";
 const START: &str = "This runs by itself later, each time you start the computer.";
 const TIMES: &str = "This runs by itself later, at the times that are written in it.";
 const APP: &str = "This runs by itself later, each time you open the app that it belongs to.";
 const COMMAND: &str = "This runs by itself later, each time you use a command of this name.";
 const GIT: &str = "This can run by itself later, each time you use git.";
 const SSH: &str = "This can run by itself later, each time you use ssh.";
+const CARGO: &str = "This can run by itself later, each time you use cargo.";
+const PYTHON: &str = "This can run by itself later, each time you use a program that is written in Python.";
+const PRESS: &str = "This can run by itself later, when you press a key or open an app, and sysman can't stop it then.";
 const KEYS: &str = "Whoever has the key that belongs to this can then log in to this computer at any time.";
 const COPIES: &str = "This can copy files that the assistant wrote itself to another place, where sysman can't tell \
                       them from yours.";
@@ -32,6 +39,16 @@ const PLACES: &[(&str, &str)] = &[
     (".zlogout", TERMINAL),
     (".config/zsh/", TERMINAL),
     (".config/fish/", TERMINAL),
+    (".config/nushell/", TERMINAL),
+    (".config/starship.toml", TERMINAL),
+    (".tmux.conf", TERMINAL),
+    (".config/tmux/", TERMINAL),
+    (".config/kitty/", TERMINAL),
+    (".config/alacritty/", TERMINAL),
+    (".config/foot/", TERMINAL),
+    (".config/ghostty/", TERMINAL),
+    (".config/wezterm/", TERMINAL),
+    (".wezterm.lua", TERMINAL),
     (".config/autostart/", LOGIN),
     (".config/autostart-scripts/", LOGIN),
     (".config/plasma-workspace/", LOGIN),
@@ -39,10 +56,13 @@ const PLACES: &[(&str, &str)] = &[
     (".config/systemd/user/", LOGIN),
     (".local/share/systemd/user/", LOGIN),
     (".config/containers/systemd/", LOGIN),
-    (".config/hypr/", LOGIN),
+    (".config/hypr/", HYPRLAND),
     (".config/sway/", LOGIN),
     (".config/i3/", LOGIN),
     (".config/niri/", LOGIN),
+    (".config/river/", LOGIN),
+    (".config/waybar/", LOGIN),
+    (".config/polybar/", LOGIN),
     (".xinitrc", LOGIN),
     (".xprofile", LOGIN),
     (".xsession", LOGIN),
@@ -55,6 +75,16 @@ const PLACES: &[(&str, &str)] = &[
     (".git/config", GIT),
     (".config/git/", GIT),
     (".gitconfig", GIT),
+    (".vimrc", APP),
+    (".vim/", APP),
+    (".config/nvim/", APP),
+    (".emacs", APP),
+    (".emacs.d/", APP),
+    (".config/emacs/", APP),
+    (".config/mpv/scripts/", APP),
+    (".cargo/config", CARGO),
+    (".cargo/config.toml", CARGO),
+    (".local/lib/", PYTHON),
     (".local/share/applications/", APP),
     (".local/share/dbus-1/services/", APP),
     (".local/bin/", COMMAND),
@@ -72,12 +102,23 @@ const PLACES: &[(&str, &str)] = &[
     ("/etc/cron.weekly/", TIMES),
     ("/etc/cron.monthly/", TIMES),
     ("/var/spool/cron/", TIMES),
+    ("/etc/hypr/", HYPRLAND),
+    ("systemd/user/", STAY),
 ];
 
 /// They count in every folder.
 const GIT_FOLDERS: &[(&str, &str)] = &[(".git/hooks/", GIT), (".git/config", GIT)];
+/// Where `XDG_CONFIG_HOME` and the like lead to unless the user has moved them.
+const BASES: &[(&str, &str)] = &[
+    ("XDG_CONFIG_HOME", ".config"),
+    ("XDG_DATA_HOME", ".local/share"),
+    ("ZDOTDIR", ".config/zsh"),
+];
+/// What these are given can be in a variable afterwards.
+const FILL: &[&str] = &["for", "select", "echo", "printf", "set", "read"];
+const SETTINGS_RUN: &[&str] = &["command", "exec", "keybinding", "startup", "autostart"];
+const BRACES: usize = 64;
 
-const RAISE: &[&str] = &["sudo", "doas", "pkexec", "run0"];
 const COPY: &[&str] = &["cp", "mv", "ln", "install", "rsync", "scp"];
 /// They write nothing into the files that they are given, or nothing that could run.
 const HARMLESS: &[&str] = &[
@@ -150,21 +191,53 @@ const GIT_RUNS: &[&str] = &[
 ];
 
 /// What a command would leave behind to run later, as far as its words show it.
-pub(super) fn of_command(script: &Script, folder: Option<&PathBuf>, ground: &Ground) -> Vec<String> {
-    let places = Places::of(script, folder, &ground.home);
-    let mut all = vec![];
-    for word in &script.writes {
-        all.extend(leads(&word.text, &places, &ground.home));
-    }
+pub(super) fn of_command(text: &str, script: &Script, folder: Option<&PathBuf>, ground: &Ground) -> Vec<String> {
+    let mut look = Look {
+        places: &Places::of(script, folder, &ground.home),
+        ground,
+        own: own_folders(ground),
+        filled: None,
+    };
+    let sets = script.sets.iter().map(|(_, value)| value);
+    let fills = |run: &&Part| FILL.contains(&name(&run.words[0].text));
+    let given = script.runs.iter().filter(fills);
+    let given = given.flat_map(|run| run.words[1..].iter().chain(&run.fed));
+    let mut filled = sets.chain(given).find_map(|word| look.leads(word));
+    filled = filled.or_else(|| based(text).iter().find_map(|word| look.names(word)));
+    look.filled = filled;
+
+    let mut all: Vec<_> = script.writes.iter().filter_map(|word| look.writes(word)).collect();
+    let mut seen = HashSet::new();
     for run in &script.runs {
-        all.extend(of_run(run, &places, ground));
+        let words: Vec<_> = run.words.iter().map(|word| word.text.as_str()).collect();
+        if seen.insert((words, run.fed.is_some())) {
+            all.extend(look.of_run(run));
+        }
     }
     told(all)
 }
 
+/// The words that begin at such a base, as they are where nobody moved it.
+fn based(text: &str) -> Vec<String> {
+    let text = text.replace("\\\n", "").replace(['\'', '"', '\\'], "");
+    let mut all = vec![];
+    for (variable, folder) in BASES {
+        for (at, _) in text.match_indices(variable) {
+            let rest = &text[at + variable.len()..];
+            let rest = match text[..at].ends_with('{') {
+                true => rest.split_once('}').map_or("", |(_, rest)| rest),
+                false => rest,
+            };
+            let end = rest.find(|c: char| c.is_whitespace() || ";|&()<>".contains(c));
+            all.push(format!("{folder}{}", &rest[..end.unwrap_or(rest.len())]));
+        }
+    }
+    all
+}
+
 /// What a change to this file makes run later. Its own name counts, and so does each link that leads to it.
-pub(super) fn of_change(file: &Path, home: &Path) -> Vec<String> {
-    let below = |inner: &str| home.join(inner).canonicalize();
+pub(super) fn of_change(file: &Path, ground: &Ground) -> Vec<String> {
+    let below = |inner: &str| ground.home.join(inner).canonicalize();
     let linked = PLACES
         .iter()
         .filter(|(inner, _)| !inner.starts_with('/'))
@@ -177,7 +250,12 @@ pub(super) fn of_change(file: &Path, home: &Path) -> Vec<String> {
                 }
             })
         });
-    told(at(file, home).or(linked.map(|(_, says)| *says)).into_iter().collect())
+    told(
+        at(file, &ground.home, &own_folders(ground))
+            .or(linked.map(|(_, says)| *says))
+            .into_iter()
+            .collect(),
+    )
 }
 
 fn told(mut all: Vec<&'static str>) -> Vec<String> {
@@ -186,102 +264,208 @@ fn told(mut all: Vec<&'static str>) -> Vec<String> {
     all.into_iter().map(str::to_owned).collect()
 }
 
-fn of_run(run: &Part, places: &Places, ground: &Ground) -> Vec<&'static str> {
-    let mut words = &run.words[..];
-    if RAISE.contains(&name(&words[0].text)) {
-        let program = words[1..]
-            .iter()
-            .position(|word| !word.text.starts_with('-') && !word.text.contains('='));
-        words = program.map_or(&[], |at| &words[at + 1..]);
+struct Look<'a> {
+    places: &'a Places,
+    ground: &'a Ground,
+    own: Vec<PathBuf>,
+    /// What a variable of the command leads to.
+    filled: Option<&'static str>,
+}
+
+impl Look<'_> {
+    fn at(&self, path: &Path) -> Option<&'static str> {
+        at(path, &self.ground.home, &self.own)
     }
-    let Some((program, args)) = words.split_first() else {
-        return vec![];
-    };
-    let has = |options: &[&str]| args.iter().any(|word| options.contains(&word.text.as_str()));
-    let leads = |text: &str| leads(text, places, &ground.home);
-    match name(&program.text) {
-        "crontab" => (!has(&["-l", "-r"])).then_some(TIMES).into_iter().collect(),
-        "systemctl" if has(&["enable", "reenable", "preset", "add-wants", "link"]) => {
-            vec![if has(&["--user"]) { LOGIN } else { START }]
+
+    fn of_run(&self, run: &Part) -> Vec<&'static str> {
+        let (program, args) = (&run.words[0], &run.words[1..]);
+        let has = |options: &[&str]| args.iter().any(|word| options.contains(&word.text.as_str()));
+        match name(&program.text) {
+            program if RAISERS.contains(&program) => vec![],
+            "gsettings" | "dconf" if has(&["set", "write"]) => {
+                let runs = |word: &Word| SETTINGS_RUN.iter().any(|name| word.text.contains(name));
+                args.iter().any(runs).then_some(PRESS).into_iter().collect()
+            }
+            "crontab" => (!has(&["-l", "-r"])).then_some(TIMES).into_iter().collect(),
+            "systemctl" if has(&["enable", "reenable", "preset", "add-wants", "link"]) => {
+                vec![if has(&["--user"]) { LOGIN } else { START }]
+            }
+            "git" if has(&["config"]) && !has(&["--get", "--get-all", "--list", "-l", "get", "list"]) => {
+                let runs = |word: &Word| {
+                    let word = word.text.to_lowercase();
+                    GIT_RUNS.iter().any(|setting| word.contains(setting))
+                };
+                (args.len() > 2 && args.iter().any(runs))
+                    .then_some(GIT)
+                    .into_iter()
+                    .collect()
+            }
+            "sed"
+                if !args
+                    .iter()
+                    .any(|word| word.text.starts_with("-i") || word.text.starts_with("--in-place")) =>
+            {
+                vec![]
+            }
+            "sort"
+                if !args
+                    .iter()
+                    .any(|word| word.text.starts_with("-o") || word.text.starts_with("--output")) =>
+            {
+                vec![]
+            }
+            program if HARMLESS.contains(&program) => vec![],
+            // Only what stands in its arguments, and not the file that it runs now.
+            program if SHELLS.contains(&program) && !has(&["-c"]) => vec![],
+            program if COPY.contains(&program) => self.copied(args),
+            program => {
+                let fed = run.fed.iter().filter(|_| interprets(program));
+                args.iter().chain(fed).filter_map(|word| self.writes(word)).collect()
+            }
         }
-        "git" if has(&["config"]) && !has(&["--get", "--get-all", "--list", "-l", "get", "list"]) => {
-            let runs = |word: &Word| {
-                let word = word.text.to_lowercase();
-                GIT_RUNS.iter().any(|setting| word.contains(setting))
+    }
+
+    fn copied(&self, args: &[Word]) -> Vec<&'static str> {
+        let (places, ground) = (self.places, self.ground);
+        let mut to = None;
+        let mut from = vec![];
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            let text = word.text.as_str();
+            if text == "-t" || text == "--target-directory" {
+                to = words.next();
+            } else if let Some(folder) = text.strip_prefix("--target-directory=") {
+                to = Some(word);
+                from.retain(|w: &&Word| w.text != folder);
+            } else if !text.starts_with('-') {
+                from.push(word);
+            }
+        }
+        let to = to.or_else(|| from.pop());
+        let mut all: Vec<_> = to.and_then(|to| self.writes(to)).into_iter().collect();
+        let names = from.iter().filter_map(|word| {
+            let below = format!(
+                "{}/{}",
+                to?.text.trim_end_matches('/'),
+                name(word.text.trim_end_matches('/'))
+            );
+            let below = from_home(&below, &ground.home);
+            let folders = places.all.iter().filter(|_| below.is_relative());
+            let all = folders.map(|folder| folder.join(&below)).chain([below.clone()]);
+            all.filter(|path| path.is_absolute()).find_map(|path| self.at(&path))
+        });
+        all.extend(names);
+        if from.iter().any(|word| takes_own(word, places, ground)) {
+            all.push(COPIES);
+        }
+        all
+    }
+
+    /// Where a word leads that names what is written.
+    fn writes(&self, word: &Word) -> Option<&'static str> {
+        self.leads(word).or(self.filled.filter(|_| word.open || word.glob))
+    }
+
+    fn leads(&self, word: &Word) -> Option<&'static str> {
+        let all = if word.open {
+            expanded(&word.text)
+        } else {
+            vec![word.text.clone()]
+        };
+        all.iter()
+            .find_map(|text| if word.glob { self.fits(text) } else { None }.or_else(|| self.names(text)))
+    }
+
+    fn names(&self, word: &str) -> Option<&'static str> {
+        let path = from_home(word, &self.ground.home);
+        if path.is_absolute() {
+            return self.at(&path);
+        }
+        let below = self.places.all.iter().find_map(|folder| self.at(&folder.join(&path)));
+        below.or_else(|| names(word, PLACES)).or_else(|| {
+            let named = |folder: &PathBuf| {
+                let short = folder
+                    .strip_prefix(&self.ground.home)
+                    .map(|below| format!("~/{}/", below.display()));
+                word.contains(&format!("{}/", folder.display())) || short.is_ok_and(|short| word.contains(&short))
             };
-            (args.len() > 2 && args.iter().any(runs))
-                .then_some(GIT)
-                .into_iter()
-                .collect()
-        }
-        "sed"
-            if !args
-                .iter()
-                .any(|word| word.text.starts_with("-i") || word.text.starts_with("--in-place")) =>
-        {
-            vec![]
-        }
-        "sort"
-            if !args
-                .iter()
-                .any(|word| word.text.starts_with("-o") || word.text.starts_with("--output")) =>
-        {
-            vec![]
-        }
-        program if HARMLESS.contains(&program) => vec![],
-        // Only what stands in its arguments, and not the file that it runs now.
-        program if SHELLS.contains(&program) && !has(&["-c"]) => vec![],
-        program if COPY.contains(&program) => copied(args, places, ground),
-        program => {
-            let fed = run.fed.iter().filter(|_| interprets(program));
-            args.iter().chain(fed).filter_map(|word| leads(&word.text)).collect()
-        }
+            self.own.iter().any(named).then_some(COMMAND)
+        })
+    }
+
+    fn fits(&self, pattern: &str) -> Option<&'static str> {
+        let path = from_home(pattern, &self.ground.home);
+        let folders = self.places.all.iter().map(|folder| folder.join(&path));
+        let all: Vec<_> = if path.is_absolute() {
+            vec![path]
+        } else {
+            folders.collect()
+        };
+        let text = |part: std::path::Component| part.as_os_str().to_string_lossy().into_owned();
+        let found = |wanted: &str| {
+            let place = self.ground.home.join(wanted);
+            let place: Vec<_> = place.components().map(text).collect();
+            all.iter().any(|path| {
+                let path: Vec<_> = path.components().map(text).collect();
+                let long = if wanted.ends_with('/') {
+                    path.len() > place.len()
+                } else {
+                    path.len() == place.len()
+                };
+                long && path.iter().zip(&place).all(|(pattern, name)| fits(pattern, name))
+            })
+        };
+        PLACES.iter().find(|(wanted, _)| found(wanted)).map(|(_, says)| *says)
     }
 }
 
-fn copied(args: &[Word], places: &Places, ground: &Ground) -> Vec<&'static str> {
-    let mut to = None;
-    let mut from = vec![];
-    let mut words = args.iter();
-    while let Some(word) = words.next() {
-        let text = word.text.as_str();
-        if text == "-t" || text == "--target-directory" {
-            to = words.next();
-        } else if let Some(folder) = text.strip_prefix("--target-directory=") {
-            to = Some(word);
-            from.retain(|w: &&Word| w.text != folder);
-        } else if !text.starts_with('-') {
-            from.push(word);
+/// `a{b,c}` as the shell writes it out.
+fn expanded(text: &str) -> Vec<String> {
+    let mut done = vec![];
+    let mut open = vec![text.to_owned()];
+    while let Some(text) = open.pop() {
+        if done.len() + open.len() >= BRACES {
+            break;
+        }
+        // The innermost one, so that none is cut in two.
+        let inner = text.match_indices('{').rev().find_map(|(from, _)| {
+            let to = from + text[from..].find('}')?;
+            text[from + 1..to].contains(',').then_some((from, to))
+        });
+        match inner {
+            Some((from, to)) => {
+                let parts = text[from + 1..to].split(',');
+                open.extend(parts.map(|part| format!("{}{part}{}", &text[..from], &text[to + 1..])));
+            }
+            None => done.push(text),
         }
     }
-    let to = to.or_else(|| from.pop());
-    let mut all: Vec<_> = to
-        .and_then(|to| leads(&to.text, places, &ground.home))
-        .into_iter()
-        .collect();
-    let names = from.iter().filter_map(|word| {
-        let below = format!(
-            "{}/{}",
-            to?.text.trim_end_matches('/'),
-            name(word.text.trim_end_matches('/'))
-        );
-        let below = from_home(&below, &ground.home);
-        let folders = places.all.iter().filter(|_| below.is_relative());
-        let all = folders.map(|folder| folder.join(&below)).chain([below.clone()]);
-        all.filter(|path| path.is_absolute())
-            .find_map(|path| at(&path, &ground.home))
-    });
-    all.extend(names);
-    if from.iter().any(|word| takes_own(word, places, ground)) {
-        all.push(COPIES);
-    }
-    all
+    done
+}
+
+/// Where the user's own programs are looked for.
+fn own_folders(ground: &Ground) -> Vec<PathBuf> {
+    let around = &ground.around;
+    let own = around
+        .folders
+        .iter()
+        .filter(|folder| !around.kept_folders.contains(folder));
+    let own = own.cloned().chain([ground.home.join("bin")]);
+    own.flat_map(|folder| [folder.canonicalize().ok(), Some(folder)])
+        .flatten()
+        .collect()
 }
 
 /// It names a folder above one of the assistant's, or stands for several of which that can be one.
 fn takes_own(word: &Word, places: &Places, ground: &Ground) -> bool {
     if word.open {
-        return false;
+        let all = expanded(&word.text);
+        let plain = |text: String| Word {
+            text,
+            open: false,
+            glob: word.glob,
+        };
+        return all.len() > 1 && all.into_iter().any(|text| takes_own(&plain(text), places, ground));
     }
     let path = from_home(&word.text, &ground.home);
     let all = places.all.iter().map(|folder| folder.join(&path));
@@ -296,7 +480,8 @@ fn takes_own(word: &Word, places: &Places, ground: &Ground) -> bool {
             .all(|(a, b)| fits(&a.as_os_str().to_string_lossy(), &b.as_os_str().to_string_lossy()))
     };
     let own = ground.writable.iter().filter(|own| !own.starts_with(&ground.talk));
-    own.into_iter().any(|own| all.iter().any(|path| holds(path, own)))
+    let talks = [ground.talks().to_owned()];
+    own.chain(&talks).any(|own| all.iter().any(|path| holds(path, own)))
 }
 
 /// Whether a pattern of a shell can stand for this name. A set in brackets counts as any letter.
@@ -336,17 +521,11 @@ fn fits(pattern: &str, name: &str) -> bool {
     reach[name.len()]
 }
 
-fn leads(word: &str, places: &Places, home: &Path) -> Option<&'static str> {
-    let path = from_home(word, home);
-    if path.is_absolute() {
-        return at(&path, home);
-    }
-    let below = places.all.iter().find_map(|folder| at(&folder.join(&path), home));
-    below.or_else(|| names(word, PLACES))
-}
-
 /// A copy of such a file in another folder of the user is only a copy. The homes of others are not known here.
-fn at(path: &Path, home: &Path) -> Option<&'static str> {
+fn at(path: &Path, home: &Path, own: &[PathBuf]) -> Option<&'static str> {
+    if own.iter().any(|folder| path != folder && path.starts_with(folder)) {
+        return Some(COMMAND);
+    }
     let text = path.to_string_lossy();
     if !path.starts_with(home) {
         return names(&text, PLACES);
@@ -407,7 +586,7 @@ mod tests {
     }
 
     fn said(text: &str) -> Vec<String> {
-        of_command(&read(text), None, &ground("/home/u"))
+        of_command(text, &read(text), None, &ground("/home/u"))
     }
 
     #[test]
@@ -476,12 +655,16 @@ mod tests {
         for (file, says) in [
             (".profile", TERMINAL),
             ("dotfiles/shell", TERMINAL),
-            ("dotfiles/hypr/hyprland.conf", LOGIN),
+            ("dotfiles/hypr/hyprland.conf", HYPRLAND),
             (".config/systemd/user/x.service", LOGIN),
             (".ssh/authorized_keys", KEYS),
             ("project/.git/hooks/pre-commit", GIT),
         ] {
-            assert_eq!(of_change(&at(file), &at("")), [says], "{file}");
+            assert_eq!(
+                of_change(&at(file), &ground(at("").to_str().unwrap())),
+                [says],
+                "{file}"
+            );
         }
         for file in [
             "dotfiles/other",
@@ -490,7 +673,11 @@ mod tests {
             ".config/mpv/mpv.conf",
             "authorized_keys",
         ] {
-            assert_eq!(of_change(&at(file), &at("")), [""; 0], "{file}");
+            assert_eq!(
+                of_change(&at(file), &ground(at("").to_str().unwrap())),
+                [""; 0],
+                "{file}"
+            );
         }
     }
 

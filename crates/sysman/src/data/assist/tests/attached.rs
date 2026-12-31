@@ -84,10 +84,7 @@ fn a_picture_that_the_agent_refuses_does_not_cost_the_message() {
     scene.assist.say_with(&draft.text, draft.attached).unwrap();
     scene.until(|a| idle(a) && a.items().len() > items + 1);
     let said = scene.said();
-    assert!(
-        said.contains("what is this?") && said.contains("app.log"),
-        "{said}"
-    );
+    assert!(said.contains("what is this?") && said.contains("app.log"), "{said}");
     assert!(
         said.contains("The command ended well."),
         "what sysman had to tell is not lost either"

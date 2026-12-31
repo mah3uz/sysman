@@ -1,4 +1,5 @@
-use super::rights::name;
+use super::programs::{RAISERS, SCRIPTS, SHELLS, interprets, is_quiet, looks_run, takes_texts};
+use super::rights::{self, name};
 
 const DEEPEST: usize = 8;
 const KEYWORDS: &[&str] = &[
@@ -24,6 +25,11 @@ const WRAPPERS: &[(&str, &str, usize)] = &[
     ("chrt", "", 1),
     ("taskset", "", 1),
     ("unshare", "", 0),
+    ("sudo", "ugpChrtTUDR", 0),
+    ("sudo-rs", "ugpDR", 0),
+    ("doas", "uC", 0),
+    ("pkexec", "", 0),
+    ("run0", "ugD", 0),
 ];
 const LONG_WITHOUT_VALUE: &[&str] = &[
     "--",
@@ -35,10 +41,30 @@ const LONG_WITHOUT_VALUE: &[&str] = &[
     "--no-run-if-empty",
     "--wait",
     "--fork",
+    "--non-interactive",
+    "--preserve-env",
+    "--set-home",
+    "--stdin",
+];
+const LONG_WITH_VALUE: &[&str] = &[
+    "--user",
+    "--group",
+    "--host",
+    "--prompt",
+    "--setenv",
+    "--unit",
+    "--property",
 ];
 /// They read what they are given as commands.
 const READ_AGAIN: &[&str] = &["eval", "trap", "watch"];
-pub(super) const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish"];
+/// With `-c` they are given a text that a shell reads.
+const TOLD_COMMANDS: &[&str] = &["su", "runuser", "script"];
+/// The value of an option with such a name is a command.
+const NAMES_A_COMMAND: &[&str] = &[
+    "program", "command", "exec", "askpass", "rsh", "action", "pager", "editor",
+];
+/// They work out what is in a variable, and then a command in it runs.
+const COUNTS: &[&str] = &["[[", "let", "declare", "typeset", "local", "unset", "read", "wait"];
 /// With another value, programs or their files come from other places.
 const LEADS: &[&str] = &[
     "PATH",
@@ -72,6 +98,10 @@ pub(super) struct Part {
     pub words: Vec<Word>,
     /// The text that stands in the command for it to read.
     pub fed: Option<Word>,
+    /// It reads what the one before it prints.
+    piped: bool,
+    /// Another program is given these words as a text and may start them.
+    pub maybe: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,17 +123,28 @@ pub(super) struct Script {
     pub runs: Vec<Part>,
     /// The files that `>` leads to.
     pub writes: Vec<Word>,
+    /// The files that `<` leads to.
+    pub reads: Vec<Word>,
+    /// What each variable is set to.
+    pub sets: Vec<(String, Word)>,
     pub syntax: Syntax,
     /// It holds something that can't be followed here.
     pub unclear: bool,
     pub loops: bool,
     /// Something in it runs in a folder that can't be told.
     pub moves: bool,
+    /// It works out what is in a variable.
+    counts: bool,
+    piped: bool,
+    maybe: bool,
 }
 
 pub(super) fn read(text: &str) -> Script {
     let mut script = Script::default();
     script.take(text, 0);
+    let holds_code = |word: &Word| word.text.contains("$(") || word.text.contains('`');
+    let words = script.parts.iter().flat_map(|part| part.words.iter().chain(&part.fed));
+    script.unclear |= script.counts && words.into_iter().any(holds_code);
     script
 }
 
@@ -117,8 +158,11 @@ impl Script {
         reader.list(false);
         self.syntax = self.syntax.max(reader.syntax);
         self.unclear |= reader.unclear;
+        self.counts |= reader.counts;
         self.writes.extend(reader.writes);
+        self.reads.extend(reader.reads);
         for part in reader.parts {
+            self.piped = part.piped;
             self.start(&part.words, part.fed.as_ref(), depth, false);
             self.parts.push(part);
         }
@@ -133,8 +177,12 @@ impl Script {
         loop {
             while let Some(word) = words.first() {
                 self.loops |= LOOPS.contains(&word.text.as_str());
-                if !KEYWORDS.contains(&word.text.as_str()) && !self.sets(word) {
-                    break;
+                if !KEYWORDS.contains(&word.text.as_str()) {
+                    if !self.sets(word) {
+                        break;
+                    }
+                    let value = word.text.split_once('=').map_or("", |(_, value)| value);
+                    self.in_text(value, depth);
                 }
                 words = &words[1..];
             }
@@ -152,7 +200,17 @@ impl Script {
                 if program == "command" && args.first().is_some_and(names_only) {
                     return;
                 }
+                let raises = RAISERS.contains(&program);
+                if raises {
+                    self.push(&words[..1], fed);
+                }
                 let rest = self.options(program, args, valued);
+                if raises {
+                    let options = &args[..args.len() - rest.len()];
+                    if self.starts_nothing(program, options, valued, rest.is_empty()) {
+                        return;
+                    }
+                }
                 let rest = rest.get(before..).unwrap_or_default();
                 if rest.is_empty() {
                     self.unclear |= given;
@@ -182,16 +240,127 @@ impl Script {
                     args.iter().for_each(|word| _ = self.sets(word));
                 }
                 "function" | "coproc" | "parallel" | "alias" | "enable" => self.unclear = true,
+                "hash" => self.unclear |= args.iter().any(|word| word.text.starts_with("-p")),
                 "pushd" | "popd" => self.moves = true,
                 "find" | "fd" | "fdfind" => self.each_found(args, depth),
                 _ => {}
             }
-            self.runs.push(Part {
-                words: words.to_vec(),
-                fed: fed.cloned(),
-            });
+            let checks = ["test", "[", "printf"].contains(&program) && args.iter().any(|word| word.text == "-v");
+            self.counts |= checks || COUNTS.contains(&program);
+            self.unclear |= program == "su"
+                && !args.iter().any(|word| {
+                    word.text.starts_with('-') && (word.text.ends_with('c') || word.text.contains("command"))
+                });
+            self.push(words, fed);
+            self.told(program, args, fed, depth, given);
             return;
         }
+    }
+
+    fn push(&mut self, words: &[Word], fed: Option<&Word>) {
+        self.runs.push(Part {
+            words: words.to_vec(),
+            fed: fed.cloned(),
+            piped: self.piped,
+            maybe: self.maybe,
+        });
+    }
+
+    /// It only lists what is allowed or opens a file. Without a program it can also be a shell that does what it reads.
+    fn starts_nothing(&mut self, program: &str, options: &[Word], valued: &str, alone: bool) -> bool {
+        let letters: String = options
+            .iter()
+            .filter(|word| word.text.starts_with('-') && !word.text.starts_with("--"))
+            .flat_map(|word| word.text[1..].chars().take_while(|c| !valued.contains(*c)))
+            .collect();
+        let long = |names: &[&str]| options.iter().any(|word| names.contains(&word.text.as_str()));
+        let login = letters.contains('i') || long(&["--login"]);
+        self.moves |= login;
+        let shell = login || letters.contains('s') || long(&["--shell"]) || ["pkexec", "run0"].contains(&program);
+        self.unclear |= alone && shell;
+        program.starts_with("sudo") && (letters.contains(['e', 'l']) || long(&["--edit", "--list"]))
+    }
+
+    /// Another program that is given a program or a text with a command in it may start that.
+    fn told(&mut self, program: &str, args: &[Word], fed: Option<&Word>, depth: usize, given: bool) {
+        if ["find", "fd", "fdfind"].contains(&program) {
+            return;
+        }
+        let mut words = args.iter().enumerate();
+        while let Some((at, word)) = words.next() {
+            let text = word.text.as_str();
+            let (option, value) = text.split_once('=').unwrap_or((text, ""));
+            let code = if TOLD_COMMANDS.contains(&program)
+                && !text.starts_with("--")
+                && text.starts_with('-')
+                && text.ends_with('c')
+                || text.starts_with("--")
+                    && !text.starts_with("--no-")
+                    && option.split('-').any(|part| NAMES_A_COMMAND.contains(&part))
+            {
+                if value.is_empty() {
+                    words.next().map(|(_, next)| next.clone())
+                } else {
+                    let value = value.strip_prefix("exec=").unwrap_or(value).to_owned();
+                    Some(Word { text: value, ..*word })
+                }
+            } else {
+                None
+            };
+            if let Some(code) = code {
+                self.unclear |= code.open || code.glob;
+                self.take(&code.text, depth + 1);
+                continue;
+            }
+            if program == "git" && ["-m", "--message"].contains(&text) {
+                words.next();
+                continue;
+            }
+            let plain = !text.contains('/') || text.starts_with('/');
+            let starts = plain && !is_quiet(program) && !interprets(program);
+            if starts && (looks_run(name(text)) || RAISERS.contains(&name(text))) {
+                if at + 1 < args.len() {
+                    self.start(&args[at..], fed, depth + 1, given);
+                } else {
+                    self.unclear |= self.piped || given || fed.is_some();
+                }
+                break;
+            }
+            if takes_texts(program) {
+                self.in_text(text, depth);
+            }
+        }
+    }
+
+    /// As in `awk 'BEGIN { system("sh x.sh") }'`.
+    fn in_text(&mut self, text: &str, depth: usize) {
+        if !text.contains(char::is_whitespace) {
+            return;
+        }
+        let before = std::mem::replace(&mut self.maybe, true);
+        let text = text
+            .replace("['", " ")
+            .replace("[\"", " ")
+            .replace(['=', ',', '!'], " ");
+        for words in rights::parts(&text) {
+            let Some(at) = words.iter().position(|word| looks_run(name(word))) else {
+                continue;
+            };
+            let is_file = |word: &String| {
+                let end = word.rsplit_once('.').is_some_and(|(_, end)| SCRIPTS.contains(&end));
+                end || word.contains(['/', '*', '?', '$'])
+            };
+            if words[at + 1..].iter().any(is_file) {
+                let word = |text: &String| Word {
+                    open: text.replace("$HOME", "").contains('$'),
+                    glob: text.contains(['*', '?', '[']),
+                    text: text.clone(),
+                };
+                let words: Vec<_> = words[at..].iter().map(word).collect();
+                self.start(&words, None, depth + 1, false);
+            }
+        }
+        self.maybe = before;
     }
 
     fn sets(&mut self, word: &Word) -> bool {
@@ -212,6 +381,11 @@ impl Script {
         self.unclear |= ["HOME", "CDPATH"].contains(&name)
             || LEADS.contains(&name) && (word.open || word.glob)
             || name == "PATH" && !value.split(':').all(clear);
+        let value = Word {
+            text: value.to_owned(),
+            ..*word
+        };
+        self.sets.push((name.to_owned(), value));
         true
     }
 
@@ -227,7 +401,11 @@ impl Script {
                 break;
             }
             if text.starts_with("--") {
-                let moves = ["--chdir", "--split-string", "--replace"];
+                if LONG_WITH_VALUE.contains(&text) {
+                    words = words.get(1..).unwrap_or_default();
+                    continue;
+                }
+                let moves = ["--chdir", "--chroot", "--split-string", "--replace"];
                 self.unclear |= moves.iter().any(|option| text.starts_with(option))
                     || !text.contains('=') && !LONG_WITHOUT_VALUE.contains(&text);
                 continue;
@@ -244,7 +422,9 @@ impl Script {
             } else {
                 attached
             };
-            self.unclear |= program == "env" && "CS".contains(option) || option == 'I' && value != "{}";
+            self.unclear |= program == "env" && "CS".contains(option)
+                || RAISERS.contains(&program) && "DR".contains(option)
+                || option == 'I' && value != "{}";
         }
         words
     }
@@ -314,6 +494,8 @@ struct Reader {
     depth: usize,
     parts: Vec<Part>,
     writes: Vec<Word>,
+    reads: Vec<Word>,
+    counts: bool,
     syntax: Syntax,
     unclear: bool,
     /// From this end of a line to the end of the text that a command there reads.
@@ -375,8 +557,11 @@ impl Reader {
                     end(self, &mut part);
                     self.uses(Syntax::Joined);
                     self.at += 1;
-                    if !self.eat('|') && self.eat('&') {
-                        self.uses(Syntax::Full);
+                    if !self.eat('|') {
+                        part.piped = true;
+                        if self.eat('&') {
+                            self.uses(Syntax::Full);
+                        }
                     }
                 }
                 '&' => {
@@ -547,6 +732,7 @@ impl Reader {
                     }
                 }
                 let inner: String = self.text[from + 1..self.at].iter().collect();
+                self.counts |= inner.contains(['[', ':']);
                 self.unclear |= deep != 0 || inner.contains("$(") || inner.contains('`');
                 match inner.strip_suffix('}') {
                     Some(name) if known(name) => word.text.push_str(&format!("${name}")),
@@ -647,6 +833,7 @@ impl Reader {
             }
         }
         let inner: String = self.text[from..self.at].iter().collect();
+        self.counts |= inner.contains(|c: char| c.is_alphabetic() || c == '$');
         self.unclear |= deep != 0 || !inner.ends_with("))") || inner.contains("$(") || inner.contains('`');
     }
 
@@ -685,7 +872,11 @@ impl Reader {
         } else {
             Syntax::Full
         });
-        if !reads && !harmless {
+        if reads {
+            if !same {
+                self.reads.push(to);
+            }
+        } else if !harmless {
             self.writes.push(to);
         }
     }

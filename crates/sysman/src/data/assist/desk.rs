@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::card::{Act, Card, FileChange, Ground, What, card, still_as_shown};
 use super::own::{self, OwnFiles};
@@ -20,6 +20,8 @@ const TEXT_AT_ONCE: usize = 64 * 1024;
 const DETAIL_BYTES: usize = 64 * 1024;
 const STEP_BYTES: usize = 128 * 1024;
 const OPEN_CARDS: usize = 5;
+const TICK: Duration = Duration::from_millis(20);
+const CHECK_TAKES: Duration = Duration::from_secs(20);
 const OPEN_BYTES: usize = 8 << 20;
 
 /// Something that the assistant does by itself, as it tells it. Without passwords.
@@ -218,6 +220,7 @@ pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
         open: HashMap::new(),
         done: vec![],
         runs: 0,
+        one: Arc::default(),
         over: false,
         paragraph: 0,
         masker: Masker::default(),
@@ -262,6 +265,8 @@ pub(super) enum In {
     Made(Box<Card>, Option<Act>, String),
     /// A command that was allowed has ended or did not start.
     Over(u64, Outcome),
+    /// By the number and the mark of what was allowed: the files that were changed, and why no more were.
+    Changed(u64, u64, Vec<String>, Option<&'static str>),
     /// No more events come.
     Last,
 }
@@ -337,6 +342,8 @@ struct Desk {
     /// By the number of the card and the mark of what was done.
     done: Vec<(u64, u64)>,
     runs: usize,
+    /// Two changes at once could meet at one file.
+    one: Arc<Mutex<()>>,
     over: bool,
     paragraph: u64,
     masker: Masker,
@@ -366,6 +373,14 @@ impl Desk {
                     self.compare();
                 }
                 return Some(News::Done(id, outcome));
+            }
+            In::Changed(id, mark, changed, why) => {
+                self.runs -= 1;
+                if why.is_none() {
+                    self.done.push((id, mark));
+                    self.compare();
+                }
+                return Some(News::Changed(id, changed, why));
             }
             In::Last => {
                 self.over = true;
@@ -400,7 +415,8 @@ impl Desk {
             Event::Taken(id) => {
                 let opened = self.open.remove(&id);
                 self.news.send(News::Taken(id)).ok()?;
-                self.carry_out(id, opened?.act?)?
+                self.carry_out(id, opened?.act?);
+                return None;
             }
             Event::RefusedForGood(step) => News::Refused(Notice {
                 details: Some(masked(&short(
@@ -423,7 +439,7 @@ impl Desk {
             return None;
         }
         let same = |open: &Opened| match (&open.act, &act) {
-            (Some(one), Some(other)) => one == other,
+            (Some(one), Some(other)) => one.is_same(other),
             (None, None) => open.what == card.what,
             _ => false,
         };
@@ -469,54 +485,85 @@ impl Desk {
         }
     }
 
-    fn carry_out(&mut self, id: u64, act: Act) -> Option<News> {
+    /// On a thread of its own, as a look at a file can take for ever where its disk is gone.
+    fn carry_out(&mut self, id: u64, act: Act) {
         let mark = act.mark();
+        self.runs += 1;
+        let (stops, inbox, ground) = (self.stops.clone(), self.inbox.clone(), self.ground.clone());
         match act {
-            Act::Command { command, reach, blind } => {
-                let same = still_as_shown(&command, &self.ground);
-                let why = if self.stops.has(id) {
-                    Some("it was stopped before that")
-                } else if !same {
-                    Some("the files that it uses are not the same any more")
-                } else {
-                    None
-                };
-                if let Some(why) = why {
-                    return Some(News::Done(id, Outcome::not_started(why)));
-                }
+            Act::Command {
+                command,
+                reach,
+                blind,
+                starts,
+            } => {
                 self.done.push((id, mark));
                 self.compare();
-                self.runs += 1;
-                let inbox = self.inbox.clone();
-                let done = move |outcome| _ = inbox.send(In::Over(id, Outcome { blind, ..outcome }));
-                let running = run::start(&command, reach, &self.ground.around, self.ground.longest, done)?;
-                if self.stops.has(id) {
-                    running.stop();
-                }
-                Some(News::Running(id, running))
+                let news = self.news.clone();
+                thread::spawn(move || {
+                    let over = move |outcome| _ = inbox.send(In::Over(id, Outcome { blind, ..outcome }));
+                    let (checked, around) = (command.clone(), ground.clone());
+                    let same = in_time(&stops, id, move || still_as_shown(&checked, &starts, &around));
+                    let why = match same {
+                        _ if stops.has(id) => "it was stopped before that",
+                        Some(true) => {
+                            let running = run::start(&command, reach, &ground.around, ground.longest, over);
+                            if let Some(running) = running {
+                                if stops.has(id) {
+                                    running.stop();
+                                }
+                                news.send(News::Running(id, running)).ok();
+                            }
+                            return;
+                        }
+                        Some(false) => "the files that it uses are not the same any more",
+                        None => "the files that it uses could not be read",
+                    };
+                    over(Outcome::not_started(why));
+                });
             }
             Act::Files(edits) => {
-                let mut changed = vec![];
-                let mut why = edits.iter().find_map(|edit| edit.check().err());
-                for edit in edits.iter().take_while(|_| why.is_none()) {
-                    if self.stops.has(id) {
-                        why = Some("It was stopped before that.");
-                        break;
-                    }
-                    match edit.apply() {
-                        Ok(()) => changed.push(edit.path.to_string_lossy().into_owned()),
-                        Err(e) => {
-                            why = Some(e);
+                let one = self.one.clone();
+                thread::spawn(move || {
+                    let _one = one.lock().unwrap_or_else(PoisonError::into_inner);
+                    let edits = Arc::new(edits);
+                    let all = edits.clone();
+                    let checked = in_time(&stops, id, move || all.iter().find_map(|edit| edit.check().err()));
+                    let mut why = checked.unwrap_or(Some("It could not be read."));
+                    let mut changed = vec![];
+                    for edit in edits.iter() {
+                        if stops.has(id) {
+                            why = Some("It was stopped before that.");
+                        }
+                        if why.is_some() {
                             break;
                         }
+                        match edit.apply() {
+                            Ok(()) => changed.push(edit.path.to_string_lossy().into_owned()),
+                            Err(e) => why = Some(e),
+                        }
                     }
-                }
-                if why.is_none() {
-                    self.done.push((id, mark));
-                    self.compare();
-                }
-                Some(News::Changed(id, changed, why))
+                    inbox.send(In::Changed(id, mark, changed, why)).ok();
+                });
             }
+        }
+    }
+}
+
+/// `None` when it was stopped or takes too long. What `work` finds out after that is worth nothing.
+pub(super) fn in_time<T: Send + 'static>(
+    stops: &Stops,
+    id: u64,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, done) = mpsc::channel();
+    thread::spawn(move || tx.send(work()));
+    let start = Instant::now();
+    loop {
+        match done.recv_timeout(TICK) {
+            Ok(found) => return Some(found),
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < CHECK_TAKES && !stops.has(id) => {}
+            Err(_) => return None,
         }
     }
 }

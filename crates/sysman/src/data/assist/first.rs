@@ -20,8 +20,9 @@ sysman shows it to the user. You are always told no at once, because sysman does
 it, you get the result in the next message. So after a no, stop and wait, and do not try it another way.
 - Ask one thing at a time. More than five open questions, or the same one twice, are refused without being shown.
 - Commands start in an empty folder: use full paths. Commands that use files you wrote are not run.
-- When something needs administrator rights, ask for the command with sudo in front. The user runs it in a terminal. \
-Never ask for a password.";
+- When something needs administrator rights, ask for one plain command that starts with sudo and shows by itself all \
+that it does. The user runs it in a terminal. Never put sudo in front of a script, a download or anything else that the \
+request does not show. Never ask for a password.";
 
 /// The first message as it would be sent, without passwords, for the user to read and change.
 pub fn first_message(question: &str, answer: &Answer) -> String {
@@ -180,6 +181,13 @@ pub(super) fn shared(name: &str, maker: Option<&str>, held: &Held) -> Vec<Shared
 mod tests {
     use super::*;
     use crate::data::cause::{Sure, Thing};
+
+    #[test]
+    fn the_agent_is_not_told_to_put_sudo_in_front_of_what_the_user_cannot_read() {
+        let about = RULES.lines().find(|line| line.contains("sudo")).unwrap();
+        assert!(about.contains("shows by itself all that it does"));
+        assert!(about.contains("Never put sudo in front of a script, a download"));
+    }
 
     #[test]
     fn what_is_sent_and_what_can_be_changed_is_said_as_it_is_on_this_kernel() {

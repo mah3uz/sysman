@@ -31,7 +31,7 @@ const RAISE: &[&str] = &[
     "varlinkctl",
 ];
 /// They ask a service of the system, which may answer with a password window.
-const ASK_SYSTEM: &[&str] = &[
+pub(super) const ASK_SYSTEM: &[&str] = &[
     "systemctl",
     "systemd-run",
     "busctl",
@@ -59,7 +59,7 @@ const ASK_SYSTEM: &[&str] = &[
     "shutdown",
 ];
 /// Only root can install with these; some ask for the password themselves.
-const PACKAGES: &[&str] = &[
+pub(super) const PACKAGES: &[&str] = &[
     "apt",
     "apt-get",
     "aptitude",
@@ -363,7 +363,7 @@ pub(super) fn looks_into_programs(script: &Script) -> bool {
     })
 }
 
-fn reads(program: &str, how: Option<&str>) -> bool {
+pub(super) fn reads(program: &str, how: Option<&str>) -> bool {
     let how = how.unwrap_or_default();
     match program {
         "rpm" => how.starts_with("-q"),

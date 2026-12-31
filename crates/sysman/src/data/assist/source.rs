@@ -3,20 +3,16 @@ use std::path::{Component, Path, PathBuf};
 
 use super::act::Command;
 use super::card::Ground;
+use super::programs::interprets;
 use super::rights::{self, name};
 use super::run;
-use super::shell::{Part, SHELLS, Script, Word};
+use super::shell::{Part, Script, Word};
 
 const WORDS_LOOKED_AT: usize = 1000;
 /// Options and variables name files behind their first letters.
 const ENDS_A_NAME: [char; 2] = ['=', ':'];
 const FOLDERS: usize = 16;
 const LONGEST_PATH: usize = libc::PATH_MAX as usize;
-/// They run what a file holds.
-const INTERPRETERS: &[&str] = &[
-    "source", ".", "perl", "ruby", "node", "nodejs", "deno", "bun", "php", "tclsh", "wish", "expect", "Rscript",
-    "pwsh", "java",
-];
 /// With `-f` and `-C` they are told of a file or a folder that says what to run.
 const TOLD_WHAT_TO_RUN: &[&str] = &["awk", "gawk", "mawk", "sed", "make", "ninja", "git"];
 /// What a process has open or runs, which can be a file that only lives in its memory.
@@ -100,12 +96,12 @@ impl Places {
 }
 
 /// Where `cd` goes with `..` in it, although a link on the way would lead a program elsewhere.
-fn without_links(path: &Path) -> PathBuf {
+pub(super) fn without_links(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         if part == Component::ParentDir {
             plain.pop();
-        } else {
+        } else if part != Component::CurDir {
             plain.push(part);
         }
     }
@@ -149,7 +145,7 @@ fn runs_unknown(run: &Part, places: &Places) -> bool {
     {
         return false;
     }
-    if args.first().is_some_and(|word| word.text == "run") {
+    if ["deno", "bun"].contains(&name) && args.first().is_some_and(|word| word.text == "run") {
         args = &args[1..];
     }
     let unknown = |word: &Word| is_open(word) || relative(word) || word.text.starts_with("/dev/");
@@ -171,7 +167,8 @@ fn words(text: &str, script: &Script) -> BTreeSet<String> {
 }
 
 fn uses_own_files(command: &Command, text: &str, words: &BTreeSet<String>, places: &Places, ground: &Ground) -> bool {
-    let written = ground.writable.iter().chain([&ground.talk]);
+    let talks = ground.talks().to_owned();
+    let written = ground.writable.iter().chain([&talks]);
     // Some systems keep the homes behind a link, and then each file has two names.
     let all: Vec<_> = written
         .flat_map(|place| [Some(place.clone()), place.canonicalize().ok()])
@@ -227,9 +224,4 @@ fn opens_process(words: &BTreeSet<String>, script: &Script, places: &Places) -> 
         path.starts_with("/dev/fd") || path.starts_with("/proc") && path.components().any(named)
     };
     paths.into_iter().any(of_a_process) || places.all.iter().any(|place| place.starts_with("/proc"))
-}
-
-pub(super) fn interprets(name: &str) -> bool {
-    let versioned = name.starts_with("python") || name.starts_with("lua");
-    versioned || SHELLS.contains(&name) || INTERPRETERS.contains(&name)
 }

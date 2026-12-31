@@ -7,6 +7,7 @@ mod first;
 mod later;
 mod own;
 mod portal;
+mod programs;
 mod rights;
 mod run;
 mod shell;
