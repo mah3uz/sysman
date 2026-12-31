@@ -161,7 +161,7 @@ function onKey(e, i) {
           :id="`panel-${current.id}`"
           role="tabpanel"
           :aria-labelledby="`tab-${current.id}`"
-          class="mt-10 grid gap-8 lg:grid-cols-[1fr_20rem] lg:items-start xl:grid-cols-[1fr_22rem]"
+          class="mt-10"
         >
           <button
             type="button"
@@ -176,7 +176,7 @@ function onKey(e, i) {
               <Shot
                 :id="current.id"
                 :key="current.id"
-                sizes="(min-width: 1024px) 860px, 100vw"
+                sizes="(min-width: 1216px) 1168px, 100vw"
                 loading="lazy"
                 :alt="current.alt"
                 class="shot h-auto w-full"
@@ -190,9 +190,9 @@ function onKey(e, i) {
             </span>
           </button>
           <Transition name="fade" mode="out-in">
-            <div :key="current.id" class="lg:pt-4">
-              <h3 class="text-2xl font-semibold tracking-tight">{{ current.title }}</h3>
-              <p class="mt-3 leading-relaxed text-muted">{{ current.text }}</p>
+            <div :key="current.id" class="mt-8 grid gap-x-10 gap-y-3 lg:min-h-24 lg:grid-cols-[20rem_1fr]">
+              <h3 class="text-2xl font-semibold tracking-tight text-balance">{{ current.title }}</h3>
+              <p class="leading-relaxed text-muted">{{ current.text }}</p>
             </div>
           </Transition>
         </div>
