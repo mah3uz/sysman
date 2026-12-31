@@ -713,6 +713,7 @@ pub mod tests {
             // a client that forgot the mount point must not silence every disk
             ("disk_space", Some(""), "is empty"),
             ("memory", Some("/"), "whole computer"),
+            ("power_loss", Some("/"), "whole computer"),
             ("custom.cpu-hot", Some("/cpu/power_w"), "watches /cpu/temp_c"),
         ] {
             let e = refusal(&quiet, ask(rule, entity, Span::Good));
@@ -736,6 +737,7 @@ pub mod tests {
             .sender()
             .send(json!({"type": "events", "t": 900.0, "events": [
                 row("alert", "a", "Alpha 2TB is failing", json!({"rule": "drive_health", "entity": "WD-A"})),
+                row("crash", "gecko", "gecko crashed (SIGSEGV)", json!({"app": "Firefox", "program": "/usr/lib/firefox/firefox"})),
                 row("port", "tcp:80:/usr/bin/web", "web opened TCP port 80 to the network", json!({"port": 80})),
             ]}))
             .unwrap();
@@ -746,9 +748,12 @@ pub mod tests {
             ("drive_health", "WD-A"),
             ("new_port", "tcp:80:/usr/bin/web"),
             ("disk_space", "/"),
+            ("app_crash", "/usr/lib/firefox/firefox"),
+            ("app_crash", "/usr/bin/web"),
         ] {
             quiet.add(ask(rule, Some(entity), Span::Good), 1000.0).unwrap();
         }
+        quiet.add(ask("power_loss", None, Span::Good), 1000.0).unwrap();
         let list = quiet.list(1000.0);
         let titles: Vec<&str> = list.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(
@@ -757,7 +762,10 @@ pub mod tests {
                 "Everything about /mnt/archive",
                 "Alpha 2TB is failing",
                 "web opened TCP port 80 to the network",
-                "/ is almost full"
+                "/ is almost full",
+                "Firefox crashed",
+                "web crashed",
+                "The computer went off without shutting down"
             ]
         );
         assert_eq!(

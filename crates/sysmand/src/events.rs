@@ -1496,14 +1496,14 @@ mod tests {
                 crate::notify::Options::no_bus(),
             )
         };
-        let sent = |handle: Handle, off: bool| {
+        let sent = |handle: Handle| {
             let (tx, rx) = std::sync::mpsc::sync_channel(4);
             let mut out = Out {
                 tx,
                 saved: State::default(),
                 said_own_only: false,
                 tell: Tell {
-                    went_off: off.then(|| WentOff {
+                    went_off: Some(WentOff {
                         handle,
                         boot: "now".into(),
                         newest: None,
@@ -1514,7 +1514,7 @@ mod tests {
                 forget: Forget::default(),
             };
             let end = Event {
-                t: 100,
+                t: unix_now() as i64,
                 kind: "boot_end".into(),
                 key: "before".into(),
                 boot_id: None,
@@ -1539,8 +1539,13 @@ mod tests {
             );
             first
         };
-        assert_eq!(sent(handle(), true)["state"][POWER_LOSS], r#"["before","now"]"#);
-        assert_eq!(sent(handle(), false)["state"].get(POWER_LOSS), None);
+        assert_eq!(sent(handle())["state"][POWER_LOSS], r#"["before","now"]"#);
+        let quiet = handle();
+        let good = schema::quiet::Span::Good;
+        quiet.quiet(crate::quiet::tests::ask("power_loss", None, good)).unwrap();
+        let row = sent(quiet);
+        assert_eq!(row["state"].get(POWER_LOSS), None);
+        assert_eq!(row["events"][0]["data"]["quiet"], true);
     }
 
     #[test]

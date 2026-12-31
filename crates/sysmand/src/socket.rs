@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(made, want);
         assert_eq!(
             ask(json!({"cmd": "quiet_list"})),
-            json!({"type": "quiet_list", "quiet": [entry]})
+            json!({"type": "quiet_list", "quiet": [entry], "app_crash": {"state": "told", "by": null, "why": null}})
         );
         for (request, says) in [
             (json!({"cmd": "quiet", "rule": "disk", "for": "good"}), "unknown rule"),
