@@ -29,7 +29,8 @@ use crate::ui::widgets::hairline_bottom;
 pub(super) use crate::ui::widgets::layout::short;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
-use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::ring::press;
+use crate::ui::widgets::rows::menu_by_key;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{State, reading, state};
 use crate::ui::widgets::text::caption;
@@ -421,7 +422,8 @@ impl Logs {
                     most,
                     cx,
                 );
-                ring(line, t.blue)
+                let said = format!("{}: {}", choice.shown, thousands(b.total().into()));
+                menu_by_key(press(line, said, t.blue))
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, e, _, cx| this.pick(&picked, named, e, cx)))
                     .context_menu(move |menu, window, cx| {

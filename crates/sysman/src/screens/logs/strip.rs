@@ -18,7 +18,8 @@ use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::range::Range;
 use crate::ui::widgets::range::{Scope, link_mark};
-use crate::ui::widgets::ring::ring;
+use crate::ui::widgets::ring::press;
+use crate::ui::widgets::rows::menu_by_key;
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::timeline::{self, Brushed, brushable};
@@ -359,7 +360,7 @@ impl Logs {
             return row.child(div().min_w_0().truncate().child(hint));
         };
         let back = |id: &'static str, to: Option<Slice>, name: String, tip: &'static str| {
-            ring(div().id(id), t.blue)
+            press(div().id(id), name.clone(), t.blue)
                 .flex_shrink_0()
                 .rounded(rem_px(3.))
                 .text_color(t.ink(t.blue))
@@ -532,13 +533,13 @@ impl Logs {
             Click::Level(_) => None,
             Click::Value(choice) => Some(choice.clone()),
         };
-        let item = ring(item, t.blue)
+        let item = press(item, format!("{name}: {}", thousands(count)), t.blue)
             .cursor_pointer()
             .hover(|d| d.bg(t.card_hover))
             .on_click(cx.listener(move |this, e, _, cx| this.click_on(&click, e, cx)));
         let logs = cx.entity().downgrade();
         match offered {
-            Some(choice) => item
+            Some(choice) => menu_by_key(item)
                 .context_menu(move |menu, window, cx| choice_menu(menu, &logs, |_| vec![choice.clone()], window, cx))
                 .into_any_element(),
             None => item.into_any_element(),

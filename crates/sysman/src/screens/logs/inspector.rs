@@ -1,7 +1,9 @@
+use crate::ui::widgets::ring::stop;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
     px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::Sizable;
 use gpui_component::input::Textarea;
 use gpui_component::menu::ContextMenuExt;
@@ -176,67 +178,71 @@ impl Logs {
         let colour = severity_colour(card.severity, t);
         let shown = self.controls.finding.as_deref() == Some(&[index]);
         Some(
-            div()
-                .id("logs-member")
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(rem_px(9.))
-                .px(rem_px(10.))
-                .py(rem_px(9.))
-                .rounded(t.card_radius)
-                .border_1()
-                .border_color(colour.opacity(0.35))
-                .bg(colour.opacity(0.08))
-                .cursor_pointer()
-                .hover(|d| d.bg(colour.opacity(0.13)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_finding(if shown { None } else { Some(vec![index]) }, cx);
-                }))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .size(rem_px(22.))
-                        .rounded(rem_px(6.))
-                        .bg(colour)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(kind_icon(card.kind)).xsmall().text_color(gpui::white())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(t.caption)
-                                .font_weight(t.weight_semibold)
-                                .line_clamp(3)
-                                .child(self.card_title(card)),
-                        )
-                        .child(
-                            self.evidence_line(card, div().child(self.evidence(card)), cx)
-                                .flex_wrap(),
-                        )
-                        .child(
-                            div()
-                                .pt(px(2.))
-                                .text_size(t.small_caption)
-                                .text_color(t.ink(t.blue))
-                                .child(if shown {
-                                    "Showing its entries · click to show all".to_string()
-                                } else if card.count > 1 {
-                                    format!("Show its {} entries", card.count)
-                                } else {
-                                    "Show it on its own".to_string()
-                                }),
-                        ),
-                )
-                .into_any_element(),
+            stop(
+                div().id("logs-member"),
+                format!("Part of a finding: {}", self.evidence(card)),
+                t.blue,
+            )
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(rem_px(9.))
+            .px(rem_px(10.))
+            .py(rem_px(9.))
+            .rounded(t.card_radius)
+            .border_1()
+            .border_color(colour.opacity(0.35))
+            .bg(colour.opacity(0.08))
+            .cursor_pointer()
+            .hover(|d| d.bg(colour.opacity(0.13)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_finding(if shown { None } else { Some(vec![index]) }, cx);
+            }))
+            .test_support()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(rem_px(22.))
+                    .rounded(rem_px(6.))
+                    .bg(colour)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(kind_icon(card.kind)).xsmall().text_color(gpui::white())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(t.caption)
+                            .font_weight(t.weight_semibold)
+                            .line_clamp(3)
+                            .child(self.card_title(card)),
+                    )
+                    .child(
+                        self.evidence_line(card, div().child(self.evidence(card)), cx)
+                            .flex_wrap(),
+                    )
+                    .child(
+                        div()
+                            .pt(px(2.))
+                            .text_size(t.small_caption)
+                            .text_color(t.ink(t.blue))
+                            .child(if shown {
+                                "Showing its entries · click to show all".to_string()
+                            } else if card.count > 1 {
+                                format!("Show its {} entries", card.count)
+                            } else {
+                                "Show it on its own".to_string()
+                            }),
+                    ),
+            )
+            .into_any_element(),
         )
     }
 

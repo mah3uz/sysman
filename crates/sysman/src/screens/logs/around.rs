@@ -1,3 +1,4 @@
+use crate::ui::widgets::ring::press;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, div, prelude::FluentBuilder, px,
@@ -324,6 +325,11 @@ impl Logs {
                     .and_then(|u| first.strip_prefix(u))
                     .unwrap_or(first)
                     .to_string();
+                let name = format!(
+                    "{}, {}: {first}",
+                    model::clock(l.stamp.t_us, "%H:%M:%S", &self.tz),
+                    l.source
+                );
                 let tip = SharedString::from(format!(
                     "{} · {}\n{}",
                     model::clock(l.stamp.t_us, "%b %-d %H:%M:%S%.6f", &self.tz),
@@ -342,7 +348,8 @@ impl Logs {
                     .text_size(t.small_caption)
                     .when(mine, |d| d.bg(t.row_selected))
                     .when(!mine, |d| {
-                        d.cursor_pointer()
+                        press(d, name, t.blue)
+                            .cursor_pointer()
                             .hover(|d| d.bg(t.card_hover))
                             .on_click(cx.listener(move |this, _, _, cx| this.select_near(key, cx)))
                     })

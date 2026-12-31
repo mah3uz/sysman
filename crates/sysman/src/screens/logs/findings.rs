@@ -1,7 +1,10 @@
+use crate::ui::widgets::ring::press;
+use crate::ui::widgets::rows::menu_by_key;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{Icon, Sizable};
@@ -84,59 +87,75 @@ impl Logs {
             n => format!("{n} findings in {}", self.scope_name()),
         };
         let more = (cards.len() > fits && !collapsed).then(|| {
-            div()
-                .id("logs-findings-more")
-                .flex_shrink_0()
-                .text_size(t.caption)
-                .text_color(t.ink(t.blue))
-                .cursor_pointer()
-                .hover(|d| d.underline())
-                .child(if self.findings_all {
-                    "Show fewer".to_string()
+            press(
+                div().id("logs-findings-more"),
+                if self.findings_all {
+                    "Show fewer findings".to_owned()
                 } else {
-                    format!("Show all {}", cards.len())
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.findings_all = !this.findings_all;
-                    cx.notify();
-                }))
-        });
-        let heading = div()
-            .id("logs-findings-heading")
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(7.))
+                    format!("Show all {} findings", cards.len())
+                },
+                t.blue,
+            )
+            .flex_shrink_0()
+            .text_size(t.caption)
+            .text_color(t.ink(t.blue))
             .cursor_pointer()
-            .child(
-                Icon::new(if collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .xsmall()
-                .text_color(t.text_tertiary),
-            )
-            .child(Icon::new(IconName::Sparkles).small().text_color(t.text_secondary))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(t.panel_title)
-                    .font_weight(t.weight_semibold)
-                    .child("Worth a look"),
-            )
-            .children(stale.then(|| spinner(cx)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(t.caption)
-                    .text_color(t.text_secondary)
-                    .font_features(t.numbers.clone())
-                    .child(caption),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.set_findings_collapsed(!collapsed, cx)));
+            .hover(|d| d.underline())
+            .child(if self.findings_all {
+                "Show fewer".to_string()
+            } else {
+                format!("Show all {}", cards.len())
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.findings_all = !this.findings_all;
+                cx.notify();
+            }))
+            .test_support()
+        });
+        let heading = press(
+            div().id("logs-findings-heading"),
+            if collapsed {
+                "Show the findings"
+            } else {
+                "Hide the findings"
+            },
+            t.blue,
+        )
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(7.))
+        .cursor_pointer()
+        .child(
+            Icon::new(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .xsmall()
+            .text_color(t.text_tertiary),
+        )
+        .child(Icon::new(IconName::Sparkles).small().text_color(t.text_secondary))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(t.panel_title)
+                .font_weight(t.weight_semibold)
+                .child("Worth a look"),
+        )
+        .children(stale.then(|| spinner(cx)))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(t.caption)
+                .text_color(t.text_secondary)
+                .font_features(t.numbers.clone())
+                .child(caption),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.set_findings_collapsed(!collapsed, cx)))
+        .test_support();
         let rest = (outside > 0 && !collapsed).then(|| {
             div()
                 .flex()
@@ -146,13 +165,13 @@ impl Logs {
                 .text_color(t.text_secondary)
                 .child(format!("{} more outside this filter", model::thousands(outside as u64)))
                 .child(
-                    div()
-                        .id("logs-findings-outside")
+                    press(div().id("logs-findings-outside"), "Clear filters", t.blue)
                         .text_color(t.ink(t.blue))
                         .cursor_pointer()
                         .hover(|d| d.underline())
                         .child("Clear filters")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx)))
+                        .test_support(),
                 )
         });
         let blank = || {
@@ -198,7 +217,7 @@ impl Logs {
                     };
                     card_box(t)
                         .id(("logs-finding", card.members[0]))
-                        .map(|d| crate::ui::widgets::ring::stop(d, evidence.clone(), t.blue))
+                        .map(|d| menu_by_key(crate::ui::widgets::ring::stop(d, evidence.clone(), t.blue)))
                         .aria_selected(selected)
                         .map(|d| {
                             if selected {

@@ -1,3 +1,4 @@
+use crate::ui::widgets::rows::menu_by_key;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -313,14 +314,18 @@ impl Logs {
                 let count = row.count.filter(|_| !waiting).map(|n| item_count(thousands(n), cx));
                 let (picked, offered) = (choice.clone(), choice.clone());
                 let hidden = row.named == Some(true);
-                value_item(format!("logs-{key}-{i}"), choice.shown, named && !hidden, hidden, cx)
-                    .children(count)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, e, _, cx| this.pick(&picked, named, e, cx)))
-                    .context_menu(move |menu, window, cx| {
-                        choice_menu(menu, &logs, |_| vec![offered.clone()], window, cx)
-                    })
-                    .into_any_element()
+                menu_by_key(value_item(
+                    format!("logs-{key}-{i}"),
+                    choice.shown,
+                    named && !hidden,
+                    hidden,
+                    cx,
+                ))
+                .children(count)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, e, _, cx| this.pick(&picked, named, e, cx)))
+                .context_menu(move |menu, window, cx| choice_menu(menu, &logs, |_| vec![offered.clone()], window, cx))
+                .into_any_element()
             })
             .collect();
         let t = theme(cx);
