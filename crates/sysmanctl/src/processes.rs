@@ -22,7 +22,7 @@ The programs running now. WORDS: each has to be in the name, command line or uni
 Example: sysmanctl processes --by memory";
 
 const LIMIT: usize = 15;
-const COMMAND_CHARS: usize = 160;
+pub const COMMAND_CHARS: usize = 160;
 const BETWEEN: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,7 +135,7 @@ fn look(proc_root: &Path) -> std::io::Result<Look> {
 }
 
 /// The command line with secrets taken out word by word, which finds more than the joined text does.
-fn command_line(raw: &str) -> String {
+pub fn command_line(raw: &str) -> String {
     let args: Vec<&str> = raw.split('\0').filter(|a| !a.is_empty()).collect();
     redact::args(&args)
 }

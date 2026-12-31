@@ -274,3 +274,30 @@ fn against_a_real_helper() {
         );
     }
 }
+
+#[test]
+fn a_short_list_says_so_and_offers_the_helper_only_where_it_would_help() {
+    let missed = |unread, hidden| Missed {
+        unread,
+        hidden,
+        ..Default::default()
+    };
+    let off = Some("The privileged helper is not running");
+    assert!(why_short(&missed(0, false), None).is_empty());
+    assert!(
+        why_short(&missed(0, false), off).is_empty(),
+        "nothing is missing, so there is nothing to switch on"
+    );
+    let short = &why_short(&missed(312, false), off)[0];
+    assert!(
+        short.helper && short.line.contains("312 programs") && short.line.contains("not running"),
+        "{short:?}"
+    );
+    let short = &why_short(&missed(1, false), None)[0];
+    assert!(short.line.starts_with("1 program could"));
+    assert!(!short.helper, "the helper already did what it can");
+    assert!(
+        !why_short(&missed(0, true), Some("off")).is_empty(),
+        "hidepid hides even their number"
+    );
+}

@@ -5,6 +5,7 @@ _sysmanctl() {
         [processes]='--by --json --limit --help'
         [services]='--failed --all --user --json --limit --help'
         [connections]='--listening --json --limit --help'
+        [files]='--deleted --json --limit --help'
         [changes]='--since --json --limit --help'
         [logs]='--similar --json --limit --help'
         [moment]='--json --limit --help'
@@ -19,7 +20,9 @@ _sysmanctl() {
     for word in "${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
         [[ -n $word && -n ${commands[$word]-} ]] && command=$word && break
     done
-    if [[ -n $command ]]; then
+    if [[ $command == files && $cur != -* ]]; then
+        compopt -o default
+    elif [[ -n $command ]]; then
         mapfile -t COMPREPLY < <(compgen -W "${commands[$command]}" -- "$cur")
     elif [[ $cur == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "$global" -- "$cur")

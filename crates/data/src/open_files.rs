@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use schema::helper::{Request, SOCKET};
 use schema::open_files::mounts::{Table, below, join};
-use schema::open_files::{self, Answer, Deleted, Dev, Holder, Missed, Place, Query};
+use schema::open_files::{self, Answer, Deleted, Dev, Entry, Holder, Kind, Missed, Place, Query, Use};
 use serde::de::DeserializeOwned;
+
+use crate::format::plural;
 
 const ROOT: &str = "/";
 const POLL: Duration = Duration::from_millis(50);
@@ -48,6 +50,114 @@ pub struct Users {
     pub mount: Option<u32>,
     /// Mounts inside the target, which must be unmounted before it.
     pub mounts_inside: Vec<PathBuf>,
+}
+
+/// One file of a process, with all it is used for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grouped {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub deleted: Option<bool>,
+    pub uses: Vec<Use>,
+    pub held: Option<u64>,
+}
+
+pub fn grouped<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<Grouped> {
+    let mut out: Vec<Grouped> = Vec::new();
+    let mut known = HashMap::new();
+    for e in entries {
+        let removed = e.deleted.is_some_and(|d| d).then_some((e.dev, e.ino));
+        let at = *known.entry((&e.path, removed)).or_insert(out.len());
+        match out.get_mut(at) {
+            Some(file) if file.uses.contains(&e.used) => {}
+            Some(file) => file.uses.push(e.used),
+            None => out.push(Grouped {
+                path: e.path.clone(),
+                kind: e.kind,
+                deleted: e.deleted,
+                uses: vec![e.used],
+                held: e.held,
+            }),
+        }
+    }
+    out
+}
+
+/// What the user works on comes first, what every program has comes last.
+pub fn rank(kind: Kind, uses: &[Use]) -> u8 {
+    let is = |used| uses.contains(&used);
+    let both = is(Use::ReadWrite);
+    match kind {
+        _ if both || is(Use::Write) => 0,
+        Kind::Folder if is(Use::Cwd) => 2,
+        _ if both || is(Use::Read) || is(Use::Handle) => 1,
+        _ if is(Use::Program) => 3,
+        _ if is(Use::Root) => 4,
+        _ => 5,
+    }
+}
+
+/// Whether a program reaches a mount only through another one, so that it does not stop this one being unmounted.
+pub fn elsewhere(entries: &[Entry], mount: Option<u32>, inside: &[PathBuf]) -> bool {
+    let through_another =
+        |e: &Entry| e.mount.is_some() && e.mount != mount && !inside.iter().any(|m| e.path.starts_with(m));
+    mount.is_some() && !entries.is_empty() && entries.iter().all(through_another)
+}
+
+pub fn headline(count: usize, drive: bool, whole: bool) -> String {
+    let it = if drive { "this drive" } else { "it" };
+    match (count, whole) {
+        (0, true) => format!("No program uses {it}"),
+        (0, false) => format!("None of the programs that could be read uses {it}"),
+        (1, true) => format!("1 program uses {it}"),
+        (n, true) => format!("{} use {it}", plural(n, "program", "programs")),
+        (n, false) => {
+            let some = plural(n, "program uses", "programs use");
+            format!("At least {some} {it}")
+        }
+    }
+}
+
+/// Everything was looked at, and nothing left out of the answer.
+pub fn whole_answer(missed: &Missed, cut: Option<u64>) -> bool {
+    *missed == Missed::default() && cut.is_none()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Short {
+    pub line: String,
+    /// The privileged helper could change it.
+    pub helper: bool,
+}
+
+/// Why a list may be short. Empty only when everything was read.
+pub fn why_short(missed: &Missed, others: Option<&str>) -> Vec<Short> {
+    let mut out = Vec::new();
+    let mut say = |line, helper| out.push(Short { line, helper });
+    let some = plural(missed.unread as usize, "program", "programs");
+    let unread = match (missed.unread, missed.hidden, others) {
+        (0, false, _) => None,
+        (_, true, _) => Some("This system hides the programs of other users, so they are missing here".into()),
+        (_, _, Some(_)) => Some(format!("{some} of the system or of other users could not be read")),
+        (_, _, None) => Some(format!("{some} could not be read, not even by the privileged helper")),
+    };
+    if let Some(line) = unread {
+        let why = others.map(|why| format!(" {why}.")).unwrap_or_default();
+        say(format!("{line}.{why}"), others.is_some());
+    }
+    if missed.unreached > 0 {
+        let left = plural(missed.unreached as usize, "program was", "programs were");
+        say(format!("It took too long, so {left} not looked at."), false);
+    }
+    if missed.unchecked > 0 {
+        let left = plural(missed.unchecked as usize, "open file", "open files");
+        let why = match others {
+            Some(_) => "only the privileged helper may look at them, or they are on a server that may not answer",
+            None => "they are on a server that may not answer",
+        };
+        say(format!("{left} could not be checked: {why}."), false);
+    }
+    out
 }
 
 pub fn open_of(pid: u32, start_time: u64, cancel: &Cancel) -> Result<Found<Answer>, String> {

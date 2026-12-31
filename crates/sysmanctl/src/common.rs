@@ -30,6 +30,7 @@ pub struct Options {
     pub all: bool,
     pub user: bool,
     pub listening: bool,
+    pub deleted: bool,
     pub here: Here,
 }
 

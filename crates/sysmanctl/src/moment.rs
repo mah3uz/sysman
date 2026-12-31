@@ -405,6 +405,7 @@ pub(crate) mod tests {
                 changes::when(options.since.as_deref().unwrap(), now, &TimeZone::UTC).expect(command);
             }
             crate::Command::Processes | crate::Command::Services | crate::Command::Connections => {}
+            crate::Command::Files => assert!(!options.words.is_empty() || options.deleted, "{command}"),
             _ => panic!("{command}"),
         }
     }

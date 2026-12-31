@@ -17,6 +17,7 @@ function __sysmanctl_command -a name description
 end
 
 complete -c sysmanctl -f
+complete -c sysmanctl -n '__fish_seen_subcommand_from files' -F
 for option in json limit help version
     __sysmanctl_option __fish_use_subcommand $option
 end
@@ -26,6 +27,7 @@ __sysmanctl_command now 'what needs attention now' json limit help
 __sysmanctl_command processes 'what is running and what it uses' by json limit help
 __sysmanctl_command services 'services, failed ones first' failed all user json limit help
 __sysmanctl_command connections 'who talks to whom, open ports' listening json limit help
+__sysmanctl_command files 'who uses a file, what is open' deleted json limit help
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help

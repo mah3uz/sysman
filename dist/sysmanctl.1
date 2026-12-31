@@ -32,6 +32,14 @@ Who talks to whom now, or with
 .B \-\-listening
 the open ports. Addresses are not looked up.
 .TP
+\fBfiles\fR \fIPATH\fR|\fIPID\fR|\fB\-\-deleted\fR
+Which programs use a file, folder or mount point now and how, or which files a
+process has open; a number is a PID, so a file of that name is written
+\fI./123\fR.
+.B \-\-deleted
+lists the deleted files that still take space. What other users' programs have
+open is only known with the privileged helper.
+.TP
 \fBchanges\fR [\fB\-\-since\fR \fIWHEN\fR]
 What changed, newest first; without a time, the last 24 hours.
 \fIWHEN\fR is such as 2h, 3d, yesterday, tue or 2026\-12\-01.
@@ -79,6 +87,11 @@ of your own sign-in.
 \fB\-\-listening\fR
 Open ports instead of
 .BR connections .
+.TP
+\fB\-\-deleted\fR
+For
+.BR files :
+the deleted files that are still open.
 .TP
 \fB\-\-similar\fR
 For

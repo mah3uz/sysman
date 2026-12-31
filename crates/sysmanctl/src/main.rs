@@ -2,6 +2,7 @@ mod about;
 mod changes;
 mod common;
 mod connections;
+mod files;
 mod here;
 mod logs;
 mod moment;
@@ -21,6 +22,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
   processes    what is running and what it uses   sysmanctl processes --by memory
   services     services, failed ones first        sysmanctl services --failed
   connections  who talks to whom, open ports      sysmanctl connections --listening
+  files        who uses a file, what is open      sysmanctl files /mnt
   changes      what changed, newest first         sysmanctl changes --since 2h
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
@@ -37,6 +39,7 @@ enum Command {
     Processes,
     Services,
     Connections,
+    Files,
     Changes,
     Logs,
     Moment,
@@ -50,6 +53,7 @@ impl Command {
             "processes" => Some(Self::Processes),
             "services" => Some(Self::Services),
             "connections" => Some(Self::Connections),
+            "files" => Some(Self::Files),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -60,7 +64,7 @@ impl Command {
     fn takes_words(self) -> bool {
         matches!(
             self,
-            Self::Processes | Self::Services | Self::Connections | Self::Logs | Self::Moment
+            Self::Processes | Self::Services | Self::Connections | Self::Files | Self::Logs | Self::Moment
         )
     }
 
@@ -71,6 +75,7 @@ impl Command {
             Self::Processes => processes::HELP,
             Self::Services => services::HELP,
             Self::Connections => connections::HELP,
+            Self::Files => files::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -113,6 +118,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             "--all" if command == Some(Command::Services) => options.all = true,
             "--user" if command == Some(Command::Services) => options.user = true,
             "--listening" if command == Some(Command::Connections) => options.listening = true,
+            "--deleted" if command == Some(Command::Files) => options.deleted = true,
             "--similar" if command == Some(Command::Logs) => options.similar = true,
             word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
                 options.words.push(word.to_owned());
@@ -161,6 +167,10 @@ fn main() -> ExitCode {
                 Command::Processes => processes::run(&options),
                 Command::Services => services::run(&options),
                 Command::Connections => connections::run(&options),
+                Command::Files => match files::run(&options) {
+                    Ok(report) => report,
+                    Err(why) => return bad(&why),
+                },
                 Command::Changes => match changes::run(&options) {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
@@ -223,6 +233,7 @@ mod tests {
             "processes",
             "services",
             "connections",
+            "files",
             "changes",
             "logs",
             "moment",
