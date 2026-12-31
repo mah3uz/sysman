@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use super::hold::{self, Seen};
+use super::hold::{self, Seen, Thrown};
 use super::{Disk, Doubt, Event, Group, Item, Level, Place, Removal, Run, Space};
 
 const GB: f64 = (1u64 << 30) as f64;
@@ -70,6 +70,15 @@ impl Made {
         self
     }
 
+    fn thrown(self, things: &[(&str, Option<&str>)]) -> Item {
+        let mut item = self.done();
+        let things = things
+            .iter()
+            .map(|(name, from)| (*name, from.map(|from| Path::new(HOME).join(from))));
+        put_in(&mut item, things.collect());
+        item
+    }
+
     fn done(mut self) -> Item {
         if self.known {
             let now = SystemTime::now();
@@ -82,6 +91,19 @@ impl Made {
             self.item.doubts.push(Doubt::SharedData);
         }
         self.item
+    }
+}
+
+/// Makes these the things in a made-up Trash, each with where it came from.
+pub fn put_in(trash: &mut Item, things: Vec<(&str, Option<PathBuf>)>) {
+    for seen in &mut trash.seen {
+        let id = &seen.id;
+        let things = things.iter().map(|(name, from)| Thrown {
+            name: name.into(),
+            from: from.clone(),
+            id: id.clone(),
+        });
+        seen.inside = things.collect();
     }
 }
 
@@ -225,7 +247,17 @@ pub fn items() -> Vec<Item> {
             )
             .by(Removal::Empty)
             .at(".local/share/Trash", Place::Trash)
-            .done(),
+            .thrown(&[
+                ("harbour at dusk.jpg", Some("Pictures/2025/harbour at dusk.jpg")),
+                ("invoices", Some("Documents/invoices")),
+                ("talk.2.odp", Some("Documents/talks/spring/talk.odp")),
+                ("fonts.zip", Some("Downloads/fonts.zip")),
+                ("photo-wall-export", None),
+                (
+                    "holiday.mp4",
+                    Some("Videos/two weeks along the coast with everybody, first cut without music.mp4"),
+                ),
+            ]),
         made("cache:mirror", "Cache of mirror", Group::LookFirst, 0.6, 9)
             .says("Files this program keeps in the cache folder.", REMADE)
             .at(".cache/mirror", Place::Unknown)

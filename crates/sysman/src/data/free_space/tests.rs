@@ -167,7 +167,7 @@ fn links_are_not_followed_out_of_a_folder() {
     symlink(f.path("home/Music"), f.path("home/.cache/thumbnails")).unwrap();
     symlink(f.path("home/Music"), f.path("home/.cache/linked")).unwrap();
     let items = look(&f.env(&[]), &[caches::thumbnails, caches::apps]);
-    assert_eq!(ids(&items), ["cache:other"]);
+    assert_eq!(ids(&items), ["cache:/small"]);
     assert!(items[0].bytes.unwrap() < MB as u64);
     assert_eq!(items[0].paths, [f.path("home/.cache/editor")]);
 }
@@ -250,7 +250,7 @@ fn a_running_program_is_marked_and_kept_out_of_the_rest() {
     env.programs.open = vec![f.path("home/.cache/editor/blob")];
     let items = look(&env, &[caches::apps]);
     assert!(find(&items, "cache:mozilla/firefox").running && find(&items, "cache:editor").running);
-    assert_eq!(find(&items, "cache:other").paths, [f.path("home/.cache/quiet")]);
+    assert_eq!(find(&items, "cache:/small").paths, [f.path("home/.cache/quiet")]);
 }
 
 #[test]
@@ -527,4 +527,21 @@ fn a_tool_that_hangs_is_given_up_and_holds_up_nothing() {
     assert!(got[0].2 < Duration::from_millis(900), "{got:?}");
     assert_eq!((got[1].0.as_str(), got[1].1), ("snap", true));
     assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_folder_named_other_is_not_the_group_of_small_ones() {
+    let f = Fixture::new();
+    f.write("home/.cache/other/blob", 30 * MB);
+    f.write("home/.cache/small/blob", 1000);
+    f.write("home/.cache/tiny/blob", 1000);
+    let items = look(&f.env(&[]), &[caches::apps]);
+    let mut all = ids(&items);
+    all.sort();
+    assert_eq!(
+        all,
+        ["cache:/small", "cache:other"],
+        "ticking one must not tick the other"
+    );
+    assert_eq!(find(&items, "cache:/small").paths.len(), 2);
 }

@@ -3,8 +3,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +36,7 @@ pub(super) const STOPPED: &str = "You stopped it before this was done.";
 const OTHER_PART: &str = "Part of it is on another disk, or on another part of this one.";
 const LATER: &str = "It came after sysman looked, so it was left.";
 pub(super) const CHANGED: &str = "It changed after sysman looked, so it was left.";
+pub(super) const FULL: &str = "The disk is too full even for the note the Trash keeps.";
 const TAKEN: &str = "It was moved meanwhile, so sysman stopped there. What was removed before that is gone.";
 
 /// The time of birth tells a folder from a later one that was given the same number.
@@ -91,13 +93,22 @@ pub(super) struct Seen {
     pub at: SystemTime,
     /// What was said to be in it; more than that needs a new yes.
     pub told: BTreeSet<String>,
-    pub inside: Vec<(OsString, Id)>,
+    pub inside: Arc<[Thrown]>,
+}
+
+/// One thing in a Trash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thrown {
+    pub name: OsString,
+    /// Where it was before, when its note says so.
+    pub from: Option<PathBuf>,
+    pub(super) id: Id,
 }
 
 impl Seen {
     pub(super) fn of(path: &Path, at: SystemTime, told: BTreeSet<String>) -> Option<Self> {
         let id = Id::at(path)?;
-        let inside = Vec::new();
+        let inside = Arc::default();
         Some(Self { id, at, told, inside })
     }
 }
@@ -134,9 +145,7 @@ fn why(e: Errno) -> String {
         Errno::XDEV => "Another disk is attached there.",
         Errno::ACCESS | Errno::PERM => "You have no permission for that.",
         Errno::ROFS => "The disk can only be read.",
-        Errno::NOSPC | Errno::DQUOT | Errno::FBIG => {
-            "The disk is too full even for the note the Trash keeps. Empty the Trash first."
-        }
+        Errno::NOSPC | Errno::DQUOT | Errno::FBIG => FULL,
         Errno::NOTEMPTY => "Something was put into it meanwhile, so it was left.",
         Errno::NOSYS => "This system is too old for sysman to check a folder safely.",
         _ => return format!("The system refused it ({}).", std::io::Error::from(e)),
@@ -423,16 +432,47 @@ pub(super) struct Emptied {
     pub left: Vec<(PathBuf, String)>,
 }
 
-pub(super) fn listed(path: &Path) -> Vec<(OsString, Id)> {
-    let files = path.join("files");
-    let Ok(dir) = openat(CWD, &files, LIST, Mode::empty()) else {
-        return Vec::new();
+/// `top` is what the notes of a Trash that is not at home count their paths from.
+pub(super) fn listed(path: &Path, top: Option<&Path>) -> Arc<[Thrown]> {
+    let folder = |name| openat(CWD, path.join(name), LIST, Mode::empty());
+    let Ok(dir) = folder("files") else {
+        return Arc::default();
     };
-    let Ok(names) = names(&dir) else { return Vec::new() };
-    names
-        .flatten()
-        .filter_map(|name| Some((name.clone(), Id::inside(&dir, &name).ok()?)))
-        .collect()
+    let Ok(names) = names(&dir) else { return Arc::default() };
+    let info = folder("info").ok();
+    let one = |name: OsString| {
+        let id = Id::inside(&dir, &name).ok()?;
+        let from = info.as_ref().and_then(|info| came_from(info, &name));
+        let from = from.map(|from| top.map_or(from.clone(), |top| top.join(from)));
+        Some(Thrown { name, from, id })
+    };
+    names.flatten().filter_map(one).collect()
+}
+
+fn came_from(info: &OwnedFd, name: &OsStr) -> Option<PathBuf> {
+    let mut text = Vec::new();
+    read_note(info, &note(name)).ok()?.read_to_end(&mut text).ok()?;
+    let path = text
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"Path="))?;
+    let mut out = Vec::new();
+    let mut rest = path;
+    while let [first, more @ ..] = rest {
+        let coded = (*first == b'%')
+            .then(|| std::str::from_utf8(more.get(..2)?).ok())
+            .flatten();
+        match coded.and_then(|two| u8::from_str_radix(two, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                rest = &more[2..];
+            }
+            None => {
+                out.push(*first);
+                rest = more;
+            }
+        }
+    }
+    (!out.is_empty()).then(|| OsString::from_vec(out).into())
 }
 
 /// Counts no time that is not later, so that a thing listed is not taken for one that came since.
@@ -445,6 +485,15 @@ fn note(name: &OsStr) -> OsString {
     with(name, ".trashinfo")
 }
 
+fn read_note(info: &OwnedFd, name: &OsStr) -> Result<std::io::Take<File>, Errno> {
+    let read = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let note = openat(info, name, read, Mode::empty())?;
+    if FileType::from_raw_mode(fstat(&note)?.st_mode) != FileType::RegularFile {
+        return Err(Errno::INVAL);
+    }
+    Ok(File::from(note).take(NOTE))
+}
+
 /// `Ok(false)` when there is no such note.
 fn copy_note(info: &OwnedFd, from: &OsStr, to: &OsStr) -> Result<bool, Errno> {
     match linkat(info, from, info, to, AtFlags::empty()) {
@@ -453,14 +502,10 @@ fn copy_note(info: &OwnedFd, from: &OsStr, to: &OsStr) -> Result<bool, Errno> {
         Err(Errno::EXIST) => return Err(Errno::EXIST),
         Err(_) => {}
     }
-    let read = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let from = openat(info, from, read, Mode::empty())?;
-    if FileType::from_raw_mode(fstat(&from)?.st_mode) != FileType::RegularFile {
-        return Err(Errno::INVAL);
-    }
+    let mut from = read_note(info, from)?;
     let new = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let made = File::from(openat(info, to, new, Mode::RUSR | Mode::WUSR)?);
-    let copied = std::io::copy(&mut File::from(from).take(NOTE), &mut &made);
+    let copied = std::io::copy(&mut from, &mut &made);
     copied.map(|_| true).map_err(|e| {
         let _ = unlinkat(info, to, AtFlags::empty());
         Errno::from_io_error(&e).unwrap_or(Errno::IO)
@@ -531,7 +576,7 @@ pub(super) fn empty(held: &Held, seen: &Seen, uid: u32, stop: &Stop) -> Result<E
         gone: 0,
         linked: HashSet::new(),
     };
-    for (name, id) in &seen.inside {
+    for Thrown { name, id, .. } in seen.inside.iter() {
         if let Err(why) = stop.check() {
             out.ended = Some(why);
             break;

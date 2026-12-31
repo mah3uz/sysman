@@ -449,3 +449,49 @@ fn another_thing_that_has_the_name_by_then_is_not_removed() {
     remove(number).unwrap();
     assert!(!trash.join("files/photos").exists());
 }
+
+#[test]
+fn the_question_names_all_that_goes_and_nothing_that_came_after_it() {
+    let f = fixture();
+    throw_away(&f, "no origin", 10);
+    f.write(&format!("{TRASH}/files/notes.2.txt"), 10);
+    let note = "[Trash Info]\nPath=/home/sam/My%20notes%2Fk%C3%BCche.txt\nDeletionDate=2026-12-01T10:00:00\n";
+    f.text(&format!("{TRASH}/info/notes.2.txt.trashinfo"), note);
+    f.write(&format!("{TRASH}/files/no note"), 10);
+    let plan = Plan::of([&item(&f, "trash")]);
+    assert_eq!(plan.your_decision(), None);
+    let question = plan.for_good().expect("emptying is for good");
+    let thrown = question.asks()[0].thrown.clone().unwrap();
+    let mut told: Vec<_> = thrown
+        .iter()
+        .map(|t| (t.name.to_str().unwrap(), t.from.as_deref().and_then(Path::to_str)))
+        .collect();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            ("no note", None),
+            ("no origin", None),
+            ("notes.2.txt", Some("/home/sam/My notes/küche.txt")),
+        ]
+    );
+    assert!(!question.text().contains("can't take"), "{}", question.text());
+
+    throw_away(&f, "after the question", 10);
+    let done = run(&f, plan).0.remove(0);
+    assert_eq!(done.outcome, Outcome::Cleared);
+    assert_eq!(names(&f.path(&format!("{TRASH}/files"))), ["after the question"]);
+}
+
+#[test]
+fn notes_of_the_trash_of_another_disk_count_from_its_top() {
+    let f = fixture();
+    let trash = f.path("mnt/.Trash-1000");
+    f.write("mnt/.Trash-1000/files/film.mkv", 10);
+    f.text(
+        "mnt/.Trash-1000/info/film.mkv.trashinfo",
+        "[Trash Info]\nPath=films/film.mkv\n",
+    );
+    let thrown = hold::listed(&trash, Some(&f.path("mnt")));
+    assert_eq!(thrown[0].from, Some(f.path("mnt/films/film.mkv")));
+}

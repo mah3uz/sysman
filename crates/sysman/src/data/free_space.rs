@@ -31,6 +31,7 @@ mod tools;
 mod trash;
 
 pub use handling::{Handling, Way};
+pub use hold::Thrown;
 
 #[cfg(test)]
 mod tests;
