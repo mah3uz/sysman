@@ -1473,6 +1473,130 @@ account and no keys, and sends an agent nothing but what `Talk::say` is given.
 - **Quoted text** goes in through `Quote`: masked by `crates/redact`, each line
   marked, said to be data.
 
+`crates/sysman/src/data/assist/` stands between that and the screen, free of
+GPUI. `Assist` is a list of items to draw and takes a yes only as the number of
+a card.
+
+- **A card is drawn from what would be carried out.** `act.rs` reads the raw
+  arguments (`Ask::given`), never the escaped text or the title; an argument
+  that it does not know means that nobody can allow it. For a file sysman reads
+  itself what is there now. A password is masked on a card only after the
+  answer, because a mask could hide a part of what runs; of a change to a file
+  only the part that differs is kept then. No copy of the old text is made, so
+  `can_take_back` is false.
+- **What the eye would miss** is a warning (`sight.rs`): characters that can't be
+  seen, which are also spelled out, long gaps and lines, letters among Latin ones
+  that only look like them, some of them Latin letters too, and marks that only look like a quote or a `#`. A word that is
+  written in one other alphabet as a whole is not warned of.
+- **What runs later** is a warning too (`later.rs`): start files of a shell,
+  autostart, user units, compositors, terminals, editors, cron, `authorized_keys`,
+  git hooks, desktop entries and the user's own folders of `PATH`. It is given for
+  a change to a file and for a command whose words name such a place and write.
+  Where the shell alone knows what is written, by a variable, a list or a pattern,
+  each value that stands in the command counts. A name that is put together from
+  pieces, and what a program or a script writes by itself, is not seen.
+- **Few questions at once.** Five can be open, together at most 8 MB, and not the
+  same one twice; the agent gets a no to the others and the reason with the next
+  message, as the protocol has no place for one. Cards are made on a thread of
+  their own, so a yes does not wait for them, and a question that was withdrawn
+  meanwhile is not looked at.
+- **sysman carries out what was allowed, and the agent gets a no.** Its limit
+  can't be lifted, and a yes to it as well would do the thing twice.
+  `Talk::take` refuses the open question and answers `Event::Taken` at most once;
+  only that starts it. If the question was closed before, nothing runs. The
+  result goes to the agent in the next message. Only reading is left to the
+  agent itself. What a command prints goes to whoever runs the model, without the
+  passwords that `crates/redact` can tell by the name before them or by their
+  form; each such card says so. The owner of an address gets what stands in it, so
+  a card for a look at one, and for `curl` and the like, names the host first
+  (`address.rs`), or says that it can't be told.
+- **Stop always wins.** Before the agent runs it takes the first message back, and
+  later each message that has not left (`Event::NotSent`). They go out of the list
+  and come back with `Assist::take_back`, with their files; what sysman itself had
+  to tell is told with the next message of the user. A message that has just left
+  is cancelled at the agent and stays in the list.
+- **A command** runs under a keeper of its own with no new rights, no input and a
+  time limit. It starts in an empty folder unless the request names one, and
+  the agent's own folders are not in its `PATH`. A stop, or the end of the talk,
+  counts from the yes on, also before it has started. The last look at its files is
+  on a thread of its own and is given up after 20 seconds, so a disk that is gone
+  holds up no other card. The end of its output is
+  kept and masked when it is over; from 64 MB on it is slowed to 32 MB a second.
+- **Its sockets are held by Landlock** from ABI 9, and nothing else is: it writes,
+  moves and deletes files wherever the user may. It reaches the Unix sockets that
+  it makes itself and the three that tell the names of users, so not the system
+  bus, Docker, the session bus or the compositor. The kernel adds that it can't
+  mount, so `flatpak run` and `bwrap` are left to the user, and can't look into
+  other programs, so `ss -p` and `lsof` leave out who has a port or a file open;
+  the agent is told so with the result. Not held: the
+  network with what listens there on this computer (`ssh localhost`), signals,
+  and files that another program reads and acts on, such as `~/.bashrc`, a user
+  service or the settings of a compositor.
+- **One socket more** goes to a single plain command by its plain name
+  (`rights.rs`): the system bus to `systemctl` with a verb that only looks and
+  options from a list, also with `head`, `grep` and the like around it; one of the
+  session to `systemctl --user`, `pactl`, `wpctl`, `gsettings` and `notify-send`
+  with verbs from a list. Those of the session run without a shell, the card says
+  that sysman can't stop what they ask for, and `gone` is never true. The program
+  comes from a folder of root. What can have the session start any program
+  (`systemd-run`, `gdbus`, `hyprctl`, `tmux`) is for the user in a terminal.
+- **Below ABI 9** only the words of a command stand between it and those sockets.
+  They then count wherever they stand and not only in the place of a program,
+  what drops the closed address of the system bus is not run, and each card of a
+  command says that sysman may not be able to stop what it asks for. A name that is
+  not on the lists still reaches everything that the user reaches.
+- **Which file would run** is read from the words by `shell.rs`, `source.rs` and
+  `programs.rs`, when the card is made and again just before the start. A command
+  that names a file or folder of the agent, or what another process has open, is
+  not run. Where a shell or an interpreter of the lists, or the program itself, is
+  named by a variable, a pattern, a pipe or a folder that can't be told, the user
+  gets it for a terminal. Any other pattern is run with a warning.
+  - **A file that root does not own is said.** "This runs {file}. What is in it is
+    not shown here", and "it is made by this command" where the same command writes
+    or loads it. "Can run" stands where a program that sysman does not know, or a
+    text or a variable, is given it. `make`, `npm`, `pip`, `cargo` and the like get
+    "sysman can't tell what {program} runs". A program that is found by its name in
+    a folder of the user is only a fact on the card, unless it takes the place of
+    one of root or the command itself makes it or leads there.
+  - Words can't make this certain. Not seen: a file that code in `python -c` opens
+    under a name without the ending of a script, one that a program finds through
+    its own settings, and one that a program known as harmless is told to start in a
+    way that is not on the lists.
+- **A file** is swapped with the new one in one step and swapped back if what
+  came out is not what the card showed. If another program writes it between the
+  two swaps, both texts stay. A program that has the file open goes on with the
+  old one, which is then lost, so the card says to close it. A link on the way
+  there ends it. Several files are changed one after the other, and if one fails
+  those before it stay changed.
+- **Root** is for the user in a terminal. `rights.rs` goes by the words of the
+  command. All other warnings count behind `sudo` as well, and where sysman also
+  can't tell what would run, the card says to leave it. The agent is asked for
+  plain commands there, and never for `sudo` in front of a script or a download. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
+  no socket to ask a service of root either.
+- **A file goes along as content** (`attach.rs`), never as a path or a link to
+  read, and only one that the user picked or pasted. It is read once; what the
+  screen shows is what is sent. The agent hears that names and contents are data.
+  - A **picture** (PNG, JPEG, WebP, told by its first bytes) is drawn again, at
+    most 2000 pixels long and 3.5 MB, so place, camera, comments, what follows its
+    end and colours under full transparency are gone. What can be seen on it is
+    not hidden. More than 40 megapixels or 40 MB is refused before it is unpacked.
+    One is drawn at a time, on a thread that is given up after 20 seconds.
+  - A **text** is UTF-8, or UTF-16 with its mark, masked line by line as a settings
+    file. Of more than 100 KB the end of a log is sent, else the start, in whole
+    lines, and its size says so. A value that stands on another line than its name,
+    or that has neither a name nor a known form, as in `.pgpass`, is not recognised
+    as a password.
+  - It goes as words between two lines with its own checksum, also where the agent
+    takes embedded files: an agent puts such a file between marks that a text can
+    hold itself, and what follows them would stand where the user's words do.
+  - An agent that did not say it takes pictures gets none. If it fails on a message
+    with files, `Assist::take_back` gives the message back. Files are kept in
+    memory until their message is answered, 32 MB for a talk, and not on disk.
+  - A **screenshot** comes from the desktop portal's own window. The desktop leaves
+    a file of its own, which sysman does not delete.
+- **When it ends**, the files in the agent's own folders that changed during the
+  talk are listed, since nothing holds what they start later.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and

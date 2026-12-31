@@ -440,7 +440,33 @@ const TOKENS: &[(&str, usize)] = &[
     ("xoxr-", 10),
     ("xoxs-", 10),
     ("xapp-", 10),
+    ("sk-ant-", 20),
+    ("sk-proj-", 20),
+    ("sk-svcacct-", 20),
+    ("sk-admin-", 20),
+    ("GOCSPX-", 20),
 ];
+/// Names of settings and packages begin with these too, so only letters and digits count.
+const PLAIN_TOKENS: &[(&str, usize)] = &[
+    ("sk-", 40),
+    ("sk_live_", 16),
+    ("sk_test_", 16),
+    ("rk_live_", 16),
+    ("rk_test_", 16),
+    ("npm_", 36),
+    ("hf_", 30),
+    ("dop_v1_", 64),
+    ("doo_v1_", 64),
+    ("dor_v1_", 64),
+    ("AGE-SECRET-KEY-1", 50),
+];
+/// Whoever knows such an address can write there.
+const HOOKS: &[(&str, &[&str])] = &[
+    ("hooks.slack.com", &["services"]),
+    ("discord.com", &["api", "webhooks"]),
+    ("discordapp.com", &["api", "webhooks"]),
+];
+const ENCODED_KEY: &[u8] = b"LS0tLS1CRUdJTi";
 
 // Looked back or ahead over to judge one value, so that judging many stays in proportion to the text.
 const NEAR: usize = 256;
@@ -517,6 +543,12 @@ pub fn setting(text: &str) -> String {
     found.settings();
     found.without_harmless();
     found.finish()
+}
+
+/// Whether a key that has to stay secret begins in this line, and goes on in those below it.
+pub fn begins_key(line: &str) -> bool {
+    line.match_indices("-----BEGIN ")
+        .any(|(at, begin)| names_key(&line.as_bytes()[at + begin.len()..]))
 }
 
 /// One command as a unit, a crontab or a desktop entry holds it.
@@ -838,7 +870,13 @@ impl<'a> Found<'a> {
                 b':' if bytes[i..].starts_with(b"://") => self.address(i + 3),
                 b':' => self.json(i),
                 b'-' => self.private_key(i),
-                b'g' | b'A' | b'x' if i == 0 || !is_token(bytes[i - 1]) => token(&bytes[i..]).map(|n| i..i + n),
+                b'g' | b'A' | b'x' | b's' | b'S' | b'G' | b'n' | b'r' if i == 0 || !is_token(bytes[i - 1]) => {
+                    token(&bytes[i..]).map(|n| i..i + n)
+                }
+                b'h' | b'H' | b'd' | b'D' if i == 0 || !is_token(bytes[i - 1]) => token(&bytes[i..])
+                    .map(|n| i..i + n)
+                    .or_else(|| hook(&bytes[i..]).map(|value| i + value.start..i + value.end)),
+                b'L' => encoded_key(&bytes[i..]).map(|n| i..i + n),
                 b'e' if i == 0 || !is_dashed(bytes[i - 1]) => signed_token(&bytes[i..]).map(|n| i..i + n),
                 _ => None,
             };
@@ -899,13 +937,10 @@ impl<'a> Found<'a> {
     }
 
     fn private_key(&self, start: usize) -> Option<Range<usize>> {
-        const TITLE: usize = 40;
         let rest = &self.text.as_bytes()[start..];
-        let title = rest.strip_prefix(b"-----BEGIN ")?;
-        let title = &title[..title.len().min(TITLE)];
-        title
-            .windows(16)
-            .position(|w| w == b"PRIVATE KEY-----" || w == b"PRIVATE KEY BLOC")?;
+        if !names_key(rest.strip_prefix(b"-----BEGIN ")?) {
+            return None;
+        }
         let end = self.text[start..].find("-----END ").map_or(rest.len(), |i| {
             let tail = &self.text[start + i + 9..];
             tail.find("-----").map_or(rest.len(), |n| i + 9 + n + 5)
@@ -1282,7 +1317,7 @@ fn is_encoded(value: &str) -> bool {
 
 fn after_title(text: &str, start: usize) -> usize {
     let near = &text[start..floor(text, text.len().min(start + 80))];
-    ["KEY-----", "BLOCK-----"]
+    ["KEY-----", "BLOCK-----", "key-----", "V1-----"]
         .iter()
         .find_map(|end| near.find(end).map(|i| start + i + end.len()))
         .unwrap_or(start)
@@ -1502,14 +1537,91 @@ fn run(bytes: &[u8], ok: fn(u8) -> bool) -> usize {
     bytes.iter().position(|b| !ok(*b)).unwrap_or(bytes.len())
 }
 
+fn names_key(title: &[u8]) -> bool {
+    const TITLE: usize = 40;
+    let title = &title[..title.len().min(TITLE)];
+    title.starts_with(b"OpenVPN ")
+        || title
+            .windows(16)
+            .any(|w| w == b"PRIVATE KEY-----" || w == b"PRIVATE KEY BLOC")
+}
+
+/// A private key that was written in base64 as a whole. A certificate begins in the same way.
+fn encoded_key(bytes: &[u8]) -> Option<usize> {
+    const LOOKED_AT: usize = 64;
+    if !bytes.starts_with(ENCODED_KEY) {
+        return None;
+    }
+    let is_letter = |b: u8| b.is_ascii_alphanumeric() || b"+/".contains(&b);
+    let near = run(&bytes[..bytes.len().min(LOOKED_AT)], is_letter);
+    let mut start = Vec::with_capacity(LOOKED_AT);
+    for four in bytes[..near].as_chunks::<4>().0 {
+        let mut bits = 0u32;
+        for &b in four {
+            let value = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                _ => 63,
+            };
+            bits = bits << 6 | u32::from(value);
+        }
+        start.extend(&bits.to_be_bytes()[1..]);
+    }
+    names_key(start.strip_prefix(b"-----BEGIN ")?).then(|| {
+        let len = run(bytes, is_letter);
+        len + run(&bytes[len..], |b| b == b'=')
+    })
+}
+
+/// What stands in the address of a hook after its public part. In JSON its slashes can have a `\` before them.
+fn hook(bytes: &[u8]) -> Option<Range<usize>> {
+    let (host, public) = HOOKS.iter().find(|(host, _)| {
+        let start = bytes.get(..host.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(host.as_bytes()))
+    })?;
+    let path = &bytes[host.len()..];
+    let path = &path[..run(path, |b| is_dashed(b) || matches!(b, b'/' | b'\\'))];
+    let mut public = public.iter();
+    let mut at = host.len();
+    for piece in path.split(|b| matches!(b, b'/' | b'\\')) {
+        let version = piece
+            .strip_prefix(b"v")
+            .is_some_and(|n| n.iter().all(u8::is_ascii_digit));
+        if !piece.is_empty() && !version {
+            match public.next() {
+                Some(name) if piece == name.as_bytes() => {}
+                Some(_) => return None,
+                None => return Some(at..host.len() + path.len()),
+            }
+        }
+        at += piece.len() + 1;
+    }
+    None
+}
+
 fn token(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"AKIA") || bytes.starts_with(b"ASIA") {
         let id = &bytes[..run(bytes, is_token)];
         return (id.len() == 20 && id.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then_some(20);
     }
-    let (prefix, least) = TOKENS.iter().find(|(prefix, _)| bytes.starts_with(prefix.as_bytes()))?;
-    let len = run(&bytes[prefix.len()..], is_dashed);
-    (len >= *least).then_some(prefix.len() + len)
+    if bytes.starts_with(b"AIza") {
+        return (run(&bytes[..bytes.len().min(40)], is_dashed) == 39).then_some(39);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"SG.") {
+        let (id, value) = (
+            run(rest, is_dashed),
+            rest.get(23..).map_or(0, |value| run(value, is_dashed)),
+        );
+        return (id == 22 && rest[22] == b'.' && value == 43).then_some(3 + 22 + 1 + 43);
+    }
+    let found = |list: &[(&str, usize)], part: fn(u8) -> bool| {
+        let (prefix, least) = list.iter().find(|(prefix, _)| bytes.starts_with(prefix.as_bytes()))?;
+        let len = run(&bytes[prefix.len()..], part);
+        (len >= *least).then_some(prefix.len() + len)
+    };
+    found(TOKENS, is_dashed).or_else(|| found(PLAIN_TOKENS, |b| b.is_ascii_alphanumeric()))
 }
 
 fn signed_token(bytes: &[u8]) -> Option<usize> {
@@ -1957,6 +2069,150 @@ mod tests {
     }
 
     #[test]
+    fn what_is_known_by_its_form_is_removed_without_a_name_before_it() {
+        let x = "aB3".repeat(40);
+        for secret in [
+            format!("sk-ant-api03-{}", &x[..60]),
+            format!("sk-proj-{}_{}", &x[..30], &x[..30]),
+            format!("sk-{}", &x[..48]),
+            format!("sk_live_{}", &x[..24]),
+            format!("rk_live_{}", &x[..24]),
+            format!("npm_{}", &x[..36]),
+            format!("hf_{}", &x[..34]),
+            format!("AIza{}", &x[..35]),
+            format!("GOCSPX-{}", &x[..28]),
+            format!("dop_v1_{}", "0a1b2c3d".repeat(8)),
+            format!("SG.{}.{}", &x[..22], &x[..43]),
+            format!("AGE-SECRET-KEY-1{}", "QZ7P".repeat(14)),
+        ] {
+            for hide in [line, setting] {
+                assert_eq!(hide(&format!("found {secret} here")), "found *** here");
+                assert_eq!(hide(&format!("{{\"note\":\"{secret}\"}}")), "{\"note\":\"***\"}");
+                assert_eq!(
+                    hide(&format!("https://h.example/{secret}/x")),
+                    "https://h.example/***/x"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_private_key_in_base64_is_removed_and_a_certificate_is_not() {
+        for kind in ["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED "] {
+            let key = base64(&format!(
+                "-----BEGIN {kind}PRIVATE KEY-----\n{}",
+                "MIIEvQIBADAN\n".repeat(20)
+            ));
+            assert!(key.as_bytes().starts_with(ENCODED_KEY));
+            for hide in [line, setting] {
+                assert_eq!(hide(&format!("    client-key-data: {key}")), "    client-key-data: ***");
+                assert_eq!(hide(&format!("  tls.key: \"{key}\"")), "  tls.key: \"***\"");
+                assert_eq!(hide(&format!("a={key},b")), "a=***,b");
+            }
+        }
+        for kind in ["CERTIFICATE", "PUBLIC KEY", "CERTIFICATE REQUEST"] {
+            let public = base64(&format!("-----BEGIN {kind}-----\n{}", "MIIEvQIBADAN\n".repeat(20)));
+            for hide in [line, setting] {
+                let text = format!("    certificate-authority-data: {public}");
+                assert_eq!(hide(&text), text, "everybody may know it");
+            }
+        }
+        kept(&[
+            "app LS0tLS1CRUdJTi",
+            "app LS0tLS1CRUdJTiBQUklWQVRF",
+            "app LS0tLS1CRUdJTi==",
+        ]);
+    }
+
+    fn base64(text: &str) -> String {
+        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let three = |bytes: &[u8]| {
+            let bits = bytes.iter().fold(0, |bits, &b| bits << 8 | u32::from(b)) << (8 * (3 - bytes.len()));
+            let letter = |n: usize| char::from(LETTERS[(bits >> (18 - 6 * n)) as usize & 63]);
+            (0..4)
+                .map(|n| if n > bytes.len() { '=' } else { letter(n) })
+                .collect::<String>()
+        };
+        text.as_bytes().chunks(3).map(three).collect()
+    }
+
+    #[test]
+    fn the_secret_part_of_a_hook_is_removed() {
+        for (text, want) in [
+            (
+                "https://hooks.slack.com/services/T0/B0/aB3aB3",
+                "https://hooks.slack.com/services/***",
+            ),
+            (
+                "url: https://discord.com/api/webhooks/12345/aB-3_x is set",
+                "url: https://discord.com/api/webhooks/*** is set",
+            ),
+            (
+                "POST https://ptb.discordapp.com/api/v10/webhooks/12345/aB3?wait=true",
+                "POST https://ptb.discordapp.com/api/v10/webhooks/***?wait=true",
+            ),
+            (
+                "{\"u\":\"https:\\/\\/hooks.slack.com\\/services\\/T0\\/B0\\/aB3\"}",
+                "{\"u\":\"https:\\/\\/hooks.slack.com\\/services\\/***\"}",
+            ),
+            (
+                "GET Hooks.Slack.com/services/T0/B0/aB3",
+                "GET Hooks.Slack.com/services/***",
+            ),
+        ] {
+            assert_eq!(line(text), want);
+            assert_eq!(setting(text), want);
+        }
+        kept(&[
+            "see https://discord.com/developers/docs/resources/webhook",
+            "see https://discord.com/api/v10/channels/12345/messages",
+            "see https://hooks.slack.com/services/",
+            "see https://api.slack.com/messaging/webhooks",
+        ]);
+    }
+
+    #[test]
+    fn a_key_of_openvpn_is_one_like_any_other() {
+        for title in ["OpenVPN Static key V1", "OpenVPN tls-crypt-v2 client key"] {
+            assert!(begins_key(&format!("<tls-crypt>-----BEGIN {title}-----")));
+            let key = format!("-----BEGIN {title}-----\n0a1b\n2c3d\n-----END {title}-----");
+            assert_eq!(line(&format!("a {key} b")), "a *** b");
+            assert!(!setting(&key).contains("0a1b"));
+        }
+        for title in ["CERTIFICATE", "PUBLIC KEY", "PGP PUBLIC KEY BLOCK", "OPENVPN"] {
+            assert!(!begins_key(&format!("-----BEGIN {title}-----")), "{title}");
+        }
+        assert!(begins_key(
+            "-----BEGIN CERTIFICATE----- -----BEGIN RSA PRIVATE KEY-----"
+        ));
+    }
+
+    #[test]
+    fn ordinary_words_that_look_like_a_key_stay() {
+        for text in [
+            "commit 3f786850e387550fdab836ed7e6dc881de23001b",
+            "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok",
+            "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+            "id 550e8400-e29b-41d4-a716-446655440000 is up",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk YPhf",
+            "got SGVsbG8gd29ybGQsIHRoaXMgaXMgYW4gb3JkaW5hcnkgdGV4dA== back",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uV3wX4yZ5aB me@h",
+            "npm_config_user_agent npm_lifecycle_event npm_package_name_of_something_that_is_long",
+            "installed hf-transfer hf_transformers_quantization_config sk-learn sk-project-tools-for-everybody",
+            "gopro-sk-proj sk_buff_head_init_of_the_kernel_network rk_drm rk3588_live nft_set_hash",
+            "pkg python-sk-learn-intelex-2025.1.0-1-x86_64.pkg.tar.zst",
+            "libhf_xet-1.1.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+            "SG.1 SG.unit.name SGX AIza AIzaShort AGE-SECRET-KEY- dop_v1 GOCSPX",
+            "/usr/lib/sg.driver/AIzawa.txt discord.comet hooks.slack.community",
+            "sddm-greeter[811]: Loading theme configuration from \"/usr/lib/sddm/sddm.conf.d/default.conf\"",
+            "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t",
+        ] {
+            assert_eq!(line(text), text);
+            assert_eq!(setting(text), text);
+        }
+    }
+
+    #[test]
     fn a_script_inside_one_argument_follows_the_same_rules() {
         for (script, want) in [
             ("mysql -phunter2 shop", "mysql -p*** shop"),
@@ -2327,6 +2583,14 @@ mod tests {
             "eyJ-",
             "eyJ.",
             "ghp_-",
+            "LS0tLS1CRUdJTi",
+            "LS0tLS1CRUdJTi:",
+            "hooks.slack.com/",
+            "hooks.slack.com/services/a ",
+            "discord.com/api/v1/",
+            "sk-ant-",
+            "SG.",
+            "AIza-",
             "://",
             "a:b@",
             "\"password\":",

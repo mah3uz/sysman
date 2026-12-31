@@ -22,22 +22,30 @@ const TICK: Duration = Duration::from_millis(20);
 /// Reaped in one go; an agent that forks without end must not keep the keeper from anything else.
 const AT_ONCE: usize = 1000;
 /// Longer than the keeper needs to end all.
-pub(super) const KEEPER_TAKES: Duration = Duration::from_secs(10);
+pub(in crate::data) const KEEPER_TAKES: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Job {
+pub(in crate::data) struct Job {
     pub program: PathBuf,
     pub args: Vec<String>,
     /// All of it; nothing is inherited.
     pub env: BTreeMap<String, String>,
     pub folder: PathBuf,
-    pub writable: Vec<PathBuf>,
-    /// The child does not start if this is asked for and the kernel then refuses.
-    pub hold: bool,
+    pub hold: Hold,
+}
+
+/// The child does not start if one is asked for and the kernel then refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::data) enum Hold {
+    Nothing,
+    /// All that the kernel can hold. Only these places may be written to.
+    All(Vec<PathBuf>),
+    /// Only the way to sockets of others, except these.
+    Sockets(Vec<PathBuf>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Word {
+pub(in crate::data) enum Word {
     /// With the control group that the agent runs in, if it has one.
     Up(Option<PathBuf>),
     NotStarted(String),
@@ -46,7 +54,7 @@ pub(super) enum Word {
     Done(bool),
 }
 
-pub(super) struct Kept {
+pub(in crate::data) struct Kept {
     pub keeper: Child,
     /// Closing it ends the agent and all it started; the kernel closes it if this program dies.
     pub control: File,
@@ -56,7 +64,7 @@ pub(super) struct Kept {
     pub stderr: File,
 }
 
-pub(super) fn start(job: &Job) -> io::Result<Kept> {
+pub(in crate::data) fn start(job: &Job) -> io::Result<Kept> {
     let mut spec = serde_json::to_vec(job)?;
     spec.push(b'\n');
     let (their_in, stdin) = io::pipe()?;
@@ -194,10 +202,11 @@ fn read_job(control: &mut File) -> io::Result<Job> {
 }
 
 fn launch(job: &Job, stdin: File, stdout: File, stderr: File) -> io::Result<(Child, Option<Group>)> {
-    let rules = if job.hold {
-        Some(limit::ruleset(&job.writable)?.ok_or_else(|| io::Error::other("the kernel does not hold it"))?)
-    } else {
-        None
+    let needed = |rules: Option<_>| rules.ok_or_else(|| io::Error::other("the kernel does not hold it"));
+    let rules = match &job.hold {
+        Hold::Nothing => None,
+        Hold::All(writable) => Some(needed(limit::ruleset(writable)?)?),
+        Hold::Sockets(open) => Some(needed(limit::sockets(open)?)?),
     };
     #[cfg(test)]
     let group = (!job.env.contains_key(super::tests::NO_GROUP))

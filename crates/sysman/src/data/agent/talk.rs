@@ -4,7 +4,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,10 +15,10 @@ use sysman_config::xdg;
 
 use super::find::{Launch, SETTINGS, TEMPORARY, environment};
 use super::group::Group;
-use super::keep::{self, Job, KEEPER_TAKES, Kept, Word};
+use super::keep::{self, Hold, Job, KEEPER_TAKES, Kept, Word};
 use super::limit::{self, Held, Power};
-use super::message::{Message, last_words, plain};
-use super::step::{Fields, Kind, Step, begins};
+use super::message::{Message, Takes, last_words, plain};
+use super::step::{Fields, Given, Kind, Step, begins};
 use super::tree::{self, Use};
 use crate::data::router::{self, Way};
 
@@ -37,7 +39,7 @@ const KILL_TAKES: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Patience {
+pub(in crate::data) struct Patience {
     pub start: Duration,
     pub session: Duration,
     /// Without a word while it works. A question to the user stops this clock.
@@ -88,6 +90,7 @@ pub enum Stop {
 pub struct Ask {
     pub id: u64,
     pub step: Step,
+    pub given: Given,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,10 +107,14 @@ pub enum Event {
     Ask(Ask),
     /// This question is no longer open. Without an answer from the user it was not allowed.
     Closed(u64),
+    /// It was open until now, and [`Talk::take`] refused it to the agent. Comes at most once for each question.
+    Taken(u64),
     /// It offered no single way to allow this just once, so it was refused.
     RefusedForGood(Step),
     TurnOver(Stop),
     TurnFailed(Trouble),
+    /// By its number: it was stopped before it went to the agent.
+    NotSent(u64),
     /// The last event.
     Ended {
         /// `None` when the user ended it.
@@ -118,8 +125,9 @@ pub enum Event {
 }
 
 enum Order {
-    Say(Message),
+    Say(u64, Message),
     Answer(u64, Answer),
+    Take(u64),
     Stop,
     End,
 }
@@ -136,6 +144,11 @@ enum In {
 pub struct Talk {
     orders: Sender<In>,
     keeper: i32,
+    folder: PathBuf,
+    takes: Arc<OnceLock<Takes>>,
+    said: AtomicU64,
+    /// No message up to this number goes to the agent any more.
+    stopped: Arc<AtomicU64>,
 }
 
 impl Talk {
@@ -145,7 +158,7 @@ impl Talk {
         Self::start_in(launch, &state, PATIENCE)
     }
 
-    pub(super) fn start_in(
+    pub(in crate::data) fn start_in(
         launch: &Launch,
         state: &Path,
         patience: Patience,
@@ -158,6 +171,7 @@ impl Talk {
             failed(e)
         })?;
         let keeper = kept.keeper.id() as i32;
+        let folder = place.folder.clone();
         let (orders, inbox) = mpsc::channel();
         let (events, outbox) = mpsc::channel();
         let (credit, credits) = mpsc::sync_channel(LINES_AHEAD);
@@ -177,7 +191,11 @@ impl Talk {
         thread::spawn(move || tx.send(read_errors(stderr)));
         let (out, lines) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || while lines.recv().is_ok_and(|line| stdin.write_all(&line).is_ok()) {});
+        let takes = Arc::new(OnceLock::new());
+        let stopped = Arc::new(AtomicU64::new(0));
         let session = Session {
+            takes: takes.clone(),
+            stopped: stopped.clone(),
             launch: launch.clone(),
             folder: place.work.clone(),
             held,
@@ -202,12 +220,22 @@ impl Talk {
             stray: 0,
         };
         thread::spawn(move || session.run((child, control), &place, &inbox, &credits, &said));
-        Ok((Self { orders, keeper }, outbox))
+        let talk = Self {
+            orders,
+            keeper,
+            folder,
+            takes,
+            said: AtomicU64::new(0),
+            stopped,
+        };
+        Ok((talk, outbox))
     }
 
-    /// Waits its turn while the agent still works on the one before.
-    pub fn say(&self, message: Message) {
-        self.order(Order::Say(message));
+    /// Waits its turn while the agent still works on the one before. Gives its number.
+    pub fn say(&self, message: Message) -> u64 {
+        let number = self.said.fetch_add(1, Ordering::SeqCst) + 1;
+        self.order(Order::Say(number, message));
+        number
     }
 
     /// An answer to a question that is no longer open does nothing.
@@ -215,17 +243,32 @@ impl Talk {
         self.order(Order::Answer(ask, answer));
     }
 
-    /// Stops what it does now. Open questions are closed as not allowed.
+    /// Refuses it to the agent so that sysman can do it instead: the agent never gets a yes to what sysman does.
+    pub fn take(&self, ask: u64) {
+        self.order(Order::Take(ask));
+    }
+
+    /// Stops what it does now. Open questions are closed as not allowed, and no message that still waits is sent.
     pub fn stop(&self) {
+        self.stopped.store(self.said.load(Ordering::SeqCst), Ordering::SeqCst);
         self.order(Order::Stop);
+    }
+
+    /// `None` until the agent has said it, which is before [`Event::Ready`].
+    pub fn takes_pictures(&self) -> Option<bool> {
+        self.takes.get().map(|takes| takes.pictures)
     }
 
     pub fn usage(&self) -> Option<Use> {
         tree::usage(self.keeper)
     }
 
-    #[cfg(test)]
-    pub(super) fn keeper(&self) -> i32 {
+    /// Of this talk. The agent may write below it.
+    pub(in crate::data) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub(in crate::data) fn keeper(&self) -> i32 {
         self.keeper
     }
 
@@ -309,8 +352,11 @@ fn job(launch: &Launch, place: &Place) -> Job {
         args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
         env,
         folder: place.work.clone(),
-        writable,
-        hold: limit::helps(),
+        hold: if limit::helps() {
+            Hold::All(writable)
+        } else {
+            Hold::Nothing
+        },
     }
 }
 
@@ -370,11 +416,14 @@ struct Asked {
     id: u64,
     reply_to: Value,
     step: Step,
+    given: Given,
     allow: String,
     refuse: Option<String>,
 }
 
 struct Session {
+    takes: Arc<OnceLock<Takes>>,
+    stopped: Arc<AtomicU64>,
     launch: Launch,
     folder: PathBuf,
     held: Held,
@@ -387,7 +436,7 @@ struct Session {
     waiting: Option<u64>,
     next_id: u64,
     deadline: Option<Instant>,
-    queue: VecDeque<Message>,
+    queue: VecDeque<(u64, Message)>,
     steps: HashMap<String, Fields>,
     asks: Vec<Asked>,
     next_ask: u64,
@@ -403,15 +452,31 @@ struct Session {
 
 /// What the keeper said.
 #[derive(Default)]
-struct Told {
-    over: Option<(Option<i32>, Option<i32>)>,
+pub(in crate::data) struct Told {
+    pub over: Option<(Option<i32>, Option<i32>)>,
     group: Option<PathBuf>,
-    gone: bool,
-    all: bool,
+    pub gone: bool,
+    pub all: bool,
 }
 
 impl Told {
-    fn hear(&mut self, word: Word) {
+    /// After the control pipe was closed. `next` gives what else is said until nothing more comes.
+    pub fn settle(&mut self, keeper: &mut Child, mut next: impl FnMut() -> Option<Option<Word>>, held: bool) {
+        let_go(keeper);
+        while !self.all {
+            match next() {
+                Some(word) => word.into_iter().for_each(|word| self.hear(word)),
+                None => self.all = true,
+            }
+        }
+        if let Some(folder) = self.group.take().filter(|_| !self.gone) {
+            let ended = Group::open(&folder).is_ok_and(|group| group.end(KILL_TAKES));
+            // What can write anywhere, or ask others to, could have left its group.
+            self.gone = ended && held;
+        }
+    }
+
+    pub fn hear(&mut self, word: Word) {
         match word {
             Word::Up(group) => self.group = group,
             Word::Over(code, signal) => self.over = Some((code, signal)),
@@ -449,20 +514,12 @@ impl Session {
         let ended = self.talk(inbox, credits, &mut told);
         let Self { out, events, held, .. } = self;
         drop((out, control));
-        let_go(&mut keeper);
-        while !told.all {
-            match inbox.recv_timeout(LAST_WORDS_TAKE) {
-                Ok(In::Word(word)) => told.hear(word),
-                Ok(In::Gone) => told.all = true,
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-        if let Some(folder) = told.group.filter(|_| !told.gone) {
-            let ended = Group::open(&folder).is_ok_and(|group| group.end(KILL_TAKES));
-            // An agent that can write anywhere, or ask others to, could have left its group.
-            told.gone = ended && held.stops(Power::WriteFiles);
-        }
+        let next = || match inbox.recv_timeout(LAST_WORDS_TAKE) {
+            Ok(In::Word(word)) => Some(Some(word)),
+            Ok(In::Gone) | Err(_) => None,
+            Ok(_) => Some(None),
+        };
+        told.settle(&mut keeper, next, held.stops(Power::WriteFiles));
         place.clear();
         let trouble = match ended {
             Ok(()) => None,
@@ -565,8 +622,8 @@ impl Session {
 
     fn order(&mut self, order: Order) {
         match order {
-            Order::Say(message) => {
-                self.queue.push_back(message);
+            Order::Say(number, message) => {
+                self.queue.push_back((number, message));
                 self.next();
             }
             Order::Answer(id, answer) => {
@@ -581,8 +638,16 @@ impl Session {
                     self.heard();
                 }
             }
+            Order::Take(id) => {
+                if let Some(at) = self.asks.iter().position(|a| a.id == id) {
+                    let ask = self.asks.remove(at);
+                    self.outcome(&ask.reply_to, ask.refuse);
+                    self.tell(Event::Taken(id));
+                    self.heard();
+                }
+            }
             Order::Stop => {
-                self.queue.clear();
+                self.drop_stopped();
                 if self.phase == Phase::Working {
                     self.send(json!({ "method": "session/cancel", "params": { "sessionId": self.session } }));
                     self.phase = Phase::Stopping;
@@ -594,12 +659,26 @@ impl Session {
         }
     }
 
+    fn drop_stopped(&mut self) {
+        let stopped = self.stopped.load(Ordering::SeqCst);
+        while let Some((number, _)) = self.queue.pop_front_if(|(number, _)| *number <= stopped) {
+            self.tell(Event::NotSent(number));
+        }
+    }
+
     fn next(&mut self) {
         if self.phase != Phase::Idle {
             return;
         }
-        let Some(message) = self.queue.pop_front() else {
+        self.drop_stopped();
+        let Some((_, message)) = self.queue.pop_front() else {
             return;
+        };
+        let Some(prompt) = message.prompt(self.takes.get().copied().unwrap_or_default()) else {
+            self.tell(Event::TurnFailed(Trouble::Failed(
+                "It does not take pictures.".to_owned(),
+            )));
+            return self.next();
         };
         self.phase = Phase::Working;
         (self.received, self.retained, self.stray) = (0, 0, 0);
@@ -609,10 +688,7 @@ impl Session {
         self.message = None;
         self.request(
             "session/prompt",
-            json!({
-                "sessionId": self.session,
-                "prompt": [{ "type": "text", "text": message.as_str() }],
-            }),
+            json!({ "sessionId": self.session, "prompt": prompt }),
             self.patience.turn,
         );
     }
@@ -669,10 +745,12 @@ impl Session {
         };
         match self.phase {
             Phase::Starting => {
-                let version = result?.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
+                let result = result?;
+                let version = result.get("protocolVersion").and_then(Value::as_u64).unwrap_or(0);
                 if version != PROTOCOL {
                     return Err(Trouble::OtherVersion(version));
                 }
+                self.takes.set(Takes::of(result)).ok();
                 self.phase = Phase::Opening;
                 let mut params = json!({ "cwd": self.folder, "mcpServers": [] });
                 if let Some(meta) = self.launch.meta.take() {
@@ -786,10 +864,11 @@ impl Session {
         self.stored += fields.bytes();
         self.retained += step.bytes();
         let changes_mode = fields.changes_mode();
+        let given = fields.given().clone();
         while let Some(at) = self
             .asks
             .iter()
-            .position(|a| a.step.id == id && (changes_mode || !a.step.asks_the_same(&step)))
+            .position(|a| a.step.id == id && (changes_mode || a.given != given || !a.step.asks_the_same(&step)))
         {
             let ask = self.asks.remove(at);
             self.outcome(&ask.reply_to, ask.refuse);
@@ -835,16 +914,22 @@ impl Session {
             self.outcome(reply_to, refuse);
             return self.tell(Event::RefusedForGood(step));
         };
+        let given = self
+            .steps
+            .get(&step.id)
+            .map(|fields| fields.given().clone())
+            .unwrap_or_default();
         let id = self.next_ask;
         self.next_ask += 1;
         self.asks.push(Asked {
             id,
             reply_to: reply_to.clone(),
             step: asked,
+            given: given.clone(),
             allow,
             refuse,
         });
-        self.tell(Event::Ask(Ask { id, step }));
+        self.tell(Event::Ask(Ask { id, step, given }));
         self.heard();
     }
 

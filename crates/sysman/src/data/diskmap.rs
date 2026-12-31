@@ -838,7 +838,7 @@ pub fn trash_refusal(path: &Path, trash: &Path) -> Option<&'static str> {
     None
 }
 
-fn encode(path: &Path) -> String {
+pub(crate) fn encode(path: &Path) -> String {
     let mut out = String::new();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {

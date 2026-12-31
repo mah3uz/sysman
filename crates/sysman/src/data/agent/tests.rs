@@ -16,7 +16,7 @@ use super::talk::Patience;
 use super::{Answer, Ask, Event, Message, Power, State, Stop, Talk, Trouble, held};
 
 const LONG: Duration = Duration::from_secs(30);
-const PATIENCE: Patience = Patience {
+pub(in crate::data) const PATIENCE: Patience = Patience {
     start: LONG,
     session: LONG,
     turn: LONG,
@@ -154,10 +154,19 @@ impl Fake {
         loop {
             let request = self.read();
             let id = request["id"].clone();
-            let result = match request["method"].as_str().unwrap() {
+            let Some(method) = request["method"].as_str() else {
+                continue;
+            };
+            let result = match method {
                 "initialize" => {
                     let version = if manner == "other version" { 2 } else { 1 };
-                    json!({ "protocolVersion": version, "agentCapabilities": {} })
+                    let takes = json!({ "image": manner.contains("pictures"), "embeddedContext": true });
+                    json!({ "protocolVersion": version, "agentCapabilities": { "promptCapabilities": takes } })
+                }
+                "session/prompt" if manner == "refuses pictures" && request.to_string().contains("\"image\"") => {
+                    let error = json!({ "code": -32602, "message": "This model does not support image input" });
+                    self.write(&json!({ "id": id, "error": error }));
+                    continue;
                 }
                 "session/new" if manner == "no login" => {
                     let error = json!({ "code": -32000, "message": "Authentication required" });
@@ -192,7 +201,7 @@ impl Fake {
         let always = json!({ "optionId": "always", "name": "Always", "kind": "allow_always" });
         let no = json!({ "optionId": "no", "name": "No", "kind": "reject_once" });
         match manner {
-            "echo" => self.text(&request["params"].to_string()),
+            "echo" | "echo with pictures" | "refuses pictures" => self.text(&request["params"].to_string()),
             "asks" | "asks to leave asking" => {
                 let kind = if manner == "asks" { "execute" } else { "switch_mode" };
                 let outcome = self.ask(kind, &json!([always, once, no]));
@@ -224,6 +233,44 @@ impl Fake {
                 let outcome = self.ask("execute", &json!([once, no]));
                 later.join().unwrap();
                 self.text(&outcome.to_string());
+            }
+            "asks as it is told" => {
+                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                let Ok(call) = serde_json::from_str::<Value>(text) else {
+                    self.text(&format!("heard: {text}"));
+                    return "end_turn";
+                };
+                self.request("q", &call, &json!([always, once, no]));
+                let answer = loop {
+                    let line = self.read();
+                    if line["id"] == "q" {
+                        break line["result"]["outcome"].clone();
+                    }
+                };
+                if answer["outcome"] == "selected" && answer["optionId"] != "no" {
+                    fs::write("the agent did it", "").unwrap();
+                }
+                self.text(&format!("told: {answer}"));
+            }
+            "asks many times" | "asks and withdraws" => {
+                let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                let Ok(call) = serde_json::from_str::<Value>(text) else {
+                    self.text(&format!("heard: {text}"));
+                    return "end_turn";
+                };
+                let all = call["times"].as_u64().unwrap();
+                for n in 0..all {
+                    let mut call: Value = serde_json::from_str(&text.replace("{n}", &n.to_string())).unwrap();
+                    call["toolCallId"] = format!("t{n}").into();
+                    let id = format!("q{n}");
+                    self.request(&id, &call, &json!([always, once, no]));
+                    if manner == "asks and withdraws" {
+                        self.write(&json!({ "method": "$/cancel_request", "params": { "requestId": id } }));
+                    }
+                }
+                for _ in 0..all {
+                    self.read();
+                }
             }
             "asks in the title" => {
                 self.write(&json!({
@@ -442,7 +489,7 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
     .into()
 }
 
-fn launch(manner: &str) -> Launch {
+pub(in crate::data) fn launch(manner: &str) -> Launch {
     let script =
         format!("exec \"$0\" --exact data::agent::tests::fake_agent --test-threads=1 {FAKE_OUT}>&1 >/dev/null");
     Launch {
@@ -696,6 +743,7 @@ fn a_yes_is_only_for_what_was_shown() {
         let allowed = |e: &Event| matches!(e, Event::Text(_, text) if text.contains("once"));
         assert!(!seen.iter().any(allowed), "{manner}: {seen:?}");
         assert!(!seen.iter().any(|e| matches!(e, Event::Ask(_))), "{manner}: {seen:?}");
+        scene.end();
     }
 }
 

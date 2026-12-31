@@ -7122,6 +7122,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "flate2",
  "gpui-base",
  "gpui-component",
@@ -7132,6 +7133,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "image",
  "jiff",
  "libc",
  "md-5",
