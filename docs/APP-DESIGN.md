@@ -240,6 +240,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | What lasted from one moment to another (runs of a unit, its failures) | `timeline::spans`: bars on one track, each with a tooltip; a moment is a mark that stays wide enough to see. `ends` puts the times at both ends under it, or under a chart; `span_line` is one of them in words, to click. `placed` puts something else where such a bar stands |
 | The same thing measured each time it happened (how long each start took) | `timeline::columns`: a column of parts for each, a line for the `usual` one, a dot over the marked ones. One far above the usual is drawn cut, so it does not flatten the rest. A click does the first thing with a column, its menu the others |
 | Text another program wrote | `text::mono`; a whole file or trace in a dialog, with Copy, is `text_sheet::open`. One made to be shared is `text_sheet::preview`: what it may still hold is said above it, names are hidden until that is turned off, and it is saved or copied only from there |
+| A picture from its bytes | `picture::Picture`: unpacked off the UI thread, and its memory goes with it |
 | A dialog with a title over something to read or a list | `sheet::titled`, its view as high as `sheet::room` says the window allows |
 | A dialog that is one view from edge to edge (Settings, the palette) | `sheet::sheet`: in the middle of the window and never taller than it |
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
@@ -725,6 +726,16 @@ name. None found is a calm sentence, not a fault.
   quiet lines that open, the answer as plain text whose links and marks are not
   followed. It scrolls along only while the user is at its end. What a stop
   brings back unsent stands in the field again.
+- *Files and screenshots* go along with a message to an assistant, never with a
+  question to sysman, which says so. They come from the desktop's own windows, a
+  paste or a drop, are read once off the UI thread, and wait as tiles in
+  `help/tray.rs`; nothing is sent by adding. A tile opens the same bytes that are
+  sent: the picture, or the text with its passwords taken out. What sysman can't
+  do is said once for each kind. A picture for an assistant that can't look at it
+  is marked and stays until the user takes it out. What is refused says why.
+  "Send" waits while one is read. A sent message keeps its tiles; what a stop
+  brings back returns to the field with its files. Tests and made-up scenes never
+  ask the real desktop.
 - *A card* asks one thing, others wait behind it. "No" always works. "Allow
   once" works only when the card said what it says now, and stood still in
   sight, for a second (`help/guard.rs`), and its end was on the screen. It never

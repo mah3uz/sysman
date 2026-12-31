@@ -39,7 +39,7 @@ pub use desk::StepItem;
 use desk::{Begin, News, Stops, Unasked};
 pub use first::{Shared, also_sent, first_message, report};
 pub use own::{How, OwnFiles, Written};
-pub use portal::{DesktopPortal, Portal, take_screenshot};
+pub use portal::{DesktopPortal, Portal, local, take_screenshot};
 use run::Running;
 pub use run::{End, Outcome};
 pub use words::{Limit, Matter, Notice, answered, limits, outcome};

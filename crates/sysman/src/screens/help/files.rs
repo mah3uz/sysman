@@ -12,7 +12,7 @@ use super::Help;
 use super::tray::{Source, goes, pasted};
 use crate::data::assist::{Attached, Attachment, Notice};
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::button::named;
+use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::tile as icon_tile;
 use crate::ui::widgets::inspector::action;
 use crate::ui::widgets::permission::{note, warning};
@@ -282,6 +282,7 @@ impl Help {
                 .gap(rem_px(8.))
                 .children(tiles)
                 .children(self.refused(&tray.refused, cx))
+                .children(self.named(cx))
                 .children(blind)
                 .children(over)
                 .when(!notes.is_empty(), |d| {
@@ -333,19 +334,39 @@ impl Help {
             .flex_col()
             .gap(rem_px(4.))
             .children(notes);
-        let clear = named(Button::new("help-refused-clear"), "Hide this")
+        let row = div().flex().flex_row().items_start().gap(rem_px(6.)).px(rem_px(2.));
+        (!all.is_empty()).then(|| row.child(notes).child(Self::hide("help-refused-clear", cx)))
+    }
+
+    fn hide(id: &'static str, cx: &Context<Self>) -> Button {
+        named(Button::new(id), "Hide this")
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::X))
             .on_click(cx.listener(|this, _, window, cx| {
+                this.assistant.update(cx, |a, cx| a.quiet(cx));
+                this.focus_field(window, cx);
+            }))
+    }
+
+    fn named(&self, cx: &Context<Self>) -> Option<Div> {
+        let (text, add) = match self.assistant.read(cx).tray.named.len() {
+            0 => return None,
+            1 => ("You pasted where a file is, not what is in it.", "Add the file"),
+            _ => ("You pasted where files are, not what is in them.", "Add the files"),
+        };
+        let add = button("help-add-named", add, cx)
+            .debug_selector(|| "help-add-named".into())
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.assistant.update(cx, |a, cx| {
-                    a.tray.refused.clear();
-                    cx.notify();
+                    let files = std::mem::take(&mut a.tray.named);
+                    a.add(files.into_iter().map(Source::File).collect(), cx);
                 });
                 this.focus_field(window, cx);
             }));
-        let row = div().flex().flex_row().items_start().gap(rem_px(6.)).px(rem_px(2.));
-        (!all.is_empty()).then(|| row.child(notes).child(clear))
+        let row = div().flex().flex_row().items_center().gap(rem_px(6.)).px(rem_px(2.));
+        let note = note(IconName::Info, None, text, cx).flex_1().min_w_0();
+        Some(row.child(note).child(add).child(Self::hide("help-named-hide", cx)))
     }
 
     /// The ways to add something: with words, or as icons where there is nothing yet.
@@ -422,10 +443,16 @@ impl Help {
 
     /// True when something else than text was in the clipboard.
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) -> bool {
-        let sources = cx.read_from_clipboard().map(pasted).unwrap_or_default();
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let text = item.text();
+        let sources = pasted(item);
         let any = !sources.is_empty();
         if any {
             self.take_in(sources, cx);
+        } else if let Some(text) = text {
+            self.assistant.update(cx, |a, cx| a.pasted_text(text, cx));
         }
         any
     }

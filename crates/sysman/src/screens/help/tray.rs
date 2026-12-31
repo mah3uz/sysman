@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui::{ClipboardEntry, ClipboardItem, FocusHandle};
 
-use crate::data::assist::{Attachment, Attachments, MOST_FILES, Notice};
+use crate::data::assist::{Attachment, Attachments, MOST_FILES, Notice, local};
 
 const PASTED: &str = "Pasted picture";
 
@@ -50,6 +50,24 @@ pub fn pasted(item: ClipboardItem) -> Vec<Source> {
     pictures.collect()
 }
 
+/// Most file managers here copy a file as the text of where it is. Blocks: not for the screen's thread.
+pub fn named(text: &str) -> Vec<PathBuf> {
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .take(MOST_FILES + 1)
+        .collect();
+    if lines.len() > MOST_FILES {
+        return vec![];
+    }
+    let paths = lines.into_iter().map(|line| match line.starts_with('/') {
+        true => Some(PathBuf::from(line)),
+        false => local(line.trim()),
+    });
+    let files = paths.map(|path| path.filter(|p| p.is_file()));
+    files.collect::<Option<_>>().unwrap_or_default()
+}
+
 pub struct Entry {
     pub key: u64,
     pub name: String,
@@ -65,6 +83,8 @@ pub struct Entry {
 pub struct Tray {
     pub entries: Vec<Entry>,
     pub refused: Vec<Notice>,
+    /// Files whose names were pasted as text.
+    pub named: Vec<PathBuf>,
     next: u64,
 }
 
@@ -78,7 +98,7 @@ impl Tray {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.refused.is_empty()
+        self.entries.is_empty() && self.refused.is_empty() && self.named.is_empty()
     }
 
     pub fn files(&self) -> impl Iterator<Item = &Attachment> {
@@ -180,7 +200,12 @@ impl Tray {
     pub fn sent(&mut self, sees: Option<bool>) {
         self.entries
             .retain(|e| e.file.as_ref().is_none_or(|file| !goes(file, sees)));
+        self.quiet();
+    }
+
+    pub fn quiet(&mut self) {
         self.refused.clear();
+        self.named.clear();
     }
 }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Global, PathPromptOptions, Task};
 
-use super::tray::{Source, Tray};
+use super::tray::{self, Source, Tray};
 use super::{Asked, POLL, Question, Reply};
 use crate::data::agent::{Message, Use};
 use crate::data::assist::{
@@ -508,7 +508,7 @@ impl Assistant {
 
     /// Reads them one after the other. Nothing is sent by that.
     pub fn add(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
-        self.tray.refused.clear();
+        self.tray.quiet();
         let over = sources.len().saturating_sub(self.tray.room());
         if over > 0 {
             self.tray.refused.push(Notice {
@@ -547,6 +547,30 @@ impl Assistant {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Offers the file itself when all that was pasted is where it is.
+    pub fn pasted_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if !self.takes_files() {
+            return;
+        }
+        let look = cx.background_executor().spawn(async move { tray::named(&text) });
+        cx.spawn(async move |this, cx| {
+            let named = look.await;
+            this.update(cx, |this, cx| {
+                if this.tray.named != named {
+                    this.tray.named = named;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn quiet(&mut self, cx: &mut Context<Self>) {
+        self.tray.quiet();
         cx.notify();
     }
 
@@ -606,7 +630,7 @@ impl Assistant {
         if self.shot.is_some() {
             return;
         }
-        self.tray.refused.clear();
+        self.tray.quiet();
         let (tell, told) = mpsc::channel();
         let portal = self.portal.clone();
         // the choice can take minutes, for which no thread that others need is held

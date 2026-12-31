@@ -8,7 +8,7 @@ use gpui::{ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, poin
 use gpui_component::WindowExt;
 use sha2::{Digest, Sha256};
 
-use super::super::tray::Source;
+use super::super::tray::{Source, named};
 use super::with_assistant::{COMMAND, LONGEST, Scene, draw, tap};
 use super::*;
 use crate::data::assist::{Body, Portal, State};
@@ -239,6 +239,9 @@ fn text_is_pasted_as_text_and_a_picture_or_a_file_beside_it(cx: &mut TestAppCont
     paste(ClipboardItem::new_string(words.clone()), &mut scene);
     assert_eq!(scene.written(), words, "even the name of a file is only text");
     assert!(scene.tray().is_empty());
+    click("help-add-named", scene.cx);
+    assert_eq!(scene.tray(), ["app.log"], "a file manager copies a file as its name");
+    scene.press_tile(0, "-remove");
     for _ in 0..2 {
         let image = Image::from_bytes(ImageFormat::Png, shot(30));
         paste(ClipboardItem::new_image(&image), &mut scene);
@@ -402,4 +405,25 @@ fn a_screenshot_is_offered_only_where_the_desktop_takes_one_and_is_added_not_sen
     scene.until(|a| !a.shooting());
     assert_eq!(scene.tray(), ["Shot.png"]);
     assert!(scene.heard().len() == said && file.exists());
+}
+
+#[test]
+fn only_a_text_that_is_nothing_but_names_of_files_offers_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("a file.log");
+    fs::write(&file, LOG).unwrap();
+    let path = file.display().to_string();
+    let address = format!("file://{}", path.replace(' ', "%20"));
+    assert_eq!(named(&format!("{address}\n{path}\n")), [file.clone(), file.clone()]);
+    let others = [
+        format!("look at {path}"),
+        format!("{path}\nand tell me why"),
+        folder.path().display().to_string(),
+        "/not/there".into(),
+        format!("{path}\n").repeat(13),
+        String::new(),
+    ];
+    for text in others {
+        assert!(named(&text).is_empty(), "{text:?}");
+    }
 }
