@@ -178,6 +178,8 @@ mod tests {
         .screen()
     }
 
+    type Row = (&'static str, (Tab, Link), Tab, Option<u64>, Option<Subject>);
+
     #[test]
     fn every_link_leads_where_it_says_with_its_time_and_subject() {
         let tz = TimeZone::UTC;
@@ -196,7 +198,7 @@ mod tests {
             text: String::new(),
             target: Target::Times { from_us: 1, to_us: US },
         };
-        let table: Vec<(&str, (Tab, Link), Tab, Option<u64>, Option<Subject>)> = vec![
+        let table: Vec<Row> = vec![
             (
                 "Explorer's pinned time",
                 window_logs((AT - 900, AT), Some(AT - 60), Some(7), &tz),

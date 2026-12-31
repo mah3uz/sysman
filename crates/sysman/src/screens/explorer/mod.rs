@@ -1428,11 +1428,6 @@ impl Explorer {
             .map(|d| hairline_bottom(d, t))
             .child(range_text(from, to))
             .child(div().flex_1())
-            .children(
-                self.notice
-                    .clone()
-                    .map(|notice| div().min_w_0().truncate().text_color(t.orange).child(notice)),
-            )
             .when(self.loading, |d| {
                 d.child(div().text_color(t.text_secondary).child("Loading…"))
             })
@@ -1767,7 +1762,8 @@ impl Explorer {
     }
 
     fn logs_line(&self, id: impl Into<ElementId>, text: String, pid: Option<i64>, cx: &Context<Self>) -> Stateful<Div> {
-        link_line(id, IconName::FileText, theme(cx).blue, text, cx).on_click(cx.listener(move |this, _, _, cx| {
+        let line = link_line(id, IconName::FileText, theme(cx).blue, text, cx).mx(rem_px(-6.));
+        line.on_click(cx.listener(move |this, _, _, cx| {
             let (from, to) = this.view.range(this.now(cx));
             let pinned = this.pin.get().map(|t| t as i64);
             let (tab, link) = context::window_logs((from as i64, to as i64), pinned, pid, &TimeZone::system());
@@ -2232,6 +2228,11 @@ impl Render for Explorer {
         let sidebar = sidebar::showing(&self.left, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.left, sidebar, window, cx);
         let header = self.header(now, cx).into_any_element();
+        let notice = self.notice.clone().map(|notice| {
+            let t = theme(cx);
+            let line = div().flex_shrink_0().px(rem_px(14.)).py(rem_px(4.));
+            line.text_size(t.caption).text_color(t.orange).child(notice)
+        });
         let workspace = self.workspace(centre, now, cx).into_any_element();
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(now, cx).into_any_element());
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
@@ -2265,6 +2266,7 @@ impl Render for Explorer {
                             .min_w_0()
                             .h_full()
                             .child(header)
+                            .children(notice)
                             .child(workspace),
                     )
                     .child(inspector),

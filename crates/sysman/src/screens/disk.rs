@@ -1321,6 +1321,7 @@ impl Disk {
                     "Kernel messages about this drive",
                     cx,
                 )
+                .mx(rem_px(-6.))
                 .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
             }))
     }
