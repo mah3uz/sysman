@@ -9,11 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Rems, Render,
-    ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Rems, Render, Role, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, Window, accesskit::Live as Politeness, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -48,6 +49,7 @@ use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::popover::popover;
 use crate::ui::widgets::range::{self, Period, Range, Ranges, go_live, link_mark, pick, pick_between, picked};
+use crate::ui::widgets::ring::press;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::text::key_value;
@@ -277,6 +279,8 @@ pub struct Explorer {
     top_at: Option<i64>,
     top_loading: bool,
     drag: Option<Drag>,
+    /// The time and values a key last moved the cursor to, for a screen reader.
+    said: Option<SharedString>,
     goto_open: bool,
     keys: FocusHandle,
     goto: Option<goto::Goto>,
@@ -366,6 +370,7 @@ impl Explorer {
             top_at: None,
             top_loading: false,
             drag: None,
+            said: None,
             goto_open: false,
             keys: cx.focus_handle(),
             goto: None,
@@ -864,6 +869,69 @@ impl Explorer {
         self.pin_at(t, cx);
     }
 
+    fn plot_key(&mut self, id: &'static str, key: &str, cx: &mut Context<Self>) {
+        if key == "escape" {
+            if self.cursor_time().is_some() {
+                self.cursor.set(None);
+                self.pin.set(None);
+                self.said = None;
+                self.top_at = None;
+                self.refresh(cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let now = self.now(cx);
+        let (from, to) = self.view.range(now);
+        let width = self.loaded.map_or(self.width_s(), |(_, _, w)| w) as f64;
+        let recorded = self.lines.get(id).into_iter().flatten().flat_map(|l| l.data.iter());
+        let recorded = recorded
+            .map(|b| b.t as f64 + width / 2.)
+            .filter(|t| (from..=to).contains(t));
+        let t = match key {
+            "left" => model::step(self.inspected_time(now), -1, width, from, to),
+            "right" => model::step(self.inspected_time(now), 1, width, from, to),
+            "home" => recorded.min_by(f64::total_cmp).unwrap_or(from),
+            "end" => recorded.max_by(f64::total_cmp).unwrap_or(to),
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.selected_chart = Some(id);
+        if self.pin.get().is_some() {
+            self.pin_at(t, cx);
+        } else {
+            self.cursor.set(Some(t));
+        }
+        self.said = Some(self.values_at(id, t, width).into());
+        cx.notify();
+    }
+
+    fn values_at(&self, id: &'static str, t: f64, width: f64) -> String {
+        let mut said = clock(t, "%-d %b %H:%M:%S");
+        let unit = chart(id).map(|def| def.unit);
+        for (line, unit) in self.lines.get(id).into_iter().flatten().zip(std::iter::repeat(unit)) {
+            let value = model::at(&line.data, t, width).zip(unit);
+            let value = value.map_or_else(|| "no data".into(), |(b, unit)| unit.format(b.avg));
+            said = format!("{said}, {} {value}", line.label);
+        }
+        said
+    }
+
+    /// A node of its own, since all inside a live region is read out piece by piece.
+    fn announcer(&self) -> Option<impl IntoElement + use<>> {
+        Some(
+            div()
+                .id("explorer-announce")
+                .role(Role::Status)
+                .aria_label(self.said.clone()?)
+                .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
+                .absolute()
+                .size_0()
+                .test_support(),
+        )
+    }
+
     fn visible_charts(&self) -> Vec<&'static ChartDef> {
         match self.focused {
             Some(id) => chart(id).into_iter().collect(),
@@ -1332,7 +1400,10 @@ impl Explorer {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(Icon::new(IconName::X))
-                                                .map(|b| crate::ui::widgets::button::named(b, "Remove from comparison"))
+                                                .map(|b| {
+                                                    let name = format!("Remove {} from comparison", s.label());
+                                                    crate::ui::widgets::button::named(b, name)
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.toggle_proc(proc.clone(), cx)
                                                 })),
@@ -1367,8 +1438,9 @@ impl Explorer {
                         } else {
                             format!("Exited, last seen {}", clock(p.last_t as f64, "%-d %b %H:%M"))
                         };
-                        div()
-                            .id(("proc", p.id as u64))
+                        let compared = if chosen.is_some() { ", compared" } else { "" };
+                        let name = format!("{}, PID {}, {seen}{compared}", p.comm, thousands(p.pid));
+                        press(div().id(("proc", p.id as u64)), name, t.blue)
                             .flex()
                             .flex_row()
                             .gap(rem_px(8.))
@@ -1405,6 +1477,7 @@ impl Explorer {
                                     .child(div().text_size(t.small_caption).text_color(t.text_tertiary).child(seen)),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_proc(proc.clone(), cx)))
+                            .test_support()
                     }))
                     .when(self.results.is_empty(), |d| {
                         d.child(
@@ -1537,6 +1610,7 @@ impl Explorer {
                         cx.notify();
                     })),
             );
+        let said = format!("{}. {}", def.title, chart.sentence());
         let body: AnyElement = if is_process && self.selected.is_empty() {
             div()
                 .h(height)
@@ -1560,8 +1634,21 @@ impl Explorer {
                 )
                 .into_any_element()
         } else {
-            div()
-                .id(("plot", CHARTS.iter().position(|c| c.id == id).unwrap_or(0)))
+            let plot = div().id(("plot", CHARTS.iter().position(|c| c.id == id).unwrap_or(0)));
+            press(plot, said, t.blue)
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                    if !e.keystroke.modifiers.modified() {
+                        this.plot_key(id, &e.keystroke.key, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    // the mouse pins where it was let go
+                    if matches!(e, ClickEvent::Keyboard(_)) {
+                        this.selected_chart = Some(id);
+                        let t = this.inspected_time(this.now(cx));
+                        this.pin_at(t, cx);
+                    }
+                }))
                 .relative()
                 .child(chart)
                 .when(empty && !self.loading, |d| {
@@ -1633,6 +1720,7 @@ impl Explorer {
                     let factor = if dy > 0. { 0.8 } else { 1.25 };
                     this.change_view(cx, |v, now| v.zoom(factor, anchor, now));
                 }))
+                .test_support()
                 .into_any_element()
         };
         let legend = div()
@@ -1923,7 +2011,10 @@ impl Explorer {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Bell))
-                                    .map(|b| crate::ui::widgets::button::named(b, "Alert me…"))
+                                    .map(|b| {
+                                        let name = format!("Alert me about {}…", line.label);
+                                        crate::ui::widgets::button::named(b, name)
+                                    })
                                     .on_click(move |_, _, cx| settings::open_new_alert(series.clone(), cx))
                             })),
                     )
@@ -2088,7 +2179,7 @@ impl Explorer {
                             )
                             .child(
                                 Button::new(("compare", p.id as u64))
-                                    .accessibility_label("Compare")
+                                    .accessibility_label(format!("Compare {}, PID {}", p.comm, p.pid))
                                     .ghost()
                                     .xsmall()
                                     .icon(
@@ -2316,6 +2407,7 @@ impl Render for Explorer {
                     .child(inspector),
             )
             .child(status)
+            .children(self.announcer())
     }
 }
 
@@ -2440,5 +2532,99 @@ mod tests {
         assert_eq!(kept(&shell, cx).view, View::live(6 * 3600));
         explorer(cx).update(cx, |this, cx| this.toggle_live(cx));
         assert_eq!(others(cx), Period::Last(Range::H6), "pausing holds this screen only");
+    }
+
+    #[gpui::test]
+    fn the_plot_is_walked_by_keys_and_says_the_time_and_every_value(cx: &mut TestAppContext) {
+        use crate::ui::widgets::{met, nameless, press};
+
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        let explorer = cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let id = kept(&shell, cx).enabled[0];
+        explorer.update(cx, |this, cx| {
+            this.view = View {
+                span: 900,
+                end: 1_000_000.,
+                live: false,
+            };
+            let buckets: Rc<[Bucket]> = [999_200, 999_600]
+                .map(|t| Bucket {
+                    t,
+                    min: 1.,
+                    avg: (t % 1000) as f64 / 10.,
+                    max: 90.,
+                })
+                .into();
+            this.lines.insert(
+                id,
+                vec![Line {
+                    label: "Busy".into(),
+                    hue: Hue::PROCESSES[0],
+                    source: None,
+                    stored: buckets.clone(),
+                    data: buckets,
+                    samples: None,
+                }],
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let title = chart(id).unwrap().title;
+        assert!(
+            all.iter().any(|e| e.label().is_some_and(|l| l.starts_with(title)
+                && l.contains("now")
+                && l.contains("lowest")
+                && l.contains("highest"))),
+            "the plot is not told apart by its picture"
+        );
+        let cursor = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.cursor.get());
+        let said = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.said.clone());
+        for _ in 0..60 {
+            press("tab", cx);
+            cx.simulate_keystrokes("home");
+            if cursor(cx).is_some() {
+                break;
+            }
+        }
+        let first = cursor(cx).expect("Tab reaches a plot");
+        assert!(said(cx).is_some_and(|s| s.contains("Busy 20")), "{:?}", said(cx));
+        cx.simulate_keystrokes("end");
+        assert!(said(cx).is_some_and(|s| s.contains("Busy 60")), "{:?}", said(cx));
+        let last = cursor(cx).unwrap();
+        cx.simulate_keystrokes("left");
+        assert!(cursor(cx).unwrap() < last && cursor(cx).unwrap() > first);
+        cx.simulate_keystrokes("right");
+        assert_eq!(cursor(cx), Some(last), "one point there and back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!((cursor(cx), said(cx)), (None, None));
+        press("enter", cx);
+        assert!(kept(&shell, cx).pin.is_some(), "Enter pins, as a click does");
+    }
+
+    #[gpui::test]
+    fn the_days_and_chips_of_go_to_time_are_named_and_reached_by_keys(cx: &mut TestAppContext) {
+        use crate::ui::widgets::{met, nameless, press};
+
+        let (shell, cx) = test_window(cx);
+        go(Tab::Explorer, Link::default(), cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+        cx.dispatch_action(GoToTime);
+        settle(cx);
+        let all = met(cx);
+        assert_eq!(nameless(&all), Vec::<String>::new());
+        let explorer = cx.read(|cx| shell.read(cx).screen::<Explorer>().expect("Explorer is open"));
+        let day = |cx: &VisualTestContext| explorer.read_with(cx, |this, _| this.goto.as_ref().map(|g| g.day));
+        let today = day(cx).expect("the picker is open");
+        let named = |name: &str| all.iter().any(|e| e.label() == Some(name));
+        assert!(named("1 hour ago") && named(&today.strftime("%-d %B %Y").to_string()));
+        cx.dispatch_action(GoToTime);
+        settle(cx);
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        press("enter", cx);
+        assert_eq!(day(cx), Some(today.yesterday().unwrap()));
     }
 }
