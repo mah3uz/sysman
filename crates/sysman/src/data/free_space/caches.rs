@@ -10,7 +10,7 @@ const OWN_ITEM: u64 = 20 << 20;
 const UNKNOWN: &str = "sysman does not know this one.";
 const MOSTLY: &str = "Most programs make such files again; some also keep history or files not sent yet in here.";
 const KEEPS: &str = "Files that programs keep in the cache folder.";
-const PERHAPS: &str = "Only the program knows whether it can make them again.";
+const PERHAPS: &str = "The program loses what it kept there.";
 /// No folder has a slash in its name.
 const SMALL: &str = "cache:/small";
 const LOCAL_HISTORY: &str = "To clear only the rest, choose Invalidate Caches in the program's File menu instead.";
@@ -324,7 +324,10 @@ pub(super) fn unknown(env: &Env, cache: &Path, path: &Path) -> bool {
 
 pub(super) fn apps(env: &Env, out: &Out) {
     let rest = |paths: usize| {
-        let name = format!("{paths} smaller folders in the cache folder");
+        let name = format!(
+            "{paths} smaller folder{} in the cache folder",
+            if paths == 1 { "" } else { "s" }
+        );
         Item::new(SMALL, name, Group::LookFirst).says(KEEPS, PERHAPS)
     };
     let cant = |why: &str| {

@@ -207,7 +207,7 @@ pub fn items() -> Vec<Item> {
         made("cache:notes", "Cache of harbour-notes", Group::LookFirst, 1.4, 34)
             .says(
                 "Files this program keeps in the cache folder.",
-                "Only the program knows whether it can make them again.",
+                "The program loses what it kept there.",
             )
             .at(".cache/harbour-notes", Place::Unknown)
             .with(|i| {
@@ -287,11 +287,32 @@ fn small() -> Vec<Item> {
 
 fn many() -> Vec<Item> {
     let more = (1..=57).map(|n| build(&format!("project-{n:02}"), 0.2 * n as f64, n * 3));
-    items().into_iter().chain(more).collect()
+    let mut items = items();
+    if let Some(trash) = items.iter_mut().find(|i| i.id == "trash") {
+        let names: Vec<_> = (1..=140).map(|n| format!("harbour {n:03}.jpg")).collect();
+        let from = |name: &str| Some(Path::new(HOME).join("Pictures/2025").join(name));
+        put_in(trash, names.iter().map(|n| (n.as_str(), from(n))).collect());
+    }
+    items.into_iter().chain(more).collect()
+}
+
+/// What `cache:notes` leaves in the Trash is already there.
+fn again() -> Vec<Item> {
+    let mut items = items();
+    if let Some(trash) = items.iter_mut().find(|i| i.id == "trash") {
+        let from = |below: &str| Some(Path::new(HOME).join(below));
+        let things = vec![
+            ("harbour-notes", from(".cache/harbour-notes")),
+            ("fonts.zip", from("Downloads/fonts.zip")),
+        ];
+        put_in(trash, things);
+    }
+    items
 }
 
 pub fn look(scene: &str) -> Run {
     match scene {
+        "again" => run(disk(18.4), again(), true),
         "nothing" => run(disk(212.6), small(), true),
         "many" => run(disk(18.4), many(), true),
         "looking" => run(disk(18.4), items().into_iter().take(5).collect(), false),

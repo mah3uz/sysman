@@ -470,6 +470,15 @@ fn the_review_opens_and_runs_by_keys_alone(cx: &mut TestAppContext) {
     scene.keys("pagedown pagedown");
     scene.keys("tab space");
     assert_eq!(scene.begun(), 1);
+    scene.finish();
+    assert!(scene.find("free-space-finish").is_some());
+    while scene.find("free-space-finish").unwrap().focused() != Some(true) {
+        scene.keys("tab");
+    }
+    scene.keys("space");
+    assert!(scene.find("free-space-finish").is_none());
+    scene.keys("down down space");
+    assert_eq!(scene.ticked(), ["kestrel"], "the list has the keys again");
 }
 
 /// The made-up items, with this many things in the Trash.

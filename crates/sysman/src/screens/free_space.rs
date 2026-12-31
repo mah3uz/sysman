@@ -195,6 +195,7 @@ pub struct FreeSpace {
     /// A folder another screen asked for, once the look is done.
     wanted: Option<PathBuf>,
     unfocused: bool,
+    worked: bool,
     rem: Pixels,
 }
 
@@ -207,7 +208,14 @@ impl Focusable for FreeSpace {
 impl FreeSpace {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let store = store(cx);
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this: &mut Self, store, cx| {
+            let work = store.read(cx).work.is_some();
+            // the button that had the keys went with the result
+            this.unfocused |= std::mem::replace(&mut this.worked, work) && !work;
+            cx.notify();
+        })
+        .detach();
+        let worked = store.read(cx).work.is_some();
         if store.read(cx).look == Look::Never {
             store.update(cx, |s, cx| s.look(cx));
         }
@@ -233,6 +241,7 @@ impl FreeSpace {
             details,
             wanted: None,
             unfocused: true,
+            worked,
             rem: px(16.),
         }
     }
