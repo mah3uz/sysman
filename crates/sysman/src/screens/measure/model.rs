@@ -252,6 +252,22 @@ pub fn facts(kept: &Kept) -> [Fact; 4] {
     ]
 }
 
+/// Below this, starting a program at all takes as long as what it does.
+const SHORT_US: u64 = 50_000;
+
+pub fn uneven_words(kept: &Kept) -> &'static str {
+    match kept.time.middle < SHORT_US {
+        true => {
+            "It is so short that chance decides how long a run takes, so these times say little beside those of another \
+             command."
+        }
+        false => {
+            "These runs took very different times, so they say little beside those of another command. Something else \
+             may have kept the computer busy. Try more runs, or a quieter moment."
+        }
+    }
+}
+
 pub fn time_label(runs: u32) -> String {
     match runs {
         1 => "Time".into(),

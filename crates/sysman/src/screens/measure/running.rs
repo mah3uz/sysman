@@ -19,7 +19,11 @@ use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono, pair};
 
 const OUTPUT: f32 = 170.;
+const LINE: f32 = 17.;
+const EDGE: f32 = 8.;
 const COMMAND: f32 = 66.;
+/// Keeps the place of a line that comes with the first reading.
+const BLANK: &str = "\u{a0}";
 
 /// The command and its folder, with all of a long one to scroll to.
 pub(super) fn what(id: &'static str, command: &str, folder: &std::path::Path, cx: &gpui::App) -> Div {
@@ -54,7 +58,7 @@ impl Measure {
         let t = theme(cx);
         let desk = self.desk.read(cx);
         let Some(going) = &desk.going else { return div() };
-        let time = span(going.time.as_secs_f64());
+        let time = span(going.took().as_secs_f64());
         let number = |label: &'static str, value: String, means: String| {
             pair(label, &format!("{value}. {means}"))
                 .flex_1()
@@ -75,7 +79,7 @@ impl Measure {
         let numbers = going.now.as_ref();
         let processor = numbers.map(|n| n.user_us.and_then(|user| Ok(user + n.system_us?)));
         let processor = match processor {
-            None => ("–".into(), String::new()),
+            None => ("–".into(), BLANK.into()),
             Some(Err(why)) => (NOT_MEASURED.into(), why_words(why)),
             Some(Ok(us)) => {
                 let cores = us as f64 / going.time.as_micros().max(1) as f64;
@@ -83,7 +87,7 @@ impl Measure {
             }
         };
         let memory = match numbers.map(|n| n.memory) {
-            None => ("–".into(), String::new()),
+            None => ("–".into(), BLANK.into()),
             Some(Err(why)) => (NOT_MEASURED.into(), why_words(why)),
             Some(Ok(b)) => (bytes(b as f64), "At this moment, of all that runs".into()),
         };
@@ -172,6 +176,17 @@ impl Measure {
         }
     }
 
+    pub(super) fn copy_output(&self, cx: &Context<Self>) -> Button {
+        named(Button::new("measure-copy-output"), "Copy what it printed")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Copy))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let text = printed_text(&this.desk.read(cx).printed.shown);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }))
+    }
+
     /// What the command prints, newest at the end.
     pub(super) fn output(&self, live: bool, cx: &Context<Self>) -> Div {
         let t = theme(cx);
@@ -197,14 +212,6 @@ impl Measure {
                     })
                 }))
         });
-        let copy = named(Button::new("measure-copy-output"), "Copy what it printed")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Copy))
-            .on_click(cx.listener(|this, _, _, cx| {
-                let text = printed_text(&this.desk.read(cx).printed.shown);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }));
         let head = div()
             .flex()
             .flex_row()
@@ -213,7 +220,11 @@ impl Measure {
             .min_h(rem_px(20.))
             .child(caption_said("What it prints", cx).flex_1())
             .children(follow.filter(|_| !nothing))
-            .when(!nothing, |d| d.child(copy));
+            .when(!nothing, |d| d.child(self.copy_output(cx)));
+        let height = match live {
+            true => OUTPUT,
+            false => (lines.len() as f32 * LINE + 2. * EDGE).min(OUTPUT),
+        };
         let row = move |i: usize, _: &mut Window, cx: &mut gpui::App| {
             let t = theme(cx);
             let text = |text: &SharedString| match text.is_empty() {
@@ -228,20 +239,28 @@ impl Measure {
                     .italic(),
                 None => div(),
             };
-            row.w_full().px(rem_px(10.)).line_height(rem_px(17.)).into_any_element()
+            row.w_full()
+                .px(rem_px(10.))
+                .line_height(rem_px(LINE))
+                .into_any_element()
         };
         let list = printed.list.clone();
         let area = div()
             .relative()
-            .h(rem_px(OUTPUT))
-            .py(rem_px(8.))
+            .h(rem_px(height))
+            .py(rem_px(EDGE))
             .rounded(t.sub_radius)
             .bg(t.card)
             .map(|d| match nothing {
                 true => d.px(rem_px(10.)).child(caption_said("Nothing yet", cx)),
                 false => d.child(list_of(&list, row)).vertical_scrollbar(&list),
             });
-        div().flex().flex_col().gap(rem_px(4.)).child(head).child(area)
+        div()
+            .flex()
+            .flex_col()
+            .gap(rem_px(4.))
+            .when(live, |d| d.child(head))
+            .child(area)
     }
 }
 

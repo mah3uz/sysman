@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FollowMode, Global, ListAlignment, ListState, SharedString, Task,
@@ -17,6 +17,7 @@ use crate::ui::widgets::confirm::Confirm;
 
 /// The engine ends all by itself a few seconds after it asked; before that there is time for this one.
 const PATIENCE: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(250);
 const OVERDRAW: f32 = 200.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +36,16 @@ pub struct Going {
     pub warm_up: bool,
     pub done: Vec<Duration>,
     pub time: Duration,
+    pub told: Instant,
     pub now: Option<Numbers>,
     pub stopping: Stopping,
+}
+
+impl Going {
+    /// The engine tells the time once a second only.
+    pub fn took(&self) -> Duration {
+        self.time + self.told.elapsed()
+    }
 }
 
 pub struct Outcome {
@@ -109,6 +118,7 @@ pub struct Desk {
     pub chosen: Vec<u64>,
     pub deleted: Option<(usize, Kept)>,
     _pump: Option<Task<()>>,
+    _clock: Option<Task<()>>,
     _patience: Option<Task<()>>,
     _saving: Option<Task<()>>,
 }
@@ -165,6 +175,7 @@ impl Desk {
             chosen: Vec::new(),
             deleted: None,
             _pump: None,
+            _clock: None,
             _patience: None,
             _saving: None,
         }
@@ -206,9 +217,22 @@ impl Desk {
             warm_up: options.warm_up,
             done: Vec::new(),
             time: Duration::ZERO,
+            told: Instant::now(),
             now: None,
             stopping: Stopping::No,
         });
+        self._clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let going = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.going.is_some()
+                });
+                if !going.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
         let events = run.events.clone();
         self.run = Some(run);
         cx.emit(Said("The command is running".into()));
@@ -234,9 +258,11 @@ impl Desk {
         match (event, &mut self.going) {
             (Event::Started { run, of, warm_up }, Some(going)) => {
                 (going.run, going.of, going.warm_up) = (run, of, warm_up);
-                (going.time, going.now) = (Duration::ZERO, None);
+                (going.time, going.told, going.now) = (Duration::ZERO, Instant::now(), None);
             }
-            (Event::Live { time, numbers }, Some(going)) => (going.time, going.now) = (time, Some(numbers)),
+            (Event::Live { time, numbers }, Some(going)) => {
+                (going.time, going.told, going.now) = (time, Instant::now(), Some(numbers));
+            }
             (Event::Measured(Measured { time, .. }), Some(going)) if !going.warm_up => going.done.push(time),
             (Event::Finished(report), _) => self.finish(report, cx),
             (Event::LeftEnded(still), _) => {

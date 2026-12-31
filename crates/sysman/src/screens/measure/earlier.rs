@@ -174,8 +174,9 @@ impl Measure {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_baseline()
-                    .gap(rem_px(8.))
+                    .gap_x(rem_px(8.))
                     .font_features(t.numbers.clone())
                     .child(
                         div()
@@ -184,11 +185,7 @@ impl Measure {
                             .font_weight(t.weight_semibold)
                             .child(said(took)),
                     )
-                    .child(
-                        caption_said(if shown_now { "Just now".to_owned() } else { at }, cx)
-                            .min_w_0()
-                            .truncate(),
-                    ),
+                    .child(caption_said(if shown_now { "Just now".to_owned() } else { at }, cx)),
             )
             .when(with_command, |d| {
                 d.child(mono(short(&kept.command), cx).truncate())
@@ -202,7 +199,7 @@ impl Measure {
             .items_start()
             .gap(rem_px(8.))
             .py(rem_px(7.))
-            .child(div().child(tick))
+            .child(div().pt(rem_px(3.)).child(tick))
             .child(what)
             .child(div().flex().flex_row().flex_shrink_0().child(again).child(delete))
     }

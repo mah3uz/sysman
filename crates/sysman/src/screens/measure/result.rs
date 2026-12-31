@@ -66,25 +66,32 @@ impl Measure {
     fn left(&self, outcome: &Outcome, cx: &Context<Self>) -> Div {
         let left = &outcome.report.left;
         let t = theme(cx);
-        let title = match left.len() {
-            1 => "A program that it started is still running".into(),
-            n => format!("{} that it started are still running", plural(n, "program", "programs")),
+        let (title, they, end) = match left.len() {
+            1 => ("A program that it started is still running".into(), "It goes", "End It"),
+            n => {
+                let programs = plural(n, "program", "programs");
+                (
+                    format!("{programs} that it started are still running"),
+                    "They go",
+                    "End Them",
+                )
+            }
         };
         let detail = format!(
-            "{}. The time above is that of the command alone. They go on after sysman is closed or another command is \
-             run, and can only be ended here before that.",
+            "{}. The time below is that of the command alone. {they} on after sysman is closed or another command is \
+             run, and can be ended here only before that.",
             named(left)
         );
-        let end = if outcome.ending {
+        let button = if outcome.ending {
             body_said("Asked to end…", cx).flex_shrink_0()
         } else {
             div().flex_shrink_0().child(
-                button("measure-end-left", "End Them", cx)
-                    .tooltip("Asks them to end, and ends at once what is still there after five seconds")
+                button("measure-end-left", end, cx)
+                    .tooltip("Asks to end, and ends at once what is still there after five seconds")
                     .on_click(cx.listener(|this, _, _, cx| this.desk.update(cx, |desk, cx| desk.end_left(cx)))),
             )
         };
-        callout(IconName::Info, t.orange, title, detail, cx).child(end)
+        callout(IconName::Info, t.orange, title, detail, cx).child(button)
     }
 
     fn measured(&self, outcome: &Outcome, kept: &Kept, room: Pixels, window: &Window, cx: &Context<Self>) -> Div {
@@ -166,13 +173,22 @@ impl Measure {
                 .flex()
                 .flex_col()
                 .gap(rem_px(6.))
-                .child(fold("measure-printed", "What it printed", open, move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        this.output_open = Some(!open);
-                        cx.notify();
-                    })
-                    .ok();
-                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(rem_px(6.))
+                        .child(fold("measure-printed", "What it printed", open, move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.output_open = Some(!open);
+                                cx.notify();
+                            })
+                            .ok();
+                        }))
+                        .child(div().flex_1())
+                        .when(open, |d| d.child(self.copy_output(cx))),
+                )
                 .when(open, |d| d.child(self.output(false, cx)))
         });
         frame(cx)
@@ -320,16 +336,8 @@ fn runs(outcome: &Outcome, kept: &Kept, cx: &gpui::App) -> Div {
         .child(track)
         .child(ends)
         .when(kept.uneven(), |d| {
-            d.child(
-                note(
-                    IconName::TriangleAlert,
-                    Some(t.orange),
-                    "These runs took very different times, so they say little about another one. Something else may \
-                     have kept the computer busy. Try more runs, or a quieter moment.",
-                    cx,
-                )
-                .pt(rem_px(4.)),
-            )
+            let says = model::uneven_words(kept);
+            d.child(note(IconName::TriangleAlert, Some(t.orange), says, cx).pt(rem_px(4.)))
         })
 }
 

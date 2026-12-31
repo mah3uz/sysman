@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder,
 };
-use gpui_component::input::{Escape, InputEvent, InputState, TextareaState};
+use gpui_component::input::{Enter, Escape, InputEvent, InputState, TextareaState};
 
 use self::desk::{Desk, Said, desk, loss};
 use crate::data::find_files::shown;
@@ -147,7 +147,6 @@ impl Measure {
                 input.update(cx, |input, cx| input.set_submit_on_enter(!several, cx));
                 self.edit(|desk| desk.form.command = text, cx);
             }
-            InputEvent::PressEnter { secondary: true, .. } => self.start(cx),
             InputEvent::PressEnter { shift: false, .. } if !self.desk.read(cx).form.several_lines() => self.start(cx),
             _ => {}
         }
@@ -217,6 +216,7 @@ impl Render for Measure {
         self.take_focus(window, cx);
         let desk = self.desk.read(cx);
         let (going, measured) = (desk.going.is_some(), desk.outcome.is_some());
+        let examples = !going && !measured && desk.compared().is_none();
         let room = page_room(window, cx);
         let t = theme(cx);
         let main = div()
@@ -227,11 +227,11 @@ impl Render for Measure {
             .py(t.page_padding)
             .map(|d| match going {
                 true => d.child(self.running(window, cx)),
-                false => d.child(self.form(cx)),
+                false => d.child(self.form(window, cx)),
             })
             .children(self.comparison(cx))
             .when(measured, |d| d.children(self.result(room, window, cx)))
-            .when(!going && !measured, |d| d.child(self.examples(cx)));
+            .when(examples, |d| d.child(self.examples(cx)));
         let rail = div()
             .pl(t.gap)
             .pr(t.page_padding)
@@ -245,6 +245,14 @@ impl Render for Measure {
             .track_focus(&self.keys)
             .key_context("Measure")
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.keys.focus(window, cx)))
+            // the field would write a new line into the command before it is run
+            .capture_action(cx.listener(|this, enter: &Enter, _, cx| match enter.secondary {
+                true => {
+                    cx.stop_propagation();
+                    this.start(cx);
+                }
+                false => cx.propagate(),
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 let m = e.keystroke.modifiers;
                 if e.keystroke.key == "enter" && m.control && !m.alt && !m.shift && !m.platform {

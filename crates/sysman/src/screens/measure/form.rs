@@ -1,5 +1,6 @@
 use gpui::{
-    Context, Div, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    Context, Div, Focusable, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -50,7 +51,7 @@ fn as_you(form: &Form) -> String {
 }
 
 impl Measure {
-    pub(super) fn form(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn form(&self, window: &Window, cx: &Context<Self>) -> Div {
         let t = theme(cx);
         let desk = self.desk.read(cx);
         let form = &desk.form;
@@ -111,9 +112,14 @@ impl Measure {
             cx,
         );
         let typed = fields.filter(|_| form.runs.is_none()).map(|fields| {
-            div()
-                .w(rem_px(64.))
-                .child(Input::new(&fields.typed).small().aria_label("How often, from 1 to 20"))
+            div().w(rem_px(64.)).child(
+                Input::new(&fields.typed)
+                    .small()
+                    .when(!fields.typed.focus_handle(cx).is_focused(window), |i| {
+                        i.border_color(t.control_border)
+                    })
+                    .aria_label("How often, from 1 to 20"),
+            )
         });
         let often = line()
             .gap_x(rem_px(8.))
@@ -164,6 +170,7 @@ impl Measure {
                             .flex()
                             .flex_row()
                             .flex_shrink_0()
+                            .ml_auto()
                             .items_center()
                             .gap(rem_px(8.))
                             .child(copy)
