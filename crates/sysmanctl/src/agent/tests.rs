@@ -267,7 +267,7 @@ fn nothing_is_written_through_a_link() {
 fn the_mcp_server_is_a_second_question_that_yes_does_not_answer() {
     let made = Made::new();
     let world = made.world(true);
-    asked(&world, "setup --yes", None);
+    asked(&world, "setup --yes", Some("y\n"));
     assert_eq!(made.ran("claude") + &made.ran("codex"), "");
     let (code, said) = asked(&world, "setup", Some("n\n"));
     assert!(code == 0 && said.contains("No MCP server added"), "{said}");
