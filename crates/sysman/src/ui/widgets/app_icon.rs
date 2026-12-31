@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use gpui_kit_assets::IconName;
 use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
 
-use crate::data::desktop::{IconIndex, Program, Shown};
+use crate::data::desktop::{IconIndex, Program, Shown, Who};
 use crate::ui::theme::{rem_px, theme};
 
 /// The size a card is drawn for; any other is a scaled one, so that its edge stays in proportion.
@@ -24,6 +26,25 @@ const ICON: f32 = 0.78;
 /// How high a card is above the details of what it stands for.
 pub const TITLE: f32 = 28.;
 
+/// The looks of a list's rows by their keys, each found once and not at every drawing.
+pub struct Looks<K>(RefCell<(Arc<IconIndex>, HashMap<K, Shown>)>);
+
+impl<K> Default for Looks<K> {
+    fn default() -> Self {
+        Self(RefCell::new((Arc::default(), HashMap::new())))
+    }
+}
+
+impl<K: Eq + Hash> Looks<K> {
+    pub fn of(&self, key: K, who: Who, icons: &Arc<IconIndex>) -> Shown {
+        let mut known = self.0.borrow_mut();
+        if !Arc::ptr_eq(&known.0, icons) {
+            *known = (icons.clone(), HashMap::new());
+        }
+        known.1.entry(key).or_insert_with(|| icons.who(who)).clone()
+    }
+}
+
 /// What stands beside a program's name, `height` high: its card, else its app's icon or a glyph on a plain card.
 pub fn app_icon(program: Program, icons: &IconIndex, height: f32) -> AnyElement {
     let glyph = if program.kernel {
@@ -31,21 +52,37 @@ pub fn app_icon(program: Program, icons: &IconIndex, height: f32) -> AnyElement 
     } else {
         IconName::AppWindow
     };
-    shown(icons.program(program), glyph, height)
+    card(icons.program(program), glyph, height)
 }
 
 /// As [`app_icon`] for a unit such as `cups.service`, with the glyph of its kind.
 pub fn service_icon(unit: &str, glyph: IconName, icons: &IconIndex, height: f32) -> AnyElement {
-    shown(icons.service(unit), glyph, height)
+    card(icons.service(unit), glyph, height)
+}
+
+/// As [`app_icon`] where the name may be of either; `None` where nobody knows whose it is.
+pub fn who_icon(who: Option<Who>, icons: &IconIndex, height: f32) -> AnyElement {
+    match who {
+        Some(Who::Program(program)) => app_icon(program, icons, height),
+        Some(Who::Unit(unit)) => service_icon(unit, IconName::Layers, icons, height),
+        None => no_app_icon(IconName::CircleSlash, height),
+    }
 }
 
 /// Where there is no program or it isn't known.
 pub fn no_app_icon(glyph: IconName, height: f32) -> AnyElement {
-    shown(Shown::Nothing, glyph, height)
+    card(Shown::Nothing, glyph, height)
 }
 
-fn shown(shown: Shown, glyph: IconName, height: f32) -> AnyElement {
+/// As [`app_icon`] for a look already found.
+pub fn card(shown: Shown, glyph: IconName, height: f32) -> AnyElement {
     AppIcon { shown, glyph, height }.into_any_element()
+}
+
+/// As wide as a card, before a name in a list of names with cards that is of no program.
+pub fn room(height: f32) -> AnyElement {
+    let width = rem_px(height * CARD_W_OVER_H);
+    div().flex_shrink_0().w(width).into_any_element()
 }
 
 #[derive(IntoElement)]
@@ -218,6 +255,16 @@ mod tests {
             cx.run_until_parked();
             assert!(drawn("git", size, cx).is_some(), "whole pixels at {scale}");
         }
+    }
+
+    #[test]
+    fn a_rows_look_is_found_once_until_the_icons_are_read() {
+        // a list draws all its rows again at every step of scrolling
+        let (looks, icons) = (Looks::default(), Arc::default());
+        let of = |name, icons| looks.of(7, Who::Program(Program::new(name, "")), icons);
+        let git = of("git", &icons);
+        assert_eq!(of("docker", &icons), git, "not looked for again");
+        assert_ne!(of("docker", &Arc::default()), git, "what the icons add must show");
     }
 
     #[test]

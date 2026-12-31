@@ -25,6 +25,7 @@ use crate::data::conn_history::Problem;
 use crate::data::history::db_path;
 use crate::data::logs::{Stop, now_us, user_name};
 use crate::data::{live, recorded_programs};
+use crate::screens::processes::Icons;
 use crate::ui::widgets::range::{self, Period, Ranges, Scope, period, pick, pick_between};
 use crate::ui::widgets::sidebar::{Side, Sidebar, Toggled};
 use crate::ui::widgets::table::{self as grid, Held, Table};
@@ -195,6 +196,7 @@ impl Activity {
             lines: Vec::new(),
             selected: kept.selected,
             sort: kept.sort,
+            looks: Default::default(),
             screen: cx.weak_entity(),
         };
         let mut this = Self {
@@ -230,6 +232,7 @@ impl Activity {
             keys,
             wants_keys: false,
         };
+        Icons::want(cx);
         this.fitting_below();
         this.load(cx);
         this

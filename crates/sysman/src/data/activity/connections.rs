@@ -13,7 +13,8 @@ const CHECK_EVERY: u64 = 4096;
 
 struct Owner {
     uid: Option<u32>,
-    program: Option<String>,
+    /// Its name and its file.
+    program: Option<(String, String)>,
     unit: Option<String>,
 }
 
@@ -59,7 +60,11 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
         let port: u16 = r.get(4)?;
         let (dir, rx, tx): (String, u64, u64) = (r.get(2)?, number(r, 7)?, number(r, 8)?);
         gather.add(t * US, count, failed, || {
-            let name = owner.program.as_deref().or(owner.unit.as_deref());
+            let name = owner
+                .program
+                .as_ref()
+                .map(|(name, _)| name.as_str())
+                .or(owner.unit.as_deref());
             let other = remote.map_or_else(|| "several addresses".into(), |a| a.to_string());
             let way = if dir == "in" { "from" } else { "to" };
             Mark {
@@ -71,8 +76,9 @@ pub(super) fn lane(history: &History, who: &Who, ask: &Ask) -> Result<Lane, Prob
                         remote,
                         port,
                         uid: owner.uid,
-                        program: owner.program.clone(),
+                        program: owner.program.as_ref().map(|(name, _)| name.clone()),
                     }),
+                    program: owner.program.clone(),
                     unit: owner.unit.clone(),
                     ..Leads::default()
                 },
@@ -123,7 +129,7 @@ fn owners(history: &History, who: &Who) -> Result<HashMap<i64, Owner>, Problem> 
             Subject::Process { .. } => false,
         };
         if is {
-            let program = program.map(|(exe, comm)| called(&comm, &exe).to_owned());
+            let program = program.map(|(exe, comm)| (called(&comm, &exe).to_owned(), exe));
             owners.insert(r.get(0)?, Owner { uid, program, unit });
         }
     }

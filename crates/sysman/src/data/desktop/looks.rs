@@ -22,7 +22,7 @@ pub enum Shown {
 }
 
 /// A process as far as its row knows it; `cmdline` is empty where it isn't known.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Program<'a> {
     pub comm: &'a str,
     pub cmdline: &'a str,
@@ -36,6 +36,11 @@ impl<'a> Program<'a> {
             cmdline,
             kernel: false,
         }
+    }
+
+    /// By its file; a path with a space in it, taken for a command line, would end there.
+    pub fn file(comm: &'a str, exe: &'a str) -> Self {
+        Self::new(comm, if exe.contains(char::is_whitespace) { "" } else { exe })
     }
 
     /// From the history, which has no command line only for a kernel thread.
@@ -55,6 +60,13 @@ impl<'a> From<&'a Process> for Program<'a> {
             ..Self::new(&p.comm, &p.cmdline)
         }
     }
+}
+
+/// Whose name it is that stands somewhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Who<'a> {
+    Program(Program<'a>),
+    Unit(&'a str),
 }
 
 struct Known {
@@ -178,6 +190,13 @@ impl IconIndex {
             Name::Cut(kept) => self.by_cut.get(&kept.to_lowercase())?.as_ref(),
         };
         path.cloned().map(Shown::Icon)
+    }
+
+    pub fn who(&self, who: Who) -> Shown {
+        match who {
+            Who::Program(p) => self.program(p),
+            Who::Unit(name) => self.service(name),
+        }
     }
 
     pub fn program(&self, p: Program) -> Shown {

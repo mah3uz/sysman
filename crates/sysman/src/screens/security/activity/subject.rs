@@ -12,13 +12,17 @@ use super::{Activity, MOST, words};
 use crate::charts::format::plural;
 use crate::data::activity::{self as data, Subject as Whose, Suggestion};
 use crate::data::logs::{Stop, now_us, user_id};
+use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::{room, who_icon};
 use crate::ui::widgets::chip::{chip, words as said};
 use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::toolbar::search_field;
 
 const KIND: f32 = 62.;
+const ICON: f32 = 16.;
+const IN_CHIP: f32 = 14.;
 /// Typing goes on; asking for every letter would read the history as often.
 const PAUSE: Duration = Duration::from_millis(80);
 
@@ -202,12 +206,15 @@ impl Activity {
         let mut chips = Vec::new();
         if self.whose != Whose::Everything {
             let (kind, name) = words::whose(&self.whose, self.name.as_deref());
+            let who = words::who(&self.whose, self.name.as_deref());
+            let card = who.map(|who| who_icon(Some(who), &Icons::index(cx), IN_CHIP));
+            let what = div().flex().flex_row().items_center().gap(rem_px(5.)).children(card);
             let remove = cx.listener(|this, _, _, cx| this.choose(Whose::Everything, cx));
             chips.push(
                 chip(
                     "activity-subject",
                     t.selection,
-                    said(kind, name, cx),
+                    what.child(said(kind, name, cx).min_w_0()),
                     "Show everything",
                     remove,
                     cx,
@@ -245,6 +252,8 @@ impl Activity {
         let typed = self.typed(cx);
         let offers = self.offers(cx);
         let none = offers.is_empty();
+        let marked = offers.iter().any(|o| words::who(&o.subject, None).is_some());
+        let icons = Icons::index(cx);
         let rows = offers.into_iter().enumerate().map(|(i, offer)| {
             let (kind, _) = words::whose(&offer.subject, None);
             let starts = (offer.starts > 0).then(|| plural(offer.starts as usize, "start", "starts"));
@@ -262,6 +271,12 @@ impl Activity {
                         .text_color(t.text_secondary)
                         .child(kind);
                     d.child(kind)
+                })
+                .when(marked, |d| {
+                    d.child(match words::who(&offer.subject, None) {
+                        who @ Some(_) => who_icon(who, &icons, ICON),
+                        None => room(ICON),
+                    })
                 })
                 .child(div().flex_1().min_w_0().truncate().child(offer.label.clone()))
                 .children(starts.map(|n| {

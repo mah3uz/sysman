@@ -4,6 +4,7 @@ use super::super::list::when;
 use crate::charts::format::{plural, thousands};
 use crate::charts::trend::clock;
 use crate::data::activity::{Ended, Lane, LaneKind, Mark, SpanKind, Subject as Whose, Why};
+use crate::data::desktop::{Program, Who};
 use crate::data::logs::now_us;
 
 pub const US: i64 = 1_000_000;
@@ -67,6 +68,19 @@ pub fn whose(whose: &Whose, person: Option<&str>) -> (&'static str, String) {
         Whose::Unit(name) if name.ends_with(".service") => ("service", name.clone()),
         Whose::Unit(name) => ("unit", name.clone()),
         Whose::Session(id) => ("session", id.clone()),
+    }
+}
+
+/// The program or service a subject is, as its card is found.
+pub fn who<'a>(whose: &'a Whose, person: Option<&'a str>) -> Option<Who<'a>> {
+    match whose {
+        Whose::Program(of) => {
+            let name = of.rsplit('/').next().unwrap_or(of);
+            Some(Who::Program(Program::file(name, of)))
+        }
+        Whose::Process { .. } => Some(Who::Program(Program::new(person?, ""))),
+        Whose::Unit(name) => Some(Who::Unit(name)),
+        _ => None,
     }
 }
 

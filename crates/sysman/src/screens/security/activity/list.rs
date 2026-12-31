@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gpui::{AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement, Styled, WeakEntity, div};
 use gpui_component::Icon;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit_assets::IconName;
 
 use super::Activity;
 use super::axis::{self, Item, Of, Shape};
@@ -11,17 +12,22 @@ use super::doors::doors;
 use super::words;
 use crate::charts::format::{plural, thousands};
 use crate::data::activity::{self as data, LANES, LaneKind, Node};
+use crate::data::desktop::Who;
+use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::app_icon::{Looks, card, no_app_icon, room};
 use crate::ui::widgets::table::{self, State, absent_because, disclosure, text};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const ICON: f32 = 18.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum What {
     Mark(usize),
     Slice(usize),
 }
 
 /// Stays with what it names when the same time is read again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key {
     pub kind: LaneKind,
     pub t_us: i64,
@@ -103,7 +109,7 @@ impl table::Col for Col {
         match self {
             Self::Time => 134.,
             Self::Kind => 116.,
-            Self::What => 160.,
+            Self::What => 190.,
             Self::Detail => 170.,
             Self::Result => 126.,
         }
@@ -132,6 +138,7 @@ pub struct List {
     pub read: Option<Rc<data::Activity>>,
     pub only: Option<LaneKind>,
     pub lines: Vec<Line>,
+    pub looks: Looks<Key>,
     pub selected: Option<Key>,
     pub sort: (Col, bool),
     pub screen: WeakEntity<Activity>,
@@ -139,6 +146,7 @@ pub struct List {
 
 impl List {
     pub fn rebuild(&mut self) {
+        self.looks = Looks::default();
         let Some(read) = self.read.clone() else {
             self.lines.clear();
             return;
@@ -231,6 +239,27 @@ impl List {
         Some((key.kind, place(self.read.as_ref()?, key)?))
     }
 
+    /// The card of the program it is about; the names of the others stand in line with those that have one.
+    fn card(&self, read: &data::Activity, line: &Line, cx: &App) -> Option<AnyElement> {
+        let of_programs = |kind| matches!(kind, LaneKind::Programs | LaneKind::Connections | LaneKind::Crashes);
+        if !self.only.is_none_or(of_programs) {
+            return None;
+        }
+        let What::Mark(i) = line.what else {
+            return Some(room(ICON));
+        };
+        let kind = line.key.kind;
+        Some(match data::who(kind, &read.lane(kind).marks[i]) {
+            Some(who) => card(
+                self.looks.of(line.key, who, &Icons::index(cx)),
+                IconName::AppWindow,
+                ICON,
+            ),
+            None if of_programs(kind) => no_app_icon(IconName::CircleSlash, ICON),
+            None => room(ICON),
+        })
+    }
+
     fn shape(&self, line: &Line) -> Option<Shape> {
         let lane = self.read.as_ref()?.lane(line.key.kind);
         match line.what {
@@ -285,7 +314,10 @@ impl table::Rows for List {
         let beside = || div().w_full().flex().flex_row().items_center().gap_1p5().min_w_0();
         match col {
             Col::Time => text(words, t.text),
-            Col::What => text(words, t.text),
+            Col::What => beside()
+                .children(self.card(read, line, cx))
+                .child(text(words, t.text))
+                .into_any_element(),
             Col::Detail => text(words, t.text_secondary),
             Col::Kind => beside()
                 .child(
@@ -370,7 +402,7 @@ impl table::Col for TreeCol {
 
     fn width(self) -> f32 {
         match self {
-            Self::Program => 210.,
+            Self::Program => 240.,
             Self::Command => 170.,
             Self::Started => 134.,
             Self::Lasted => 96.,
@@ -401,6 +433,7 @@ pub type NodeKey = (u32, i64, bool);
 #[derive(Default)]
 pub struct Tree {
     pub read: Option<Rc<data::Tree>>,
+    pub looks: Looks<NodeKey>,
     pub closed: HashSet<NodeKey>,
     /// Places in the tree that are not inside a closed one.
     pub lines: Vec<usize>,
@@ -414,6 +447,7 @@ pub fn node_key(n: &Node) -> NodeKey {
 impl Tree {
     pub fn rebuild(&mut self) {
         self.lines.clear();
+        self.looks = Looks::default();
         let Some(read) = &self.read else { return };
         let mut under: Option<usize> = None;
         for (i, n) in read.nodes.iter().enumerate() {
@@ -537,6 +571,13 @@ impl table::Rows for Tree {
                 };
                 beside()
                     .child(disclosure(row, n.depth as u16, open, toggle, cx))
+                    .children(n.folded.is_none().then(|| match data::ran(&n.name, &n.command) {
+                        Some(program) => {
+                            let look = self.looks.of(own, Who::Program(program), &Icons::index(cx));
+                            card(look, IconName::AppWindow, ICON)
+                        }
+                        None => no_app_icon(IconName::CircleSlash, ICON),
+                    }))
                     .child(text(words, colour))
                     .into_any_element()
             }
