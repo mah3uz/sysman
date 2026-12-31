@@ -197,6 +197,8 @@ mod tests {
     use crate::data::insights::Severity;
     use crate::data::logs::Query;
     use crate::data::now::{Item, Kind as NowKind, Target};
+    use crate::ui::events::EventPlace as _;
+    use crate::ui::now::ItemPlace as _;
 
     const AT: i64 = 1_790_000_000;
     const US: u64 = AT as u64 * 1_000_000;

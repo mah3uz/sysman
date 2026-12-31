@@ -42,6 +42,7 @@ crates/store               readings in `history.db`: the block format, packing, 
 crates/redact              removes passwords and tokens from command lines, for the log reader, the daemon and the helper; no dependencies
 crates/sysmand             daemon: config, collectors, scheduler, crash log, SQLite, socket
 crates/sysman-helper       optional privileged helper: RAPL, /proc I/O, SMART, eBPF network
+crates/data                what the app reads of the system and the history; knows nothing of windows
 crates/sysman              GPUI app
 dist/sysmand.service       systemd user unit
 dist/sysman-helper.service systemd system unit for the helper (not enabled)
@@ -1646,7 +1647,7 @@ hint is set if the window manager refuses.
 
 ## Hosting an agent
 
-`crates/sysman/src/data/agent/` runs the user's own AI agent over the Agent
+`crates/data/src/agent/` runs the user's own AI agent over the Agent
 Client Protocol, version 1, spoken directly as JSON lines. sysman holds no
 account and no keys, and sends an agent nothing but what `Talk::say` is given.
 
@@ -1691,7 +1692,7 @@ account and no keys, and sends an agent nothing but what `Talk::say` is given.
 - **Quoted text** goes in through `Quote`: masked by `crates/redact`, each line
   marked, said to be data.
 
-`crates/sysman/src/data/assist/` stands between that and the screen, free of
+`crates/data/src/assist/` stands between that and the screen, free of
 GPUI. `Assist` is a list of items to draw and takes a yes only as the number of
 a card.
 

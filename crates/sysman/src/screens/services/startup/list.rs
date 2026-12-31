@@ -10,6 +10,7 @@ use crate::data::startup::{self, Item, Kind, Marks, OWNERSHIP, Owner, Set, Unrea
 use crate::data::why::unescape;
 use crate::screens::processes::wall_clock;
 use crate::ui::theme::{Theme, theme};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::table::{self, absent, number, text};
 use crate::ui::widgets::text::mono;

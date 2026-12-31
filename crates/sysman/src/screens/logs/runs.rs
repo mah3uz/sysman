@@ -23,6 +23,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section};
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 

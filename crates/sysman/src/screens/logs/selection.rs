@@ -12,6 +12,7 @@ use crate::data::logs::time::elapsed;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::inspector::{fact, facts_card, inspector, section, sections, title};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::status;
 use crate::ui::widgets::rows;
 use crate::ui::widgets::sidebar_list::item_count;

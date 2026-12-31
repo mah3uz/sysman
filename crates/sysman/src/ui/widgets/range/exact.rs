@@ -16,6 +16,7 @@ use crate::charts::trend::clock;
 use crate::data::logs::{now_us, time};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::popover::PRESSING;
 
 const WIDTH: f32 = 300.;

@@ -15,6 +15,7 @@ use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::inspector::{action, actions, inspector, outcome, section, sections, state_line, title};
 use crate::ui::widgets::lines::{lines, numbered};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, row_mark, status};
 use crate::ui::widgets::permission::exact;
 use crate::ui::widgets::rows::{self, ListKey, cell, list_key, row, rows as list};

@@ -20,6 +20,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::range::typed;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::{room, titled};

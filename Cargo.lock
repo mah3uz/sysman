@@ -7155,6 +7155,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sysman-config",
+ "sysman-data",
  "sysman-journal",
  "sysman-redact",
  "sysman-schema",
@@ -7180,6 +7181,39 @@ dependencies = [
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
  "toml_edit 0.25.17+spec-1.1.0",
+]
+
+[[package]]
+name = "sysman-data"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64 0.22.1",
+ "flate2",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "image",
+ "jiff",
+ "libc",
+ "md-5",
+ "regex",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysman-config",
+ "sysman-journal",
+ "sysman-redact",
+ "sysman-schema",
+ "sysman-store",
+ "tempfile",
+ "toml 1.1.8+spec-1.1.0",
+ "zbus",
+ "zstd",
 ]
 
 [[package]]

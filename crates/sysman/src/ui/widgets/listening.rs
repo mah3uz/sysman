@@ -4,6 +4,7 @@ use gpui::{App, Div, InteractiveElement, ParentElement, SharedString, StatefulIn
 use gpui_component::tooltip::Tooltip;
 use schema::listeners::{Listener, Protocol};
 
+pub use crate::data::net::is_tcp;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::facts_card;
 
@@ -16,10 +17,6 @@ pub fn reach(protocol: Protocol, address: IpAddr) -> &'static str {
     } else {
         "can receive from the network"
     }
-}
-
-pub fn is_tcp(protocol: Protocol) -> bool {
-    matches!(protocol, Protocol::Tcp | Protocol::Tcp6)
 }
 
 /// By port; sockets that read the same (one per interface, or IPv4 in both tables) are listed once.

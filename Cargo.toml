@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/config", "crates/journal", "crates/redact", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
+members = ["crates/config", "crates/data", "crates/journal", "crates/redact", "crates/schema", "crates/store", "crates/sysman", "crates/sysman-helper", "crates/sysmand"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +12,7 @@ license = "MIT"
 schema = { path = "crates/schema", package = "sysman-schema" }
 store = { path = "crates/store", package = "sysman-store" }
 sysman-config = { path = "crates/config" }
+sysman-data = { path = "crates/data" }
 journal = { path = "crates/journal", package = "sysman-journal" }
 redact = { path = "crates/redact", package = "sysman-redact" }
 anyhow = "1"

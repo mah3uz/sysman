@@ -14,6 +14,7 @@ use crate::data::security::sessions::Session;
 use crate::data::security::{Field, Group, Outcome, Text};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::rows::{ROW, cell, row};

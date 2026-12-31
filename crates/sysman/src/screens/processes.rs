@@ -53,6 +53,7 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
+use crate::screens::processes::calm::MarkLook as _;
 use crate::ui::actions::{
     ContinueProcess, CopyRow, EndProcess, KillProcess, NextMoment, PauseProcess, PreviousMoment, RestoreProcess,
     SlowProcess, ToggleDetails, ToggleHierarchy,
@@ -86,6 +87,8 @@ use crate::ui::widgets::table::{self, Col as _, Table, absent, not_permitted, nu
 use crate::ui::widgets::text::{body_said, caption, caption_said, said};
 use crate::ui::widgets::toolbar::{inspector_button, toolbar};
 
+pub(crate) use crate::data::format::sentence_case;
+pub use crate::data::units::unit_args;
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const INSPECTOR: Widths = Widths::new(420., 320., 640.);
@@ -622,16 +625,6 @@ impl UnitVerb {
         };
         format!("{what} {who}")
     }
-}
-
-/// `--user` reaches this user's own manager; a system unit goes to systemd, which asks polkit.
-pub fn unit_args<'a>(verb: &'static str, unit: &'a str, user: bool) -> Vec<&'a str> {
-    let mut args = Vec::with_capacity(4);
-    if user {
-        args.push("--user");
-    }
-    args.extend([verb, "--", unit]);
-    args
 }
 
 /// The Logs search that shows one unit's entries.
@@ -2408,15 +2401,6 @@ impl Processes {
 }
 
 /// A captioned monospace value with a Copy button, or `absent` dimmed when there is nothing to copy.
-/// why.rs words its notes as clauses; they stand alone here.
-pub(crate) fn sentence_case(s: &str) -> String {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
 fn value_row(value: String, detail: Option<String>, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div()

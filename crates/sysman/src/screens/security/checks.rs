@@ -18,6 +18,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::chip::{chip, words};
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, state_line};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::save::Export;
 use crate::ui::widgets::sidebar_list::{group, item, item_count, sidebar_list};

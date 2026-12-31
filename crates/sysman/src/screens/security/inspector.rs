@@ -20,6 +20,7 @@ use crate::ui::widgets::inspector::{
     action, actions, copyable, fact, facts_card, section, sections, state_line, title,
 };
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::{caption, key_value};
 
 const LABEL: f32 = 76.;

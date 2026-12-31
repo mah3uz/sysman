@@ -35,6 +35,7 @@ use crate::ui::widgets::chip::{chip, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{fact, facts_card, state_line};
 use crate::ui::widgets::legend::series;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::range::{self, Range, Scope, go_live, pick, picked, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;

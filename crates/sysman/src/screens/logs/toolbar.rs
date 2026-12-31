@@ -17,6 +17,7 @@ use crate::ui::shell::Tab;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::chip::{chip, remove_button};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{banner, command};
