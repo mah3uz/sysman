@@ -23,7 +23,7 @@ const AROUND: f32 = 190.;
 const LINE: f32 = 40.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Stage {
+enum Stage {
     Steps,
     YourDecision,
     ForGood,
@@ -260,11 +260,6 @@ impl Review {
             Stage::YourDecision => plan.your_decision(),
             Stage::ForGood => plan.for_good(),
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn stage(&self) -> Option<Stage> {
-        self.plan.as_ref().map(|_| self.stage)
     }
 
     fn turn_to(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
 use gpui::{
-    App, Div, ElementId, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    App, Div, ElementId, IntoElement, ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_kit_assets::IconName;
@@ -35,7 +35,7 @@ pub fn line(id: impl Into<ElementId>, item: &Item, (tab, link): (Tab, Link), cx:
 }
 
 /// A line and, where clearing something would help, the way to that.
-pub fn with_way(id: impl Into<ElementId>, line: Stateful<Div>, item: &Item, stop: bool) -> Div {
+pub fn with_way(id: impl Into<ElementId>, line: impl IntoElement + Styled, item: &Item, stop: bool) -> Div {
     let way = item.wants_space().then(|| {
         action(id, IconName::ArrowRight, "Free up space")
             .flex_shrink_0()
