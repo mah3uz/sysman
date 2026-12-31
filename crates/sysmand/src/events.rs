@@ -1500,4 +1500,45 @@ mod tests {
         db.write(&record(&events, &state, None)).unwrap();
         assert_eq!(rows(&db).len(), 3, "the newest is read again, never written twice");
     }
+
+    #[test]
+    fn the_row_of_a_kill_nobody_is_told_of_says_so() {
+        let (alerts, _changes) = std::sync::mpsc::sync_channel(4);
+        let handle = crate::notify::spawn(
+            alerts,
+            Vec::new(),
+            Vec::new(),
+            Arc::default(),
+            crate::notify::Options::no_bus(),
+        );
+        let good = schema::quiet::Span::Good;
+        handle
+            .quiet(crate::quiet::tests::ask("oom", Some("chrome"), good))
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let mut out = Out {
+            tx,
+            saved: State::default(),
+            said_own_only: false,
+            kills: Some(handle),
+            opened: None,
+            kernel_error: Arc::default(),
+            forget: Forget::default(),
+        };
+        let kill = |comm: &str| Event {
+            t: unix_now() as i64,
+            kind: "oom".into(),
+            key: comm.into(),
+            boot_id: None,
+            summary: comm.into(),
+            data: json!({"comm": comm}),
+        };
+        out.send(vec![kill("chrome"), kill("firefox")], &State::default(), None)
+            .unwrap();
+        let rows = rx.recv().unwrap()["events"].clone();
+        assert_eq!(
+            (&rows[0]["data"]["quiet"], &rows[1]["data"]["quiet"]),
+            (&json!(true), &Value::Null)
+        );
+    }
 }

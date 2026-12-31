@@ -1688,4 +1688,50 @@ mod tests {
         silence(&rig, "memory", None, Span::Today);
         assert!(server.closed.recv_timeout(A_WHILE).is_err());
     }
+
+    #[test]
+    fn after_the_bus_was_started_again_no_number_from_before_is_closed() {
+        // the new bus gives the new server the very name the old one had
+        let Some(mut bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        rig.handle.feed().send(fired("disk_space"));
+        server.next();
+        bus.stop();
+        assert!(rig.handle.test().is_err());
+        let _ = std::fs::remove_file(bus.dir.path().join("bus"));
+        bus.daemon = PrivateBus::run(bus.dir.path()).unwrap();
+        let server = Server::start(&bus, &["actions"], 10);
+        assert_eq!(rig.handle.test(), Ok(()));
+        silence(&rig, "disk_space", None, Span::Good);
+        assert!(server.closed.recv_timeout(A_WHILE).is_err());
+    }
+
+    #[test]
+    fn what_a_clock_set_back_changed_is_saved() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let file = bus.dir.path().join("h.db");
+        let writer = crate::db::Writer::spawn(Db::open(&file, Retention::default(), Default::default()).unwrap());
+        let rules = Config::parse("").unwrap().alerts;
+        let quiet = Arc::new(Quiet::open(None, &rules, 2e9, writer.shared()));
+        let rig = Rig::knowing(&bus, Vec::new(), Vec::new(), quiet.clone(), |_| {});
+        quiet.add(quiet_ask("memory", None, Span::Today), 2e9).unwrap();
+        assert!(quiet.rewind(1e9));
+        rig.handle.feed().send(vec![Change::Rewound]);
+        let from = Instant::now();
+        loop {
+            let saved = writer.shared().soon().unwrap().events_state().unwrap();
+            let again = Quiet::open(
+                saved.get(crate::db::QUIET).map(String::as_str),
+                &rules,
+                1e9 + 9e4,
+                writer.shared(),
+            );
+            if again.list(1e9 + 9e4).is_empty() {
+                break;
+            }
+            assert!(from.elapsed() < SOON, "a restart would make it last another day");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
