@@ -36,6 +36,7 @@ pub mod prefs;
 pub mod pressure;
 pub mod process;
 pub mod processes_at;
+pub mod recorded_programs;
 pub mod router;
 pub mod security;
 pub mod source;

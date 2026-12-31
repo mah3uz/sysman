@@ -1,4 +1,5 @@
 mod erase;
+mod programs;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -22,8 +23,10 @@ use store::{Ids, KINDS, Kind, Reader, Readings};
 use crate::config::{Connections, Retention};
 use crate::conn_history::Row;
 use crate::events::{Event, crash_summary};
+use crate::execs::Batch;
 
 pub use erase::{Eraser, Forget};
+pub use programs::Status as ProgramStatus;
 
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
 
@@ -179,6 +182,7 @@ pub struct Db {
     sizes: Sizes,
     status: Arc<Status>,
     erasure: erase::Erasure,
+    programs: programs::Programs,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,6 +240,7 @@ struct Upkeep {
     trimming: bool,
     measuring: Measuring,
     pack: Trouble,
+    programs: Trouble,
     convert: Trouble,
     trim: Trouble,
     give_back: Trouble,
@@ -290,6 +295,7 @@ const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
 const READ_FOR: Duration = Duration::from_millis(100);
+const PROGRAMS_EVERY: Duration = Duration::from_secs(2);
 const SOON: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
@@ -381,6 +387,7 @@ impl Db {
             sizes,
             status: Arc::default(),
             erasure,
+            programs: programs::Programs::default(),
         };
         db.report()?;
         Ok(db)
@@ -456,6 +463,7 @@ impl Db {
 
     pub fn write(&mut self, record: &Value) -> Result<()> {
         let t = record["t"].as_f64().context("record has no t")?.round() as i64;
+        self.programs.now = Some(t);
         if record["type"] == "sample" {
             self.hold(t, record)?;
             return self.prune_if_due(t);
@@ -714,6 +722,11 @@ impl Db {
 
     /// Writes what is held in one transaction; what cannot be written is kept for the next try, up to `HELD_MAX`.
     pub fn flush(&mut self) -> Result<()> {
+        let hours = self.write_hours();
+        self.write_samples().and(hours)
+    }
+
+    fn write_samples(&mut self) -> Result<()> {
         if self.reduced {
             return self.write_quarters(true);
         }
@@ -774,6 +787,13 @@ impl Db {
         let pause = upkeep
             .pack
             .attempt("packing the last hour", || self.pack_some())
+            .or_else(|| {
+                upkeep
+                    .programs
+                    .attempt("keeping the programs that started within their limit", || {
+                        self.trim_programs()
+                    })
+            })
             .or_else(|| {
                 let (unread_dropped, converted) = (&mut upkeep.unread_dropped, &mut upkeep.converted);
                 let read_ahead = &mut upkeep.read_ahead;
@@ -968,12 +988,15 @@ impl Db {
     fn drop_oldest(&mut self) -> Result<bool> {
         let ended = self.current - HOUR;
         let detail = [Kind::Points, Kind::ProcPoints];
-        Ok(self.drop_span(&detail, self.current - DETAIL_KEPT_S)?
+        Ok(self.drop_programs(self.current - DETAIL_KEPT_S)?
+            || self.drop_span(&detail, self.current - DETAIL_KEPT_S)?
             || self.drop_span(&[Kind::ProcMinute, Kind::Minute], ended)?
             || self.drop_connections(ended)?
+            || self.drop_hour(ended)?
             || self.drop_routine_events(ended)?
             || self.drop_span(&[Kind::Quarter], ended)?
-            || self.drop_span(&detail, ended)?)
+            || self.drop_span(&detail, ended)?
+            || self.drop_programs(ended)?)
     }
 
     fn drop_span(&mut self, kinds: &[Kind], ended: i64) -> Result<bool> {
@@ -1051,6 +1074,7 @@ impl Db {
             "points" => (&[Kind::Points], &["snapshots", "errors"]),
             "minutes" => (&[Kind::Minute], &[]),
             "quarters" => (&[Kind::Quarter], &[]),
+            // the programs that started are counted beside these
             "processes" => (&[Kind::ProcPoints, Kind::ProcMinute], &["procs", "cgroups", "alive"]),
             "connections" => (&[], &["conn_hourly", "conn_1m", "conn_owners", "units", "programs"]),
             _ => (&[], &["events"]),
@@ -1075,6 +1099,15 @@ impl Db {
             }
         }
         drop(tx);
+        if *name == "processes" {
+            if at.bytes_too {
+                self.count_programs()?;
+                bytes += self.programs_bytes();
+            }
+            if oldest.is_empty() {
+                oldest.extend(self.oldest_programs()?.1);
+            }
+        }
         let oldest = oldest.into_iter().min();
         self.sizes.kinds.insert((*name).into(), Kept { bytes, oldest });
         at.next += 1;
@@ -1263,13 +1296,12 @@ fn oldest_kept(tx: &Transaction, share: f64) -> Result<i64> {
 }
 
 fn forget_unused(tx: &Transaction) -> Result<()> {
+    // `execs` is not read, as it can be large and has no row whose hour is not in `exec_hourly`
     tx.execute_batch(
         "DELETE FROM conn_owners WHERE id NOT IN (SELECT owner_id FROM conn_hourly);
-         DELETE FROM units WHERE id NOT IN (SELECT unit_id FROM conn_owners UNION SELECT unit_id FROM execs
-           UNION SELECT unit_id FROM exec_hourly);
-         DELETE FROM programs WHERE id NOT IN (SELECT program_id FROM conn_owners UNION SELECT program_id FROM execs
-           UNION SELECT parent_id FROM execs UNION SELECT program_id FROM exec_hourly
-           UNION SELECT parent_id FROM exec_hourly);",
+         DELETE FROM units WHERE id NOT IN (SELECT unit_id FROM conn_owners UNION SELECT unit_id FROM exec_hourly);
+         DELETE FROM programs WHERE id NOT IN (SELECT program_id FROM conn_owners
+           UNION SELECT program_id FROM exec_hourly UNION SELECT parent_id FROM exec_hourly);",
     )?;
     Ok(())
 }
@@ -1722,6 +1754,19 @@ impl Shared {
         }
     }
 
+    /// Writes all that waits, `last` after it, and what is held.
+    pub fn finish(&self, last: Option<Batch>) {
+        self.with(|db| {
+            let said = |e| eprintln!("db: {e:#}");
+            let now = crate::daemon::unix_now() as i64;
+            while db.take_programs(now).map_err(said).unwrap_or(true) {}
+            if let Some(last) = last {
+                let _ = db.write_programs(last, now).map_err(said);
+            }
+            let _ = db.flush().map_err(said);
+        });
+    }
+
     /// Where a delete asks the events thread to forget.
     pub fn forget_events(&self) -> Forget {
         self.with(|db| db.erasure.forget.clone())
@@ -1740,12 +1785,13 @@ impl Writer {
     pub fn spawn(db: Db) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
         let status = db.status.clone();
+        let programs = db.records_programs();
         let db = Shared(Arc::new(Mutex::new(db)));
         thread::Builder::new()
             .name("db".into())
             .spawn({
                 let db = db.clone();
-                move || serve(db, rx)
+                move || serve(db, rx, programs)
             })
             .expect("spawning the db thread");
         Self {
@@ -1792,25 +1838,43 @@ impl Writer {
     }
 }
 
-fn serve(db: Shared, rx: Receiver<Value>) {
+fn serve(db: Shared, rx: Receiver<Value>, mut programs: bool) {
     let mut last_error = None;
+    let mut told = |written: Result<bool>| {
+        written.unwrap_or_else(|e| {
+            let msg = format!("{e:#}");
+            if last_error.as_ref() != Some(&msg) {
+                eprintln!("db: {msg}");
+                last_error = Some(msg);
+            }
+            true
+        })
+    };
     let mut next_step = Some(Instant::now());
     loop {
-        let record = match next_step {
-            Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        // programs only once no sample waits, so that a slow disk costs the one and not the other
+        let waiting = rx.try_recv();
+        if programs && waiting.is_err() {
+            let now = crate::daemon::unix_now() as i64;
+            if told(db.with(|db| db.take_programs(now))) {
+                next_step = next_step.or(Some(Instant::now()));
+                // a burst fills the queue faster than samples come
+                continue;
+            }
+            programs = db.with(|db| db.records_programs());
+        }
+        let look = programs.then(|| Instant::now() + PROGRAMS_EVERY);
+        let record = match (waiting, next_step.into_iter().chain(look).min()) {
+            (Ok(record), _) => Ok(record),
+            (Err(_), Some(at)) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            (Err(_), None) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match record {
             Ok(record) => {
-                if let Err(e) = db.with(|db| db.write(&record)) {
-                    let msg = format!("{e:#}");
-                    if last_error.as_ref() != Some(&msg) {
-                        eprintln!("db: {msg}");
-                        last_error = Some(msg);
-                    }
-                }
+                told(db.with(|db| db.write(&record)).map(|()| true));
                 next_step = next_step.or(Some(Instant::now()));
             }
+            Err(RecvTimeoutError::Timeout) if next_step.is_none_or(|at| at > Instant::now()) => {}
             Err(RecvTimeoutError::Timeout) => {
                 next_step = db.with(Db::step).map(|pause| Instant::now() + pause);
             }

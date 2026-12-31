@@ -25,9 +25,11 @@ use crate::data::systemd::{self, COLLECTOR, Runner};
 use crate::ui::theme::{rem_px, theme};
 
 mod alerts;
+mod programs;
 mod quiet;
 
 use alerts::{RuleEditor, Test};
+use programs::Told;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Restart {
@@ -69,6 +71,7 @@ pub struct CollectorForm {
     saved: bool,
     restart: Restart,
     connections_stored: Stored,
+    programs: Told,
     rule: Option<RuleEditor>,
     test: Test,
     /// The Alerts tab's position, so an editor opened below the fold is brought into view.
@@ -88,6 +91,7 @@ impl CollectorForm {
             saved: false,
             restart: Restart::Idle,
             connections_stored: Stored::Reading,
+            programs: Told::Reading,
             rule: None,
             test: Test::Idle,
             scroll: ScrollHandle::new(),
@@ -97,6 +101,7 @@ impl CollectorForm {
     }
 
     pub fn read_stored(&mut self, cx: &mut Context<Self>) {
+        self.ask_programs(cx);
         let stored = cx
             .background_executor()
             .spawn(async { History::open(&db_path())?.connections_stored() });
@@ -503,7 +508,7 @@ impl CollectorForm {
         ]
     }
 
-    /// The Collector tab's editable part: sampling, and whether connections are recorded.
+    /// The Collector tab's editable part: sampling, and whether connections and programs are recorded.
     pub fn collector_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Some(broken) = self.broken(cx) {
             return broken;
@@ -539,7 +544,7 @@ impl CollectorForm {
             self.toggle("Record connections", p("connections", "enabled"), c.enabled, cx),
             row("Stored", stored, cx),
         ];
-        vec![
+        let mut out = vec![
             group_title("Sampling", cx).into_any_element(),
             group(sampling, cx).into_any_element(),
             footnote(
@@ -549,6 +554,9 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
+        ];
+        out.extend(self.programs_group(window, cx));
+        out.extend([
             group_title("Connection history", cx).into_any_element(),
             group(connections, cx).into_any_element(),
             footnote(
@@ -558,7 +566,8 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
-        ]
+        ]);
+        out
     }
 
     pub fn modules_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {

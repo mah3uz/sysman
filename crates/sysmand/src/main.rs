@@ -1,4 +1,5 @@
 mod accounts;
+mod activity;
 mod alerts;
 mod collector;
 mod collectors;
@@ -12,8 +13,6 @@ mod danger;
 mod db;
 mod deltas;
 mod events;
-// nothing starts the capture until its records have a writer
-#[allow(dead_code)]
 mod execs;
 mod helper;
 mod listeners;
@@ -34,7 +33,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -76,6 +75,7 @@ fn main() {
     bound_heap();
     if let Err(e) = run() {
         eprintln!("sysmand: {e:#}");
+        let _stopped = finish();
         std::process::exit(1);
     }
 }
@@ -88,6 +88,15 @@ extern "C" fn on_stop(signal: libc::c_int) {
     let byte = signal as u8;
     // SAFETY: write is async-signal-safe, and the byte outlives the call.
     unsafe { libc::write(STOP_FD.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
+}
+
+/// Tells the kernel that nobody listens any more, then writes what is held.
+fn finish() -> impl Sized {
+    let (stopped, last) = activity::stop();
+    if let Some(history) = HISTORY.get() {
+        history.finish(last);
+    }
+    stopped
 }
 
 /// Writes the history still in memory before a stop ends the process as it otherwise would.
@@ -107,9 +116,7 @@ fn flush_on_stop() -> Result<()> {
         if stopped.read_exact(&mut signal).is_err() {
             return;
         }
-        if let Some(Err(e)) = HISTORY.get().map(db::Shared::flush) {
-            eprintln!("db: {e:#}");
-        }
+        let _stopped = finish();
         // SAFETY: both calls take plain numbers.
         unsafe {
             libc::signal(signal[0].into(), libc::SIG_DFL);
@@ -203,6 +210,10 @@ fn run() -> Result<()> {
     let events_days = retention.events_days;
     let mut db = db::Db::open(&data.join("history.db"), retention, snapshots)?;
     db.keep_connections(daemon.config().connections.clone());
+    let activity = daemon.config().activity.clone();
+    let command_lines = activity.command_lines;
+    let (batches, waiting) = activity.enabled.then(|| mpsc::sync_channel(execs::QUEUE)).unzip();
+    let programs = db.keep_programs(activity, waiting)?;
     if let Err(e) = db.refill(&data.join("log")) {
         eprintln!("db: reading the last samples back from the log: {e:#}");
     }
@@ -260,6 +271,7 @@ fn run() -> Result<()> {
     let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
     let _ = hub.history.set(history.shared());
+    let _ = hub.programs.set(programs.clone());
     let _ = HISTORY.set(history.shared());
     let log = Arc::new(Mutex::new(CrashLog::open(data.join("log"), log_days)?));
     let _ = hub.eraser.set(db::Eraser::start(history.shared(), log.clone()));
@@ -293,6 +305,9 @@ fn run() -> Result<()> {
     );
     if daemon.config().connections.enabled {
         conn_history::spawn(history.sender(), Sys::host());
+    }
+    if let Some(batches) = batches {
+        activity::start(command_lines, batches, programs);
     }
     // every module on the first tick, so slow ones are not missing for up to a minute after a start
     let mut first = true;

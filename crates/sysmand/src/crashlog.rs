@@ -418,11 +418,15 @@ fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
 
 /// Two writers would overwrite each other's samples.
 pub fn lock(file: &File, path: &Path) -> Result<()> {
-    match file.try_lock() {
-        Err(TryLockError::WouldBlock) => bail!("{} is in use; is another sysmand running?", path.display()),
-        // some network filesystems have no locks
-        _ => Ok(()),
+    // a program that is just being started holds a copy of the lock until it runs
+    for _ in 0..20 {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            // some network filesystems have no locks
+            _ => return Ok(()),
+        }
     }
+    bail!("{} is in use; is another sysmand running?", path.display())
 }
 
 /// Writes every block once, as a write that allocates none is far cheaper to force; keeps the old ring's newest.

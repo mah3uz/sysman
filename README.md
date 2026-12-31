@@ -176,6 +176,13 @@ enabled = true          # false records nothing
 days = 7                # hours are kept this long, minutes for a day
 max_mb = 100            # the oldest is removed first beyond this size
 
+[activity]              # every program that starts, also very short ones
+enabled = true          # false records nothing
+command_lines = true    # with passwords removed as far as they can be recognised; false: none
+raw_hours = 24          # each program is kept this long
+days = 7                # how often each ran in an hour is kept this long
+max_mb = 200            # the oldest is removed first beyond this size
+
 [modules.processes]     # every module also accepts `enabled` and `interval`
 top_n = 20
 
@@ -276,6 +283,7 @@ echo '{"cmd":"latest"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/sysman.sock | jq
 | `{"cmd":"subscribe"}` | meta, then every record as it is produced |
 | `{"cmd":"processes"}` | the full process table now |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now, with the processes holding it where known |
+| `{"cmd":"activity"}` | whether programs that start are recorded, since when, what was missed, and how much is stored |
 | `{"cmd":"flush"}` | an answer once `history.db` holds every sample so far |
 | `{"cmd":"delete","kinds":["connections"],"from":1767200000,"to":1767203600}` | deletes what was recorded then, for good: what will be deleted and the delete's `id`, or why not. Without `kinds`, everything; without `from` or `to`, from the start or until now |
 | `{"cmd":"delete_status","id":1}` | how far that delete is, and what it removed |
@@ -285,6 +293,9 @@ read-only). Samples reach it once a minute, or on `flush`. The record format and
 and `crates/schema`.
 
 ## Limits
+
+Programs that start are recorded from Linux 6.6 on, and not in a container.
+One that ends within an instant can be recorded without its name.
 
 Without root, these are not collected: SMART health and wear, CPU package power
 on most systems (RAPL is root-only), disk I/O and open files of other users'

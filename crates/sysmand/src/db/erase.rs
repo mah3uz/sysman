@@ -65,9 +65,12 @@ const ROWS: [(&str, &str); 6] = [
     (
         "processes",
         "DELETE FROM execs WHERE (t_us, pid) IN (
-           SELECT t_us, pid FROM execs WHERE coalesce(t_end_us, t_us) >= ?1 * 1e6 AND t_us < ?2 * 1e6 LIMIT 1000)",
+           SELECT t_us, pid FROM execs WHERE t_us >= ?1 * 1000000 AND t_us < ?2 * 1000000 LIMIT 1000)",
     ),
-    ("processes", "DELETE FROM exec_hourly WHERE t + 3600 > ?1 AND t < ?2"),
+    (
+        "processes",
+        "DELETE FROM execs WHERE t_us < min(?1, ?2) * 1000000 AND t_end_us >= ?1 * 1000000",
+    ),
     (
         // one that covers more than a moment goes when any of it does; an open alert is still needed to close it
         "events",
@@ -85,6 +88,8 @@ pub(super) struct Erasure {
     running: Option<Running>,
     /// Times whose events are deleted; the journal still has them, and it is read again after a restart.
     events: Vec<(i64, i64)>,
+    /// The same for programs that started, of which the capture still holds some.
+    pub(super) programs: Vec<(i64, i64)>,
     /// A minute of connections comes only when it is over.
     minutes: Option<(i64, i64, Instant)>,
     unused_series: HashSet<i64>,
@@ -114,6 +119,8 @@ enum Stage {
     Packed(usize, i64),
     Connections(i64),
     Rows(usize),
+    /// The hour of program counts done last.
+    Hours(i64),
     Names(Names),
     Rewrite(ReadAhead),
     Log,
@@ -347,6 +354,10 @@ impl Db {
         if running.has("connections") {
             self.erasure.minutes = Some((running.erase.from, until, Instant::now() + LAST_MINUTE));
         }
+        if running.has("processes") {
+            let before = std::mem::take(&mut self.erasure.programs);
+            self.erasure.programs = joined(before, (running.erase.from, until));
+        }
         self.erasure.running = Some(running);
         self.erasure.last = Some(new.job.clone());
         Ok(new.job)
@@ -355,7 +366,8 @@ impl Db {
     fn newest_recorded(&self) -> Result<i64> {
         let other: Option<i64> = self.conn.query_row(
             "SELECT max(t) FROM (SELECT max(t) AS t FROM events UNION ALL SELECT max(t) FROM meta
-               UNION ALL SELECT max(t) FROM conn_hourly UNION ALL SELECT max(t) FROM errors)",
+               UNION ALL SELECT max(t) FROM conn_hourly UNION ALL SELECT max(t) FROM errors
+               UNION ALL SELECT max(t) FROM exec_hourly UNION ALL SELECT max(t_us) / 1000000 FROM execs)",
             [],
             |r| r.get(0),
         )?;
@@ -455,19 +467,37 @@ impl Db {
             }
             Stage::Rows(i) => {
                 let i = *i;
-                let tx = self.conn.transaction()?;
                 if let Some((kind, sql)) = ROWS.get(i) {
+                    let tx = self.conn.transaction()?;
                     let rows = match r.has(kind) {
                         true => tx.execute(sql, [r.erase.from, r.erase.to])?,
                         false => 0,
                     };
                     r.save(&tx, rows as u64)?;
+                    tx.commit()?;
                     r.stage = Stage::Rows(if rows == 0 { i + 1 } else { i });
                 } else {
-                    forget_unused(&tx)?;
-                    r.stage = Stage::Names(Names::Series(0, i64::MAX));
+                    r.stage = Stage::Hours(i64::MIN);
                 }
-                tx.commit()?;
+            }
+            Stage::Hours(after) => {
+                let after = *after;
+                let next = match r.has("processes") {
+                    true => self.recount_hour(r.erase.from, r.erase.to, after)?,
+                    false => None,
+                };
+                r.stage = match next {
+                    Some((hour, rows)) => {
+                        r.save(&self.conn, rows)?;
+                        Stage::Hours(hour)
+                    }
+                    None => {
+                        let tx = self.conn.transaction()?;
+                        forget_unused(&tx)?;
+                        tx.commit()?;
+                        Stage::Names(Names::Series(0, i64::MAX))
+                    }
+                };
             }
             Stage::Names(names) => {
                 let next = match names {
@@ -693,6 +723,9 @@ impl Db {
         }
         tx.execute("DELETE FROM events_state WHERE name = ?1", [SIZES])?;
         tx.commit()?;
+        if r.has("processes") {
+            self.forget_program_times(from, to)?;
+        }
         self.sizes = Sizes::default();
         self.upkeep.measuring = Measuring::default();
         Ok(())
@@ -835,6 +868,7 @@ pub(super) mod tests {
 
     use store::KINDS as STORED;
 
+    use super::super::programs::tests as programs;
     use super::super::tests::{
         NOON, conn, conns, count, event, on_disk, open, proc_row, proc_sample, readings, recorded, sample, single_rows,
         stored, work,
@@ -1069,12 +1103,14 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);
         recorded(&mut db, 9);
+        let programs = (0..2000).map(|n| programs::ran(NOON - 9 * HOUR + i64::from(n) * 16, n, "cc"));
+        db.write_programs(programs::batch(programs.collect()), NOON).unwrap();
         let (from, to) = (NOON - 7 * HOUR - 100, NOON - HOUR - 100);
         let all = |db: &Db| {
             let state: Vec<_> = STORED.map(|k| readings(&db.conn, k)).into();
             let tables = ["conn_1m", "conn_hourly"].map(|t| stored(db, t));
             let rows = ["procs", "events", "series", "errors", "snapshots", "cgroups"].map(|t| count(db, t));
-            (state, tables, rows)
+            (state, tables, rows, programs::starts(db), programs::hours(db))
         };
         db.begin_erasure(request(&[], Some(from), Some(to)), NOON as f64)
             .unwrap();
@@ -1089,6 +1125,7 @@ pub(super) mod tests {
                 Stage::Packed(..) => "packed",
                 Stage::Connections(_) => "connections",
                 Stage::Rows(_) => "rows",
+                Stage::Hours(_) => "hours",
                 Stage::Names(_) => "names",
                 Stage::Rewrite(_) => "rewrite",
                 Stage::Log => "log",

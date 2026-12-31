@@ -307,7 +307,7 @@ conn_hourly (same)
 conn_owners (id, uid, unit_id, program_id)               UNIQUE (uid, unit_id, program_id)
 ```
 
-Nothing writes `execs` and `exec_hourly` yet. In the tables from `programs` on
+In the tables from `programs` on `t_us` and the other `_us` are microseconds,
 `status` is the raw wait status, `port` is the service's port and never the
 ephemeral one, and an unknown unit, program or parent is id 0, so primary keys
 hold no nulls. `remote` is the address itself, 4 bytes for IPv4 and 16 for IPv6.
@@ -353,8 +353,8 @@ writer looks their ids up in each transaction and never remembers them.
 - **Retention** runs hourly. Readings go by whole blocks, so they stay up to one
   block span longer; a process stays as long as its last block. When it
   deletes `procs` rows, `cgroups` rows no process refers to go with them.
-Connection history is pruned in a transaction of its own, so a failure there
-costs no sample; it runs with the recording off as well.
+Connection history and the programs that started are pruned in transactions of their
+own, so a failure there costs no sample; it runs with the recording off as well.
 
 | Data | Default retention | Key |
 | --- | --- | --- |
@@ -365,6 +365,8 @@ costs no sample; it runs with the recording off as well.
 | `events` | 90 days | `events_days` |
 | `conn_1m` | 24 h, and within `max_mb` | |
 | `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
+| `execs` | 24 h, and within `max_mb` | `[activity] raw_hours` |
+| `exec_hourly` | 7 days, and both within 200 MB | `[activity] days`, `max_mb` |
 | Crash log | 64 MB, a day or two | `log_days` × 32 MB |
 | `meta`, `events_state` | forever | |
 | all of `history.db` | 2 % of its disk, from 50 to 500 MB | `max_mb` |
@@ -373,15 +375,16 @@ costs no sample; it runs with the recording off as well.
 
 `[retention] max_mb` bounds the whole database beside the days above; at least 50.
 Unset, it is 2 % of the disk, no more than 500 MB and no less than 50. It counts
-the pages in use, the connection history with them (whose own `max_mb` stays
-within it), but neither the write-ahead log (up to 64 MB) nor the crash log.
+the pages in use, the connection history and the programs that started with them
+(whose own `max_mb` stay within it), but neither the write-ahead log (up to 64 MB) nor the crash log.
 
 - Over the limit, `Db::trim_some` removes one block span or hour in a transaction,
   as part of the normal upkeep and with its rest between steps, until 95 % is in
-  use. The order is: points and process points (with `snapshots` and `errors`) but
-  the last 6 hours; 1-minute rollups of processes and series; connections; events
+  use. The order is: programs that started, but the last 6 hours; points and process points (with `snapshots` and `errors`) but
+  the last 6 hours; 1-minute rollups of processes and series; connections; hourly
+  counts of programs; events
   of routine kinds (`boot`, `suspend`, `resume`, `packages`, a clean `boot_end`),
-  500 at a time; 15-minute rollups; then the last hours of detail. Within one level
+  500 at a time; 15-minute rollups; then the last hours of detail, programs at the very end. Within one level
   the oldest span goes, of both kinds in it. The last hour always stays, and so do
   alerts, crashes, OOM kills, failed units and power cuts.
 - `procs` rows go with the last block that could name them.
@@ -534,6 +537,46 @@ one-minute records, each with 12 repeated addresses and 2 new ones, writes
 29 MB and stores 1 MB; with 20 and 8, 49 MB and 2.3 MB; with 100 and 100,
 270 MB and 19 MB.
 
+### Programs that start
+
+A thread of its own (`execs`) records every program that starts, also one too short
+for the process table. With `[activity] enabled = false` it is not started, and what
+is stored still expires.
+
+- The kernel reports each start and end over the process connector, which an
+  ordinary user may read from Linux 6.6 on. In a container, on an older kernel, or
+  where that is denied, nothing is recorded: `activity` says so with the reason, and
+  the rest of the daemon goes on.
+- On a start the thread reads name, user, parent, unit and command line from `/proc`.
+  One that ended before that has no name (`nameless`); one of another user that
+  `hidepid` hides has none either (`hidden`).
+- Passwords, tokens and keys become `***` in the arguments, one by one and before
+  they are joined and cut to 200 characters. That is in the capture thread, so no
+  queue, file or message holds what the rules recognise. It is best effort: a secret
+  that looks like any other word stays. With `command_lines = false` the arguments
+  are not read at all.
+- Records go in batches, every 5 s or 5,000, over a queue of 4 that never makes the
+  capture wait. The SQLite thread takes a batch only when no sample waits. A batch
+  with no room is dropped and its records counted (`lost.records`), as are the events
+  the kernel could not deliver (`lost.events`). No sample is ever lost to it.
+- `execs` has a row for each start; its end is added when it comes. `exec_hourly` has
+  the starts and failures of each hour by user, program, parent and unit. A new
+  hourly row is written with its programs, and further counts are held for up to a
+  minute, or until `flush`, a delete or a stop.
+- With more than 200 starts a second for ten seconds, or when the thread costs more
+  than 1 % of a core over 30 s, it reads neither command line nor unit, and only
+  `exec_hourly` is written. This ends below 150 a second, and half that cost. The times
+  are kept, and `activity` gives them as `counts_only`.
+- On SIGTERM the capture stops first, and what it holds is written. A kill loses up to
+  some seconds of programs and a minute of further counts.
+- The app reads both tables from `history.db`, as it does all history, so the socket
+  has no request for a range.
+
+Measured 2026-12-31 on the 32-thread desktop above, with other work going on, in % of
+one core: 0.07 to 0.15 with 10 to 20 starts a second, 0.3 with 60, and 12 with 4,000, where
+even the lighter reading is well over the 1 %. Memory grew by up to 4 MB. A start takes 115 to 150 bytes, so 17 a second fill 200 MB in about a day, and add about
+1 GB a day to what is written to the disk.
+
 ### Deleting what was recorded
 
 `{"cmd":"delete","kinds":[…],"from":…,"to":…}` on the socket, from the user the
@@ -555,9 +598,11 @@ is why it waits: it is tried again by itself.
   written anew and read back before the old ones go. An average is deleted when
   any part of what it covers is in the range, so `applied` has each kind's real
   `from` and `to`: whole minutes, quarters, and hours of connections. An event
-  that lasts goes when any of it is in the range.
+  that lasts goes when any of it is in the range. A program goes when it started in
+  the range. The hours of programs at the edges are counted again from the programs
+  that stay, so what an hour had only as a count goes with it.
 - **What goes with a kind.** `points`: `snapshots` and `errors`, `processes`:
-  short-lived programs, `connections`: addresses and owners no row names any more.
+  the programs that started, also those not yet written, `connections`: addresses and owners no row names any more.
   Names of series, processes and cgroups go once no reading of any age has them.
   `meta` rows go when every kind of the database is chosen.
 - **Order.** The request is on the disk (`history/deletion` in `events_state`)
@@ -620,7 +665,7 @@ per line, one response per line; errors are `{"error": "…"}`.
 | `{"cmd":"processes"}` | full process table now, CPU relative to this client's previous request (first answer takes ~0.5 s) |
 | `{"cmd":"listeners"}` | every listening TCP and bound UDP socket now: protocol, local address and port, owning uid, and the holding processes (pid, start time, comm) where known |
 | `{"cmd":"connections"}` | every open TCP and connected UDP socket now: protocol, state, direction, both ends, owning uid and user, unit, process where known, bytes, round trip, retransmits, and since when this client has seen it |
-| `{"cmd":"activity"}` | `{"error":"not collected yet"}` |
+| `{"cmd":"activity"}` | how the recording of [programs that start](#programs-that-start) goes: `state` (`off`, `starting`, `on`, `paused`, `unsupported`, `failed`) and its `reason`, `since`, `mode` (`full`, `counts`), `command_lines`, `lost`, rows, bytes and oldest of `programs` and `hours`, `max_bytes`, and the times with `counts_only`. No program is named |
 | `{"cmd":"flush"}` | `{"type":"flush"}` once `history.db` holds every sample so far, else an error saying why not |
 | `{"cmd":"test_alert"}` | `{"type":"test_alert","sent":true}` once the notification server took a test notification, else an error saying why not; up to 30 s |
 | `{"cmd":"quiet","rule":…,"entity":…,"for":"today"}` | `{"type":"quiet","id":1,…}`, the entry as `quiet_list` gives it, once it is saved; `for` is `today` or `good`, and no `entity` means the whole rule; see [What is quiet](#what-is-quiet) |
