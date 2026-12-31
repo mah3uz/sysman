@@ -33,6 +33,7 @@ fn ask(root: &Path, runner: &dyn Runner, target: &Target) -> About {
         root,
         runner,
         data_dirs: vec![PathBuf::from("/usr/share")],
+        user_units: root.join("home/me/.config/systemd/user"),
         today: date(2026, 12, 31),
     };
     env.about(target)
@@ -127,7 +128,7 @@ fn an_optional_use_is_said_beside_no_requirement() {
     let dir = arch();
     let answer = run(dir.path(), "/usr/bin/lsof").answer;
     assert!(
-        answer.contains("No other installed package requires it. tool can use it"),
+        answer.contains("No other installed package asks for it. You may still use it yourself. tool can use it"),
         "{answer}"
     );
 }
@@ -139,7 +140,7 @@ fn the_date_is_the_first_install_not_the_last_update() {
     assert_eq!(about.package.as_deref(), Some("htop 1.0-1: The htop thing"));
     assert_eq!(
         about.answer,
-        "You, or whoever set up this computer, installed it on 3 March. No other installed package requires it."
+        "You, or whoever set up this computer, installed it on 3 March. No other installed package asks for it. You may still use it yourself."
     );
 }
 
@@ -301,7 +302,7 @@ fn debian_needs_base_and_choice_come_from_dpkg_and_apt() {
     assert_eq!(curl.package.as_deref(), Some("curl 2: The curl"));
     assert_eq!(
         curl.answer,
-        "You, or whoever set up this computer, installed it on 3 March. No other installed package requires it."
+        "You, or whoever set up this computer, installed it on 3 March. No other installed package asks for it. You may still use it yourself."
     );
     let ssl = run(root, "/usr/lib/libssl.so").answer;
     assert!(
@@ -385,4 +386,106 @@ fn apps_from_outside_the_packages_say_where_they_are_from() {
     );
     assert_eq!(app.title.as_deref(), Some("Calculator: Perform arithmetic"));
     assert_eq!(app.package.as_deref(), Some("org.gnome.Calculator 47.0"));
+}
+
+/// A package nothing else asks for, so only what the computer does with it can keep it from reading as unneeded.
+fn alone(dir: &Path, name: &str, files: &[&str]) -> String {
+    pac(dir, name, "", files);
+    let exe = format!("/{}", files[0]);
+    let answer = run(dir, &exe).answer;
+    assert!(!answer.contains("asks for it"), "{answer}");
+    answer
+}
+
+#[test]
+fn a_kernel_is_never_said_to_be_asked_for_by_nothing() {
+    let dir = arch();
+    let answer = alone(dir.path(), "linux", &["usr/lib/modules/7.1/vmlinuz"]);
+    assert!(answer.starts_with("The computer starts with this."), "{answer}");
+}
+
+#[test]
+fn a_boot_loader_and_an_image_builder_are_part_of_starting() {
+    let dir = arch();
+    let loader = alone(dir.path(), "limine", &["usr/share/limine/BOOTX64.EFI"]);
+    assert!(loader.starts_with("The computer starts with this."), "{loader}");
+    let builder = alone(dir.path(), "mkinitcpio", &["usr/lib/initcpio/functions"]);
+    assert!(
+        builder.starts_with("It builds what the computer starts from."),
+        "{builder}"
+    );
+}
+
+#[test]
+fn microcode_and_firmware_are_said_to_be_for_the_hardware() {
+    let dir = arch();
+    let microcode = alone(dir.path(), "amd-ucode", &["boot/amd-ucode.img"]);
+    assert!(microcode.starts_with("The computer starts with this."), "{microcode}");
+    let firmware = alone(dir.path(), "firmware", &["usr/lib/firmware/x.bin"]);
+    assert!(firmware.starts_with("It holds drivers or firmware"), "{firmware}");
+}
+
+#[test]
+fn a_loaded_driver_module_is_in_use() {
+    let dir = arch();
+    put(dir.path(), "proc/modules", "nvidia_drm 1 0 - Live 0x0\n");
+    let answer = alone(
+        dir.path(),
+        "nvidia-open",
+        &["usr/lib/modules/7.1/extramodules/nvidia-drm.ko.zst"],
+    );
+    assert!(answer.starts_with("This computer's hardware uses it."), "{answer}");
+}
+
+#[test]
+fn an_enabled_or_running_service_keeps_a_package_in_use() {
+    let dir = arch();
+    let root = dir.path();
+    let wants = root.join("etc/systemd/system/multi-user.target.wants");
+    fs::create_dir_all(&wants).unwrap();
+    symlink("/usr/lib/systemd/system/sshd.service", wants.join("sshd.service")).unwrap();
+    let on = alone(
+        root,
+        "openssh",
+        &["usr/bin/sshd", "usr/lib/systemd/system/sshd.service"],
+    );
+    assert!(on.starts_with("It is in use: sshd.service is turned on."), "{on}");
+    put(root, "proc/9/cgroup", "0::/system.slice/getty@tty1.service\n");
+    let running = alone(
+        root,
+        "getty",
+        &["usr/bin/agetty", "usr/lib/systemd/system/getty@.service"],
+    );
+    assert!(
+        running.starts_with("It is in use: getty@tty1.service is running now."),
+        "{running}"
+    );
+}
+
+#[test]
+fn another_running_program_counts_but_the_selected_one_does_not() {
+    let dir = arch();
+    let root = dir.path();
+    put(root, "proc/7/cmdline", "/usr/bin/htop\0");
+    assert!(run(root, "/usr/bin/htop").answer.contains("asks for it"));
+    put(root, "proc/8/cmdline", "/usr/bin/htop\0");
+    let answer = run(root, "/usr/bin/htop").answer;
+    assert!(answer.starts_with("It is in use: htop is running now."), "{answer}");
+}
+
+#[test]
+fn a_kernel_that_is_only_brought_in_is_still_part_of_starting() {
+    let dir = arch();
+    pac(
+        dir.path(),
+        "kernel-meta",
+        "%DEPENDS%\nlinux\n",
+        &["usr/share/doc/kernel-meta/x"],
+    );
+    pac(dir.path(), "linux", "", &["usr/lib/modules/7.1/vmlinuz"]);
+    let answer = run(dir.path(), "/usr/share/doc/kernel-meta/x").answer;
+    assert!(
+        answer.starts_with("It brings in linux. The computer starts with this."),
+        "{answer}"
+    );
 }

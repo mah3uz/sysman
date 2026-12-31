@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use jiff::civil::Date;
 
+use super::in_use;
 use crate::data::systemd::Runner;
 
 const DATABASES: [&str; 5] = [
@@ -22,6 +23,15 @@ pub(super) fn stamp(root: &Path) -> Option<SystemTime> {
     DATABASES
         .iter()
         .find_map(|p| fs::metadata(root.join(p)).ok()?.modified().ok())
+}
+
+/// Where to look, and the selected process, which doesn't count as the package being in use.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    pub root: &'a Path,
+    pub runner: &'a dyn Runner,
+    pub user_units: &'a Path,
+    pub but: Option<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +56,8 @@ pub(super) struct Record {
     pub installed: Option<Date>,
     pub needed_by: Vec<String>,
     pub used_by: Vec<String>,
+    /// What the computer does with it; `None` when its files couldn't be listed.
+    pub uses: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,17 +137,77 @@ impl Graph {
         base
     }
 
-    pub(super) fn record(&self, name: &str, root: &Path, runner: &dyn Runner) -> Option<Record> {
+    fn files(&self, name: &str, root: &Path, runner: &dyn Runner) -> Option<Vec<String>> {
+        let text = match self.manager {
+            Manager::Pacman => {
+                let version = &self.packages[*self.by_name.get(name)?].version;
+                fs::read_to_string(root.join(format!("var/lib/pacman/local/{name}-{version}/files"))).ok()?
+            }
+            Manager::Dpkg => {
+                let info = root.join("var/lib/dpkg/info");
+                fs::read_to_string(info.join(format!("{name}.list"))).ok().or_else(|| {
+                    let of_arch = |f: &str| f.strip_prefix(name)?.strip_prefix(':')?.strip_suffix(".list").map(drop);
+                    let found = fs::read_dir(&info)
+                        .ok()?
+                        .flatten()
+                        .find(|e| of_arch(&e.file_name().to_string_lossy()).is_some())?;
+                    fs::read_to_string(found.path()).ok()
+                })?
+            }
+            Manager::Rpm => runner.run("rpm", &["-ql", name]).ok().filter(|r| r.ok)?.stdout,
+        };
+        let mut section = "%FILES%";
+        let mut out = Vec::new();
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            if line.starts_with('%') {
+                section = line;
+            } else if section == "%FILES%" {
+                out.push(match self.manager {
+                    Manager::Pacman => in_use::merged(&format!("/{line}")),
+                    _ => in_use::merged(line),
+                });
+            }
+        }
+        Some(out)
+    }
+
+    /// A package of nothing but notes, such as Debian's kernel one, stands for what it brings in.
+    fn parts(&self, i: usize, files: &[String], root: &Path, runner: &dyn Runner) -> Vec<String> {
+        let own = in_use::parts(root, files);
+        if !own.is_empty()
+            || files
+                .iter()
+                .any(|f| !f.starts_with("/usr/share") && !root.join(f.trim_start_matches('/')).is_dir())
+        {
+            return own.into_iter().map(str::to_owned).collect();
+        }
+        let brought = self.packages[i].depends.iter().flatten();
+        brought
+            .filter_map(|name| {
+                let files = self.files(name, root, runner)?;
+                let part = in_use::parts(root, &files).first().copied()?;
+                Some(format!("It brings in {name}. {part}"))
+            })
+            .take(1)
+            .collect()
+    }
+
+    pub(super) fn record(&self, name: &str, at: &At) -> Option<Record> {
+        let At { root, runner, .. } = *at;
         let i = *self.by_name.get(name)?;
         let package = &self.packages[i];
         let mut names: HashSet<String> = package.provides.iter().cloned().collect();
         names.insert(name.to_owned());
         // rpm packages also require single files, such as /usr/bin/python3
-        if self.manager == Manager::Rpm
-            && let Ok(ran) = runner.run("rpm", &["-ql", name])
-        {
-            names.extend(ran.stdout.lines().filter(|l| l.contains("bin/")).map(str::to_owned));
+        let files = self.files(name, root, runner);
+        if self.manager == Manager::Rpm {
+            names.extend(files.iter().flatten().filter(|l| l.contains("bin/")).cloned());
         }
+        let uses = files.map(|files| {
+            let mut uses = self.parts(i, &files, root, runner);
+            uses.extend(in_use::now(root, at.user_units, &files, at.but));
+            uses
+        });
         let others = |wants: &dyn Fn(&Package) -> bool| {
             let mut found: Vec<String> = self
                 .packages
@@ -148,6 +220,7 @@ impl Graph {
             found
         };
         Some(Record {
+            uses,
             version: package.version.clone(),
             summary: package.summary.clone(),
             base: self.base.contains(&i),

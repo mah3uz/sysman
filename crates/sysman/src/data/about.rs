@@ -1,4 +1,5 @@
 mod graph;
+mod in_use;
 #[cfg(test)]
 mod tests;
 
@@ -12,9 +13,10 @@ use std::time::{Duration, SystemTime};
 
 use jiff::civil::Date;
 
-use self::graph::{Graph, Record};
+use self::graph::{At, Graph, Record};
 use super::changes::run_within;
 use super::desktop::{data_dirs, exec_name};
+use super::prefs::config_dir;
 use super::startup::owner;
 use super::systemd::{Ran, Runner};
 use super::why::unescape;
@@ -50,6 +52,7 @@ struct Env<'a> {
     root: &'a Path,
     runner: &'a dyn Runner,
     data_dirs: Vec<PathBuf>,
+    user_units: PathBuf,
     today: Date,
 }
 
@@ -88,6 +91,7 @@ pub fn read(target: &Target) -> Arc<About> {
         root,
         runner: &Within,
         data_dirs: data_dirs(),
+        user_units: config_dir().with_file_name("systemd/user"),
         today: jiff::Zoned::now().date(),
     };
     let about = Arc::new(env.about(target));
@@ -143,6 +147,7 @@ fn need(record: &Record, today: Date) -> String {
     if record.base {
         out.push("Part of the base system. Without it this computer may not start.".to_owned());
     } else {
+        out.extend(record.uses.iter().flatten().cloned());
         match record.chosen {
             Some(true) => out.push(format!("You, or whoever set up this computer, installed it{on}.")),
             Some(false) => out.push(format!(
@@ -168,8 +173,14 @@ fn need(record: &Record, today: Date) -> String {
             verb(n, "needs", "need"),
             listed(&record.needed_by)
         ));
-    } else {
-        out.push("No other installed package requires it.".to_owned());
+    } else if !record.base {
+        match &record.uses {
+            None => out.push("Whether the computer itself uses it couldn't be checked.".to_owned()),
+            Some(uses) if uses.is_empty() => {
+                out.push("No other installed package asks for it. You may still use it yourself.".to_owned());
+            }
+            Some(_) => {}
+        }
         if !record.used_by.is_empty() {
             out.push(format!("{} can use it as an extra.", listed(&record.used_by)));
         }
@@ -293,7 +304,7 @@ impl Env<'_> {
         if path.starts_with("/run/systemd/transient") {
             return said("A program made it for this run only. It is gone after a restart.");
         }
-        self.file(Path::new(path), None)
+        self.file(Path::new(path), None, None)
     }
 
     fn args(&self, pid: u32, cmdline: &str) -> Vec<String> {
@@ -372,13 +383,13 @@ impl Env<'_> {
                 match full.filter(|f| self.at(&f.to_string_lossy()).is_file()) {
                     Some(full) => {
                         notes.push(format!("It is the script {}, run by {interpreter}.", full.display()));
-                        self.file(&full, Some(&file_name(&full)))
+                        self.file(&full, Some(&file_name(&full)), Some(pid))
                     }
                     None => {
                         notes.push(format!(
                             "It runs the script {file}, which wasn't found. What follows is about {interpreter}."
                         ));
-                        self.file(&path, None)
+                        self.file(&path, None, Some(pid))
                     }
                 }
             }
@@ -386,17 +397,17 @@ impl Env<'_> {
                 notes.push(format!(
                     "It runs the Python module {module}. What follows is about {interpreter}."
                 ));
-                self.file(&path, None)
+                self.file(&path, None, Some(pid))
             }
-            Some(Runs::Nothing) => self.file(&path, None),
-            None => self.file(&path, Some(if name.is_empty() { comm } else { &name })),
+            Some(Runs::Nothing) => self.file(&path, None, Some(pid)),
+            None => self.file(&path, Some(if name.is_empty() { comm } else { &name }), Some(pid)),
         };
         notes.append(&mut about.notes);
         about.notes = notes;
         about
     }
 
-    fn file(&self, path: &Path, program: Option<&str>) -> About {
+    fn file(&self, path: &Path, program: Option<&str>, pid: Option<u32>) -> About {
         let text = path.to_string_lossy();
         if let Some(about) = self.snap(&text) {
             return about;
@@ -429,7 +440,13 @@ impl Env<'_> {
             }
         };
         let graph = self.graph();
-        match graph.as_ref().as_ref().map(|g| g.record(&name, self.root, self.runner)) {
+        let at = At {
+            root: self.root,
+            runner: self.runner,
+            user_units: &self.user_units,
+            but: pid,
+        };
+        match graph.as_ref().as_ref().map(|g| g.record(&name, &at)) {
             Ok(Some(record)) => About {
                 title,
                 package: Some(package_line(&name, Some(&record.version), Some(&record.summary))),
@@ -567,7 +584,7 @@ impl Env<'_> {
         };
         Some(About {
             answer: format!(
-                "An AppImage, {file}: one file that runs without being installed. No installed package needs it."
+                "An AppImage, {file}: one file that runs without being installed, so no package keeps track of it."
             ),
             ..About::default()
         })
