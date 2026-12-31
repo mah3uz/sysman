@@ -1576,6 +1576,34 @@ What stays possible: a program of the same user can swap a folder between the la
 its path. Such a program could remove the files itself. Names are all that tells what is in a cache folder, so a history
 under an unusual name in one that a rule names is not noticed. It can be put back, unless the Trash can't take it.
 
+## Measuring a command
+
+`data::measure` runs a command the user typed and tells its time, processor time, highest memory use and disk use, with
+all that it started. `History` keeps the results beside earlier ones and `compare` puts the difference into words.
+
+- **The kernel counts.** The command runs in a control group of its own, a transient scope from `systemd-run --user`.
+  A scope and not a service: systemd-run becomes the command, so its folder, environment, output, exit code and signal
+  are those of a plain child, and what outlives it goes on. A service would start in the environment of the service
+  manager, and end what is left without a word.
+- **The group is held until it was read.** Linux removes a group with its numbers when the last process leaves. A small
+  shell process stays in it, and is told to go after the last reading. If sysman goes first, its pipe closes and it has
+  systemd stop the group. The command begins only once sysman has read what was used before it.
+- **A group is only taken if its name is the one asked for**, since all in it is counted and ended.
+- **A number that is missing is `Err(Missing)`**, with the reason, never 0. By default systemd hands a user no `io`
+  controller, so disk use is missing on most systems. Without a systemd of the user, or with the first version of
+  control groups, the command still runs, with only its time. Then a stop reaches what stayed in its session.
+- **Memory counts files that Linux keeps there**, as the kernel does. `files` is that part at the end, and `compare`
+  says when it is most of a difference. Disk use is what reached the disk by the end of the command.
+- **As typed.** The command is one argument of the user's shell (`$SHELL -c`), without the aliases of a terminal.
+  systemd-run is told not to read `$`, and gets a description of its own, as the journal would keep the command.
+  There is no input and no terminal, and sysman does not do it as root. Nothing but a view may call `start`; a test looks
+  for other callers.
+- **Stop** asks everything with SIGTERM, and ends the group through `cgroup.kill` 5 s later. What the command left
+  running is listed and is ended only when asked, but it ends a series of runs, as it would disturb the next.
+- **Output** is read to the end and kept only in memory, the first and the last 64 KB.
+- **History** is `$XDG_DATA_HOME/sysman/measured.jsonl`, 0600, at most 300 uses, without passwords and output. A line
+  that is damaged is left out. Runs whose ranges overlap are "about the same"; one run alone is given 5 % either way.
+
 ## One running program
 
 A start of `sysman` that finds another one hands it its request and ends. `running.rs` finds and speaks to it,

@@ -31,6 +31,7 @@ pub mod live;
 pub mod logs;
 pub mod lookup;
 pub mod marks;
+pub mod measure;
 pub mod net;
 pub mod now;
 pub mod open_files;
