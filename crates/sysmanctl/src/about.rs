@@ -318,7 +318,7 @@ fn collector(socket: Option<PathBuf>, not_read: &mut Vec<NotRead>) -> Option<&'s
     }
 }
 
-fn gather(here: &Here) -> Data {
+pub fn gather(here: &Here) -> Data {
     let mut not_read = Vec::new();
     let inventory = hardware::read_inventory();
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();

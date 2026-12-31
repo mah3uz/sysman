@@ -157,8 +157,9 @@ can be undone.
 
 ## In the terminal
 
-`sysmanctl` answers in a terminal, also on a server without a display. It changes
-nothing on the computer; `case` keeps its own notes.
+`sysmanctl` answers in a terminal, also on a server without a display. It reads
+only, with two exceptions: `case` keeps its own notes, and `agent` writes its own
+skill files when you agree.
 
 ```bash
 sysmanctl now                        # what needs attention
@@ -180,6 +181,10 @@ Checked: system services, your own services, alerts, disks filling up.
 ```
 
 `--json` gives the same as one object; `man sysmanctl` tells the rest.
+
+`sysmanctl agent setup` writes a skill about this computer for the AI agents you
+already have, after showing each file and asking. `sysmanctl agent remove` takes
+it away again; pages you changed yourself are left alone.
 
 ## Where things live
 

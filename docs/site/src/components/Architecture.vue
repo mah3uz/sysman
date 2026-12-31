@@ -35,7 +35,8 @@ const facts = [
         <p v-reveal="120" class="mt-5 text-lg leading-relaxed text-muted">
           A collector that records, an app that shows, and an optional helper for the few readings Linux
           keeps behind root. In a terminal,
-          <span class="inline-code">sysmanctl</span> answers too, and only reads.
+          <span class="inline-code">sysmanctl</span> answers too. It reads only, except
+          <span class="inline-code">agent</span>, which writes its own skill files when you agree.
         </p>
       </div>
 

@@ -4,7 +4,7 @@ function __sysmanctl_option -a condition option
             complete -c sysmanctl -n $condition -l $option -xa 'cpu memory disk started'
         case helped
             complete -c sysmanctl -n $condition -l $option -xa 'yes no unknown'
-        case limit since title moment unit what command cause fix
+        case limit since title moment unit what command cause fix for
             complete -c sysmanctl -n $condition -l $option -x
         case '*'
             complete -c sysmanctl -n $condition -l $option
@@ -35,4 +35,5 @@ __sysmanctl_command why 'why it runs, or what is wrong' json limit help
 __sysmanctl_command changes 'what changed, newest first' since json limit help
 __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help
-__sysmanctl_command case 'problems and what helped' title moment unit report what command helped cause fix yes by json limit help
+__sysmanctl_command case 'problems and what helped' title moment unit report what command helped cause fix by json limit help
+__sysmanctl_command agent 'teach your AI agents this computer' for replace help

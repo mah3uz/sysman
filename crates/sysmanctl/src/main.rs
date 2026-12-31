@@ -1,4 +1,5 @@
 mod about;
+mod agent;
 mod boot;
 mod case;
 mod changes;
@@ -18,8 +19,8 @@ use std::process::ExitCode;
 
 use common::{Format, Options, Report};
 
-const HELP: &str = "sysmanctl - the state of this computer.
-It changes nothing on the computer; `case` keeps its own notes.
+const HELP: &str = "sysmanctl - the state of this computer. It reads only, with two exceptions:
+`case` keeps its own notes, and `agent` writes its own skill files when you agree.
 
   about        what this computer is              sysmanctl about
   now          what needs attention now           sysmanctl now
@@ -33,8 +34,9 @@ It changes nothing on the computer; `case` keeps its own notes.
   logs         search the system log              sysmanctl logs unit:sshd since:1h
   moment       what went on at one time           sysmanctl moment 19:40
   case         problems and what helped          sysmanctl case list
+  agent        teach your AI agents this computer sysmanctl agent setup
 
-Options of every command:
+Options of every command but agent:
   --json       one JSON object instead of text
   --limit N    lines of each list
 sysmanctl <command> --help tells more. sysmanctl --version";
@@ -53,6 +55,7 @@ enum Command {
     Logs,
     Moment,
     Case,
+    Agent,
 }
 
 impl Command {
@@ -70,6 +73,7 @@ impl Command {
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
             "case" => Some(Self::Case),
+            "agent" => Some(Self::Agent),
             _ => None,
         }
     }
@@ -77,7 +81,14 @@ impl Command {
     fn takes_words(self) -> bool {
         matches!(
             self,
-            Self::Processes | Self::Services | Self::Connections | Self::Files | Self::Why | Self::Logs | Self::Moment
+            Self::Processes
+                | Self::Services
+                | Self::Connections
+                | Self::Files
+                | Self::Why
+                | Self::Logs
+                | Self::Moment
+                | Self::Agent
         )
     }
 
@@ -95,6 +106,7 @@ impl Command {
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
             Self::Case => case::HELP,
+            Self::Agent => agent::HELP,
         }
     }
 }
@@ -114,6 +126,13 @@ fn parse(args: &[String]) -> Result<Asked, String> {
         match arg.as_str() {
             "-h" | "--help" => help = true,
             "--version" => return Ok(Asked::Print(format!("sysmanctl {}", env!("CARGO_PKG_VERSION")))),
+            "--json" | "--limit" if command == Some(Command::Agent) => {
+                return Err("agent has no --json or --limit.".into());
+            }
+            "--replace" if command == Some(Command::Agent) => options.replace = true,
+            "--for" if command == Some(Command::Agent) => {
+                options.only = Some(args.next().ok_or("--for needs the name of an agent.")?.clone());
+            }
             "--json" => options.format = Format::Json,
             "--limit" => {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
@@ -155,12 +174,19 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             }
         }
     }
+    if command == Some(Command::Agent) && (options.format != Format::Text || options.limit.is_some()) {
+        return Err("agent has no --json or --limit.".into());
+    }
     Ok(match command {
         Some(command) if help => Asked::Print(command.help().into()),
         Some(command) => Asked::Run(command, options),
         None if help || options == Options::default() => Asked::Print(HELP.into()),
         None => return Err("Name a command; sysmanctl --help lists them.".into()),
     })
+}
+
+fn has(command: &str) -> bool {
+    Command::named(command).is_some()
 }
 
 fn main() -> ExitCode {
@@ -176,11 +202,18 @@ fn main() -> ExitCode {
         Ok(asked) => asked,
         Err(why) => return bad(&why),
     };
+    if let Asked::Run(Command::Agent, options) = &asked {
+        return match agent::Asked::from(options) {
+            Ok(asked) => ExitCode::from(agent::run(&asked, &here::look(), HELP, has("mcp"))),
+            Err(why) => bad(&why),
+        };
+    }
     let report = match asked {
         Asked::Print(text) => Report { text, answered: true },
         Asked::Run(command, mut options) => {
             options.here = here::look();
             match command {
+                Command::Agent => unreachable!("answered above"),
                 Command::About => about::run(&options),
                 Command::Now => now::run(&options),
                 Command::Processes => processes::run(&options),

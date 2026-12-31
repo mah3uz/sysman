@@ -32,6 +32,8 @@ pub struct Options {
     pub listening: bool,
     pub deleted: bool,
     pub compare: bool,
+    pub replace: bool,
+    pub only: Option<String>,
     pub here: Here,
 }
 

@@ -23,7 +23,7 @@ Problems, what was tried and what helped, kept on this computer. It writes only 
   note ID TEXT
   tried ID --what T [--command C] [--helped yes|no]
   close ID [--cause T] [--fix T] [--helped yes|no|unknown]
-  remove ID [--yes]
+  remove ID (asks first, on a terminal)
 --by NAME says that an assistant writes, on add, note, tried and close. --json for all of them.
 Example: sysmanctl case add --title \"no sound\" --moment 19:40 --unit pipewire";
 
@@ -42,7 +42,6 @@ struct Given {
     fix: Option<String>,
     by: Option<String>,
     report: bool,
-    yes: bool,
     named: Vec<&'static str>,
 }
 
@@ -80,10 +79,6 @@ fn read_options(args: &[String]) -> Result<Given, String> {
             "--report" => {
                 given.report = true;
                 given.named.push("--report");
-            }
-            "--yes" => {
-                given.yes = true;
-                given.named.push("--yes");
             }
             other => return Err(format!("Unknown option {other:?}; sysmanctl case --help lists them.")),
         }
@@ -555,7 +550,7 @@ fn run_with(options: &Options, sources: &Sources) -> Result<Report, String> {
         "note" => &["--by"],
         "tried" => &["--what", "--command", "--helped", "--by"],
         "close" => &["--cause", "--fix", "--helped", "--by"],
-        "remove" => &["--yes"],
+        "remove" => &[],
         _ => {
             return Err(format!(
                 "Unknown: case {sub:?}; sysmanctl case --help lists what there is."
@@ -646,12 +641,10 @@ fn run_with(options: &Options, sources: &Sources) -> Result<Report, String> {
             Ok(done(options, sources, id.into(), "closed"))
         }
         _ => {
-            if !given.yes {
-                match (sources.confirm)(id) {
-                    Some(true) => {}
-                    Some(false) => return Ok(done(options, sources, id.into(), "kept")),
-                    None => return Err("Add --yes to remove it without a question.".into()),
-                }
+            match (sources.confirm)(id) {
+                Some(true) => {}
+                Some(false) => return Ok(done(options, sources, id.into(), "kept")),
+                None => return Err("There is no terminal to ask on, so nothing was removed.".into()),
             }
             cases::remove(id)?;
             Ok(done(options, sources, id.into(), "removed"))
@@ -746,6 +739,10 @@ mod tests {
     }
 
     fn run_as(format: Format, args: &[&str]) -> Result<String, String> {
+        answered(format, args, None)
+    }
+
+    fn answered(format: Format, args: &[&str], answer: Option<bool>) -> Result<String, String> {
         let options = Options {
             format,
             words: args.iter().map(|a| a.to_string()).collect(),
@@ -756,7 +753,7 @@ mod tests {
             tz: TimeZone::UTC,
             find: &found,
             moment: &moment_json,
-            confirm: &|_| None,
+            confirm: &|_| answer,
         };
         run_with(&options, &sources).map(|r| r.text)
     }
@@ -847,9 +844,11 @@ mod tests {
         let _dir = folder();
         said(&["add", "--title", "x"]);
         let why = run_as(Format::Text, &["remove", "c1"]).unwrap_err();
-        assert!(why.contains("--yes"), "{why}");
+        assert!(why.contains("no terminal"), "{why}");
         assert!(cases::read("c1").is_ok());
-        said(&["remove", "c1", "--yes"]);
+        answered(Format::Text, &["remove", "c1"], Some(false)).unwrap();
+        assert!(cases::read("c1").is_ok());
+        answered(Format::Text, &["remove", "c1"], Some(true)).unwrap();
         assert!(cases::read("c1").is_err());
     }
 
