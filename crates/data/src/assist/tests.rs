@@ -877,8 +877,9 @@ fn an_assistant_that_can_not_be_used_says_why_and_is_never_started() {
         })
     };
     for (missing, says) in [
-        (Missing::Adapter("claude-agent-acp"), "claude-agent-acp"),
-        (Missing::Newer(2), "version 2.5"),
+        (Missing::Adapter("claude-agent-acp"), "Settings"),
+        (Missing::Node, "Node.js"),
+        (Missing::Newer("2.5"), "2.5 and newer"),
         (Missing::Hold, "Linux"),
     ] {
         let choice = of(missing);

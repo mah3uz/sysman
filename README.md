@@ -187,7 +187,8 @@ can be undone.
 
 `sysmanctl` answers in a terminal, also on a server without a display. It reads
 only, with three exceptions: `case` keeps its own notes, `agent` writes its own
-skill files and `assistants` installs what Ask uses, the last two when you agree.
+skill files when you agree, and `assistants first` chooses the one that Ask uses
+first.
 
 ```bash
 sysmanctl now                        # what needs attention
@@ -215,8 +216,11 @@ Checked: system services, your own services, alerts, disks filling up.
 already have, after showing each file and asking. `sysmanctl agent remove` takes
 it away again; pages you changed yourself are left alone.
 
-`sysmanctl assistants` lists the assistants that Ask can use; `connect`,
-`update`, `check`, `remove` and `first` do what Settings, Assistants does.
+Ask can continue with an assistant that is on your computer: Claude, Codex,
+Gemini, OpenCode or goose. Settings, Assistants lists them, and **Connect** shows
+the one command that connects one; sysman installs nothing itself.
+`sysmanctl assistants` shows the same in a terminal, and
+`sysmanctl assistants first NAME` chooses the one that is used first.
 
 ## Where things live
 
@@ -476,6 +480,7 @@ checks; release builds ignore them:
 | --- | --- |
 | `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_SETTINGS=<page>` | open Settings on that page, such as `Storage` or `Assistants` |
+| `SYSMAN_DEV_ASSISTANTS=<scene>` | show made-up assistants in Settings and Ask: `none`, `connect`, `waiting`, `node`, `done`, `ready`, `all` or `old` |
 | `SYSMAN_DEV_ASK=<words>` | ask this in the Ask tab at the start |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |

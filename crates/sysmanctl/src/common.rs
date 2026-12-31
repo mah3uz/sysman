@@ -61,7 +61,6 @@ pub struct Options {
     pub deleted: bool,
     pub compare: bool,
     pub replace: bool,
-    pub yes: bool,
     pub only: Option<String>,
     pub here: Here,
     pub stop: Stop,

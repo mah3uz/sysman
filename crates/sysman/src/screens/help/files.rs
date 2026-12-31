@@ -12,7 +12,6 @@ use super::Help;
 use super::assistant::Assistant;
 use super::tray::{Source, goes, pasted};
 use crate::data::assist::{Attached, Attachment, Notice};
-use crate::ui::assistants::{Line, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::callout::tile as icon_tile;
@@ -491,11 +490,13 @@ impl Help {
     pub(super) fn way_to_assistant(&self, cx: &Context<Self>) -> Option<Div> {
         let assistant = self.assistant.read(cx);
         if self.lacks_reader(cx) {
-            let hide = assistant
-                .tray
-                .entries
-                .is_empty()
-                .then(|| Self::closes("help-explained", cx, |this, _| this.explains = false).into_any_element());
+            let hide = assistant.tray.entries.is_empty().then(|| {
+                let close = |this: &mut Self, _: &mut Context<Self>| {
+                    this.explains = false;
+                    this.connecting.close();
+                };
+                Self::closes("help-explained", cx, close).into_any_element()
+            });
             let why = note(IconName::Info, None, self.why_assistant(cx), cx)
                 .flex_1()
                 .min_w_0();
@@ -506,39 +507,23 @@ impl Help {
                 .gap(rem_px(6.))
                 .child(why)
                 .children(hide);
-            let way = line(
-                Line {
-                    place: "help-files-assistant",
-                    all: &self.assistants,
-                    ready: None,
-                    close: None,
-                    as_step: false,
-                },
-                cx,
-            );
+            let way = self.way_to_one("help-files-assistant", false, None, cx);
             let all = div().flex().flex_col().gap(rem_px(8.)).px(rem_px(2.));
             return Some(all.child(why).children(way));
         }
         let all = self.assistants.read(cx);
         let first = assistant.talk.asked.is_empty() && assistant.choices().is_some() && !all.closed();
-        let wanted = first && (self.set_up_here || assistant.usable().is_none());
+        let wanted = first && (self.connecting.came().is_some() || assistant.usable().is_none());
         let close = Self::closes("help-assistant-close", cx, |this, cx| {
-            this.set_up_here = false;
+            this.connecting.close();
             this.assistants.update(cx, |all, cx| {
-                if all.none_ready() {
+                if all.none_connected() {
                     all.close(cx);
                 }
             });
         });
-        let shown = Line {
-            place: "help-assistant",
-            all: &self.assistants,
-            ready: self.set_up_here.then_some("Ask a question, then continue with it."),
-            close: Some(close.into_any_element()),
-            as_step: false,
-        };
-        let shown = wanted.then(|| line(shown, cx)).flatten();
-        shown.map(|line| line.px(rem_px(2.)))
+        let shown = wanted.then(|| self.way_to_one("help-assistant", false, Some(close.into_any_element()), cx));
+        shown.flatten().map(|line| line.px(rem_px(2.)))
     }
 
     fn closes(id: &'static str, cx: &Context<Self>, close: fn(&mut Self, &mut Context<Self>)) -> Button {

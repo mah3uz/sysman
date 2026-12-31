@@ -12,7 +12,6 @@ use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;
-use crate::ui::assistants::{Line, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
@@ -90,14 +89,10 @@ impl Help {
 
     /// The way to an assistant, where the field below does not show it already.
     fn set_one_up(&self, cx: &Context<Self>) -> Option<Div> {
-        let shown = Line {
-            place: "help-answer-assistant",
-            all: &self.assistants,
-            ready: None,
-            close: None,
-            as_step: true,
-        };
-        (!self.lacks_reader(cx)).then(|| line(shown, cx)).flatten()
+        let shown = !self.lacks_reader(cx);
+        shown
+            .then(|| self.way_to_one("help-answer-assistant", true, None, cx))
+            .flatten()
     }
 
     pub(super) fn continue_with(&self, cx: &Context<Self>) -> AnyElement {
@@ -149,7 +144,7 @@ impl Help {
 
     fn can_connect(&self, cx: &Context<Self>) -> bool {
         let all = self.assistants.read(cx);
-        all.at_work().is_some() || all.none_ready() && all.to_connect().is_some()
+        all.none_connected() && all.to_connect().is_some()
     }
 
     fn no_assistant(&self, cx: &Context<Self>) -> AnyElement {

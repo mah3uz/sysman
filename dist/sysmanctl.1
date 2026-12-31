@@ -15,9 +15,9 @@ exceptions:
 .B case
 keeps its own notes,
 .B agent
-writes its own skill files and
-.B assistants
-installs what Ask uses, the last two when you agree.
+writes its own skill files when you agree, and
+.B assistants first
+chooses the one that Ask uses first.
 .SH COMMANDS
 .TP
 \fBabout\fR
@@ -100,13 +100,10 @@ takes it away again. Pages you changed are left alone.
 The assistants that Ask in sysman uses are another thing, see
 .BR assistants .
 .TP
-\fBassistants\fR [\fIlist\fR|\fIconnect\fR|\fIupdate\fR|\fIcheck\fR|\fIremove\fR|\fIfirst\fR] [\fINAME\fR] [\fB\-\-yes\fR]
-The assistants that Ask in sysman can use, as in Settings, Assistants.
-.B connect
-installs or connects what is missing, after saying what is fetched, from whom and
-how large, and asking.
-.B remove
-takes away only what sysman installed; your own program and login stay.
+\fBassistants\fR [\fIlist\fR|\fIfirst\fR] [\fINAME\fR]
+The assistants that Ask in sysman can use, as in Settings, Assistants: which are
+connected, the command that connects one, and where to get one that is missing.
+Nothing is installed; you run the command yourself.
 .B first
 chooses the one Ask uses first. For your AI agents to know this computer, see
 .BR agent .
@@ -208,11 +205,6 @@ one agent only.
 For
 .BR agent :
 write over pages you changed and keep yours as .bak.
-.TP
-\fB\-\-yes\fR
-For
-.BR assistants :
-do not ask before connect, update or remove.
 .TP
 \fB\-\-help\fR
 How to use sysmanctl or one command.

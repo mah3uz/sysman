@@ -30,7 +30,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::agent::message::masked;
-use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, tree};
+use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, need, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
 pub use attach::{Attachment, Attachments, MOST_FILES};
@@ -76,28 +76,15 @@ impl Choice {
             _ => None,
         };
         let launch = found.hosting.map_err(|missing| match missing {
-            Missing::Adapter(program) => Notice::new(
-                format!("{name} needs one more program"),
-                format!(
-                    "Install {program}, which lets {name} work inside other programs. sysman then finds it by itself."
-                ),
+            Missing::Adapter(_) => Notice::new(
+                format!("{name} is not connected"),
+                "One command in a terminal connects it. Settings, Assistants has it to copy.",
             ),
-            Missing::Newer(_) => Notice::new(
-                format!("This {name} is too old"),
-                format!(
-                    "sysman works with version {} and newer. Update {name}, then come back.",
-                    agent::oldest(name)
-                ),
-            ),
+            Missing::Node => Notice::new(format!("{name} is not connected"), need::NEEDS_NODE),
+            Missing::Newer(version) => Notice::new(format!("This {name} is too old"), need::too_old(name, version)),
             Missing::Hold => Notice::new(
                 format!("{name} can't be used on this version of Linux"),
-                format!(
-                    "{name} only asks first where Linux can hold it back, and this version can't. A newer one can."
-                ),
-            ),
-            Missing::NotTried => Notice::new(
-                format!("{name} does not work inside sysman yet"),
-                format!("You can copy what sysman found and give it to {name} in a terminal."),
+                need::cannot_be_held(name),
             ),
             Missing::Unasked => Notice::new(
                 format!("{name} was not asked for its version yet"),

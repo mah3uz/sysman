@@ -26,13 +26,12 @@ use std::time::Duration;
 use common::{Format, NotRead, Options, Report};
 use jiff::tz::TimeZone;
 use serde::Serialize;
-use sysman_data::agent::keep;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
 const HELP: &str = "sysmanctl - the state of this computer. It reads only, with three exceptions:
-`case` keeps its own notes, `agent` writes its own skill files and `assistants` installs what Ask
-uses, the last two when you agree.
+`case` keeps its own notes, `agent` writes its own skill files when you agree, and
+`assistants first` chooses the one that Ask uses first.
 
   about        what this computer is              sysmanctl about
   now          what needs attention now           sysmanctl now
@@ -183,7 +182,6 @@ fn parse(args: &[String]) -> Result<Asked, String> {
             }
             "--json" => options.format = Format::Json,
             "--limit" if command == Some(Command::Assistants) => return Err("assistants has no --limit.".into()),
-            "--yes" if command == Some(Command::Assistants) => options.yes = true,
             "--limit" => {
                 let n = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
                 options.limit = Some(n.ok_or("--limit needs a number above 0.")?);
@@ -286,9 +284,6 @@ fn main() -> ExitCode {
     {
         complete::run(rest);
         return ExitCode::SUCCESS;
-    }
-    if args.first().is_some_and(|a| a == keep::ARGUMENT) {
-        keep::run();
     }
     let asked = match parse(&args) {
         Ok(asked) => asked,

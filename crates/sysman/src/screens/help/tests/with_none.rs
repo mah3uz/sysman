@@ -5,7 +5,7 @@ use gpui::{ClipboardItem, ExternalPaths, FileDropEvent, Focusable, Image, ImageF
 use super::super::assistant::assistant;
 use super::with_assistant::draw;
 use super::*;
-use crate::data::agent::setup::{Outcome, Problem};
+use crate::data::agent::need::{State as Stands, made_up as assistant_is};
 use crate::data::asks;
 use crate::data::assist::{Body, State, made_up, tests::fake};
 use crate::ui::assistants::tests::Fake;
@@ -16,6 +16,8 @@ struct Bare<'a> {
     shell: Entity<Shell>,
     fake: Fake,
     folder: tempfile::TempDir,
+    /// The command is shown, so nobody has to tell that it was run.
+    waits: bool,
     cx: &'a mut VisualTestContext,
 }
 
@@ -30,6 +32,7 @@ fn bare(cx: &mut TestAppContext) -> Bare<'_> {
         shell,
         fake,
         folder,
+        waits: false,
         cx,
     }
 }
@@ -52,7 +55,7 @@ impl Bare<'_> {
         })
     }
 
-    /// From here on one is ready that says back what it gets.
+    /// The user runs the command. From here on one is connected that says back what it gets.
     fn set_up(&mut self) {
         let state = self.folder.path().join("state");
         fs::create_dir(&state).unwrap();
@@ -62,9 +65,27 @@ impl Bare<'_> {
                 a.start =
                     Box::new(move |_, first, files, about| Ok(fake("echo with pictures", first, files, about, &state)));
             });
-            self.fake.ends(Outcome::Done, cx);
+            self.fake.runs_the_command();
+            if !std::mem::take(&mut self.waits) {
+                assistants(cx).update(cx, |all, cx| all.look(cx));
+            }
         });
+        Fake::wait(self.cx);
         wait(self.cx);
+    }
+
+    fn connect(&mut self) {
+        click("assistant-Claude", self.cx);
+        self.waits = true;
+    }
+
+    fn copied(&mut self) -> String {
+        let all = met(self.cx);
+        let copy = all.iter().find(|e| e.label() == Some("Copy the command"));
+        let at = copy.expect("the command is shown").bounds().center();
+        self.cx.simulate_click(at, Modifiers::default());
+        wait(self.cx);
+        self.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
     }
 
     fn sees(&mut self, selector: &'static str) -> bool {
@@ -105,18 +126,36 @@ impl Bare<'_> {
     }
 }
 
+fn command() -> String {
+    let step = assistant_is("Claude", Stands::NotConnected, true).step;
+    step.unwrap().command.unwrap()
+}
+
 #[gpui::test]
-fn one_click_on_the_first_page_connects_and_says_when_it_is_ready(cx: &mut TestAppContext) {
+fn the_first_page_shows_the_command_and_says_by_itself_when_it_is_connected(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
-    click("assistant-Claude", bare.cx);
-    assert_eq!(bare.fake.asked(), ["start Claude"]);
-    assert!(bare.said().contains("Setting up Claude. Fetching the connector."));
-    assert!(bare.sees("assistant-stop"));
+    assert!(!bare.sees("assistant-steps"));
+    bare.connect();
+    assert_eq!(bare.copied(), command());
     bare.set_up();
-    assert!(bare.said().contains("Claude: Ready. Continue with Claude in Ask."));
+    assert!(!bare.sees("assistant-steps"));
+    assert!(bare.sees("help-assistant") && bare.said().contains("Claude is connected."));
+    assert!(bare.fake.is_quiet(bare.cx));
     open(question("there is no sound"), bare.cx);
     assert!(!bare.sees("help-assistant") && !bare.sees("help-answer-assistant"));
     assert!(bare.sees("help-continue"), "Ask did not look again who is there");
+}
+
+#[gpui::test]
+fn coming_back_to_the_window_looks_once_more_while_the_command_is_shown(cx: &mut TestAppContext) {
+    let mut bare = bare(cx);
+    bare.connect();
+    bare.cx.deactivate_window();
+    wait(bare.cx);
+    bare.fake.is("Claude", Stands::Connected);
+    bare.cx.update(|window, _| window.activate_window());
+    wait(bare.cx);
+    assert!(bare.said().contains("Claude is connected."));
 }
 
 #[gpui::test]
@@ -141,14 +180,29 @@ fn who_has_one_ready_sees_no_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn below_an_answer_a_failure_can_be_tried_again_where_it_is_said(cx: &mut TestAppContext) {
+fn below_an_answer_it_can_be_connected_and_then_continued_with(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
     open(question("there is no sound"), bare.cx);
-    *bare.fake.outcome.lock().unwrap() = Some(Outcome::Failed(Problem::NoNetwork));
-    click("assistant-Claude", bare.cx);
-    assert!(bare.said().contains(&Problem::NoNetwork.text()));
-    click("assistant-Claude", bare.cx);
-    assert_eq!(bare.fake.asked().len(), 2);
+    bare.connect();
+    assert_eq!(bare.copied(), command());
+    bare.set_up();
+    assert!(!bare.sees("help-answer-assistant") && bare.sees("help-continue"));
+}
+
+#[gpui::test]
+fn what_is_shown_no_more_is_waited_for_no_more(cx: &mut TestAppContext) {
+    let mut bare = bare(cx);
+    bare.connect();
+    assert!(!bare.fake.is_quiet(bare.cx));
+    click("help-assistant-close", bare.cx);
+    assert!(bare.fake.is_quiet(bare.cx));
+    open(question("there is no sound"), bare.cx);
+    bare.connect();
+    assert!(!bare.fake.is_quiet(bare.cx));
+    bare.cx
+        .update(|_, cx| navigate(Tab::Dashboard, View::Main, Link::default(), cx));
+    wait(bare.cx);
+    assert!(bare.fake.is_quiet(bare.cx), "another tab is open");
 }
 
 // what is dropped before there is somebody for it must neither be lost nor go anywhere unseen
@@ -177,7 +231,7 @@ fn files_wait_for_an_assistant_and_go_with_the_first_message_but_not_into_the_hi
             .contains("Only an assistant can look at files. These wait here")
     );
 
-    click("assistant-Claude", bare.cx);
+    bare.connect();
     assert_eq!(bare.waiting(), both, "lost while it is connected");
     bare.set_up();
     assert!(bare.said().contains("waits until you continue with Marlo"));
@@ -288,7 +342,9 @@ fn all_of_it_has_a_name_and_fits_a_small_window(cx: &mut TestAppContext) {
     small.simulate_resize(size(px(380.), px(480.)));
     draw(&mut small);
     assert_eq!(nameless(&met(&mut small)), Vec::<String>::new());
-    for selector in ["help-add-file", "assistant-Claude"] {
+    click("assistant-Claude", &mut small);
+    draw(&mut small);
+    for selector in ["help-add-file", "assistant-Claude", "assistant-steps"] {
         let at = small.debug_bounds(selector).expect(selector);
         assert!(at.right() <= px(380.), "{selector} is cut off: {at:?}");
     }
