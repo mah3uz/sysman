@@ -15,7 +15,6 @@ use crate::ports::stable;
 use crate::quiet::day_end;
 use crate::sys::Sys;
 
-/// The journal fields read beside those every entry is read with.
 pub const FIELDS: [&str; 4] = [
     "COREDUMP_UID",
     "COREDUMP_EXE",
@@ -36,7 +35,6 @@ pub fn fresh(t: i64) -> bool {
     (unix_now() as i64 - t).abs() <= FRESH_S
 }
 
-/// A program with an entry in the menu of applications.
 #[derive(Debug, PartialEq)]
 pub struct App {
     pub name: String,
@@ -49,7 +47,6 @@ pub struct App {
     pub died: i64,
 }
 
-/// Tells the crashes of this user's apps from all others.
 pub struct Crashes {
     sys: Sys,
     uid: u32,
@@ -138,7 +135,6 @@ impl Crashes {
             .is_some_and(|parent| parent == exe)
     }
 
-    /// The app's name, and the program it is.
     fn known(&self, exe: &str, comm: &str, unit: &str) -> Option<(String, String)> {
         if !exe.starts_with('/') || PASSING.iter().any(|dir| exe.starts_with(dir)) {
             return None;
@@ -197,7 +193,6 @@ impl Crashes {
         })
     }
 
-    /// Whether a program of the user lies in a build folder or among sources.
     fn is_built_here(&self, exe: &Path) -> bool {
         exe.ancestors()
             .skip(1)
@@ -249,7 +244,6 @@ fn exe_of(sys: &Sys, pid: u32) -> Option<String> {
     Some(alive(exe.to_str()?).to_owned())
 }
 
-/// The first bytes of a regular file, as text.
 fn head(path: &Path, most: u64) -> Option<String> {
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
@@ -276,7 +270,6 @@ fn flatpak_id(unit: &str) -> Option<String> {
     Some(id.replace("\\x2d", "-"))
 }
 
-/// What is needed of a `.desktop` file.
 #[derive(Debug, PartialEq)]
 struct Launcher {
     id: String,
@@ -346,7 +339,6 @@ fn unlike(program: &str, id: &str, name: &str) -> u8 {
     }
 }
 
-/// The words of an `Exec` line.
 fn words(exec: &str) -> Vec<String> {
     let mut out = Vec::new();
     let (mut word, mut started, mut quoted) = (String::new(), false, false);
@@ -375,7 +367,6 @@ fn words(exec: &str) -> Vec<String> {
     out
 }
 
-/// The processes of `uid`.
 pub fn own_processes(sys: &Sys, uid: u32) -> impl Iterator<Item = u32> {
     let mine = move |pid: &u32| std::fs::metadata(sys.path(format!("/proc/{pid}"))).is_ok_and(|m| m.uid() == uid);
     sys.list("/proc")
@@ -404,8 +395,7 @@ pub fn runs_again(sys: &Sys, uid: u32, exe: &str, comm: &str, died: i64) -> bool
             .any(|pid| started(pid).is_some_and(|t| t as i64 + 1 >= died))
 }
 
-/// The programs told of lately, each with when and until when it is not told again. By a number, so that a deleted
-/// history is not still named here.
+/// The programs told of lately, by a number, so that a deleted history is not still named here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Told(BTreeMap<u32, (i64, i64)>);
 

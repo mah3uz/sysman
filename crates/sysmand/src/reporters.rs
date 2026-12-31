@@ -22,7 +22,6 @@ pub struct Reporter {
     pub why: String,
 }
 
-/// Where the kernel sends crashes.
 #[derive(Debug, PartialEq)]
 enum Kernel {
     Journal,
@@ -30,7 +29,6 @@ enum Kernel {
     Elsewhere(String),
 }
 
-/// Whether something else tells this user of crashes already.
 #[derive(Clone)]
 pub struct Reporters {
     sys: Sys,
@@ -93,7 +91,6 @@ impl Reporters {
         }
     }
 
-    /// A process of this user that follows the journal for core dumps.
     fn process(&self) -> Option<Reporter> {
         // SAFETY: geteuid has no preconditions and cannot fail.
         own_processes(&self.sys, unsafe { libc::geteuid() }).find_map(|pid| {

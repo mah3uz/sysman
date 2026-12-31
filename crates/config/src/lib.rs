@@ -121,7 +121,6 @@ impl Default for Alerts {
     }
 }
 
-/// `true`, `false` or `"always"` in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Switch", into = "Switch")]
 pub enum AppCrash {

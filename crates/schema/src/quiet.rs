@@ -66,9 +66,7 @@ pub struct AppCrash {
 #[serde(rename_all = "snake_case")]
 pub enum CrashState {
     Told,
-    /// `by` tells already.
     Quiet,
-    /// Switched off, by itself or with all alerts.
     Off,
     /// The system does not log crashes where sysman reads them.
     Unseen,

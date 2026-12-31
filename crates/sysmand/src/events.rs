@@ -368,7 +368,6 @@ struct Recorder {
     kernel_error: Arc<AtomicBool>,
     /// Knows the user's apps, when their crashes are told.
     crashes: Option<Crashes>,
-    /// The apps of the crashes just read, by cursor.
     apps: HashMap<String, App>,
 }
 
@@ -675,10 +674,8 @@ fn package_event(tx: &Transaction) -> Event {
     }
 }
 
-/// How the computer went off before this start, for those who want to be told.
 pub struct WentOff {
     pub handle: Handle,
-    /// The boot that runs now.
     pub boot: String,
     /// The last sample from before this start of the collector.
     pub newest: Option<i64>,
@@ -1495,6 +1492,16 @@ mod tests {
             noted(2, some(1850), &panic, true).is_some(),
             "nothing else tells of a panic"
         );
+        let mut state = State::default();
+        let mut src = ended_boots();
+        src.boots.truncate(3);
+        let boot = src.boots[2].id.clone();
+        let mut runs = || {
+            let mut events = boot_events(&mut src, &mut state, 0, true).unwrap();
+            went_off(&boot, some(1850)).note(&mut events);
+            events.iter().filter(|e| e.data["last_on"].is_i64()).count()
+        };
+        assert_eq!([runs(), runs()], [1, 0], "a restart of the collector finds it once");
         let no_proof = |src: &mut Fake| {
             src.entries
                 .retain(|e| e.get("SYSLOG_IDENTIFIER") != Some("systemd-journald"))
@@ -1578,12 +1585,14 @@ mod tests {
                 "[Desktop Entry]\nType=Application\nName=Web\nExec=/usr/bin/web\n",
             )
             .file("usr/bin/web", "ELF");
-        let mut src = Fake::default();
-        src.entries = vec![
-            crash(now - 3, "/usr/bin/web", "web", &[]),
-            crash(now - 2, "/home/ana/src/web/target/debug/web", "web", &[]),
-            crash(now - 1, "/usr/bin/web", "web", &[]),
-        ];
+        let mut src = Fake {
+            entries: vec![
+                crash(now - 3, "/usr/bin/web", "web", &[]),
+                crash(now - 2, "/home/ana/src/web/target/debug/web", "web", &[]),
+                crash(now - 1, "/usr/bin/web", "web", &[]),
+            ],
+            ..Fake::default()
+        };
         let mut rec = Recorder::new(State::default(), OWNER);
         rec.crashes = Some(Crashes::at(root.sys(), OWNER));
         rec.start(&mut src, 0).unwrap();

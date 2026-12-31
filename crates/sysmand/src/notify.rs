@@ -82,7 +82,6 @@ enum Msg {
     Kill(Event),
     Port(Event),
     Crash(Event),
-    /// A kill for lack of memory, at this time.
     Short(i64),
     Off(Event),
     Test(SyncSender<Result<(), String>>),
@@ -287,7 +286,6 @@ enum Once {
     PowerLoss,
 }
 
-/// A crash that is not told yet.
 struct Crash {
     event: Event,
     times: u32,
@@ -367,7 +365,6 @@ struct Worker {
     kills: HashMap<String, i64>,
     /// The times of kills for lack of memory, told or not.
     short: Vec<i64>,
-    /// By program.
     crashes: HashMap<String, Crash>,
     told: Told,
     pending: Vec<Notification>,
@@ -377,7 +374,6 @@ struct Worker {
     sent: VecDeque<Sent>,
 }
 
-/// What the last run left.
 #[derive(Default)]
 pub struct Before {
     /// The rows of alerts still open, which were announced.
@@ -636,7 +632,6 @@ impl Worker {
         }
     }
 
-    /// Decides about the crashes that have waited long enough.
     fn judge(&mut self) {
         let at_once = Instant::now();
         if at_once < self.next_try {
@@ -700,7 +695,6 @@ impl Worker {
         });
     }
 
-    /// Notes that something was told, or never will be.
     fn over(&mut self, once: Once) {
         let state = match once {
             Once::Crash(program) => {
@@ -2191,7 +2185,8 @@ mod tests {
 
     #[test]
     fn where_another_reporter_runs_a_crash_is_not_told_twice_unless_asked_for() {
-        let cases: [(&'static [(&str, &str)], bool, Option<&str>); 5] = [
+        type Units = &'static [(&'static str, &'static str)];
+        let cases: [(Units, bool, Option<&str>); 5] = [
             (
                 &[("drkonqi-coredump-launcher.socket", "listening")],
                 false,
