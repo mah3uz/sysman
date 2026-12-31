@@ -23,11 +23,13 @@ fn row(facts: &Facts, name: &str) -> Row {
 }
 
 fn commands(row: &Row) -> Vec<&str> {
-    let run = |step| match step {
-        &Step::Run(ref command) => Some(command.as_str()),
-        _ => None,
-    };
-    row.change.iter().filter_map(run).collect()
+    let mut all = Vec::new();
+    for step in &row.change {
+        if let Step::Run(command) = step {
+            all.push(command.as_str());
+        }
+    }
+    all
 }
 
 fn said(row: &Row) -> String {
@@ -386,7 +388,7 @@ impl Runner for Noted {
     }
 }
 
-fn page<'a>(cx: &'a mut TestAppContext) -> (Arc<Noted>, &'a mut VisualTestContext) {
+fn page(cx: &mut TestAppContext) -> (Arc<Noted>, &mut VisualTestContext) {
     let (_, cx) = test_window(cx);
     let noted = Arc::new(Noted::default());
     cx.update(|_, cx| {

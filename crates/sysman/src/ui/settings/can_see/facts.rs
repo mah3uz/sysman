@@ -32,7 +32,6 @@ impl Systemd {
     }
 }
 
-/// How this user gets into a group that may read something.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Join {
     Command(String),
@@ -51,7 +50,6 @@ pub enum Desktop {
     Unknown,
 }
 
-/// The part of the collector's settings that this page speaks of.
 #[derive(Debug, Clone)]
 pub struct Set {
     pub interval: u64,
@@ -77,7 +75,6 @@ impl From<Config> for Set {
     }
 }
 
-/// What has to be read from this computer for the page.
 #[derive(Debug, Clone)]
 pub struct Read {
     /// Whether this session has a folder for the sockets of running programs.
@@ -112,7 +109,6 @@ pub(super) fn join(group: &str, groups: &str, user: &str, mine: &[u32], by_comma
     }
 }
 
-/// All that the page is made of.
 #[derive(Debug, Clone)]
 pub struct Facts {
     pub connected: bool,

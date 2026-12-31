@@ -30,7 +30,6 @@ use rows::{Kept, NOT_KEPT, OWN, Place, Row, STAYS, State, Step, TO_ASSISTANT};
 const INTRO: &str = "What sysman reads on this computer, what is missing and how to change that. Opening this page \
                      starts nothing and asks for no rights.";
 
-/// What was read for the page last, and how it is read.
 pub(super) struct CanSee {
     read: Option<Read>,
     asked: Option<Instant>,
