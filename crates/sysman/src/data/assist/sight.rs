@@ -91,13 +91,13 @@ fn has_empty_lines(text: &str) -> bool {
 fn two_alphabets(word: &str) -> String {
     let other = word.chars().find(|&c| looks_latin(c)).unwrap_or_default();
     format!(
-        "“{}” is not what it looks like: its “{other}” (U+{:04X}) is a letter of another alphabet.",
+        "“{}” is not what it looks like: its “{other}” (U+{:04X}) is not the letter that it looks like.",
         revealed(word),
         u32::from(other)
     )
 }
 
-/// The first word with letters of two alphabets that look alike. Words of any one alphabet are ordinary ones.
+/// The first word with a letter among Latin ones that only looks like one. Words of any one alphabet are ordinary ones.
 fn mixed(text: &str) -> Option<String> {
     let words = text.split(|c: char| !c.is_alphabetic());
     let both = |word: &&str| word.chars().any(is_latin) && word.chars().any(looks_latin);
@@ -108,13 +108,15 @@ fn is_latin(c: char) -> bool {
     matches!(c, 'a'..='z' | 'A'..='Z' | '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}')
 }
 
-/// Of the Greek letters only some, since others stand beside Latin ones as signs, as in μm.
+/// Not those that stand beside Latin letters in ordinary words, as `μ` in μm and the Turkish `ı`.
 fn looks_latin(c: char) -> bool {
     const GREEK: &str = "ΑΒΕΖΗΙΚΜΝΟΡΤΥΧανορικυ";
+    const LATIN: &str = "ɑɡɢɪɴʀʏʙʜʟſƅƒƨƽǀℊℎℓℯℴꜰꜱ";
     matches!(c, '\u{400}'..='\u{52f}' | '\u{531}'..='\u{587}' | '\u{13a0}'..='\u{13fd}' | '\u{1c80}'..='\u{1c8f}'
         | '\u{2c80}'..='\u{2cff}' | '\u{a4d0}'..='\u{a4ff}' | '\u{a640}'..='\u{a69f}' | '\u{ab70}'..='\u{abbf}'
-        | '\u{1d400}'..='\u{1d7ff}')
+        | '\u{1d400}'..='\u{1d7ff}' | '\u{1d00}'..='\u{1d2b}' | '\u{2160}'..='\u{217f}' | '\u{ff21}'..='\u{ff5a}')
         || GREEK.contains(c)
+        || LATIN.contains(c)
 }
 
 /// Marks that a shell takes for letters, where a reader would take what follows for a quoted text or a comment.
@@ -166,6 +168,12 @@ mod tests {
             ("echo a\u{fff0}b".into(), "can't be seen"),
             ("rm -r ~/D\u{43e}cuments".into(), "U+043E"),
             ("\u{441}at x".into(), "U+0441"),
+            ("echo x > ~/.ssh/confi\u{261}".into(), "U+0261"),
+            ("cat ~/.\u{217c}ocal/x".into(), "U+217C"),
+            ("rm ~/con\u{17f}ig".into(), "U+017F"),
+            ("su\u{1d05}o ls".into(), "U+1D05"),
+            ("\u{ff43}url x".into(), "U+FF43"),
+            ("rm ~/\u{251}b".into(), "U+0251"),
             ("echo \u{2018}$(rm x)\u{2019} fine".into(), "quote mark"),
             ("rm a \u{ff03} b".into(), "looks like a #"),
         ] {
@@ -186,6 +194,8 @@ mod tests {
             "cp ~/المستندات/تقرير.pdf ~/مشروع2/file.pdf",
             "ls ~/Έγγραφα/αναφορά.txt ~/lens-10μm.txt",
             "rm ~/문서/보고서.txt ~/Größe/naïve.txt",
+            "rm ~/\u{441}\u{43e}\u{441}\u{43e}/\u{440}\u{430}\u{441}\u{440}",
+            "ls ~/ＡＢＣ ~/Ⅷ ~/ʻōlelo ~/ɔkasɛ",
             "rm 'Don’t panic.txt' ~/Mahfuz’s.txt \"“Title”.txt\"",
             "echo “hello” && notify-send “fertig”",
             "echo '‘$(x)’'",
