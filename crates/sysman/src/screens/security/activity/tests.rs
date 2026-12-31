@@ -342,7 +342,15 @@ fn arrows_go_along_a_lane_and_between_lanes_past_empty_ones(cx: &mut TestAppCont
     assert_eq!(selected(&a, cx), programs("bash"));
     cx.simulate_keystrokes("end");
     assert_eq!(selected(&a, cx), programs("curl"));
-    cx.simulate_keystrokes("left right");
+    let when = |cx: &VisualTestContext| a.read_with(cx, |a, cx| a.selected_mark(cx).unwrap().1.t_us);
+    let last = when(cx);
+    cx.simulate_keystrokes("left");
+    let before = when(cx);
+    assert!(before < last);
+    // the marks may be grouped anew while the details slide in, so right need not end where left began
+    cx.simulate_keystrokes("right");
+    assert!(when(cx) > before);
+    cx.simulate_keystrokes("end");
     assert_eq!(selected(&a, cx), programs("curl"));
     cx.simulate_keystrokes("down");
     assert_eq!(selected(&a, cx).unwrap().0, LaneKind::Connections);
@@ -606,6 +614,13 @@ fn a_name_typed_is_found_among_what_was_recorded(cx: &mut TestAppContext) {
         offers(cx).contains(&"session Session 3, 5 starts".to_owned()),
         "an empty field shows what there is"
     );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(offers(cx).is_empty());
+    a.update(cx, |a, _| a.field.offers = None);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert!(!offers(cx).is_empty(), "opened by a key, the list is read as well");
     cx.simulate_input("mak");
     settle(cx);
     assert_eq!(offers(cx), ["program make, 1 start"]);

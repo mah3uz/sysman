@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, Window, deferred, div, relative,
@@ -28,7 +29,7 @@ pub struct Field {
     open: bool,
     at: Option<usize>,
     /// For the text it was asked for.
-    offers: Option<(String, Vec<Suggestion>)>,
+    pub(super) offers: Option<(String, Vec<Suggestion>)>,
     stop: Stop,
     asked: u64,
 }
@@ -140,6 +141,7 @@ impl Activity {
         let n = self.offers(cx).len();
         if !self.field.open {
             self.field.open = true;
+            self.find(self.typed(cx), cx);
         } else if n > 0 {
             let at = self.field.at.map_or(0, |i| i + 1) as isize + by;
             self.field.at = (at.rem_euclid(n as isize + 1) as usize).checked_sub(1);
@@ -253,13 +255,14 @@ impl Activity {
                     Some(starts) => format!("{name}, {starts}"),
                     None => name,
                 })
-                .child(
-                    div()
+                .when(!kind.is_empty(), |d| {
+                    let kind = div()
                         .flex_shrink_0()
                         .w(rem_px(KIND))
                         .text_color(t.text_secondary)
-                        .child(kind),
-                )
+                        .child(kind);
+                    d.child(kind)
+                })
                 .child(div().flex_1().min_w_0().truncate().child(offer.label.clone()))
                 .children(starts.map(|n| {
                     div()

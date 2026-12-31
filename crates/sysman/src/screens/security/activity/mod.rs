@@ -459,8 +459,7 @@ impl Activity {
     }
 
     fn items(&mut self, cells: usize) -> Rc<Vec<Vec<Item>>> {
-        if let Some((of, items)) = self.laid.as_ref().filter(|(of, _)| *of == cells) {
-            let _ = of;
+        if let Some((_, items)) = self.laid.as_ref().filter(|(of, _)| *of == cells) {
             return items.clone();
         }
         let Some(read) = &self.read else { return Rc::default() };
