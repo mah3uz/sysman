@@ -8,6 +8,7 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, StyledText, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -845,6 +846,7 @@ impl Logs {
                                 cx.notify();
                             }))
                     })
+                    .test_support()
             }))
     }
 

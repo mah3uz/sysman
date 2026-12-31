@@ -275,6 +275,7 @@ impl Logs {
                                     .child(format!("×{}", card.count)),
                             )
                         })
+                        .test_support()
                         .context_menu({
                             let (logs, members) = (cx.entity().downgrade(), card.members.clone());
                             // the newest entry of the newest finding says what it was

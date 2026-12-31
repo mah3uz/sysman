@@ -17,7 +17,7 @@ use sysman_config::Rule;
 use sysman_config::edit::Draft;
 use toml_edit::{Item, TableLike, Value};
 
-use super::super::{footnote, group, group_title, note_row};
+use super::super::{footnote, group, group_title, note_row, revealed};
 use super::quiet::QuietList;
 use super::{Chips, CollectorForm, text_field, with_error};
 use crate::charts::format::bytes;
@@ -523,7 +523,7 @@ impl CollectorForm {
             rows.push(if edited == Some(Some(rule.name.as_str())) {
                 self.rule_editor(off, cx)
             } else {
-                self.rule_row(i, rule, off || edited.is_some(), cx)
+                revealed(format!("rule-{i}"), self.rule_row(i, rule, off || edited.is_some(), cx))
             });
         }
         if edited.is_some() && !listed {
@@ -535,22 +535,18 @@ impl CollectorForm {
                     cx,
                 ));
             }
-            rows.push(
-                div()
-                    .px(rem_px(6.))
-                    .py(rem_px(5.))
-                    .flex()
-                    .child(
-                        Button::new("rule-add")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Plus))
-                            .label("Add a rule")
-                            .disabled(off)
-                            .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, "", window, cx))),
-                    )
-                    .into_any_element(),
-            );
+            rows.push(revealed(
+                "rule-add",
+                div().px(rem_px(6.)).py(rem_px(5.)).flex().child(
+                    Button::new("rule-add")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Plus))
+                        .label("Add a rule")
+                        .disabled(off)
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_rule(None, "", window, cx))),
+                ),
+            ));
         }
         rows
     }
@@ -734,10 +730,19 @@ impl CollectorForm {
             .py(rem_px(4.))
             .flex()
             .flex_col()
-            .child(with_error(name.into_any_element(), error(&[Field::Name]), cx))
-            .child(with_error(path.into_any_element(), error(&[Field::Series]), cx))
-            .child(with_error(condition, error(&[Field::Limit, Field::Hold]), cx))
-            .child(buttons)
+            .child(revealed(
+                "rule-name",
+                with_error(name.into_any_element(), error(&[Field::Name]), cx),
+            ))
+            .child(revealed(
+                "rule-path",
+                with_error(path.into_any_element(), error(&[Field::Series]), cx),
+            ))
+            .child(revealed(
+                "rule-when",
+                with_error(condition, error(&[Field::Limit, Field::Hold]), cx),
+            ))
+            .child(revealed("rule-done", buttons))
             .into_any_element()
     }
 }
@@ -750,7 +755,7 @@ fn detail_row(
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    div()
+    let block = div()
         .px(rem_px(12.))
         .py(rem_px(7.))
         .flex()
@@ -773,8 +778,8 @@ fn detail_row(
                 )
                 .children(extra),
         )
-        .child(control)
-        .into_any_element()
+        .child(control);
+    revealed(title, block)
 }
 
 /// The path to mute and its label: every mount point, then every drive.

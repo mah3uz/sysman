@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -1817,7 +1818,8 @@ impl Energy {
                         })
                         .xsmall()
                         .text_color(t.text_secondary),
-                    ),
+                    )
+                    .test_support(),
             );
             if open {
                 block = block

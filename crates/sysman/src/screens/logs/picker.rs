@@ -1,6 +1,6 @@
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder,
+    Anchor, AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -11,7 +11,7 @@ use super::{Logs, chips, model};
 use crate::data::logs::{Moment, booted_us, now_us, time, without_times};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::popover::popover;
+use crate::ui::widgets::popover::{PRESSING, popover};
 use crate::ui::widgets::range::{self, Period, Scope, go_live, pick, pick_between, picked};
 use crate::ui::widgets::segmented::{segment, segmented_full};
 
@@ -270,7 +270,13 @@ impl Logs {
                 cx,
             )
         };
-        let panel = div().w(rem_px(WIDTH)).flex().flex_col().gap(rem_px(10.)).child(mode);
+        let panel = div()
+            .key_context(PRESSING)
+            .w(rem_px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(rem_px(10.))
+            .child(mode);
         if p.mode == Mode::Range {
             return panel.child(p.range.clone()).into_any_element();
         }
@@ -332,6 +338,7 @@ mod tests {
     use crate::data::logs::{Scope as Scanned, fake, without_times};
     use crate::ui::shell::{Shell, Tab, navigate, settle, test_window};
     use crate::ui::views::View;
+    use crate::ui::widgets::press;
     use crate::ui::widgets::range::Range;
 
     const HOUR: u64 = 3600 * 1_000_000;
@@ -585,5 +592,22 @@ mod tests {
             model::Span::ThisBoot | model::Span::Boot(_)
         ));
         assert_eq!(elsewhere(cx), Period::Last(Range::M5));
+    }
+
+    #[gpui::test]
+    fn enter_on_a_button_of_the_picker_presses_it_and_does_not_only_close_it(cx: &mut TestAppContext) {
+        let (logs, cx) = open(&[2, 1], cx);
+        cx.update(|window, cx| logs.update(cx, |logs, cx| logs.open_picker(window, cx)));
+        settle(cx);
+        // back from the first field: the two shortcuts, then the way of asking
+        for _ in 0..3 {
+            press("shift-tab", cx);
+        }
+        press("enter", cx);
+        settle(cx);
+        logs.read_with(cx, |logs, _| {
+            assert!(logs.picker_open, "the panel is still there to be filled in");
+            assert!(matches!(logs.picker.as_ref().map(|p| p.mode), Some(Mode::Around)));
+        });
     }
 }

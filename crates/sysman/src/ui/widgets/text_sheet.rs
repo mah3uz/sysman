@@ -14,6 +14,7 @@ use super::save::save_as;
 use super::sheet::{room, titled};
 use super::text::footnote;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::ring::{field_ring, tab_leaves};
 
 const COPIED: Duration = Duration::from_millis(1500);
 const WIDTH: f32 = 760.;
@@ -182,7 +183,8 @@ impl Render for TextSheet {
                     }))
             }));
         let note = if self.sharing.is_some() { NOTE_HEIGHT } else { 0. };
-        let body = div()
+        let body = tab_leaves(div())
+            .relative()
             .h(room(TEXT_HEIGHT, note, window))
             .rounded(t.card_radius)
             .border_1()
@@ -190,14 +192,17 @@ impl Render for TextSheet {
             .bg(t.card)
             .p(rem_px(10.))
             .when_some(self.page.as_ref(), |d, r| match r {
-                Ok(_) => d.font_family(t.mono.clone()).child(
-                    Textarea::new(&self.state)
-                        .appearance(false)
-                        .small()
-                        .p_0()
-                        .h_full()
-                        .text_size(rem_px(12.)),
-                ),
+                Ok(_) => d
+                    .font_family(t.mono.clone())
+                    .child(
+                        Textarea::new(&self.state)
+                            .appearance(false)
+                            .small()
+                            .p_0()
+                            .h_full()
+                            .text_size(rem_px(12.)),
+                    )
+                    .child(field_ring(&self.state, rem_px(8.))),
                 Err(e) => d.text_size(t.caption).text_color(t.ink(t.red)).child(e.clone()),
             })
             .when(self.page.is_none(), |d| {
@@ -213,5 +218,35 @@ impl Render for TextSheet {
             .child(header)
             .children(self.sharing.as_ref().map(|s| footnote(s.note, cx)))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Task, TestAppContext};
+
+    use super::*;
+    use crate::ui::shell::{settle, test_window};
+    use crate::ui::widgets::press;
+
+    #[gpui::test]
+    fn tab_goes_round_the_dialog_and_is_never_held_by_the_text(cx: &mut TestAppContext) {
+        let (_, cx) = test_window(cx);
+        cx.update(|window, _| window.activate_window());
+        let head = Head {
+            title: "Log",
+            subtitle: "a unit".into(),
+            waiting: "Reading…",
+        };
+        cx.update(|window, cx| open(head, Task::ready(Ok("one\ntwo".into())), window, cx));
+        settle(cx);
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        let mut before = cx.update(|window, cx| window.focused(cx));
+        for i in 0..8 {
+            press("tab", cx);
+            let now = cx.update(|window, cx| window.focused(cx));
+            assert!(now != before, "press {i} of Tab moved nothing");
+            before = now;
+        }
     }
 }

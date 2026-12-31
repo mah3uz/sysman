@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, IntoElement, Modifiers, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::Button;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::{Icon, Sizable};
@@ -248,6 +249,7 @@ impl Logs {
                         .font_weight(t.weight_medium),
                 )
             })
+            .test_support()
             .context_menu({
                 let logs = cx.entity().downgrade();
                 move |menu, window, cx| {

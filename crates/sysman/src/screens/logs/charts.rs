@@ -6,6 +6,7 @@ use gpui::{
     Anchor, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -426,6 +427,7 @@ impl Logs {
                 menu_by_key(press(line, said, t.blue))
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, e, _, cx| this.pick(&picked, named, e, cx)))
+                    .test_support()
                     .context_menu(move |menu, window, cx| {
                         choice_menu(menu, &logs, |_| vec![choice.clone()], window, cx)
                     })

@@ -245,6 +245,20 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | The keys of a shortcut | `keys::keys`, from the binding itself (`ctrl-k`) |
 | Saving what a screen shows to a file | `save::save_as`; every cell of a CSV goes through `save::csv_cell`. `save::export_button` is the menu for a table: copy it, or save it as CSV, from one `Export`. Where a screen writes the file itself, it asks with `ask_path`, opens its menu from `share_button`, writes to a `data::draft::Draft` (for the owner alone, named only once all of it is there) and tells the end with `saved_note` |
 
+Keyboard and screen reader. What can be pressed is reached by Tab, pressed by
+Enter or Space and says what it is: `ring::press` for a block without a border,
+`ring::stop` for one with a border or shape of its own (the library's buttons
+take `button::named` when they are only an icon). Words that are drawn as plain
+strings are not reported; use `text::said`, or `text::pair` for a label and its
+value. A table row says itself in one sentence through `Rows::name`, and a
+right-click menu also opens by key with `rows::menu_by_key`. A panel from a
+button that holds things to press carries `popover::PRESSING`, or Enter only
+closes it; a text field of several lines is wrapped in `ring::tab_leaves`. A
+settings block that is not a `row` goes through `revealed`, so it scrolls into
+view when it takes the keys. A test sees only elements with `.test_support()`:
+put it on what can be pressed, and assert that `met` holds a thing you know by
+name before trusting that `nameless` is empty (`ui/named.rs`).
+
 ## 5. Charts
 
 One `TrendChart` element used everywhere:
