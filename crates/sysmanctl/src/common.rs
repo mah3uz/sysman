@@ -25,6 +25,7 @@ pub struct Options {
     /// The query of `logs`, or the time of `moment`.
     pub words: Vec<String>,
     pub similar: bool,
+    pub by: crate::processes::By,
     pub here: Here,
 }
 
@@ -158,6 +159,13 @@ fn outside_of(text: &str, home: Option<&str>) -> String {
         hidden = hidden.replace(home, "~");
     }
     hidden.chars().take(TEXT_CHARS).collect()
+}
+
+pub fn shorten(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 /// One word of a command line, quoted where a shell would take it apart.

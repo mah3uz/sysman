@@ -328,7 +328,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use sysman_data::logs::fake::entry;
     use sysman_data::processes_at::tests::{T, history, scans};
 
@@ -376,7 +376,7 @@ mod tests {
     }
 
     /// Takes a command line apart as a shell would, and hands it to sysmanctl's own parser.
-    fn understood(command: &str) {
+    pub(crate) fn understood(command: &str) {
         let mut words = Vec::new();
         let (mut word, mut quoted) = (String::new(), false);
         for c in command.chars() {
@@ -404,6 +404,7 @@ mod tests {
             crate::Command::Changes => {
                 changes::when(options.since.as_deref().unwrap(), now, &TimeZone::UTC).expect(command);
             }
+            crate::Command::Processes => {}
             _ => panic!("{command}"),
         }
     }

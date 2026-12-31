@@ -5,6 +5,7 @@ mod here;
 mod logs;
 mod moment;
 mod now;
+mod processes;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -15,6 +16,7 @@ const HELP: &str = "sysmanctl - the state of this computer, read only.
 
   about     what this computer is            sysmanctl about
   now       what needs attention now         sysmanctl now
+  processes what is running and what it uses sysmanctl processes --by memory
   changes   what changed, newest first       sysmanctl changes --since 2h
   logs      search the system log            sysmanctl logs unit:sshd since:1h
   moment    what went on at one time         sysmanctl moment 19:40
@@ -28,6 +30,7 @@ sysmanctl <command> --help tells more. sysmanctl --version";
 enum Command {
     About,
     Now,
+    Processes,
     Changes,
     Logs,
     Moment,
@@ -38,6 +41,7 @@ impl Command {
         match word {
             "about" => Some(Self::About),
             "now" => Some(Self::Now),
+            "processes" => Some(Self::Processes),
             "changes" => Some(Self::Changes),
             "logs" => Some(Self::Logs),
             "moment" => Some(Self::Moment),
@@ -45,10 +49,15 @@ impl Command {
         }
     }
 
+    fn takes_words(self) -> bool {
+        matches!(self, Self::Processes | Self::Logs | Self::Moment)
+    }
+
     fn help(self) -> &'static str {
         match self {
             Self::About => about::HELP,
             Self::Now => now::HELP,
+            Self::Processes => processes::HELP,
             Self::Changes => changes::HELP,
             Self::Logs => logs::HELP,
             Self::Moment => moment::HELP,
@@ -83,8 +92,12 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                         .clone(),
                 );
             }
+            "--by" if command == Some(Command::Processes) => {
+                let by = args.next().and_then(|by| processes::By::named(by));
+                options.by = by.ok_or("--by needs cpu, memory, disk or started.")?;
+            }
             "--similar" if command == Some(Command::Logs) => options.similar = true,
-            word if matches!(command, Some(Command::Logs | Command::Moment)) && !word.starts_with("--") => {
+            word if command.is_some_and(Command::takes_words) && !word.starts_with("--") => {
                 options.words.push(word.to_owned());
             }
             word if command.is_none() && !word.starts_with('-') => {
@@ -126,6 +139,7 @@ fn main() -> ExitCode {
             match command {
                 Command::About => about::run(&options),
                 Command::Now => now::run(&options),
+                Command::Processes => processes::run(&options),
                 Command::Changes => match changes::run(&options) {
                     Ok(report) => report,
                     Err(why) => return bad(&why),
@@ -182,7 +196,7 @@ mod tests {
 
     #[test]
     fn each_command_has_its_own_help_with_an_example() {
-        for name in ["about", "now", "changes", "logs", "moment"] {
+        for name in ["about", "now", "processes", "changes", "logs", "moment"] {
             let Ok(Asked::Print(help)) = parsed(&format!("{name} --help")) else {
                 panic!("{name}");
             };
