@@ -326,3 +326,30 @@ fn coming_back_keeps_the_checks_open_with_the_one_that_was_read(cx: &mut TestApp
         assert_eq!(this.shown, Some(Key::Check(Kind::Firewall)));
     });
 }
+
+#[gpui::test]
+fn a_range_from_another_screen_is_shown_and_all_stays_its_own(cx: &mut TestAppContext) {
+    use crate::ui::widgets::range::{Period, Range, Scope as Ranged, period, pick};
+
+    let night = Period::Exact(1_798_574_400, 1_798_603_200);
+    cx.update(|cx| pick(Ranged::Dashboard, night, cx));
+    let (shell, cx) = test_window(cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    let since = |cx: &VisualTestContext| s.read_with(cx, |this, _| this.since);
+    assert_eq!(since(cx), Since::Exact(1_798_574_400, 1_798_603_200));
+    s.update(cx, |this, cx| this.set_since(Since::Start, cx));
+    settle(cx);
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), night, "All has no start to give"));
+    go(Tab::Gpu, View::Main, Link::default(), cx);
+    go(Tab::Logs, View::Security, Link::default(), cx);
+    let s = screen(&shell, cx);
+    let since = |cx: &VisualTestContext| s.read_with(cx, |this, _| this.since);
+    assert_eq!(since(cx), Since::Start);
+    cx.update(|_, cx| pick(Ranged::Dashboard, Period::Last(Range::M5), cx));
+    settle(cx);
+    assert_eq!(since(cx), Since::Day, "the shortest it has");
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::M5)));
+    s.update(cx, |this, cx| this.set_since(Since::Week, cx));
+    cx.update(|_, cx| assert_eq!(period(Ranged::Dashboard, cx), Period::Last(Range::D7)));
+}

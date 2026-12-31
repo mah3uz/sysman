@@ -222,8 +222,8 @@ fn boot_at(t_us: u64, boots: &[Boot]) -> &str {
     boot.map_or("", |b| b.id.as_str())
 }
 
-/// When the kernel started, for a computer whose journal lists no boots.
-fn booted_us() -> u64 {
+/// When the kernel started.
+pub fn booted_us() -> u64 {
     let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
     let secs = stat
         .lines()
