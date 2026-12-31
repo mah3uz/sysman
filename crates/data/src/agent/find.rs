@@ -426,9 +426,35 @@ type Speaks = (Runs, Option<PathBuf>);
 
 /// Without `ask` no program is run.
 pub(super) fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>, root: &Path) -> Vec<Agent> {
-    let hosted = KNOWN.iter().filter_map(|known| hosted(known, folders, held, ask, root));
+    let place = |name: &str| place(name, folders);
+    let hosted = KNOWN.iter().filter_map(|known| {
+        let own = place(known.program);
+        let made = setup::made(root, known.name)
+            .filter(|made| can_run(&made.program) && made.files().all(|file| trusted(file, false)));
+        let asked = |program: &Path| version(program, folders, ask?);
+        let (version, speaks) = match known.adapter {
+            Some(adapter) => {
+                let runs = place(adapter).map(Runs::of_user).or(made);
+                connected(known, adapter, own.clone(), runs, asked)
+            }
+            None => alone(known, own.clone(), made, asked, ask.is_some()),
+        };
+        let program = own.or_else(|| Some(speaks.as_ref().ok()?.0.program.clone()))?;
+        let hosting = speaks.and_then(|(runs, own)| {
+            if known.needs_hold && !held.stops(Power::WriteFiles) {
+                return Err(Missing::Hold);
+            }
+            Ok(launch(known, runs, own.as_deref(), folders))
+        });
+        Some(Agent {
+            name: known.name,
+            program,
+            version,
+            hosting,
+        })
+    });
     let others = UNTRIED.iter().filter_map(|&(name, program)| {
-        let program = place(program, folders)?;
+        let program = place(program)?;
         Some(Agent {
             name,
             version: None,
@@ -437,45 +463,6 @@ pub(super) fn look(folders: &[PathBuf], held: &Held, ask: Option<Duration>, root
         })
     });
     hosted.chain(others).collect()
-}
-
-/// As [`find`], and runs no other one.
-pub(super) fn find_one(name: &str) -> Option<Agent> {
-    hosted(
-        known(name)?,
-        &usual(),
-        &limit::held(),
-        Some(VERSION_TAKES),
-        &setup::root(),
-    )
-}
-
-fn hosted(known: &Known, folders: &[PathBuf], held: &Held, ask: Option<Duration>, root: &Path) -> Option<Agent> {
-    let place = |name: &str| place(name, folders);
-    let own = place(known.program);
-    let made = setup::made(root, known.name)
-        .filter(|made| can_run(&made.program) && made.files().all(|file| trusted(file, false)));
-    let asked = |program: &Path| version(program, folders, ask?);
-    let (version, speaks) = match known.adapter {
-        Some(adapter) => {
-            let runs = place(adapter).map(Runs::of_user).or(made);
-            connected(known, adapter, own.clone(), runs, asked)
-        }
-        None => alone(known, own.clone(), made, asked, ask.is_some()),
-    };
-    let program = own.or_else(|| Some(speaks.as_ref().ok()?.0.program.clone()))?;
-    let hosting = speaks.and_then(|(runs, own)| {
-        if known.needs_hold && !held.stops(Power::WriteFiles) {
-            return Err(Missing::Hold);
-        }
-        Ok(launch(known, runs, own.as_deref(), folders))
-    });
-    Some(Agent {
-        name: known.name,
-        program,
-        version,
-        hosting,
-    })
 }
 
 fn alone(

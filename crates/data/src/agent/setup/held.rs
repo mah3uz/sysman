@@ -22,7 +22,7 @@ const LAST_WORDS_TAKE: Duration = Duration::from_secs(1);
 const STARTS: Duration = Duration::from_secs(120);
 const BUSY_TRIES: u32 = 10;
 
-pub(in crate::agent) struct Ended {
+pub(super) struct Ended {
     /// It said what was waited for, or ended without an error.
     pub well: bool,
     pub signal: Option<i32>,
@@ -68,14 +68,13 @@ pub(super) fn job(
 }
 
 /// Ends it, and all that it started, once `enough` is true of a line, it is stopped or the time is over.
-/// Both `enough` and `meanwhile` can answer it.
-pub(in crate::agent) fn run(
+pub(super) fn run(
     job: &Job,
     say: Option<&Value>,
-    mut enough: impl FnMut(&[u8], &mut File) -> bool,
+    enough: impl Fn(&[u8]) -> bool,
     within: Duration,
-    go_on: impl Fn() -> Result<(), Halt>,
-    mut meanwhile: impl FnMut(&mut File),
+    work: &Work,
+    mut meanwhile: impl FnMut(),
 ) -> Result<Ended, Halt> {
     let Kept {
         mut keeper,
@@ -111,7 +110,7 @@ pub(in crate::agent) fn run(
     };
     let start = Instant::now();
     let stopped = loop {
-        if let Err(halt) = go_on() {
+        if let Err(halt) = work.go_on() {
             break Some(halt);
         }
         if start.elapsed() > within {
@@ -120,7 +119,7 @@ pub(in crate::agent) fn run(
         }
         match news.recv_timeout(TICK) {
             Ok(News::Line(line)) => {
-                if enough(&line, &mut stdin) {
+                if enough(&line) {
                     ended.well = true;
                     break None;
                 }
@@ -137,7 +136,7 @@ pub(in crate::agent) fn run(
                 told.all = true;
                 break None;
             }
-            Err(RecvTimeoutError::Timeout) => meanwhile(&mut stdin),
+            Err(RecvTimeoutError::Timeout) => meanwhile(),
         }
     };
     drop((stdin, control));
@@ -179,12 +178,12 @@ pub(super) fn starts(launch: &Launch, proof: Option<&[&str]>, place: &Path, work
     env.insert("NO_BROWSER".into(), "1".into());
     let job = job(&launch.program, args, env, place)?;
     let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": talk::hello() });
-    let answers = |line: &[u8], _: &mut File| {
+    let answers = |line: &[u8]| {
         serde_json::from_slice::<Value>(line).is_ok_and(|line| line["id"] == 0 && line["result"].is_object())
     };
     let once = || match proof {
-        Some(_) => run(&job, None, |_, _| false, STARTS, || work.go_on(), |_| {}),
-        None => run(&job, Some(&hello), answers, STARTS, || work.go_on(), |_| {}),
+        Some(_) => run(&job, None, |_| false, STARTS, work, || {}),
+        None => run(&job, Some(&hello), answers, STARTS, work, || {}),
     };
     let mut ended = once()?;
     for _ in 0..BUSY_TRIES {

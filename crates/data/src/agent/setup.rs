@@ -1,6 +1,6 @@
 mod catalogue;
 mod fetch;
-pub(super) mod held;
+mod held;
 mod node;
 mod placed;
 #[cfg(test)]
@@ -296,7 +296,7 @@ impl Work {
     }
 }
 
-pub(super) enum Halt {
+enum Halt {
     Stopped,
     Problem(Problem),
 }
@@ -748,7 +748,7 @@ impl Ground {
     }
 }
 
-pub(super) fn problem(name: &'static str, missing: Missing) -> Problem {
+fn problem(name: &'static str, missing: Missing) -> Problem {
     match missing {
         Missing::Adapter(_) => Problem::NotInstalled(name),
         Missing::Newer(oldest) => Problem::TooOld { name, oldest },
