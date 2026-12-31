@@ -857,7 +857,7 @@ fn wide(from: i64, to: i64) -> i64 {
 }
 
 /// The counts by column, and the most in one.
-fn folded(per: &PerHour, (from, to): (i64, i64)) -> (Vec<Vec<u64>>, u64) {
+pub(super) fn folded(per: &PerHour, (from, to): (i64, i64)) -> (Vec<Vec<u64>>, u64) {
     let (first, wide) = (from.div_euclid(HOUR), wide(from, to));
     let count = ((to - 1).div_euclid(HOUR) - first) / wide + 1;
     let mut out = vec![vec![0; per.programs.len() + 1]; count.max(1) as usize];
