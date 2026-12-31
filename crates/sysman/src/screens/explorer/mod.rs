@@ -1434,6 +1434,18 @@ impl Explorer {
             .when(self.loading, |d| {
                 d.child(div().text_color(t.text_secondary).child("Loading…"))
             })
+            .when(!self.view.live, |d| {
+                d.child(
+                    Button::new("delete-range")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Trash))
+                        .label("Delete this range…")
+                        .on_click(move |_, window, cx| {
+                            settings::ask_delete(from.floor() as i64, to.ceil() as i64, window, cx)
+                        }),
+                )
+            })
             .when(self.focused.is_some(), |d| {
                 d.child(
                     Button::new("all-charts")
