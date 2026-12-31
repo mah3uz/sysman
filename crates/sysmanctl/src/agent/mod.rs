@@ -22,7 +22,7 @@ Teaches the AI agents you use about this computer: writes a skill, linux-system-
 ~/.agents/skills and, for Claude Code, ~/.claude/skills.
 status (the usual): what was found and written. setup: shows the files, asks, writes them.
 remove: takes away what sysman wrote, after the same question.
-It always asks on a terminal, so that no agent does this by itself. --for: one agent only.
+It asks on a terminal, so that it does not happen by accident. --for: one agent only.
 --replace: also write over pages you changed; yours are kept as .bak.
 Example: sysmanctl agent setup";
 

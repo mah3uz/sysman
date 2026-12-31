@@ -39,7 +39,9 @@ pub(super) fn unit(cgroup: &str) -> Option<String> {
     let lasting = name.ends_with(".service")
         && !name.starts_with("user@")
         && (!name.starts_with("app-") || name.ends_with("@autostart.service"));
-    lasting.then(|| name.to_owned())
+    // whoever starts a program can name its unit, and a page is read as instructions
+    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || r":_.@\-".contains(c));
+    (lasting && plain).then(|| name.to_owned())
 }
 
 fn command(name: &str) -> Option<PathBuf> {
