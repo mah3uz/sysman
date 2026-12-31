@@ -1051,6 +1051,7 @@ impl Render for Connections {
                     Some(ListKey::Copy) if this.keys.is_focused(window) && this.inspected.is_some() => {
                         this.copy_row(cx)
                     }
+                    Some(ListKey::Menu) if this.keys.is_focused(window) => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Step(by)) => match this.show {
                         Show::Talking => this.current_mut().step(by, cx),
                         Show::Listening => this.listening.step(by, cx),

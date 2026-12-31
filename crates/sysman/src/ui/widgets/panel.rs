@@ -1,6 +1,6 @@
 use gpui::{
     App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
@@ -8,6 +8,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::ring::ring;
 
 /// A titled panel whose expand arrow opens a larger view of its chart; callers add the body as children.
 pub fn panel(
@@ -35,8 +36,8 @@ pub fn expand(
     let t = theme(cx);
     let hover = (t.card_hover, t.text);
     const OPENS: &str = "Opens a larger view with statistics and explanations";
-    div()
-        .id(id)
+    ring(div().id(id), t.blue)
+        .my(px(-1.))
         .role(Role::Button)
         .aria_label(OPENS)
         .p(rem_px(3.))

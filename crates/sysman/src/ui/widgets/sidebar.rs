@@ -440,6 +440,10 @@ fn gutter(state: &Entity<Sidebar>, key: &'static str, side: Side, over: bool, t:
         });
     let toggle = div()
         .id("sidebar-hide")
+        .role(Role::Button)
+        .aria_label("Hide sidebar")
+        .tab_index(0)
+        .focus_visible(|d| d.opacity(1.).border_color(t.blue))
         .w(rem_px(12.))
         .h(rem_px(36.))
         .flex()

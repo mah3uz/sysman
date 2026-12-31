@@ -11,7 +11,6 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows;
-use crate::ui::widgets::text::said;
 
 pub const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
@@ -77,6 +76,11 @@ pub trait Rows: Sized + 'static {
     }
 
     fn empty(&self) -> &'static str;
+
+    /// The row in one sentence for a screen reader, which is not told the cells one by one.
+    fn name(&self, _row: usize, _cx: &App) -> String {
+        String::new()
+    }
 }
 
 pub type State<R> = TableState<Table<R>>;
@@ -269,7 +273,7 @@ pub fn number(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .flex()
         .justify_end()
         .font_features(theme(cx).numbers.clone())
-        .child(said(text))
+        .child(text.into())
         .into_any_element()
 }
 
@@ -280,7 +284,7 @@ pub fn text(text: impl Into<SharedString>, colour: Hsla) -> AnyElement {
         .text_ellipsis()
         .whitespace_nowrap()
         .text_color(colour)
-        .child(said(text))
+        .child(text.into())
         .into_any_element()
 }
 
@@ -290,7 +294,7 @@ pub fn absent(col: impl Col, cx: &App) -> Div {
         .flex()
         .when(col.numeric(), |d| d.justify_end())
         .text_color(theme(cx).text_tertiary)
-        .child(said("–"))
+        .child("–")
 }
 
 pub fn not_permitted(row: usize, col: impl Col, cx: &App) -> AnyElement {
@@ -417,9 +421,12 @@ impl<R: Rows> TableDelegate for Table<R> {
         let age = self.rows.age(row);
         let key = self.rows.key(row);
         let selected = key.is_some() && key == self.rows.selected();
+        let name = SharedString::from(self.rows.name(row, cx));
         div()
             .id(("row", row))
             .role(Role::Row)
+            .aria_label(name)
+            .when(selected, |d| d.child(rows::menu_anchor()))
             .aria_selected(selected)
             .aria_row_index(row + 1)
             .when(age == Age::New, |d| d.bg(new))
@@ -434,8 +441,6 @@ impl<R: Rows> TableDelegate for Table<R> {
     fn render_td(&mut self, row: usize, col_ix: usize, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
         let col = self.cols[col_ix];
         div()
-            .id(("td", col_ix))
-            .role(Role::Cell)
             .size_full()
             .min_w_0()
             .flex()

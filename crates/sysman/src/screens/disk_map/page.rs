@@ -464,7 +464,7 @@ impl DiskMap {
                 let of = self.selected.unwrap_or(self.zoom);
                 cx.write_to_clipboard(ClipboardItem::new_string(path_of(&tree, of).display().to_string()));
             }
-            Some(ListKey::Close) | None => return false,
+            Some(ListKey::Menu | ListKey::Close) | None => return false,
         }
         true
     }

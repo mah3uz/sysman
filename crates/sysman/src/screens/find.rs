@@ -563,6 +563,7 @@ impl Find {
                 }
             }
             Some(ListKey::Open) => self.open_chosen(window, cx),
+            Some(ListKey::Menu) => crate::ui::widgets::rows::open_menu(window),
             Some(ListKey::Copy) => self.copy(cx),
             Some(ListKey::Close) if self.chosen.is_some() => self.choose(None, cx),
             _ => return,

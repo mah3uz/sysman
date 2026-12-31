@@ -3150,6 +3150,7 @@ impl Render for Processes {
                     Some(ListKey::Close) if this.past.chosen.is_some() => this.back_to_live(cx),
                     Some(ListKey::Step(by)) => this.step(by, cx),
                     Some(ListKey::Open) if on_list && selected && !this.inspector_open() => this.toggle_inspector(cx),
+                    Some(ListKey::Menu) if on_list && selected => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Copy) if on_list && selected => this.copy_row(cx),
                     _ => return,
                 }

@@ -1963,6 +1963,7 @@ impl Render for Logs {
                     Some(ListKey::Open) if this.keys.is_focused(window) && this.has_details() && this.folded => {
                         this.toggle_inspector(cx)
                     }
+                    Some(ListKey::Menu) if this.has_details() => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Copy) if this.has_details() => this.copy_selected(window, cx),
                     _ => return,
                 }

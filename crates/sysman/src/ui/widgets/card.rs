@@ -37,9 +37,11 @@ pub fn metric_card(
 pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     let hover = (t.card_hover, color.opacity(0.45));
+    let focus = t.blue;
     hairline(
         div()
             .id(id)
+            .tab_index(0)
             .flex_1()
             .min_w_0()
             .flex()
@@ -54,6 +56,7 @@ pub fn card(id: &'static str, label: &str, color: Hsla, cx: &App) -> Stateful<Di
         t.hairline_width,
     )
     .hover(move |s| s.bg(hover.0).border_color(hover.1))
+    .focus_visible(move |s| s.border_1().border_color(focus))
     .child(
         div()
             .flex()

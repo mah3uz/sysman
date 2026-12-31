@@ -1218,6 +1218,7 @@ impl Render for Security {
                         this.toggle_inspector(cx)
                     }
                     Some(ListKey::Copy) if this.keys.is_focused(window) && this.shown.is_some() => this.copy_row(cx),
+                    Some(ListKey::Menu) if this.keys.is_focused(window) => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Step(by)) if this.on_checks => this.checks.list.step(by, cx),
                     Some(ListKey::Step(by)) => this.list.step(by, cx),
                     _ => return,

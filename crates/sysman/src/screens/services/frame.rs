@@ -273,6 +273,7 @@ pub(super) trait Framed: Render + Sized {
                     Some(ListKey::Copy) if this.frame().keys.is_focused(window) && this.inspecting(cx) => {
                         this.copy_row(cx)
                     }
+                    Some(ListKey::Menu) if this.frame().keys.is_focused(window) => crate::ui::widgets::rows::open_menu(window),
                     Some(ListKey::Step(by)) => this.step(by, cx),
                     _ => return,
                 }

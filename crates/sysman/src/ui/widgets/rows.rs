@@ -1,8 +1,11 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, KeyDownEvent, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement, PlatformInput, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 
@@ -50,6 +53,52 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
         .cursor_pointer()
         .when(selected, |d| d.bg(t.row_selected))
         .when(!selected, |d| d.hover(|d| d.bg(t.card)))
+        .when(selected, |d| d.child(menu_anchor()))
+}
+
+thread_local! {
+    static MENU_WANTED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Opens the menu of the selected row, the same one a right click on it opens.
+pub fn open_menu(window: &mut Window) {
+    MENU_WANTED.set(Some(Instant::now()));
+    window.refresh();
+}
+
+/// Goes into the selected row, the only one that knows where it stands.
+pub fn menu_anchor() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, (), window, cx| {
+            // a row that was out of sight when asked must not open a menu later
+            let asked = MENU_WANTED.take();
+            if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                let position = bounds.center();
+                window.defer(cx, move |window, cx| {
+                    let button = MouseButton::Right;
+                    let down = MouseDownEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..MouseDownEvent::default()
+                    };
+                    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                    let up = MouseUpEvent {
+                        button,
+                        position,
+                        click_count: 1,
+                        ..MouseUpEvent::default()
+                    };
+                    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                });
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub fn cell(text: impl Into<SharedString>, width: f32, cx: &App) -> Div {
@@ -66,6 +115,7 @@ pub enum ListKey {
     Open,
     Copy,
     Close,
+    Menu,
 }
 
 const PAGE: isize = 20;
@@ -73,7 +123,7 @@ const PAGE: isize = 20;
 /// The key context of a screen that has a list, so its keys are told only there.
 pub const LIST_CONTEXT: &str = "List";
 
-pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
+pub const LIST_KEYS: [(&str, ListKey, &str); 10] = [
     ("up", ListKey::Step(-1), "Row above"),
     ("down", ListKey::Step(1), "Row below"),
     ("pageup", ListKey::Step(-PAGE), "A page up"),
@@ -82,6 +132,7 @@ pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
     ("end", ListKey::Step(isize::MAX), "Last row"),
     ("enter", ListKey::Open, "Open the details"),
     ("ctrl-c", ListKey::Copy, "Copy the row"),
+    ("shift-f10", ListKey::Menu, "Open the row's menu"),
     (
         "escape",
         ListKey::Close,
@@ -92,8 +143,14 @@ pub const LIST_KEYS: [(&str, ListKey, &str); 9] = [
 pub fn list_key(e: &KeyDownEvent) -> Option<ListKey> {
     let pressed = |keys: &str| match keys.strip_prefix("ctrl-") {
         Some(key) => e.keystroke.modifiers.control && key == e.keystroke.key,
-        None => keys == e.keystroke.key,
+        None => match keys.strip_prefix("shift-") {
+            Some(key) => e.keystroke.modifiers.shift && key == e.keystroke.key,
+            None => keys == e.keystroke.key,
+        },
     };
+    if e.keystroke.key == "menu" {
+        return Some(ListKey::Menu);
+    }
     LIST_KEYS
         .iter()
         .find(|(keys, ..)| pressed(keys))
@@ -119,10 +176,9 @@ pub fn step(from: Option<usize>, count: usize, by: isize, selectable: impl Fn(us
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{Context, IntoElement, Render, ScrollStrategy, TestAppContext};
+    use gpui::{Context, Render, ScrollStrategy, TestAppContext};
 
     use super::*;
     use crate::ui::theme::{Appearance, TextSize, install};
