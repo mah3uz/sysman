@@ -2,6 +2,7 @@ use jiff::Timestamp;
 
 use crate::charts::format::Unit;
 use crate::data::history::Bucket;
+use crate::ui::widgets::range::Period;
 use crate::ui::widgets::save::csv_cell;
 
 pub const SPANS: [(i64, &str); 6] = [
@@ -33,6 +34,23 @@ impl View {
             span,
             end: 0.,
             live: true,
+        }
+    }
+
+    /// The window that shows the shared range, once it has changed elsewhere.
+    pub fn following(self, shared: Option<Period>) -> Self {
+        match shared {
+            Some(Period::Last(range)) => Self::live(range.span_s()),
+            Some(Period::Exact(from, to)) => {
+                let span = (to - from).clamp(MIN_SPAN, MAX_SPAN);
+                Self {
+                    span,
+                    end: to as f64 + (span - (to - from)).max(0) as f64 / 2.,
+                    live: false,
+                }
+            }
+            None if self.live => self,
+            None => Self::live(3600),
         }
     }
 
