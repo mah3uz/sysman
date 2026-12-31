@@ -601,6 +601,7 @@ mod tests {
             format!("cd {home}/.a* && git status"),
             format!("alias x='sh {home}/.a*/x.sh'; x"),
             "sh ~somebody/x.sh".into(),
+            "/usr/bin/pk*ec ls".into(),
             "sh 'x".into(),
         ];
         for text in unknown {

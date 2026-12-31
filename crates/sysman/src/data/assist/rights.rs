@@ -435,6 +435,7 @@ mod tests {
             "echo \"`pkexec ls`\"",
             "su''do ls",
             "s\\udo ls",
+            "p${x}kexec ls",
             "su\\\ndo ls",
             "env A=1 run0 ls",
             "A=1 nohup sudo ls",
@@ -566,6 +567,7 @@ mod tests {
     fn a_plain_command_of_the_session_gets_the_one_socket_that_it_needs() {
         for (text, reach) in [
             ("systemctl --user restart pipewire", Reach::UserServices),
+            ("systemctl --user start x", Reach::UserServices),
             ("systemctl --user enable --now x.service", Reach::UserServices),
             ("systemctl --user status x", Reach::UserServices),
             ("pactl set-sink-mute @DEFAULT_SINK@ 0", Reach::Pulse),
