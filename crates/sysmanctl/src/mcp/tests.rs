@@ -1,4 +1,5 @@
 use std::io::PipeWriter;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use sysman_data::logs::fake::entry;
@@ -7,6 +8,8 @@ use super::*;
 use crate::common::Format;
 
 const NOW: u64 = 1_767_000_000_000_000;
+
+static ANSWERS_AGAIN: AtomicBool = AtomicBool::new(false);
 
 fn made_up(command: Command, options: Options) -> Result<Report, String> {
     let text = match command {
@@ -17,6 +20,16 @@ fn made_up(command: Command, options: Options) -> Result<Report, String> {
                 thread::sleep(Duration::from_millis(5));
             }
             return Err("Nobody stopped this.".into());
+        }
+        Command::Case => {
+            while !ANSWERS_AGAIN.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            "a case".into()
+        }
+        Command::Boot => {
+            thread::sleep(Duration::from_secs(1));
+            "a start".into()
         }
         Command::Changes => {
             let line = |n| format!("change {n} \"{}\"", "ä".repeat(200));
@@ -42,12 +55,19 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
+        Self::with_limit(crate::LIMIT)
+    }
+
+    fn with_limit(limit: Duration) -> Self {
         let (input, to) = io::pipe().unwrap();
         let (from, output) = io::pipe().unwrap();
         let server = Arc::new(Server {
             out: Mutex::new(Box::new(output)),
             open: Mutex::default(),
+            taken: AtomicUsize::default(),
+            begun: Arc::default(),
             answer: made_up,
+            limit,
         });
         thread::spawn(move || serve(server, BufReader::new(input)));
         let (line, lines) = mpsc::channel();
@@ -153,6 +173,60 @@ fn an_agent_that_asks_without_end_is_held_back_and_an_id_in_use_is_refused() {
     }
     client.ask(99, "ping", json!({}));
     assert_eq!(client.read()["id"], 99);
+}
+
+#[test]
+fn what_hangs_is_given_up_and_no_more_is_begun_than_can_hang_until_it_answers_again() {
+    // with a silent system bus every question hangs, and the agent would get no answer to any other for good
+    let mut client = Client::with_limit(Duration::from_millis(30));
+    for id in 1..=HANGING as u32 {
+        client.call(id, "case", json!({}));
+        let answer = client.read();
+        assert!(text(&answer).starts_with("Not all could be read in time."), "{answer}");
+        assert_eq!(answer["result"]["isError"], true);
+    }
+    client.call(20, "now", json!({}));
+    let answer = client.read();
+    assert!(text(&answer).contains("was not begun"), "{answer}");
+    assert_eq!(answer["result"]["isError"], true);
+    client.ask(21, "ping", json!({}));
+    assert_eq!(client.read()["id"], 21);
+
+    ANSWERS_AGAIN.store(true, Ordering::Relaxed);
+    let started = Instant::now();
+    loop {
+        client.call(22, "now", json!({}));
+        if text(&client.read()) == "an answer" {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn cancelled_calls_count_until_they_are_out_of_the_way() {
+    // else an agent that asks and cancels without end fills the memory
+    let mut client = Client::new();
+    for id in 1..=WORKERS as u32 {
+        client.call(id, "boot", json!({}));
+    }
+    for id in 0..2 * WAITING as u32 {
+        client.call(100 + id, "now", json!({}));
+        client.cancel(100 + id);
+    }
+    let mut refused = 0;
+    let mut starts = 0;
+    while starts < WORKERS {
+        match text(&client.read()) {
+            "a start" => starts += 1,
+            other => {
+                assert!(other.starts_with("Too many"), "{other}");
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(refused, WAITING + WORKERS);
 }
 
 #[test]
