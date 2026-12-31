@@ -694,7 +694,8 @@ mod tests {
     #[test]
     fn output_is_bounded_and_without_secrets() {
         let done = outcome(&shell_line(
-            "echo password=hunter2; seq 200000; printf 'password=hunt'; sleep 0.2; echo er2; echo last",
+            "echo password=hunter2; seq 200000; printf 'password=hunt'; sleep 0.2; echo er2; \
+             echo 'wpa_passphrase hunter2'; echo last",
         ));
         assert!(done.cut && done.output.len() <= OUTPUT_BYTES);
         assert!(done.output.ends_with("last"));

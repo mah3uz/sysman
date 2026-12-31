@@ -245,7 +245,7 @@ pub(super) fn serve(begin: Begin, stops: Stops, news: &SyncSender<News>) {
 }
 
 /// On a thread of its own: to look at a file can take long, and for ever where its disk is gone.
-fn make_cards(asked: &Receiver<Ask>, made: &Sender<In>, ground: &Ground, withdrawn: &Stops) {
+pub(super) fn make_cards(asked: &Receiver<Ask>, made: &Sender<In>, ground: &Ground, withdrawn: &Stops) {
     for ask in asked {
         if withdrawn.has(ask.id) {
             continue;

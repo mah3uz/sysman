@@ -258,9 +258,53 @@ fn questions_that_are_withdrawn_at_once_cost_nothing() {
     scene.until(|a| a.state == State::Working);
     let start = Instant::now();
     scene.until(|a| a.state == State::Idle);
+    for _ in 0..50 {
+        scene.assist.poll();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let open = cards(&scene.assist)
+        .iter()
+        .filter(|card| card.state == CardState::Open)
+        .count();
+    assert_eq!(open, 0, "nobody waits for an answer to them");
     scene.assist.close();
     scene.until(Assist::over);
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
+#[test]
+fn no_card_is_made_of_a_question_that_was_withdrawn() {
+    let ask = |id| agent::Ask {
+        id,
+        step: agent::Step::default(),
+        given: agent::Given::default(),
+    };
+    let ground = card::Ground {
+        name: String::new(),
+        reader: String::new(),
+        longest: LONG,
+        talk: "/nowhere".into(),
+        writable: vec![],
+        around: run::Around::here(&[]),
+        home: "/nowhere".into(),
+    };
+    let withdrawn = Stops::default();
+    withdrawn.add(1);
+    let (asks, asked) = mpsc::channel();
+    let (tx, made) = mpsc::channel();
+    [1, 2].map(|id| asks.send(ask(id)).unwrap());
+    drop(asks);
+    desk::make_cards(&asked, &tx, &ground, &withdrawn);
+    drop(tx);
+    let ids = made.iter().map(|new| match new {
+        desk::In::Made(card, ..) => card.id,
+        _ => unreachable!(),
+    });
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        [2],
+        "each could cost the reading of a megabyte"
+    );
 }
 
 #[test]
@@ -351,7 +395,7 @@ fn a_command_that_can_not_see_other_programs_says_so_to_the_agent() {
 
 #[test]
 fn a_card_waits_for_nothing_that_is_told_beside_it() {
-    let (tx, coming) = std::sync::mpsc::channel();
+    let (tx, coming) = mpsc::channel();
     for text in ["a", "b"] {
         tx.send(desk::In::Event(agent::Event::Text(1, text.into()))).unwrap();
     }
