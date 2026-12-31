@@ -351,4 +351,25 @@ mod tests {
         assert_eq!(since_boot(11_045_204_311), "3h 4m 5.204311s");
         assert_eq!(since_boot(1_800_000), "1.800000 s");
     }
+
+    #[gpui::test]
+    fn tab_leaves_the_message_so_the_keyboard_is_not_held_in_it(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+
+        use crate::screens::logs::testing::{entries, open};
+        use crate::ui::shell::settle;
+        use crate::ui::widgets::press;
+
+        let (logs, cx) = open(entries(), cx);
+        logs.update(cx, |logs, cx| logs.select(Some(0), cx));
+        settle(cx);
+        let message = cx.update(|_, cx| logs.read(cx).message.as_ref().expect("made").focus_handle(cx));
+        for key in ["tab", "shift-tab"] {
+            cx.update(|window, cx| message.focus(window, cx));
+            cx.run_until_parked();
+            press(key, cx);
+            let still = cx.update(|window, _| message.is_focused(window));
+            assert!(!still, "{key} stayed in the message");
+        }
+    }
 }
