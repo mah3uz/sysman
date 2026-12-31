@@ -570,10 +570,15 @@ is why it waits: it is tried again by itself.
   `secure_delete` on and the write-ahead log cut to nothing. This needs twice the
   size of what stays plus 64 MB free. Without it the rows are gone and free pages
   given back, the state is `waiting_for_room`, and it goes on once there is room.
-  Samples wait in memory during the rewrite; `pause_ms` is how long.
+  Samples wait in memory during the rewrite; `pause_ms` is how long. Measured on
+  a history of 67 MB on an NVMe disk: one hour of it gone after 2.5 s with a pause
+  of 0.6 s, everything after 7 s with a pause below 0.1 s.
 - **Nothing comes back.** `history/counted_to` keeps the crash log from refilling
   the range, and `history/events_deleted` keeps events out that the journal, read
-  again after a restart, still has.
+  again after a restart, still has. With `events`, the ports remembered as once
+  open (`ports` in `events_state`) lose those last seen in the range, except the
+  ones open now, so nothing open is reported as new. The file is rewritten only
+  after the events thread has written that it forgot.
 - **The crash log.** Records in the range are zeroed, those at its edges packed
   again in their place, and so is every block left over from a record half written
   over. A new edge record is in `samples.ring.cut` first, from which a start
@@ -587,6 +592,8 @@ What stays:
 - an open alert, until it closes; error counters by drive, and how far the
   journal was read;
 - the last delete and the times whose events were deleted;
+- the accounts, administrator groups and key fingerprints this machine has now,
+  and its open ports, which the next change is compared with;
 - readings in the crash log unless `crash_log` is chosen: it holds the last day
   or more of nearly all of them, and is not cut by the other kinds;
 - the system's own journal and package log, and whatever a program saved after

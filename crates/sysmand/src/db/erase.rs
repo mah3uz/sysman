@@ -724,7 +724,6 @@ impl Db {
     }
 }
 
-/// Takes delete requests and carries them out on a thread of its own, one at a time.
 pub struct Eraser {
     db: Shared,
     log: Arc<Mutex<CrashLog>>,
@@ -858,7 +857,6 @@ pub(super) mod tests {
         Delete { kinds, from, to }
     }
 
-    /// With what the events thread answers.
     fn forgetful(db: &mut Db) -> &mut Db {
         if let Some((from, to)) = db.erasure.forget.asked() {
             db.write(&json!({"type": "events", "t": to, "forgot": [from, to]}))
@@ -885,7 +883,6 @@ pub(super) mod tests {
         format!("mark{kind}{minute:05}")
     }
 
-    /// Every mark in the files of a folder, however it got there.
     fn marks(dir: &Path) -> HashSet<(char, i64)> {
         let mut found = HashSet::new();
         for file in std::fs::read_dir(dir).unwrap() {
