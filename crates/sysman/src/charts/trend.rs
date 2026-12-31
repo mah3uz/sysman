@@ -13,12 +13,12 @@ use gpui_base::TestSupportExt as _;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::ui::events::EventLook as _;
 use crate::charts::format::Unit;
 use crate::data::events::{Event, Kind};
 pub use crate::data::format::clock;
 use crate::data::history::Bucket;
 use crate::ui::context::Link;
+use crate::ui::events::EventLook as _;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, theme};
 use crate::ui::views::View;

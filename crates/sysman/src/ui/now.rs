@@ -89,8 +89,8 @@ impl ItemPlace for Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::logs;
     use crate::data::insights::Severity;
+    use crate::data::logs;
 
     #[test]
     fn every_item_leads_to_a_place_with_a_filter_that_place_understands() {

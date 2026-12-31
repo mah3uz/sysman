@@ -13,7 +13,6 @@ use schema::history::{CRASH_LOG, History};
 
 use super::eraser::{Eraser, moment, problem, progress, words};
 use super::name;
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::bytes;
 use crate::data::deletion::{Plan, Problem, Room, all_kinds, days_ago};
 use crate::data::logs::{Moment, now_us, time};
@@ -21,6 +20,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::range::typed;
 use crate::ui::widgets::segmented::segmented_full;
 use crate::ui::widgets::sheet::{room, titled};

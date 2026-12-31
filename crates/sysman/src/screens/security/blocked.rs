@@ -6,7 +6,6 @@ use gpui_kit_assets::IconName;
 use super::Security;
 use super::list::{Col, Key, Line, List, exactly, network_label, open_logs, outcome_label, tone, when};
 use super::signins::plural;
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::thousands;
 use crate::data::checks::{Guard, Guards};
 use crate::data::connections::Network;
@@ -15,6 +14,7 @@ use crate::data::security::{Book, Field, Group, Outcome, Part, Short, Text};
 use crate::screens::logs::toolbar::JOIN_GROUP;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::{action, actions, copyable, fact, facts_card, section, sections, state_line};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::{State, banner, command, state};
 use crate::ui::widgets::text::{caption, key_value};
 

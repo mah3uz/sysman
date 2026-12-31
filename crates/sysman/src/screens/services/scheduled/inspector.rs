@@ -6,7 +6,6 @@ use super::super::frame::Framed;
 use super::super::inspector::{FACT_LABEL, Past, RUNS, came_of, history, length, lines, runs, when};
 use super::list::{Item, Key, Row, Status, near, sentence_case};
 use super::{Found, Inspected, Scheduled};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::duration;
 use crate::data::cron::When;
 use crate::data::timers::{Outcome, Timer};
@@ -25,6 +24,7 @@ use crate::ui::widgets::inspector::{
     action, actions, copyable, fact, facts_card, outcome, section, sections, state_line, title,
 };
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::command;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono};
 use crate::ui::widgets::text_sheet::{self, Head};

@@ -11,7 +11,6 @@ use super::charts::{NOTE, short};
 use super::list::{priority_label, priority_tone};
 use super::model::{self, thousands};
 use super::sources::category_icon;
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::temperature;
 use crate::data::history::Bucket;
 use crate::data::logs::{BootEnd, bucket_span};
@@ -20,6 +19,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::legend;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::timeline::{self, LANE, Lanes, brushable, lane_label, mark_at, mark_tip};
 
 const LABELS: f32 = 128.;

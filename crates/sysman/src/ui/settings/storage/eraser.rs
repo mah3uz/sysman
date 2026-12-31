@@ -5,7 +5,6 @@ use gpui::{App, Context, Div, Entity, ParentElement, SharedString, Styled, WeakE
 use gpui_kit_assets::IconName;
 use schema::history::{Delete, Deletion, DeletionState};
 
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::bytes;
 use crate::charts::trend::clock;
 use crate::data::deletion::{self, CONVERTING, Problem, all_kinds};
@@ -14,6 +13,7 @@ use crate::ui::shell::Shell;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::{self, RESTART, needs_newer};
 use crate::ui::widgets::text::footnote_said;
 

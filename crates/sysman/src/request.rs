@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::data::events;
 use crate::data::history::{History, db_path};
 use crate::data::open_files::start_time;
-pub use crate::data::text::{TEXT_MAX, Text};
 use crate::data::text::cut;
+pub use crate::data::text::{TEXT_MAX, Text};
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::Tab;
 

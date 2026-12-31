@@ -912,11 +912,7 @@ fn in_own_namespace(test: &str) -> bool {
     let ran = Command::new("unshare")
         .arg("-Urm")
         .arg(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            &format!("data::free_space::clear::tests::{test}"),
-            "--nocapture",
-        ])
+        .args(["--exact", &format!("free_space::clear::tests::{test}"), "--nocapture"])
         .env("SYSMAN_TEST_NAMESPACE", "1")
         .env("TMPDIR", temp.path())
         .output()

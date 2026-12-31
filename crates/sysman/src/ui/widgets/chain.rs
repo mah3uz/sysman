@@ -5,12 +5,12 @@ use gpui::{
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 
 pub struct Part {

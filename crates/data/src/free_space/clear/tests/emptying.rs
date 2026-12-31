@@ -298,7 +298,7 @@ fn killed_after(nth: usize, trash: &Path) -> bool {
         libc::SYS_unlinkat,
         libc::SYS_fchmod,
     ];
-    let test = "data::free_space::clear::tests::emptying::a_kill_at_any_step_hides_nothing";
+    let test = "free_space::clear::tests::emptying::a_kill_at_any_step_hides_nothing";
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test])
         .env("SYSMAN_TEST_EMPTY", trash)

@@ -28,15 +28,21 @@ pub const NO_GROUP: &str = "SYSMAN_TEST_NO_GROUP";
 const FORKS: u32 = 400_000;
 const FORKS_TAKE: Duration = Duration::from_secs(12);
 
+const PROGRAMS: &str = if cfg!(test) { "agent::tests" } else { "test_programs" };
+
 /// The keeper and the fake agent are this test program again, each as its own test.
 pub fn as_keeper(command: &mut Command) {
     command
-        .args(["--exact", "data::agent::tests::keeper", "--test-threads=1"])
+        .args(["--exact", &format!("{PROGRAMS}::keeper"), "--test-threads=1"])
         .env("SYSMAN_TEST_KEEPER", "1");
 }
 
 #[test]
 fn keeper() {
+    play_keeper();
+}
+
+pub fn play_keeper() {
     if std::env::var_os("SYSMAN_TEST_KEEPER").is_some() {
         super::keep::run();
     }
@@ -44,6 +50,10 @@ fn keeper() {
 
 #[test]
 fn fake_agent() {
+    play_agent();
+}
+
+pub fn play_agent() {
     if let Ok(manner) = std::env::var("SYSMAN_TEST_AGENT") {
         Fake::new().run(&manner);
         std::process::exit(0);
@@ -490,8 +500,7 @@ fn attempts(outside: &Path) -> BTreeMap<String, bool> {
 }
 
 pub(crate) fn launch(manner: &str) -> Launch {
-    let script =
-        format!("exec \"$0\" --exact data::agent::tests::fake_agent --test-threads=1 {FAKE_OUT}>&1 >/dev/null");
+    let script = format!("exec \"$0\" --exact {PROGRAMS}::fake_agent --test-threads=1 {FAKE_OUT}>&1 >/dev/null");
     Launch {
         program: "/bin/sh".into(),
         args: vec![
@@ -1024,7 +1033,7 @@ fn what_is_left_when_the_keeper_cannot_do_it_is_ended_or_said_to_be_left() {
 fn nothing_outlives_sysman_itself() {
     let state = tempfile::tempdir().unwrap();
     let mut app = Command::new("/proc/self/exe")
-        .args(["--exact", "data::agent::tests::fake_app", "--test-threads=1"])
+        .args(["--exact", "agent::tests::fake_app", "--test-threads=1"])
         .env("SYSMAN_TEST_APP", state.path())
         .stdout(Stdio::null())
         .spawn()

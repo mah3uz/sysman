@@ -11,7 +11,6 @@ use gpui_kit_assets::IconName;
 use schema::Sample;
 
 use super::{Key, Network, PREFIX, wall_clock};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{Unit, thousands};
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::connections::{Client, Problem};
@@ -24,6 +23,7 @@ use crate::data::router::{self, Ping, Pinger, Refusal, Reply, Route, Router, Way
 use crate::data::source::matching;
 use crate::ui::shell::paused;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::panel::{caption_label, expand, section};
 use crate::ui::widgets::range::Period;

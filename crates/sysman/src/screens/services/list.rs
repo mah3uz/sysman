@@ -5,7 +5,6 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_component::menu::PopupMenu;
 use gpui_kit_assets::IconName;
 
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::bytes;
 use crate::data::units::{self, Details, Id, State, Unit, Units};
 use crate::data::why::unescape;
@@ -14,6 +13,7 @@ use crate::ui::ask;
 use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::service_icon;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, Col as _, absent, number, text};
 

@@ -9,7 +9,6 @@ use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
 use super::{Agreed, Asked, Help, Open, Reply};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::agent::held;
 use crate::data::assist::{Choice, limits, none_found, report};
 use crate::data::logs::names::Names;
@@ -20,6 +19,7 @@ use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::{actions, facts_card};
 use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::{answers, note};
 use crate::ui::widgets::ring::{field_ring, tab_leaves};

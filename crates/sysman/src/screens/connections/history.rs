@@ -21,7 +21,6 @@ use super::inspector::LABEL;
 use super::model::{Controls, Key, Named, Row, Sum, direction_label};
 use super::table::{Talking, plural, round_trip, when};
 use super::{Connections, Show};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::{bytes, thousands};
 use crate::data::conn_history::{self, Before, Chart, Contacts, Flow, HOUR, Owner, Past, Period, Problem, Stop, Sums};
 #[cfg(not(test))]
@@ -36,6 +35,7 @@ use crate::ui::widgets::chip::{chip, words};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::inspector::{fact, facts_card, state_line};
 use crate::ui::widgets::legend::series;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot, status};
 use crate::ui::widgets::range::{self, Range, Scope, go_live, pick, picked, range_picker, shortest};
 use crate::ui::widgets::segmented::segmented;

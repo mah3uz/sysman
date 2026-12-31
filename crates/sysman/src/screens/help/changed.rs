@@ -3,7 +3,6 @@ use gpui_kit_assets::IconName;
 
 use super::question::when;
 use super::{Fold, Help};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::cause::{SinceYesterday, Told, told};
 use crate::data::changes::{Change, Kind, Subject, Thing};
 use crate::ui::context::{self, Link};
@@ -13,6 +12,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::answer::{bullet, headline, part};
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::text::{body_said, footnote_said};
 use gpui::StatefulInteractiveElement;

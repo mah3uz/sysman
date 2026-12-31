@@ -282,7 +282,7 @@ pub fn next() -> Option<Arc<dyn Machine>> {
     let names = std::env::var(SCENE).ok()?;
     let names: Vec<&str> = names.split(',').collect();
     let name = names[ASKED.fetch_add(1, Ordering::Relaxed).min(names.len() - 1)];
-    let path = format!("{}/src/data/cause/cases/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/src/cause/cases/{name}.toml", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{SCENE}: {path}: {e}"));
     let now_us = crate::logs::now_us();
     Some(Arc::new(Fixture {

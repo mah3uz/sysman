@@ -9,7 +9,6 @@ use jiff::tz::TimeZone;
 
 use super::super::inspector::length;
 use super::super::list::Owner;
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::trend::clock;
 use crate::data::cron::{self, Bad, Job, Started, When};
 use crate::data::startup::clean;
@@ -18,6 +17,7 @@ use crate::data::units::Id;
 use crate::data::why::unescape;
 use crate::screens::processes::wall_clock;
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, absent, number, text};
 use crate::ui::widgets::text::mono;

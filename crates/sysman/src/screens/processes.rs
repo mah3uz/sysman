@@ -35,7 +35,6 @@ use serde::{Deserialize, Serialize};
 use self::calm::{Calm, marks_of};
 use self::files::{Of, OpenFiles};
 use self::past::{NO_PORTS, NOT_RECORDED, OFF, Past, UNREAD};
-use crate::screens::processes::calm::MarkLook as _;
 use crate::charts::core_bars::{CoreBar, core_bars};
 use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
@@ -54,6 +53,7 @@ use crate::data::source::{Combine, Source, top_up};
 use crate::data::systemd::{Runner, System};
 use crate::data::why::{self, Probe, Why};
 use crate::screens::dashboard::{Groups, cpu_colour};
+use crate::screens::processes::calm::MarkLook as _;
 use crate::ui::actions::{
     ContinueProcess, CopyRow, EndProcess, KillProcess, NextMoment, PauseProcess, PreviousMoment, RestoreProcess,
     SlowProcess, ToggleDetails, ToggleHierarchy,

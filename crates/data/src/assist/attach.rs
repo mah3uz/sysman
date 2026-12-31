@@ -20,9 +20,9 @@ use rustix::fs::{FileType, Mode, OFlags, fstat};
 use rustix::io::Errno;
 
 use super::words::Notice;
-use crate::format::bytes as size;
 use crate::agent::message::{masked, masked_settings, plain, unseen};
 use crate::agent::{Content, Part};
+use crate::format::bytes as size;
 
 const PICTURES: usize = 4;
 const TEXTS: usize = 8;

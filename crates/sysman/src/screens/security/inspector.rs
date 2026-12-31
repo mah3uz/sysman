@@ -7,7 +7,6 @@ use super::list::{
     Cond, Key, Line, details, exactly, field_label, network_label, open_logs, outcome_label, tone, when, worth_a_look,
 };
 use super::signins::{idle, place, plural, screen};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format::duration;
 use crate::data::activity::Subject as Whose;
 use crate::data::connections::Network;
@@ -21,6 +20,7 @@ use crate::ui::widgets::inspector::{
     action, actions, copyable, fact, facts_card, section, sections, state_line, title,
 };
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::{caption, key_value};
 
 const LABEL: f32 = 76.;

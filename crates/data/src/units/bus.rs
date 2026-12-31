@@ -9,8 +9,8 @@ use zbus::message::{Message, Type};
 use zbus::zvariant::OwnedObjectPath;
 
 use super::{Connect, Listed, Manager, ReadError, Signal, get, kind, which};
-use crate::why::{Props, binds_to, bus_within, get_all, holds_session};
 use crate::format::sentence_case;
+use crate::why::{Props, binds_to, bus_within, get_all, holds_session};
 
 /// Longer than a single property read needs: listing unit files reads the disk.
 const TIMEOUT: Duration = Duration::from_secs(5);

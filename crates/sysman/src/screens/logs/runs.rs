@@ -10,7 +10,6 @@ use journal::findings::FindingKind;
 use super::list::{priority_label, priority_tone};
 use super::menu::{Choice, Verb};
 use super::{Card, Inspected, Logs, model, now_us, with_fetcher};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::logs::session::{self, Session};
 use crate::data::logs::time::elapsed;
 use crate::data::logs::{Index, Part, Scan, Stop, Tally, tokens};
@@ -24,6 +23,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section};
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 

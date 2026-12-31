@@ -23,7 +23,6 @@ use crate::charts::format::{Unit, bytes};
 use crate::charts::sparkline::Sparkline;
 use crate::charts::trend::{ChartState, TrendChart, YScale, clock};
 use crate::data::desktop::IconIndex;
-use crate::ui::looks::Program;
 use crate::data::history::{Bucket, History, Proc, bucket_width, db_path};
 use crate::data::insights::{
     self, Event, GPU_WINDOW_S, Growth, Insight, Kind, PRESSURE_BUCKETS, PRESSURE_WINDOW_S, Target, band_label,
@@ -31,12 +30,13 @@ use crate::data::insights::{
 };
 use crate::data::live::Live;
 use crate::data::now::Now;
-use crate::ui::now::{Watch, follow};
 use crate::data::pressure::{self, Band, CRITICAL, WARNING};
 use crate::data::process::ProcessFeed;
 use crate::screens::processes::Icons;
 use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
+use crate::ui::looks::Program;
+use crate::ui::now::{Watch, follow};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::{self, View};

@@ -5,8 +5,8 @@ use rusqlite::types::ValueRef;
 
 use super::subject::Who;
 use super::{Ask, Connection, Gather, Lane, LaneKind, Leads, Mark, Problem, Subject, US, Why, called, has, number};
-use crate::format::{bytes, plural};
 use crate::conn_history::{HOUR, MINUTES_S};
+use crate::format::{bytes, plural};
 use crate::history::History;
 
 const CHECK_EVERY: u64 = 4096;

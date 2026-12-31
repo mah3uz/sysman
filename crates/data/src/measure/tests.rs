@@ -549,15 +549,20 @@ fn nothing_but_a_view_can_start_a_command() {
             if path.is_dir() {
                 look(&path, found);
             } else if fs::read_to_string(&path).is_ok_and(|text| {
-                text.contains("data::measure") || text.contains("measure::start") || text.contains("measure::{")
+                text.contains("data::measure")
+                    || text.contains("crate::measure")
+                    || text.contains("measure::start")
+                    || text.contains("measure::{")
             }) {
                 found.push(path);
             }
         }
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let app = data.join("../../sysman/src");
     let mut found = Vec::new();
-    look(&source, &mut found);
-    found.retain(|path| !path.starts_with(source.join("data/measure")) && !path.starts_with(source.join("screens")));
+    look(&data, &mut found);
+    look(&app, &mut found);
+    found.retain(|path| !path.starts_with(data.join("measure")) && !path.starts_with(app.join("screens")));
     assert_eq!(found, Vec::<PathBuf>::new());
 }

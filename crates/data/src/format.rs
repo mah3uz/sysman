@@ -202,7 +202,6 @@ pub fn sentence_case(s: &str) -> String {
         .unwrap_or_default()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

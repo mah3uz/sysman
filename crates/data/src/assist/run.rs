@@ -612,7 +612,7 @@ mod tests {
             ..around()
         };
         let line = shell_line(&format!(
-            "SYSMAN_TEST_REACH={} {} --exact data::assist::run::tests::reaches --nocapture",
+            "SYSMAN_TEST_REACH={} {} --exact assist::run::tests::reaches --nocapture",
             all.display(),
             env::current_exe().unwrap().display()
         ));

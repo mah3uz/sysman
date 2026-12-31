@@ -12,13 +12,13 @@ use gpui_kit_assets::IconName;
 
 use super::cards::{Part, detail, more_after, title};
 use super::{Help, Open, question};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::charts::format;
 use crate::data::agent::State as Went;
 use crate::data::assist::{Body, How, Item, Matter, Notice, OwnFiles, State, StepItem, Written};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::inspector::{action, facts_card};
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, dot};
 use crate::ui::widgets::permission::{note, notice};
 use crate::ui::widgets::ring::{field_ring, ring, tab_leaves};

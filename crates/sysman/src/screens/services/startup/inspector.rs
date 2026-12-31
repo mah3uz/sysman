@@ -6,7 +6,6 @@ use super::super::frame::Framed;
 use super::super::inspector::{FACT_LABEL, when};
 use super::list::{Row, Show, colour, icon, noun};
 use super::{Off, Startup};
-use crate::ui::widgets::mark::ToneColour as _;
 use crate::data::diskmap::show_in_file_manager;
 use crate::data::startup::{Item, Kind, Owner};
 use crate::data::units::about::{self, CutsOff};
@@ -20,6 +19,7 @@ use crate::ui::widgets::inspector::{
     Outcome, action, actions, copyable, fact, facts_card, outcome, section, sections, state_line, title,
 };
 use crate::ui::widgets::mark::Tone;
+use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::state::command;
 use crate::ui::widgets::text::{caption_said, footnote_said, mono};
 

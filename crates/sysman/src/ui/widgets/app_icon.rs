@@ -12,8 +12,8 @@ use gpui_kit_assets::IconName;
 use image::imageops::{FilterType, resize};
 use image::{Frame, RgbaImage};
 
-use crate::ui::looks::Looks as _;
 use crate::data::desktop::IconIndex;
+use crate::ui::looks::Looks as _;
 use crate::ui::looks::{Program, Shown};
 use crate::ui::theme::{rem_px, theme};
 
