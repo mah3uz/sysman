@@ -88,12 +88,15 @@ impl Help {
 
     fn drawn(tile: Tile, remove: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let t = theme(cx);
-        // the end of a name says what it is
-        let name = body(tile.name, cx)
-            .font_weight(t.weight_medium)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis_middle();
+        // screenshots differ only in the end of their names, which gpui's own shortening cuts too
+        let end = tile.name.char_indices().rev().nth(8).map_or(0, |(at, _)| at);
+        let (front, end) = tile.name.split_at(end);
+        let part = |text: &str| body(text.to_owned(), cx).font_weight(t.weight_medium);
+        let name = div()
+            .flex()
+            .flex_row()
+            .child(part(front).min_w_0().truncate())
+            .child(part(end).flex_shrink_0().whitespace_nowrap());
         let size = footnote(tile.size, cx)
             .truncate()
             .font_features(t.numbers.clone())
