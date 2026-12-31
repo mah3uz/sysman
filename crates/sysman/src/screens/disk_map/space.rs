@@ -8,7 +8,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 use schema::fs::{Filesystem, Fs};
 
-use super::{DiskMap, compact};
+use super::{DiskMap, compact, counted};
 use crate::charts::format::{bytes, plural};
 use crate::data::diskmap::{OTHER_FS, ROOT, Tree};
 use crate::ui::theme::{rem_px, theme};
@@ -233,8 +233,8 @@ impl DiskMap {
         if tree.partial {
             about.push("The scan was stopped before the end, so there is more than is shown.".into());
         }
-        let items = compact(tree.node(ROOT).items.saturating_sub(1));
-        let title = format!("{} in {items} items", bytes(scanned as f64));
+        let items = counted(tree.node(ROOT).items.saturating_sub(1));
+        let title = format!("{} in {items}", bytes(scanned as f64));
         let info = popover("disk-map-about", t)
             .anchor(gpui::Anchor::TopRight)
             .trigger(

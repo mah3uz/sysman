@@ -16,7 +16,7 @@ use gpui_kit_assets::IconName;
 use super::details::BADGES;
 use super::kinds::{icon, kind_colour, tint};
 use super::level::{Item, Level};
-use super::{DiskMap, Learned, Over, compact, modified_text, now_s, root_name, share};
+use super::{DiskMap, Learned, Over, counted, modified_text, now_s, root_name, share};
 use crate::charts::bubbles::{Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{self, DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
@@ -263,9 +263,9 @@ impl DiskMap {
         let last = parts.len() - 1;
         let open = tree.node(self.zoom);
         let total = format!(
-            "{} in {} items",
+            "{} in {}",
             bytes(open.bytes as f64),
-            compact(open.items.saturating_sub(1))
+            counted(open.items.saturating_sub(1))
         );
         bar(cx)
             .child(
@@ -549,11 +549,7 @@ impl DiskMap {
         }
         if dir || fold {
             let items = n.items.saturating_sub(u64::from(dir));
-            facts.push(format!(
-                "{} {}",
-                compact(items),
-                if items == 1 { "item" } else { "items" }
-            ));
+            facts.push(counted(items));
         }
         match (dir, fills.filter(|k| tint(Some(*k)).is_some())) {
             (true, Some(kind)) => facts.push(format!("mostly {}", kind.label().to_lowercase())),
@@ -757,7 +753,7 @@ fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item, unfol
     let note = match () {
         _ if n.is(UNREADABLE) => "not permitted".into(),
         _ if n.is(OTHER_FS) => "another filesystem".into(),
-        _ if n.is(DIR) => format!("{} {}", compact(items), if items == 1 { "item" } else { "items" }),
+        _ if n.is(DIR) => counted(items),
         _ => String::new(),
     };
     Row {

@@ -94,6 +94,10 @@ fn now_s() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+fn counted(items: u64) -> String {
+    format!("{} {}", compact(items), if items == 1 { "item" } else { "items" })
+}
+
 /// The end of a long path is what tells it from others.
 fn root_name(path: &Path, most: usize) -> String {
     let whole = path.display().to_string();
@@ -618,7 +622,7 @@ impl DiskMap {
         let name = tree.name(id).to_string();
         let mut detail = bytes(n.bytes as f64);
         if n.is(DIR) {
-            detail.push_str(&format!(", {} items", compact(n.items.saturating_sub(1))));
+            detail.push_str(&format!(", {}", counted(n.items.saturating_sub(1))));
         }
         let description = format!(
             "{detail}. It goes to the Trash in your home folder, where you can restore it until the Trash is \
