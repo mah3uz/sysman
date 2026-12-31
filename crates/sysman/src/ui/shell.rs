@@ -1118,8 +1118,7 @@ fn press(keys: String, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 /// Development aid for measuring frame cost without input, sixty events a second: `scroll,x,y` wheels whatever is
-/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1; `menu,x,y` and `click,x,y` press once;
-/// `drag,x0,x1,y` drags across once and `hold,x0,x1,y` keeps the button down.
+/// under (x, y) down and back up; `hover,x0,x1,y` sweeps the pointer between x0 and x1; `menu,x,y` and `click,x,y` press once.
 #[cfg(debug_assertions)]
 fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
     use gpui::{
@@ -1152,6 +1151,7 @@ fn drive(spec: &str, window: &mut Window, cx: &mut Context<Shell>) {
                         modifiers: Modifiers::default(),
                     })
                 }
+                // once across; `hold` keeps the button down, for a picture
                 ("drag" | "hold", &[x0, x1, y]) => {
                     let modifiers = Modifiers::default();
                     let button = MouseButton::Left;
