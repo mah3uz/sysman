@@ -18,6 +18,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::{met, nameless};
 
 mod with_assistant;
+mod with_files;
 
 macro_rules! machine {
     ($name:literal) => {

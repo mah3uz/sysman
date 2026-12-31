@@ -94,7 +94,7 @@ impl Help {
                     .font_weight(t.weight_semibold)
                     .child(said("What's wrong?")),
             )
-            .child(self.field(cx));
+            .child(self.question_field(cx));
         let lately = section()
             .child(part_title("Did it start not long ago?", cx))
             .child(

@@ -2,6 +2,7 @@ mod answer;
 mod assistant;
 mod cards;
 mod changed;
+mod files;
 mod guard;
 mod offer;
 mod page;
@@ -12,6 +13,7 @@ mod start;
 mod talk;
 #[cfg(test)]
 mod tests;
+mod tray;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -23,13 +25,13 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    AnyElement, App, AppContext, Context, Div, Entity, ExternalPaths, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     accesskit::Live as Politeness, div, list,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Paste, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
@@ -188,6 +190,8 @@ pub struct Help {
     writing: Option<Entity<TextareaState>>,
     /// What stood in the field was sent.
     said: bool,
+    /// Something was added where only words help.
+    only_text: bool,
     ready: Option<cards::Ready>,
     guard: Rc<RefCell<guard::Guard>>,
     pending: Option<Pending>,
@@ -241,6 +245,7 @@ impl Help {
             boxes: None,
             writing: None,
             said: false,
+            only_text: false,
             ready: None,
             guard: Rc::default(),
             pending: None,
@@ -361,6 +366,7 @@ impl Help {
         match pending {
             Pending::Ask(next) => self.ask_now(*next, cx),
             Pending::StartOver => {
+                self.only_text = false;
                 self.search = None;
                 self.talk = Talk::default();
                 self.clear = true;
@@ -409,6 +415,7 @@ impl Help {
             open: BTreeSet::new(),
         });
         self.talk.about = next.about;
+        self.only_text = false;
         self.bring = Some(Row::Asked(self.talk.asked.len() - 1));
         self.clear = true;
         self.search(cx);
@@ -473,6 +480,11 @@ impl Help {
             return;
         }
         self.assistant.update(cx, |a, cx| a.look(cx));
+    }
+
+    /// The field for a question, and why nothing but words goes into it when something else was tried.
+    fn question_field(&self, cx: &Context<Self>) -> Div {
+        div().child(self.field(cx)).children(self.only_text(cx))
     }
 
     fn check_again(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -663,18 +675,15 @@ impl Help {
     }
 
     /// A node of its own, since all inside a live region is read out piece by piece.
-    fn announcer(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let spoken = self.spoken(cx)?;
-        Some(
-            div()
-                .id("help-announce")
-                .role(Role::Status)
-                .aria_label(spoken)
-                .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
-                .absolute()
-                .size_0()
-                .test_support(),
-        )
+    fn announcer(id: &'static str, spoken: String) -> impl IntoElement {
+        div()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(spoken)
+            .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
+            .absolute()
+            .size_0()
+            .test_support()
     }
 
     fn entry(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -759,20 +768,36 @@ impl Render for Help {
             Some(self.offer_foot(cx))
         } else if assistant.talking.is_some() {
             // after the end only a new question can follow, or a new start
-            self.write_foot(cx).or_else(|| Some(self.field(cx)))
+            self.write_foot(window, cx).or_else(|| Some(self.question_field(cx)))
         } else {
-            started.then(|| self.field(cx))
+            started.then(|| self.question_field(cx))
         };
         let foot = foot
             .map(|foot| hairline_top(div().flex_shrink_0().py(rem_px(12.)), theme(cx)).child(column(cx).child(foot)));
         let rows = cx.processor(|this, i, window, cx| this.row(i, window, cx));
         div()
+            .id("help")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                if this.paste(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
+                let files = dropped.paths().iter().cloned();
+                this.take_in(files.map(tray::Source::File).collect(), cx);
+                this.focus_field(window, cx);
+            }))
             .child(bar)
             .children(running.map(|running| toolbar(cx).child(running.w_full())))
-            .children(self.announcer(cx))
+            .children(self.spoken(cx).map(|said| Self::announcer("help-announce", said)))
+            .children(
+                self.spoken_files(cx)
+                    .map(|said| Self::announcer("help-announce-files", said)),
+            )
             .child(
                 div()
                     .relative()
@@ -782,5 +807,6 @@ impl Render for Help {
                     .vertical_scrollbar(&self.page.list),
             )
             .children(foot)
+            .child(self.drop_area(cx))
     }
 }

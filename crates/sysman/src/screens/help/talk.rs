@@ -70,7 +70,12 @@ impl Help {
                 let (own, added) = talking.parts(item);
                 let first = talking.is_first(item);
                 let (own, added) = (own.to_owned(), added.trim().to_owned());
-                self.sent(key, first, own, added, &name, cx)
+                let files = match &item.body {
+                    Body::Sent { attached, .. } => self.sent_files(key, attached, window, cx),
+                    _ => None,
+                };
+                let sent = self.sent(key, first, own, added, &name, cx);
+                div().child(sent).children(files).into_any_element()
             }
             Body::Words(_) => div().into_any_element(),
         }
@@ -230,7 +235,7 @@ impl Help {
             let go_on = labelled(Button::new("help-go-on").small().primary(), "Go on", cx)
                 .debug_selector(|| "help-go-on".into())
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.assistant.update(cx, |a, cx| a.say("go on", cx));
+                    this.assistant.update(cx, |a, cx| a.go_on(cx));
                 }))
                 .into_any_element();
             buttons = vec![end, go_on];
@@ -281,7 +286,11 @@ impl Help {
             more.push(note(IconName::Hand, None, text, cx).into_any_element());
         }
         let unsent = self.writing.as_ref().map(|w| w.read(cx).value().to_string());
-        if let Some(unsent) = unsent.filter(|text| !text.trim().is_empty()) {
+        let unsent = unsent.filter(|text| !text.trim().is_empty());
+        let files = assistant.tray.entries.iter().map(|e| e.name.clone());
+        let unsent: Vec<_> = unsent.into_iter().chain(files).collect();
+        if !unsent.is_empty() {
+            let unsent = unsent.join(", ");
             let text = format!("Not sent, and in the field again after a new start: {unsent}");
             more.push(note(IconName::Pencil, None, text, cx).into_any_element());
         }
@@ -459,17 +468,15 @@ impl Help {
         }
     }
 
-    pub(super) fn write_foot(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn write_foot(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let field = self.writing.as_ref()?;
-        let talking = self
-            .assistant
-            .read(cx)
-            .talking
-            .as_ref()
-            .filter(|t| t.ending().is_none())?;
+        let assistant = self.assistant.read(cx);
+        let talking = assistant.talking.as_ref().filter(|t| t.ending().is_none())?;
         let t = theme(cx);
         let name = &talking.assist.name;
+        let files = assistant.tray.to_send(assistant.sees());
         let empty = field.read(cx).value().trim().is_empty();
+        let ready = files.is_some_and(|files| files.is_ok_and(|files| !empty || !files.is_empty()));
         let stop = talking.working().then(|| {
             button("help-stop", "Stop", cx)
                 .icon(Icon::new(IconName::CircleStop))
@@ -482,45 +489,65 @@ impl Help {
             let text = format!("{}: {}", n.title, n.text);
             note(IconName::Info, Some(t.orange), text, cx).pb(rem_px(8.))
         });
+        let send = labelled(Button::new("help-say").small().primary(), "Send", cx)
+            .debug_selector(|| "help-say".into())
+            .disabled(!ready)
+            .on_click(cx.listener(|this, _, _, cx| this.say(cx)));
+        let text = tab_leaves(div())
+            .flex_1()
+            .min_w_0()
+            .debug_selector(|| "help-write".into())
+            .child(
+                Textarea::new(field)
+                    .appearance(false)
+                    .small()
+                    .aria_label(format!("Write to {name}")),
+            );
         let bar = div()
             .relative()
             .min_h(rem_px(40.))
             .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(6.))
-            .pl(rem_px(9.))
-            .pr(rem_px(6.))
             .rounded(FIELD_RADIUS)
             .bg(if t.mode.is_dark() { t.card } else { t.panel })
             .border_1()
-            .border_color(t.control_border)
-            .child(
-                Icon::new(IconName::Pencil)
-                    .small()
-                    .flex_shrink_0()
-                    .text_color(t.text_secondary),
-            )
-            .child(
-                tab_leaves(div())
-                    .flex_1()
-                    .min_w_0()
-                    .debug_selector(|| "help-write".into())
-                    .child(
-                        Textarea::new(field)
-                            .appearance(false)
-                            .small()
-                            .aria_label(format!("Write to {name}")),
-                    ),
-            )
-            .children(stop)
-            .child(
-                labelled(Button::new("help-say").small().primary(), "Send", cx)
-                    .debug_selector(|| "help-say".into())
-                    .disabled(empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.say(cx))),
-            )
-            .child(field_ring(field, FIELD_RADIUS));
+            .border_color(t.control_border);
+        let bar = match self.tray(window, cx) {
+            Some(tray) => bar
+                .flex_col()
+                .gap(rem_px(6.))
+                .p(rem_px(7.))
+                .child(tray)
+                .child(text.ml(rem_px(-5.)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(rem_px(4.))
+                        .children(self.adding(true, cx))
+                        .child(div().flex_1())
+                        .children(stop)
+                        .child(send),
+                ),
+            None => bar
+                .flex_row()
+                .items_center()
+                .gap(rem_px(6.))
+                .pl(rem_px(9.))
+                .pr(rem_px(6.))
+                .child(
+                    Icon::new(IconName::Pencil)
+                        .small()
+                        .flex_shrink_0()
+                        .text_color(t.text_secondary),
+                )
+                .child(text)
+                .children(self.adding(false, cx))
+                .children(stop)
+                .child(send),
+        };
+        let bar = bar.child(field_ring(field, FIELD_RADIUS));
         Some(div().children(not_sent).child(bar))
     }
 

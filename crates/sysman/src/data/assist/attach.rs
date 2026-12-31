@@ -26,6 +26,7 @@ use crate::data::agent::{Content, Part};
 
 const PICTURES: usize = 4;
 const TEXTS: usize = 8;
+pub const MOST_FILES: usize = PICTURES + TEXTS;
 const TEXT_BYTES: usize = 100 * 1024;
 const TEXTS_BYTES: usize = 256 * 1024;
 
@@ -202,7 +203,7 @@ impl Attachment {
         self.thumbnail.as_ref()
     }
 
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         let sent = match &self.part.content {
             Content::Picture { data, .. } => data.len(),
             Content::Text(text) => text.len(),

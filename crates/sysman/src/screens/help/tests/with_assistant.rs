@@ -11,20 +11,20 @@ use super::super::guard::REST;
 use super::*;
 use crate::data::assist::{Body, CardState, State, made_up, tests::fake};
 
-const LONGEST: Duration = Duration::from_secs(20);
+pub(super) const LONGEST: Duration = Duration::from_secs(20);
 const TELLS: &str = "asks as it is told";
 
 /// A question with its answer, and an assistant that runs in folders of its own.
-struct Scene<'a> {
-    shell: Entity<Shell>,
-    assistant: Entity<Assistant>,
-    cx: &'a mut VisualTestContext,
-    folder: PathBuf,
+pub(super) struct Scene<'a> {
+    pub shell: Entity<Shell>,
+    pub assistant: Entity<Assistant>,
+    pub cx: &'a mut VisualTestContext,
+    pub folder: PathBuf,
     _folder: tempfile::TempDir,
 }
 
 impl<'a> Scene<'a> {
-    fn new(manner: &'static str, cx: &'a mut TestAppContext) -> Self {
+    pub fn new(manner: &'static str, cx: &'a mut TestAppContext) -> Self {
         ask_about(&[SOUND]);
         let (shell, cx) = test_window(cx);
         let folder = tempfile::tempdir().unwrap();
@@ -33,7 +33,7 @@ impl<'a> Scene<'a> {
         let assistant = cx.update(|_, cx| assistant(cx));
         assistant.update(cx, |a, _| {
             a.find = made_up::choices;
-            a.start = Box::new(move |_, first, about| Ok(fake(manner, first, about, &state)));
+            a.start = Box::new(move |_, first, files, about| Ok(fake(manner, first, files, about, &state)));
         });
         open(question("there is no sound"), cx);
         Self {
@@ -58,13 +58,13 @@ impl<'a> Scene<'a> {
         scene
     }
 
-    fn command(command: &str, cx: &'a mut TestAppContext) -> Self {
+    pub fn command(command: &str, cx: &'a mut TestAppContext) -> Self {
         let mut scene = Self::asks(TELLS, |to| runs(command, to), cx);
         scene.until(|a| a.open_card().is_some());
         scene
     }
 
-    fn picture(scene: &'static str, cx: &'a mut TestAppContext) -> Self {
+    pub fn picture(scene: &'static str, cx: &'a mut TestAppContext) -> Self {
         let it = Self::new(TELLS, cx);
         let first = asked(&it.shell, it.cx)[0].clone();
         it.assistant.update(it.cx, |a, cx| a.made_up(scene, &first, cx));
@@ -72,7 +72,7 @@ impl<'a> Scene<'a> {
         it
     }
 
-    fn until(&mut self, fits: impl Fn(&Assistant) -> bool) {
+    pub fn until(&mut self, fits: impl Fn(&Assistant) -> bool) {
         let start = Instant::now();
         while !self.assistant.read_with(self.cx, |a, _| fits(a)) {
             assert!(start.elapsed() < LONGEST, "it did not come to that");
@@ -83,7 +83,7 @@ impl<'a> Scene<'a> {
         draw(self.cx);
     }
 
-    fn pass(&mut self, time: Duration) {
+    pub fn pass(&mut self, time: Duration) {
         self.cx.executor().advance_clock(time);
         draw(self.cx);
     }
@@ -114,7 +114,7 @@ impl<'a> Scene<'a> {
         fs::read_to_string(self.folder.join("ran")).unwrap_or_default()
     }
 
-    fn written(&mut self) -> String {
+    pub fn written(&mut self) -> String {
         let help = help(&self.shell, self.cx);
         help.read_with(self.cx, |help, cx| {
             help.writing
@@ -124,7 +124,7 @@ impl<'a> Scene<'a> {
         })
     }
 
-    fn write(&mut self, text: &'static str) {
+    pub fn write(&mut self, text: &'static str) {
         let help = help(&self.shell, self.cx);
         help.update_in(self.cx, |help, window, cx| {
             let field = help.writing.clone().unwrap();
@@ -135,7 +135,7 @@ impl<'a> Scene<'a> {
 }
 
 /// A button is pressed by the release of the key.
-fn tap(key: &str, cx: &mut VisualTestContext) {
+pub(super) fn tap(key: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(key);
     let keystroke = gpui::Keystroke::parse(key).unwrap();
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
@@ -143,7 +143,7 @@ fn tap(key: &str, cx: &mut VisualTestContext) {
 }
 
 /// Unlike `settle`, which lets a second pass.
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
 }
@@ -156,7 +156,7 @@ fn runs(command: &str, folder: &Path) -> serde_json::Value {
     })
 }
 
-const COMMAND: &str = "echo it ran >> RAN";
+pub(super) const COMMAND: &str = "echo it ran >> RAN";
 
 #[gpui::test]
 fn nothing_starts_before_the_click_and_what_is_shown_is_what_is_sent(cx: &mut TestAppContext) {

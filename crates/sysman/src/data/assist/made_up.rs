@@ -1,4 +1,7 @@
+use std::io::Cursor;
 use std::time::{Duration, Instant};
+
+use image::{ImageFormat, Rgb, RgbImage};
 
 use super::*;
 use crate::data::agent::{State as Step, Trouble};
@@ -16,9 +19,41 @@ const SPEAKERS: &str = "monitor.alsa.rules = [ {\n  matches = [ { node.name = \"
                         { priority.session = 1200 } }\n} ]\n";
 
 pub const SCENES: &[&str] = &[
-    "before", "starting", "talk", "warnings", "command", "file", "you", "nobody", "long", "large", "several",
-    "running", "answered", "limit", "refused", "idle", "ended", "crash", "silent", "signin", "network", "left", "many",
+    "before",
+    "starting",
+    "talk",
+    "warnings",
+    "command",
+    "file",
+    "you",
+    "nobody",
+    "long",
+    "large",
+    "several",
+    "running",
+    "answered",
+    "limit",
+    "refused",
+    "idle",
+    "ended",
+    "crash",
+    "silent",
+    "signin",
+    "network",
+    "left",
+    "many",
+    "files",
+    "no-pictures",
+    "files-before",
+    "files-reading",
+    "files-refused",
+    "files-many",
+    "files-sent",
 ];
+
+const SHOT: &str = "Screenshot from 2026-12-31 20-06-12.png";
+const HEADSET: &str = "The sound goes to a device that I don't know, and the headset is connected twice. What do your sound \
+                       settings show, and does the headset have a program of its own?";
 
 pub fn choices() -> Vec<Choice> {
     let of = |name, maker| Choice {
@@ -29,8 +64,58 @@ pub fn choices() -> Vec<Choice> {
     vec![of(MARLO, READER), of("Fennel", "Fennel Works")]
 }
 
+/// An invented picture of invented settings, and what an invented program wrote.
+pub fn files() -> [Attachment; 2] {
+    let line = |n: usize| {
+        let said = match n % 4 {
+            0 => "output 2 is silent, nothing plays there",
+            1 => "asked the headset for its volume: 64",
+            2 => "signed in with password=blue-harbour-91",
+            _ => "the headset is connected a second time, as output 3",
+        };
+        format!("20:{:02}:{:02}.{:03} {said}\n", n / 6000, n / 100 % 60, n % 100 * 10)
+    };
+    let log: String = (0..26_000).map(line).collect();
+    let of = |name, bytes| Attachment::pasted(name, bytes).unwrap_or_else(|why| panic!("{why:?}"));
+    [
+        of(SHOT, settings()),
+        of("moss-headset-setup-and-volume-helper.log", log.into_bytes()),
+    ]
+}
+
+fn settings() -> Vec<u8> {
+    const PARTS: [([u32; 4], [u8; 3]); 15] = [
+        ([30, 18, 244, 158], [244, 244, 246]),
+        ([30, 18, 244, 22], [220, 221, 227]),
+        ([257, 24, 10, 10], [169, 171, 181]),
+        ([42, 50, 54, 116], [230, 231, 236]),
+        ([48, 58, 40, 7], [154, 156, 168]),
+        ([48, 74, 40, 7], [61, 123, 224]),
+        ([48, 90, 34, 7], [154, 156, 168]),
+        ([108, 54, 70, 9], [74, 76, 87]),
+        ([108, 74, 154, 24], [201, 202, 210]),
+        ([109, 75, 152, 22], [255, 255, 255]),
+        ([116, 82, 92, 8], [125, 128, 140]),
+        ([108, 116, 154, 5], [201, 202, 210]),
+        ([108, 111, 8, 14], [141, 144, 156]),
+        ([108, 136, 60, 7], [154, 156, 168]),
+        ([108, 150, 96, 7], [154, 156, 168]),
+    ];
+    const SCALE: u32 = 4;
+    let picture = RgbImage::from_fn(304 * SCALE, 192 * SCALE, |x, y| {
+        let inside = |[left, top, width, height]: [u32; 4]| {
+            (left..left + width).contains(&(x / SCALE)) && (top..top + height).contains(&(y / SCALE))
+        };
+        let part = PARTS.iter().rev().find(|(part, _)| inside(*part));
+        Rgb(part.map_or([59, 74, 107], |(_, colour)| *colour))
+    });
+    let mut out = Cursor::new(vec![]);
+    picture.write_to(&mut out, ImageFormat::Png).ok();
+    out.into_inner()
+}
+
 /// Looks as if it ran. There is no agent, and nothing that is pressed in it does anything.
-pub fn talk(scene: &str, first: &str) -> Assist {
+pub fn talk(scene: &str, first: &str, attached: &Attachments) -> Assist {
     let step = |text: &str| {
         Body::Step(StepItem::made_up(
             text,
@@ -54,7 +139,7 @@ pub fn talk(scene: &str, first: &str) -> Assist {
     let mut items = vec![Body::Sent {
         text: first.to_owned(),
         by_user: true,
-        attached: vec![],
+        attached: names(attached),
     }];
     let begun = !matches!(scene, "starting" | "signin" | "network" | "silent");
     items.extend(looked().into_iter().filter(|_| begun));
@@ -150,6 +235,34 @@ pub fn talk(scene: &str, first: &str) -> Assist {
             }
             if let Some(Body::Card(last)) = items.last_mut() {
                 (last.id, last.state) = (9, CardState::Closed);
+            }
+        }
+        "files" | "no-pictures" | "files-reading" | "files-refused" | "files-many" | "files-sent" => {
+            let mut done = command(STARTS, None, &[]);
+            done.state = came("", 0);
+            items.push(Body::Card(done));
+            items.push(step("Looked at both programs again"));
+            items.push(words(
+                "Both now run in the new version and have not stopped since. Do you hear something?",
+            ));
+            let said = |text: &str, attached| Body::Sent {
+                text: text.into(),
+                by_user: true,
+                attached,
+            };
+            items.push(said("No, still nothing. The headset is silent too", vec![]));
+            items.push(step("Looked at where the sound goes, and at the headset"));
+            items.push(words(HEADSET));
+            if scene == "files-sent" {
+                let mut all = Attachments::default();
+                let fit = files().into_iter().all(|file| all.add(file).is_ok());
+                debug_assert!(fit);
+                let text = "This is what the settings show, and what the headset's program wrote";
+                items.push(said(text, names(&all)));
+                items.push(step("Read what the headset's program wrote"));
+                items.push(words(
+                    "The settings show “No output device”. The headset's program connects it a second time, as output 3.",
+                ));
             }
         }
         "running" => {

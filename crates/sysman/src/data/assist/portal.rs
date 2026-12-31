@@ -64,7 +64,8 @@ pub fn take_screenshot(portal: &dyn Portal) -> Result<Option<Shot>, Notice> {
     Ok(Some(Shot { attachment, left_at }))
 }
 
-fn local(address: &str) -> Option<PathBuf> {
+/// Where a `file://` address leads on this computer.
+pub fn local(address: &str) -> Option<PathBuf> {
     let path = address.strip_prefix("file://").filter(|path| path.starts_with('/'))?;
     let mut bytes = path.bytes();
     let mut out = vec![];

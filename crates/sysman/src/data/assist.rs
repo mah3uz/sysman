@@ -32,14 +32,14 @@ use super::agent::message::masked;
 use super::agent::{self, Answer as Reply, Held, Launch, Message, Missing, Quote, Talk, Use, tree};
 use super::cause::{self, Answer, Start};
 use super::router::{self, Way as NetworkWay};
-pub use attach::{Attachment, Attachments};
+pub use attach::{Attachment, Attachments, MOST_FILES};
 use card::Mask;
 pub use card::{About, Card, CardState, Fact, FileChange, Way, What};
 pub use desk::StepItem;
 use desk::{Begin, News, Stops, Unasked};
 pub use first::{Shared, also_sent, first_message, report};
 pub use own::{How, OwnFiles, Written};
-pub use portal::{DesktopPortal, Portal, Shot, take_screenshot};
+pub use portal::{DesktopPortal, Portal, local, take_screenshot};
 use run::Running;
 pub use run::{End, Outcome};
 pub use words::{Limit, Matter, Notice, answered, limits, outcome};
@@ -49,7 +49,7 @@ const NEWS_AT_ONCE: usize = 512;
 const KEPT_BYTES: usize = 8 << 20;
 const KEPT_ITEMS: usize = 2000;
 const WORDS_BYTES: usize = 256 * 1024;
-/// Of all messages that wait or came back: two of the largest.
+/// Of all messages that wait or came back, and once more of those that were sent: two of the largest.
 const ATTACHED_BYTES: usize = 32 << 20;
 
 /// An assistant that is on this computer.
@@ -100,6 +100,11 @@ impl Choice {
         self.launch.as_ref().err()
     }
 
+    /// Who gets what is sent, in the middle of a sentence.
+    pub fn reader(&self) -> String {
+        first::reader(self.name, self.maker)
+    }
+
     /// What leaves this computer and who gets it. To be shown before the first message is sent.
     pub fn shared(&self) -> Vec<Shared> {
         first::shared(self.name, self.maker, &agent::held())
@@ -124,7 +129,6 @@ pub enum Body {
     Sent {
         text: String,
         by_user: bool,
-        /// Went along, and is no longer kept here.
         attached: Vec<Attached>,
     },
     Words(Words),
@@ -140,6 +144,8 @@ pub struct Attached {
     pub name: String,
     pub size: String,
     pub is_picture: bool,
+    /// To be looked at again. Of old ones only the name is left.
+    pub kept: Option<Attachment>,
 }
 
 /// A message as the user wrote it, to be changed and sent again.
@@ -298,6 +304,7 @@ impl Assist {
             waiting.draft.attached = attached;
             (message.with_parts(waiting.draft.attached.parts()), waiting)
         });
+        self.keep_the_last_files();
     }
 
     fn begin(begin: Begin, first: &str, about: Start, look: Look) -> Self {
@@ -572,6 +579,7 @@ impl Assist {
             by_user,
             attached: names(&waiting.draft.attached),
         });
+        self.keep_the_last_files();
         let message = message.with_parts(waiting.draft.attached.parts());
         self.first = Some((message, waiting));
         self.pass_on();
@@ -858,6 +866,19 @@ impl Assist {
         }
     }
 
+    fn keep_the_last_files(&mut self) {
+        let mut bytes = 0;
+        for item in self.items.iter_mut().rev() {
+            let Body::Sent { attached, .. } = &mut item.body else {
+                continue;
+            };
+            for file in attached.iter_mut().rev() {
+                bytes += file.kept.as_ref().map_or(0, Attachment::bytes);
+                file.kept.take_if(|_| bytes > ATTACHED_BYTES);
+            }
+        }
+    }
+
     fn forget(&mut self) {
         let mut bytes: usize = self.items.iter().map(Item::bytes).sum();
         while bytes > KEPT_BYTES || self.items.len() > KEPT_ITEMS {
@@ -892,6 +913,7 @@ fn names(attached: &Attachments) -> Vec<Attached> {
         name: a.name().to_owned(),
         size: a.size().to_owned(),
         is_picture: a.is_picture(),
+        kept: Some(a.clone()),
     };
     attached.iter().map(name).collect()
 }
