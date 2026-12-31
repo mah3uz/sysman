@@ -143,7 +143,7 @@ impl table::Col for Col {
 
     fn width(self) -> f32 {
         match self {
-            Self::Name => 200.,
+            Self::Name => 230.,
             Self::When => 100.,
             Self::Began => 86.,
             Self::Took => 80.,

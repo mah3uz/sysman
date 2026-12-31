@@ -459,7 +459,7 @@ impl table::Col for Col {
     fn width(self) -> f32 {
         match self {
             Self::State => 106.,
-            Self::Name => 160.,
+            Self::Name => 190.,
             Self::Schedule => 184.,
             Self::Original => 150.,
             Self::Next | Self::Last => 92.,

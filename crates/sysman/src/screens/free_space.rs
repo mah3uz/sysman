@@ -32,7 +32,7 @@ use crate::screens::processes::Icons;
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
-use crate::ui::widgets::app_icon::{self, known_icon};
+use crate::ui::widgets::app_icon::{card, no_app_icon};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
@@ -114,6 +114,29 @@ fn way_icon(item: &Item) -> IconName {
 fn who(item: &Item) -> Option<Who<'_>> {
     let runs = item.runs.as_deref()?;
     Some(Who::Program(Program::new(runs, "")))
+}
+
+/// On a plain card, for what is of no program that is known.
+fn glyph(item: &Item) -> IconName {
+    match item.id.as_str() {
+        "trash" => IconName::Trash,
+        "journal" => IconName::FileText,
+        "core-dumps" => IconName::Skull,
+        "packages" => IconName::Blocks,
+        "kernels" => IconName::CircuitBoard,
+        _ if item.program.is_some() => IconName::AppWindow,
+        _ => IconName::Folder,
+    }
+}
+
+fn beside(card: AnyElement, words: Div) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(rem_px(10.))
+        .child(card)
+        .child(words.flex_1().min_w_0())
 }
 
 fn up_to(n: u64) -> String {
@@ -752,7 +775,7 @@ impl FreeSpace {
             Line::Fold,
             label,
             front.into_any_element(),
-            Self::words(name, says.into(), cx),
+            beside(no_app_icon(IconName::Folder, CARD), Self::words(name, says.into(), cx)),
             how,
             None,
             (Some(sum), Group::LookFirst),
@@ -836,17 +859,11 @@ impl FreeSpace {
             inside,
         };
         let icons = Icons::index(cx);
-        let card = match who(item).and_then(|who| known_icon(who, &icons, CARD)) {
-            None if store.items.iter().any(|i| i.runs.is_some()) => Some(app_icon::room(CARD).into_any_element()),
-            card => card,
+        let card = match who(item) {
+            Some(who) => card(icons.who(who), IconName::AppWindow, CARD),
+            None => no_app_icon(glyph(item), CARD),
         };
-        let words = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(rem_px(10.))
-            .children(card)
-            .child(words.flex_1().min_w_0());
+        let words = beside(card, words);
         self.row(line, label, front, words, how, age, of, room, cx)
             .test_support()
             .into_any_element()
