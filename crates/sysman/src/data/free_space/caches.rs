@@ -301,11 +301,21 @@ fn others(env: &Env, named: &[PathBuf], folder: &Path) -> Vec<PathBuf> {
     inner.iter().flat_map(|p| others(env, named, p)).collect()
 }
 
-/// Whether no rule names `path`, a folder in it or one it is in.
+/// Whether `path` is a whole folder of the cache folder, or a piece beside one that a rule names.
 pub(super) fn unknown(env: &Env, cache: &Path, path: &Path) -> bool {
+    let Some(parent) = path.parent().filter(|p| p.starts_with(cache)) else {
+        return false;
+    };
     let named = named(env, cache);
     let apart = !named.iter().any(|n| n.starts_with(path) || path.starts_with(n));
-    path != cache && path.starts_with(cache) && apart
+    // the named one may have been removed a moment ago, by the same plan
+    let rules = RULES.iter().map(|rule| cache.join(rule.folder));
+    let piece = || {
+        rules
+            .chain(developer::places(env))
+            .any(|named| named.starts_with(parent))
+    };
+    apart && (parent == cache || piece())
 }
 
 pub(super) fn apps(env: &Env, out: &Out) {

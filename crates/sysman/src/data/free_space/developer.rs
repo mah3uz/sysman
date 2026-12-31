@@ -128,12 +128,25 @@ fn find(env: &Env, tool: &Tool) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn roots(env: &Env, tool: &Tool, folder: PathBuf) -> Vec<PathBuf> {
-    let all = match tool.parts {
+fn parts(tool: &Tool, folder: PathBuf) -> Vec<PathBuf> {
+    match tool.parts {
         [] => vec![folder],
         parts => parts.iter().map(|p| folder.join(p)).collect(),
-    };
-    all.into_iter()
+    }
+}
+
+/// Where the tools keep their folders, whether there are any or not.
+pub(super) fn places(env: &Env) -> Vec<PathBuf> {
+    let found = TOOLS.iter().filter_map(|tool| {
+        let set = env.vars.get(tool.var).map(PathBuf::from);
+        Some(parts(tool, find(env, tool).ok().flatten().or(set)?))
+    });
+    found.flatten().collect()
+}
+
+fn roots(env: &Env, tool: &Tool, folder: PathBuf) -> Vec<PathBuf> {
+    parts(tool, folder)
+        .into_iter()
         .filter(|p| env.plain_folder(p) && fs::canonicalize(p).is_ok_and(|real| real == *p))
         .collect()
 }

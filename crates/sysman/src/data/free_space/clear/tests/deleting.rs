@@ -230,6 +230,14 @@ fn in_the_trash_is_no_more_than_what_comes_free() {
     let twice = f.write("home/web/node_modules/own/b.js", MB);
     fs::hard_link(twice, f.path("home/web/node_modules/own/c.js")).unwrap();
     let web = item(&f, &format!("build:{}", f.path("home/web/node_modules").display()));
+    let me = unsafe { libc::getuid() };
+    let stop = Stop {
+        cancel: &AtomicBool::new(false),
+        until: Instant::now() + STEP_LIMIT,
+    };
+    let held = hold::hold(&web.paths[0], me).unwrap();
+    let found = hold::inspect(&held, me, &Default::default(), 0, &stop).unwrap();
+    assert!(found.bytes < 4 * MB as u64, "{found:?}");
     let done = one(&f, &web);
     assert_eq!(done.in_trash, web.bytes.unwrap());
     assert!(
