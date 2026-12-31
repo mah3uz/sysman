@@ -68,6 +68,8 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   bar, one row for each kind), how long each kind is kept, and the size of the
   system's own log, which sysman only reads. Sizes come from the collector,
   which counts them every few hours, so an old count is never given as a limit.
+  Cases have a group of their own, since they are not history: only closed ones
+  are deleted there, also without the collector.
 - Deleting history is asked in `settings/storage/question.rs`, also from "Delete
   this range…" in Explorer when its window is not live. It shows the times each
   kind really loses, sends exactly what the last frame showed, and Enter never
@@ -98,7 +100,7 @@ crates/sysman/src/   the app; `data` is `sysman-data`, so `data/…` below is `c
   Hardware `cpu`.
 - Views: some tabs hold more than one screen, chosen with one shared switch
   (`ui/views.rs`): Processes · Groups, Logs · Security, Network · Connections,
-  Overview · Disk Map · Find · Free Up Space in Disk, Ask · Findings in Ask. The switch stands first in the header, in place
+  Overview · Disk Map · Find · Free Up Space in Disk, Ask · Findings · Cases in Ask. The switch stands first in the header, in place
   of the screen's title, and stays there in every view; Disk keeps it beside
   Device and History. Each tab reopens at the view it last showed in this
   session; a link from another screen opens the tab's own screen.
@@ -740,8 +742,8 @@ Rows recorded before this existed say "Not recorded (sysman was older then)".
 Nothing here runs in the daemon or per tick.
 
 ### 6.9 Ask
-Two views: Ask, and Findings, which looks after memory, processor and graphics
-over time.
+Three views: Ask, Findings, which looks after memory, processor and graphics
+over time, and Cases, the problems that were kept.
 
 **Ask** answers "what is wrong?" from what this computer shows; nothing leaves
 it unless the user sends it to an assistant. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
@@ -805,6 +807,13 @@ name. None found is a calm sentence, not a fault.
   or closing the window asks first while a card waits or a command runs. Another
   tab does not end the talk: `help/assistant.rs` holds it, and the screen depends
   on nothing around it.
+
+**Cases** lists the problems kept in `data/cases.rs`, one file each, newest first,
+with what helped and how it ended; the sidebar shows one whole. "Keep as a case"
+under an answer stores its signs and evidence. When an answer has the signs of an
+older case, "Seen before" stands above the causes and opens it. A case that
+changed meanwhile is read again and never overwritten, and what was typed stays
+in its field. A file that cannot be read is listed as such and left as it is.
 
 **Findings**: "What's happening" lists the same items as the Dashboard's line, and says
 under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,

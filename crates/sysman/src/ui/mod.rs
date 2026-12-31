@@ -144,6 +144,7 @@ gpui_kit_assets::icon_assets!(
         Image,
         Music,
         Archive,
+        ListChecks,
         FileCode,
         ScrollText,
         MessageCircleQuestionMark,

@@ -8,6 +8,8 @@
   It restarts only your own services, and asks first. What Insights showed is under **Findings**.
 - **Cases:** `sysmanctl case` keeps a problem, what was seen, what was tried and what helped, and shows the old case first
   when the same signs come back. `case show ID --report` makes Markdown for a bug report.
+  In the app they are under **Cases** in Ask: keep an answer as a case, add what you tried, and close it with what helped.
+  Settings, Storage shows their size and deletes closed ones.
 - **Alerts:** `sysmand` sends a desktop notification when a disk is almost full, memory is running out, something was
   killed to free memory, a drive is failing or a drive is too hot, with the app open or closed. They are on by default.
   - **Show** opens sysman on the screen for the problem (`sysman --open disk|processes|logs|explorer`).

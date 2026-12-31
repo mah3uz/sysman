@@ -40,11 +40,12 @@ impl Form {
         }
     }
 
-    fn save(self) -> &'static str {
+    fn save(self, state: State) -> &'static str {
         match self {
             Self::Note => "Add note",
             Self::Tried => "Add",
-            Self::Close => "Close case",
+            Self::Close if state == State::Open => "Close case",
+            Self::Close => "Save",
         }
     }
 }
@@ -164,7 +165,7 @@ impl Cases {
         });
     }
 
-    pub(super) fn form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn form(&self, state: State, cx: &mut Context<Self>) -> Option<AnyElement> {
         let fields = self.fields.as_ref()?;
         let draft = self.drafts.get(&fields.id)?;
         let form = draft.form;
@@ -206,7 +207,7 @@ impl Cases {
             cx.notify();
         }));
         let sent = draft.clone();
-        let save = labelled(Button::new("case-save").small().primary(), form.save(), cx)
+        let save = labelled(Button::new("case-save").small().primary(), form.save(state), cx)
             .debug_selector(|| "case-save".into())
             .disabled(self.writing || !draft.ready())
             .on_click(cx.listener(move |this, _, _, cx| this.save(&sent, cx)));

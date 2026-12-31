@@ -64,9 +64,24 @@ fn says(text: &str, cx: &mut VisualTestContext) -> bool {
 
 fn press(name: &str, cx: &mut VisualTestContext) {
     let all = met(cx);
-    let found = all.iter().rfind(|e| e.label() == Some(name));
-    let at = found.unwrap_or_else(|| panic!("no {name}: {:?}", labels(cx))).bounds();
-    cx.simulate_click(at.center(), Modifiers::default());
+    let found: Vec<_> = all.iter().filter(|e| e.label() == Some(name)).collect();
+    let [one] = found[..] else {
+        panic!("{} of {name}: {:?}", found.len(), labels(cx))
+    };
+    cx.simulate_click(one.bounds().center(), Modifiers::default());
+    settle(cx);
+}
+
+/// The button behind the question has the same name; the answer stands beside "Cancel".
+fn say_yes(name: &str, cx: &mut VisualTestContext) {
+    let all = met(cx);
+    let at = |name: &str, y: Option<Pixels>| {
+        let mut named = all.iter().filter(|e| e.label() == Some(name));
+        let found = named.find(|e| y.is_none_or(|y| e.bounds().center().y == y));
+        found.unwrap_or_else(|| panic!("no {name}")).bounds().center()
+    };
+    let yes = at(name, Some(at("Cancel", None).y));
+    cx.simulate_click(yes, Modifiers::default());
     settle(cx);
 }
 
@@ -171,7 +186,7 @@ fn a_case_is_deleted_only_after_a_yes(cx: &mut TestAppContext) {
     press("Cancel", cx);
     assert_eq!(all().len(), 1);
     press("Delete case", cx);
-    press("Delete case", cx);
+    say_yes("Delete case", cx);
     assert_eq!(all(), []);
     assert!(!says(TITLE, cx));
 }
@@ -239,6 +254,8 @@ fn a_closed_case_says_what_was_wrong_and_what_helped(cx: &mut TestAppContext) {
         (Some("old settings"), Some("put them aside"))
     );
     assert!(case.closed_us.is_some(), "or it is never cleared");
+    press("Change how it ended", cx);
+    assert!(says("Save", cx) && !says("Close case", cx), "it is closed already");
 }
 
 #[gpui::test]

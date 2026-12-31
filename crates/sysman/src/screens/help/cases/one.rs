@@ -93,7 +93,7 @@ impl Cases {
                 let all = case.notes.iter().enumerate().map(|(i, n)| note(i, n, cx));
                 d.child(section(IconName::Pencil, "Notes", cx).gap(rem_px(12.)).children(all))
             });
-        let foot = match self.form(cx) {
+        let foot = match self.form(case.state, cx) {
             Some(form) => div().child(form),
             None => self.what_to_do(case, cx),
         };
@@ -204,6 +204,10 @@ impl Cases {
     fn broken(&self, broken: &Broken, cx: &mut Context<Self>) -> [Div; 2] {
         let t = theme(cx);
         let path = broken.path.display().to_string();
+        let why = match broken.why.strip_prefix(&path) {
+            Some(why) => format!("It{why}"),
+            None => broken.why.clone(),
+        };
         let head = sections()
             .child(title_whole(
                 Icon::new(IconName::FileText).text_color(t.text_secondary),
@@ -212,7 +216,7 @@ impl Cases {
                 self.closes(cx),
                 cx,
             ))
-            .child(body_said(broken.why.clone(), cx))
+            .child(body_said(why, cx))
             .child(footnote_said(
                 "The file stays as it is. sysman does not write to it.",
                 cx,
@@ -229,6 +233,7 @@ impl Cases {
 }
 
 fn tried(i: usize, tried: &Tried, cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
     let (tone, word) = match tried.helped {
         Some(true) => ended(State::Helped),
         Some(false) => ended(State::DidNotHelp),
@@ -242,7 +247,11 @@ fn tried(i: usize, tried: &Tried, cx: &App) -> impl IntoElement + use<> {
         .gap(rem_px(4.))
         .child(wrote(tried.by.as_deref(), &tried.what, tried.at_us, cx))
         .children(tried.command.clone().map(|c| line.children(command(c, cx))))
-        .child(caption_said("", cx).child(status_said(tone.colour(theme(cx)), word)))
+        .child(
+            div()
+                .text_size(t.small_caption)
+                .child(status_said(tone.colour(t), word)),
+        )
 }
 
 fn note(i: usize, note: &Note, cx: &App) -> impl IntoElement + use<> {
