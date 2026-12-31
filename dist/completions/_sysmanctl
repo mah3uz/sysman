@@ -1,0 +1,34 @@
+#compdef sysmanctl
+
+local -a table=(
+    # command  description                    options
+    about      'what this computer is'        '--json --limit --help'
+    now        'what needs attention now'     '--json --limit --help'
+    changes    'what changed, newest first'   '--since --json --limit --help'
+    logs       'search the system log'        '--similar --json --limit --help'
+    moment     'what went on at one time'     '--json --limit --help'
+)
+local -a global=(--json --limit --help --version)
+
+local -a commands
+local -A options
+local name description flags command word
+for name description flags in "${table[@]}"; do
+    commands+=("$name:$description")
+    options[$name]=$flags
+done
+
+case ${words[CURRENT-1]} in
+--limit | --since) return 1 ;;
+esac
+for word in "${(@)words[2,CURRENT-1]}"; do
+    [[ -n $word && -n ${options[$word]-} ]] && command=$word && break
+done
+
+if [[ -n $command ]]; then
+    compadd -- "${(@s: :)options[$command]}"
+elif [[ $PREFIX == -* ]]; then
+    compadd -- "${global[@]}"
+else
+    _describe command commands
+fi
