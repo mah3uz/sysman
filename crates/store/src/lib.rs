@@ -6,7 +6,7 @@ mod rows;
 
 pub use codec::{decode, encode};
 pub use convert::{convert_step, converting, set_aside};
-pub use pack::{ROWS_A_STEP, append, pack_step, prune, set_alive};
+pub use pack::{ROWS_A_STEP, add_quarters, append, oldest_span, oldest_time, pack_step, prune, set_alive, stored};
 pub use read::{Ids, Reader};
 pub use rows::{Cell, Readings, merge};
 

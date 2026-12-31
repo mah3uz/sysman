@@ -51,6 +51,24 @@ pub struct Retention {
     pub rollup_15m_days: u32,
     pub proc_rollup_days: u32,
     pub events_days: u32,
+    /// For the whole history; `None` leaves it to the size of the disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_mb: Option<u32>,
+}
+
+impl Retention {
+    /// A few hours of a large machine at full detail, and the processes and events beside them.
+    pub const LEAST_MB: u32 = 50;
+    pub const MOST_MB_UNSET: u32 = 500;
+
+    /// The most the history may take on a disk of `disk` bytes, in bytes.
+    pub fn limit(&self, disk: u64) -> u64 {
+        let mb = |n: u32| u64::from(n) << 20;
+        match self.max_mb {
+            Some(max) => mb(max),
+            None => (disk / 50).clamp(mb(Self::LEAST_MB), mb(Self::MOST_MB_UNSET)),
+        }
+    }
 }
 
 impl Default for Retention {
@@ -62,6 +80,7 @@ impl Default for Retention {
             rollup_15m_days: 730,
             proc_rollup_days: 7,
             events_days: 90,
+            max_mb: None,
         }
     }
 }
@@ -237,6 +256,9 @@ impl Config {
                 "[retention] raw_hours, rollup_1m_days, rollup_15m_days, proc_rollup_days and events_days must be at least 1"
             );
         }
+        if r.max_mb.is_some_and(|mb| mb < Retention::LEAST_MB) {
+            bail!("[retention] max_mb must be at least {}", Retention::LEAST_MB);
+        }
         let a = &file.activity;
         if a.raw_hours == 0 || a.days == 0 || a.max_mb == 0 {
             bail!("[activity] raw_hours, days and max_mb must be at least 1");
@@ -350,6 +372,18 @@ mod tests {
         // 0 would delete every event the hour it was written
         assert!(Config::parse("[retention]\nevents_days = 0").is_err());
         assert!(Config::parse("[retention]\nevent_days = 30").is_err());
+    }
+
+    #[test]
+    fn the_history_takes_a_fiftieth_of_a_small_disk_and_never_grows_with_a_large_one() {
+        let limit = |text: &str, disk: u64| Config::parse(text).unwrap().retention.limit(disk) >> 20;
+        let gb = 1 << 30;
+        assert_eq!(limit("", 2000 * gb), 500);
+        assert_eq!(limit("", 16 * gb), 327);
+        assert_eq!(limit("", gb), 50, "less would not hold a day");
+        assert_eq!(limit("[retention]\nmax_mb = 4000", gb), 4000, "what the user set wins");
+        // a limit the newest hours alone exceed would remove all the rest and still not be kept
+        assert!(Config::parse("[retention]\nmax_mb = 49").is_err());
     }
 
     #[test]

@@ -213,6 +213,14 @@ pub(crate) fn readable(kind: Kind, name: &str, key: i64, block: &[u8]) -> Option
     }
 }
 
+/// A quarter is worked out from its minutes until they are packed.
+fn recent_source(kind: Kind) -> (Kind, i64) {
+    match kind {
+        Kind::Quarter => (Kind::Minute, 900),
+        _ => (kind, 1),
+    }
+}
+
 const CACHED_ROWS: usize = 1_000_000;
 
 #[derive(Default)]
@@ -263,11 +271,7 @@ impl Reader {
         if !layout.packs {
             return Ok(out);
         }
-        // a quarter is worked out from its minutes until they are packed
-        let (source, step) = match kind {
-            Kind::Quarter => (Kind::Minute, 900),
-            _ => (kind, 1),
-        };
+        let (source, step) = recent_source(kind);
         let packing = layout.packing.get(&source);
         let blocks: Vec<(i64, i64)> = conn
             .prepare_cached(
@@ -452,12 +456,23 @@ impl Reader {
             times.push(first);
         }
         if let Some((slot, _)) = self.packed_slots(conn, kind)? {
-            let mut rows = Readings::new(kind);
-            self.packed(conn, kind, Ids::All, slot, &mut rows)?;
-            times.extend(rows.keys().iter().map(|k| k.1).min());
+            // one at a time, as an hour of a busy machine unpacked at once takes tens of megabytes
+            let mut blocks =
+                conn.prepare_cached(&format!("SELECT key, data FROM {} WHERE key < ?1", kind.shape().packed))?;
+            let mut blocks = blocks.query([block_key(slot + 1, 0)])?;
+            while let Some(row) = blocks.next()? {
+                if let Some(rows) = readable(kind, kind.shape().packed, row.get(0)?, row.get_ref(1)?.as_blob()?) {
+                    times.extend(rows.keys().iter().map(|k| k.1).min());
+                }
+            }
         }
-        let recent = self.recent(conn, kind, Ids::All, i64::MIN, i64::MAX)?;
-        times.extend(recent.keys().iter().map(|k| k.1).min());
+        if layout.packs {
+            let (source, step) = recent_source(kind);
+            let first: Option<i64> = conn
+                .prepare_cached("SELECT min(first_t) FROM recent WHERE kind = ?1")?
+                .query_row([source.number()], |r| r.get(0))?;
+            times.extend(first.map(|t| t - t.rem_euclid(step)));
+        }
         Ok(times.into_iter().min())
     }
 

@@ -367,6 +367,67 @@ costs no sample; it runs with the recording off as well.
 | `conn_hourly`, `conn_owners` | 7 days, and within 100 MB | `[connections] days`, `max_mb` |
 | Crash log | 64 MB, a day or two | `log_days` × 32 MB |
 | `meta`, `events_state` | forever | |
+| all of `history.db` | 2 % of its disk, from 50 to 500 MB | `max_mb` |
+
+#### The size limit
+
+`[retention] max_mb` bounds the whole database beside the days above; at least 50.
+Unset, it is 2 % of the disk, no more than 500 MB and no less than 50. It counts
+the pages in use, the connection history with them (whose own `max_mb` stays
+within it), but neither the write-ahead log (up to 64 MB) nor the crash log.
+
+- Over the limit, `Db::trim_some` removes one block span or hour in a transaction,
+  as part of the normal upkeep and with its rest between steps, until 95 % is in
+  use. The order is: points and process points (with `snapshots` and `errors`) but
+  the last 6 hours; 1-minute rollups of processes and series; connections; events
+  of routine kinds (`boot`, `suspend`, `resume`, `packages`, a clean `boot_end`),
+  500 at a time; 15-minute rollups; then the last hours of detail. Within one level
+  the oldest span goes, of both kinds in it. The last hour always stays, and so do
+  alerts, crashes, OOM kills, failed units and power cuts.
+- `procs` rows go with the last block that could name them.
+- "Old" is seen from the newest sample. Under a clock that is far behind, nothing
+  recorded after it is removed, so the limit waits until the clock is right.
+- When nothing is left to remove, that is said once and tried every ten minutes.
+- Free pages go back to the disk by incremental vacuum. Up to 8 MB or a tenth of the
+  file stay for the next blocks, but never so many that the file passes the limit.
+- While an old history is converted the limit waits, as that makes it many times
+  smaller. It holds from when the old tables are gone, before the `VACUUM`: what is
+  removed then is less for it to copy.
+
+#### A nearly full disk
+
+When less than 5 % or 2 GiB of the disk is free, whichever is smaller, only
+15-minute rollups, events, alerts and `meta` are written, until a quarter more than
+that is free. The disk is looked at once a minute. What is stored stays, as long as
+its days and the limit allow. Live values, the socket, the alert rules and the crash
+log go on as they were. The journal says when it begins and ends.
+
+A quarter must hold each sample once, however the two ways of recording follow each
+other:
+
+- The change comes between two minutes. At the beginning every open minute is closed
+  and written, so no minute is recorded in both ways.
+- Samples are then added up in memory for each quarter, and added to the stored
+  quarter when it ends, on `flush`, on a stop, and when full recording resumes. A
+  quarter may so be written in parts, beside minutes that are still to be packed;
+  parts of one quarter add up.
+- No reading tells how far this has come, so `history/counted_to` in `events_state`
+  has the time of the newest sample counted, in the same transaction. After a kill
+  only newer samples are read back from the crash log, and only newer points reopen
+  a minute. `history/reduced` lets a restart go on in the same way.
+
+#### What `meta` says of it
+
+`meta.history` (`schema::history::History`): `limit_bytes` and `limit_set` (the user's
+own, or worked out from the disk), `used_bytes`, `disk_free_bytes`, `reduced`,
+`converting`, and in `kinds`, for `points`, `minutes`, `quarters`, `processes`,
+`connections` and `events`, their `bytes` and `oldest` time. The rest of `used_bytes`
+is series names, `meta` and free space inside pages. It is published again each hour,
+after a removal, and when `reduced` changes; subscribers get such a `meta` line as they
+do at midnight. The oldest times are read each hour. Bytes come from `dbstat`, which
+reads the whole file (500 MB packed: 0.07 s of CPU, 0.2 s from an NVMe drive, seconds
+from a hard disk), so they are counted every 6 hours and after a removal, one kind a
+step, and kept over a restart.
 
 ### Packed readings
 
@@ -1256,6 +1317,7 @@ rollup_1m_days = 90
 rollup_15m_days = 730
 proc_rollup_days = 7
 events_days = 90
+# max_mb = 500        # the whole history; 2 % of the disk, from 50 to 500, when not set
 
 [connections]
 enabled = true

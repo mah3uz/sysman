@@ -169,6 +169,7 @@ raw_hours = 48          # full-resolution history
 rollup_1m_days = 90     # 1-minute min/avg/max
 rollup_15m_days = 730   # 15-minute min/avg/max
 proc_rollup_days = 7    # per-process 1-minute history
+# max_mb = 500          # all of history.db; unset: 2% of the disk, 50 to 500 MB
 
 [connections]           # which program connected to which address, and when
 enabled = true          # false records nothing
