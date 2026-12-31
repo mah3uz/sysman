@@ -50,14 +50,15 @@ async function copy() {
 
 <template>
   <div class="relative overflow-hidden rounded-xl border border-white/10 bg-code text-[0.8125rem] leading-relaxed text-[#e6e8ef] shadow-lg shadow-black/20">
-    <div v-if="label" class="flex items-center gap-2 border-b border-white/[0.07] px-4 py-2 pr-14 text-xs text-[#a3a8b8]">
+    <div v-if="label" class="flex h-10 items-center gap-2 border-b border-white/[0.07] pr-12 pl-4 text-xs text-[#a3a8b8]">
       <Icon name="terminal" :size="14" class="shrink-0" />
       <span class="truncate font-mono">{{ label }}</span>
     </div>
-    <pre class="overflow-x-auto py-3.5 pr-14 pl-4"><code><template v-for="(l, i) in lines" :key="i"><span v-if="l.cmd.trimStart().startsWith('#')" class="text-[#8e94a9]">{{ l.cmd }}</span><template v-else-if="l.cmd"><span v-if="shell" class="select-none text-[#5fb0ff]">$ </span>{{ l.cmd }}</template><span v-if="l.note" class="text-[#8e94a9]">{{ l.note }}</span>{{ i < lines.length - 1 ? '\n' : '' }}</template></code></pre>
+    <pre class="overflow-x-auto py-3.5 pl-4" :class="label ? 'pr-4' : 'pr-14'"><code><template v-for="(l, i) in lines" :key="i"><span v-if="l.cmd.trimStart().startsWith('#')" class="text-[#8e94a9]">{{ l.cmd }}</span><template v-else-if="l.cmd"><span v-if="shell" class="select-none text-[#5fb0ff]">$ </span>{{ l.cmd }}</template><span v-if="l.note" class="text-[#8e94a9]">{{ l.note }}</span>{{ i < lines.length - 1 ? '\n' : '' }}</template></code></pre>
     <button
       type="button"
-      class="absolute top-1.5 right-1.5 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-[#1d1f28] text-[#c9cdd9] transition hover:bg-[#2a2d39] hover:text-white focus-visible:text-white"
+      class="absolute inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#1d1f28] text-[#c9cdd9] transition hover:bg-[#2a2d39] hover:text-white focus-visible:text-white"
+      :class="label ? 'top-1.5 right-1.5 h-7 w-7' : 'top-2 right-2 h-8 w-8'"
       :aria-label="copied ? 'Copied' : 'Copy to clipboard'"
       @click="copy"
     >
