@@ -1,0 +1,25 @@
+machine = "server"
+thing = "system:measure-product.service"
+moment_ago = "2h"
+unit = [{ name = "measure-product.service", description = "Product ID Measurement", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "2h", one_shot = true }]
+[[run]]
+of = "system:measure-product.service"
+[run.ended]
+start_ago = "2h"
+end_ago = "2h"
+first_ago = "40d"
+result = "exit-code"
+status = 1
+in_a_row = 15
+whole = true
+said_before = true
+said = [{ t_ago = "2h", priority = 3, text = "NvPCR 'hardware' is not initialized, cannot extend it." }]
+[expect]
+thing = "system:measure-product.service"
+sure = "likely"
+says = ["it ended with error 1"]
+why = ["wrote nothing this time", "last 15 starts all failed", "knows of none that went well", "no other service requires it"]
+evidence = ["is not initialized"]
+first_try = "Do not count on a restart"
+silent = ["systemctl restart"]
+at_most = 1

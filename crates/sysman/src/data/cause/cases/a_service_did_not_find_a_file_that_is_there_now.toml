@@ -1,0 +1,21 @@
+machine = "server"
+thing = "system:copy-music.service"
+unit = [{ name = "copy-music.service", description = "Copy music", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "2h" }]
+path = [{ path = "/mnt/music/list", there = true, owner = "root", mode = 420 }]
+[[run]]
+of = "system:copy-music.service"
+[run.ended]
+start_ago = "2h"
+end_ago = "2h"
+first_ago = "2h"
+result = "exit-code"
+status = 1
+in_a_row = 1
+said = [{ t_ago = "2h", priority = 6, text = "/usr/local/bin/copy-music: line 4: /mnt/music/list: No such file or directory" }]
+[expect]
+thing = "system:copy-music.service"
+sure = "likely"
+says = ["/mnt/music/list was not there"]
+why = ["is there now"]
+first_try = "sudo systemctl restart copy-music.service"
+at_most = 1

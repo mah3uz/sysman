@@ -1,0 +1,30 @@
+machine = "server"
+thing = "system:webshop.service"
+unit = [
+  { name = "webshop.service", description = "Web shop", load = "loaded", active = "inactive", sub = "dead", since_ago = "9m", needs = ["webshop-db.service"], file_state = "enabled" },
+  { name = "webshop-db.service", description = "Database of the web shop", load = "loaded", active = "failed", sub = "failed", result = "exit-code", exit_status = 1, since_ago = "9m" },
+]
+volume = [{ mount = "/", total = 80000000000, used = 79990000000, available = 1000000 }]
+[[run]]
+of = "system:webshop.service"
+[run.ended]
+end_ago = "9m"
+dependency = true
+[[run]]
+of = "system:webshop-db.service"
+[run.ended]
+start_ago = "9m"
+end_ago = "9m"
+first_ago = "9m"
+result = "exit-code"
+status = 1
+in_a_row = 1
+said = [{ t_ago = "9m", priority = 3, text = "could not write lock file \"/var/lib/shopdb/postmaster.pid\": No space left on device" }]
+[expect]
+thing = "system:webshop-db.service"
+sure = "likely"
+says = ["webshop-db.service", "no space left"]
+why = ["/ has"]
+results = ["webshop.service"]
+first_try = "Make room"
+at_most = 2

@@ -25,6 +25,10 @@ struct Expect {
     looked_at: Vec<String>,
     about: Vec<String>,
     not_about: Vec<String>,
+    beside: Vec<String>,
+    first_try: Option<String>,
+    /// What the answer may hold nowhere.
+    silent: Vec<String>,
     not_blamed: Vec<String>,
     at_most: Option<usize>,
 }
@@ -102,6 +106,20 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
     if let Some(n) = expect.not_about.iter().find(|n| answer.about.join("\n").contains(*n)) {
         return fail(format!("{n} is told without having been asked for"));
     }
+    let beside: Vec<_> = answer.beside.iter().map(|b| b.text.as_str()).collect();
+    has("what stands beside it", &beside.join("\n"), &expect.beside)?;
+    let whole_text = format!("{:?}{:?}{:?}", answer.causes, answer.about, answer.beside).to_lowercase();
+    let whole_text = answer
+        .causes
+        .iter()
+        .flat_map(|c| &c.evidence)
+        .fold(whole_text, |text, e| {
+            // what the log holds is quoted; it must not be claimed
+            text.replace(&format!("{:?}", e.text).to_lowercase(), "")
+        });
+    if let Some(n) = expect.silent.iter().find(|n| whole_text.contains(&n.to_lowercase())) {
+        return fail(format!("{n:?} is said without a reason"));
+    }
     let unread: Vec<_> = answer.unread.iter().map(|u| format!("{:?}", u.source)).collect();
     let names: Vec<_> = expect
         .unread
@@ -133,6 +151,12 @@ fn check(name: &str, text: &str, areas: &Areas, whole: bool) -> Result<(), Strin
             &expect.sure.into_iter().collect::<Vec<_>>(),
         )?;
         has("what to try", &tries(first), &expect.tries)?;
+        let tried = tries(first);
+        has(
+            "the first try",
+            tried.lines().next().unwrap_or_default(),
+            expect.first_try.as_slice(),
+        )?;
         has("outside", &answer.outside.join("\n"), &expect.outside)?;
     }
     Ok(())
@@ -153,6 +177,19 @@ macro_rules! cases {
 }
 
 cases! {
+    a_web_server_does_not_start_because_another_holds_its_port,
+    a_mail_server_may_not_read_its_key,
+    a_service_misses_a_file_its_package_brings,
+    a_service_whose_program_is_not_there,
+    a_service_fails_since_an_update_of_its_package,
+    a_service_is_held_back_by_one_it_needs,
+    a_service_speaks_another_language,
+    a_stranger_writes_a_reason_into_the_log_of_a_service_that_crashed,
+    a_service_did_not_find_a_file_that_is_there_now,
+    a_task_at_start_up_fails_every_time_and_nothing_needs_it,
+    a_line_of_the_log_that_names_a_port,
+    a_line_of_the_log_nobody_knows,
+    a_line_of_the_log_and_another_service_that_failed_then,
     it_just_happened_and_what_was_always_so_is_not_blamed,
     what_is_wrong_with_this_computer_when_bluetooth_was_switched_off_on_purpose,
     a_service_that_is_only_named_and_not_installed,
@@ -668,4 +705,96 @@ fn words_about_a_moment_are_answered_from_that_time_and_not_from_now() {
     let words = "something is wrong".to_owned();
     assert!(blamed(Start::Words(words.clone())));
     assert!(!blamed(Start::WordsAt(words, started - 5 * 86_400_000_000)));
+}
+
+#[test]
+fn how_a_service_ended_is_told_in_words_and_only_a_crash_is_called_one() {
+    use super::failed::ended;
+    let says = |result, status, step: &str| ended(result, Some(status), step);
+    assert!(says("signal", libc::SIGSEGV, "").contains("crashed"));
+    for (n, word) in [
+        (libc::SIGKILL, "by force"),
+        (libc::SIGTERM, "told to end"),
+        (libc::SIGSYS, "forbid"),
+    ] {
+        let text = says("signal", n, "");
+        assert!(text.contains(word) && !text.contains("crashed"), "{text}");
+    }
+    assert!(says("exit-code", 203, "ExecStart").contains("could not be run"));
+    assert!(says("exit-code", 127, "ExecStart").contains("was not found"));
+    assert!(says("exit-code", 217, "ExecStart").contains("user"));
+    assert!(says("exit-code", 1, "ExecStartPre").contains("a command before its start ended with error 1"));
+    assert!(says("oom-kill", 9, "").contains("memory"));
+    assert!(says("timeout", 15, "").contains("too long"));
+}
+
+// Whoever can write to a log must not be able to write the commands sysman tells people to copy.
+#[test]
+fn a_file_or_package_with_an_odd_name_is_told_but_never_put_into_a_command() {
+    for name in ["/etc/x;reboot", "/etc/$(reboot)", "/etc/a b", "/etc/`reboot`", "/etc/ä"] {
+        let mut asked = fixture("a_mail_server_may_not_read_its_key");
+        asked.path[0].path = name.into();
+        asked.run[0].ended.said[0].text = format!("open \"{name}\": permission denied");
+        let cause = ask(asked, &Areas::built_in()).causes.remove(0);
+        let told = format!("{} {}", cause.sentence, cause.why.join(" "));
+        assert!(told.contains("no permission"), "{cause:?}");
+        assert!(!tries(&cause).contains("ls -ld"), "{cause:?}");
+    }
+    let mut asked = fixture("a_service_misses_a_file_its_package_brings");
+    asked.path[0].package = Some("cups; reboot".into());
+    let cause = ask(asked, &Areas::built_in()).causes.remove(0);
+    assert!(!tries(&cause).contains("pacman -S"), "{cause:?}");
+}
+
+#[test]
+fn a_service_that_failed_then_and_runs_now_is_told_why_and_not_to_be_restarted() {
+    let mut asked = fixture("a_task_at_start_up_fails_every_time_and_nothing_needs_it");
+    let unit = asked
+        .unit
+        .iter_mut()
+        .find(|u| u.name == "measure-product.service")
+        .unwrap();
+    (unit.active, unit.sub, unit.result) = ("active".into(), "running".into(), Some("success".into()));
+    unit.since_us = Some(NOW_US - 60_000_000);
+    let cause = ask(asked, &Areas::built_in()).causes.remove(0);
+    assert!(cause.sentence.contains("ended with error 1"), "{cause:?}");
+    assert!(cause.why.iter().any(|w| w.contains("It runs again")), "{cause:?}");
+    assert!(!tries(&cause).contains("systemctl restart"), "{cause:?}");
+}
+
+#[test]
+fn a_reason_is_only_very_likely_when_it_was_the_last_word_before_the_end() {
+    let says = |change: fn(&mut crate::data::units::log::Failed)| {
+        let mut asked = fixture("a_web_server_does_not_start_because_another_holds_its_port");
+        change(&mut asked.run[0].ended);
+        let cause = ask(asked, &Areas::built_in()).causes.remove(0);
+        (cause.sentence, cause.why.join(" "))
+    };
+    assert!(says(|_| {}).0.contains("port 80"));
+    let killed = says(|f| (f.result, f.status) = ("signal".into(), Some(15)));
+    assert!(
+        !killed.0.contains("port 80") && killed.1.contains("That may be why"),
+        "{killed:?}"
+    );
+    let earlier = says(|f| f.said.iter_mut().for_each(|s| s.t_us -= 3_600_000_000));
+    assert!(
+        !earlier.0.contains("port 80") && !earlier.1.contains("port 80"),
+        "{earlier:?}"
+    );
+    let other = says(|f| (f.said[1].priority, f.said[1].text) = (3, "the settings are broken".into()));
+    assert!(!other.0.contains("port 80"), "a later error weighs more: {other:?}");
+}
+
+#[test]
+fn a_line_copied_from_a_terminal_can_be_asked_about() {
+    let line = |text: &str| super::asked_line::of(&Start::Words(text.into()));
+    let asked = line("What does this mean: Dec 31 12:23:05 arch nginx[1030]: bind() to 0.0.0.0:80 failed").unwrap();
+    assert_eq!(
+        (asked.source.as_str(), asked.text.as_str()),
+        ("nginx", "bind() to 0.0.0.0:80 failed")
+    );
+    let asked = line("what does this mean? Permission denied").unwrap();
+    assert_eq!((asked.source.as_str(), asked.text.as_str()), ("", "Permission denied"));
+    assert_eq!(line("What does this mean"), None);
+    assert_eq!(line("why is it slow"), None);
 }
