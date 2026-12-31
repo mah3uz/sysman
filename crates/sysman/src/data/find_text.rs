@@ -441,7 +441,7 @@ impl Sink for Lines<'_> {
     }
 }
 
-fn search_file(shared: &Shared, searcher: &mut Searcher, entry: DirEntry) {
+fn search_file(shared: &Shared, entry: DirEntry) {
     let meta = match entry.metadata() {
         Ok(meta) => meta,
         Err(e) => return shared.failures.walk(&e, Some(entry.path())),
@@ -483,7 +483,12 @@ fn search_file(shared: &Shared, searcher: &mut Searcher, entry: DirEntry) {
         matches: 0,
         binary: false,
     };
-    let result = searcher.search_reader(&shared.matcher, reader, &mut sink);
+    // one per file: a buffer grown by an earlier long line would move where binary data is noticed
+    let result = SearcherBuilder::new()
+        .binary_detection(BinaryDetection::quit(0))
+        .heap_limit(Some(LINE_MEMORY))
+        .build()
+        .search_reader(&shared.matcher, reader, &mut sink);
     let Lines {
         lines, matches, binary, ..
     } = sink;
@@ -585,10 +590,6 @@ fn walk(shared: &Shared, skipped: &[Skipped], cancel: &Arc<AtomicBool>) {
     let pattern = find_files::pattern(&shared.query.name).map(|p| CString::new(p.into_vec()).unwrap_or_default());
     let walker = find_files::walker(&shared.query.start, skipped, cancel);
     let visitor = || {
-        let mut searcher = SearcherBuilder::new()
-            .binary_detection(BinaryDetection::quit(0))
-            .heap_limit(Some(LINE_MEMORY))
-            .build();
         let pattern = &pattern;
         Box::new(move |entry: Result<DirEntry, ignore::Error>| {
             if shared.cancel.load(Ordering::Relaxed) {
@@ -604,7 +605,7 @@ fn walk(shared: &Shared, skipped: &[Skipped], cancel: &Arc<AtomicBool>) {
                             .as_ref()
                             .is_none_or(|p| find_files::matches(p, entry.file_name()))
                     {
-                        search_file(shared, &mut searcher, entry);
+                        search_file(shared, entry);
                     }
                 }
             }
