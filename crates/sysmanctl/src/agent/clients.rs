@@ -1,6 +1,4 @@
-/// What is known of one agent from its own documentation.
 pub struct Client {
-    /// As `find` names it.
     pub found_as: &'static str,
     pub name: &'static str,
     pub program: &'static str,
@@ -14,7 +12,6 @@ pub struct Client {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folder {
-    /// `~/.agents/skills`, which most read.
     Shared,
     Claude,
 }

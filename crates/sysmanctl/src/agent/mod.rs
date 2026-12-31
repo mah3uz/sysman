@@ -69,7 +69,6 @@ impl Asked {
 /// Everything the command looks at and writes to, so that all of it can be made up.
 struct World<'a> {
     home: PathBuf,
-    /// sysman's own list of what it wrote.
     record: PathBuf,
     agents: Vec<Agent>,
     facts: Facts,
@@ -220,12 +219,10 @@ fn status(world: &World, terminal: &mut Terminal) -> u8 {
 
 enum Step {
     Write(PathBuf, String),
-    /// Kept as `.bak` first.
     Replace(PathBuf, String),
     Delete(PathBuf),
 }
 
-/// What `setup` would do to the files, and what it leaves alone and why.
 fn plan(
     world: &World,
     pages: &[Page],

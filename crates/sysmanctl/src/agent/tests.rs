@@ -25,7 +25,6 @@ impl Made {
         self.dir.path().join("home")
     }
 
-    /// An agent that only notes what it was run with.
     fn agent(&self, name: &'static str, program: &str) -> Agent {
         let path = self.dir.path().join("bin").join(program);
         let script = format!("#!/bin/sh\necho \"$*\" >> {}.ran\n", path.display());
@@ -56,7 +55,6 @@ impl Made {
         }
     }
 
-    /// Every file and link below the home, with what it holds.
     fn files(&self) -> BTreeMap<String, String> {
         fn walk(dir: &Path, home: &Path, out: &mut BTreeMap<String, String>) {
             for entry in fs::read_dir(dir).unwrap().flatten() {
@@ -103,7 +101,6 @@ fn facts() -> Facts {
     }
 }
 
-/// `answers` is what is typed; `None` is a run without a terminal.
 fn asked(world: &World, line: &str, answers: Option<&str>) -> (u8, String) {
     let args: Vec<String> = format!("agent {line}").split_whitespace().map(str::to_owned).collect();
     let Ok(crate::Asked::Run(_, options)) = crate::parse(&args) else {

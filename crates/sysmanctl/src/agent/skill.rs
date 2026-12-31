@@ -21,12 +21,10 @@ pub struct Facts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
-    /// Below the skill's folder.
     pub path: String,
     pub text: String,
 }
 
-/// Name, what it tells and an example, from the list the program itself shows.
 fn commands(help: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     help.lines()
         .take_while(|l| !l.starts_with("Options"))

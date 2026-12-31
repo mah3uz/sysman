@@ -155,7 +155,6 @@ fn parse(args: &[String]) -> Result<Asked, String> {
     })
 }
 
-/// Whether this build has the command.
 fn has(command: &str) -> bool {
     Command::named(command).is_some()
 }

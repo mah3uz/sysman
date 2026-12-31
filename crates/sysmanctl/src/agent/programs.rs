@@ -58,7 +58,6 @@ impl Part {
     }
 }
 
-/// How a program is seen to do its job.
 #[derive(Debug, Clone, Copy)]
 enum Seen {
     Process(&'static str),
@@ -231,11 +230,9 @@ pub struct Process {
     pub pid: u32,
     pub comm: String,
     pub exe: Option<PathBuf>,
-    /// The service that runs it.
     pub unit: Option<String>,
 }
 
-/// What of the running computer the pages are made from.
 pub struct Machine<'a> {
     /// `/`, or a made-up one.
     pub root: &'a Path,
@@ -243,7 +240,6 @@ pub struct Machine<'a> {
     pub config: &'a Path,
     pub processes: Vec<Process>,
     pub commands: &'a dyn Fn(&str) -> Option<PathBuf>,
-    /// Name, version of the package a program belongs to.
     pub package: &'a dyn Fn(&Process) -> Option<String>,
     pub managers: &'a [&'static str],
     pub init: Option<&'a str>,
@@ -252,9 +248,7 @@ pub struct Machine<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub path: String,
-    /// Where the path really leads, when it is a link.
     pub real: Option<String>,
-    /// Said by the file's own first lines.
     pub generated: Option<Option<String>>,
 }
 

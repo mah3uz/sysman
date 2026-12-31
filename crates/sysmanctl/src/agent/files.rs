@@ -16,7 +16,6 @@ const READ_BYTES: u64 = 1024 * 1024;
 pub struct Written {
     pub files: BTreeMap<PathBuf, String>,
     pub folders: BTreeSet<PathBuf>,
-    /// Names of the agents that were given the MCP server.
     pub mcp: BTreeSet<String>,
 }
 
@@ -46,9 +45,7 @@ impl Written {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Absent,
-    /// As sysman wrote it, and the same as it would write now.
     Current,
-    /// As sysman wrote it, but older.
     Older,
     Changed,
     Foreign,
@@ -141,7 +138,6 @@ pub fn write(path: &Path, text: &str, written: &mut Written) -> io::Result<()> {
     Ok(())
 }
 
-/// Moves a changed file aside to a name that is free.
 pub fn keep(path: &Path) -> io::Result<PathBuf> {
     let mut name = path.as_os_str().to_owned();
     name.push(".bak");
