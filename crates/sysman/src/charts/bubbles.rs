@@ -13,6 +13,8 @@ pub const REST: u32 = u32::MAX;
 const MOST: usize = 24;
 const LEAST_SHARE: f64 = 0.002;
 const MARGIN: f32 = 0.05;
+/// Circles this much smaller than they could be are placed anew.
+const LOOSE: f32 = 0.88;
 /// Half the space between two circles, where the areas of all of them add up to π.
 const PAD: f32 = 0.013;
 /// How much of the open folder's circle the bubbles cover, near enough to start from.
@@ -204,7 +206,7 @@ pub fn place(values: &[u64], w: f32, h: f32) -> Placed {
     fitted(circles, w, h)
 }
 
-/// As [`place`], but starting from where each circle was, for sizes that are still growing.
+/// As [`place`], but near where each circle was while that stays close enough, for sizes that are still growing.
 pub fn settle(before: &[Option<Circle>], values: &[u64], w: f32, h: f32) -> Placed {
     let frame = frame(w, h);
     let unit = (1. / COVER).sqrt() / frame.r.max(1.);
@@ -252,7 +254,15 @@ pub fn settle(before: &[Option<Circle>], values: &[u64], w: f32, h: f32) -> Plac
     for c in &mut circles {
         (c.x, c.y) = (c.x * spread, c.y * spread);
     }
-    fitted(circles, w, h)
+    let settled = fitted(circles, w, h);
+    let afresh = place(values, w, h);
+    let largest = |p: &Placed| p.circles.iter().map(|c| c.r).fold(0., f32::max);
+    // small ones caught between large ones hold them apart, and nothing but a new start frees them
+    if largest(&settled) < largest(&afresh) * LOOSE {
+        afresh
+    } else {
+        settled
+    }
 }
 
 pub fn hit(circles: &[Circle], x: f32, y: f32) -> Option<usize> {

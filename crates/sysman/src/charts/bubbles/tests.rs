@@ -112,7 +112,7 @@ fn a_click_finds_the_circle_under_it_and_nothing_between_them() {
 #[test]
 fn growing_sizes_leave_the_circles_where_they_were() {
     let values = uneven();
-    let first = settle(&vec![None; values.len()], &values, W, H);
+    let first = place(&values, W, H);
     let before: Vec<Option<Circle>> = first.circles.iter().copied().map(Some).collect();
     let mut grown = values.clone();
     grown[3] += grown[3] / 4;
@@ -122,6 +122,24 @@ fn growing_sizes_leave_the_circles_where_they_were() {
             a.apart(b) < first.frame.r * 0.12,
             "a small change must not make a bubble jump"
         );
+    }
+}
+
+#[test]
+fn a_scan_that_grows_never_leaves_the_bubbles_far_smaller_than_they_could_be() {
+    let largest = |p: &Placed| p.circles.iter().map(|c| c.r).fold(0., f32::max);
+    let last: [u64; 10] = [270, 104, 66, 21, 14, 11, 10, 8, 5, 4];
+    let mut before: Vec<Option<Circle>> = vec![None; last.len()];
+    for step in 1..=8u64 {
+        // the later a folder comes, the more of it is still to be read
+        let sizes: Vec<u64> = last
+            .iter()
+            .rev()
+            .map(|v| 1 + v.min(&(step * step * 5)) * 1000)
+            .collect();
+        let placed = settle(&before, &sizes, 700., 460.);
+        assert!(largest(&placed) >= largest(&place(&sizes, 700., 460.)) * LOOSE);
+        before = placed.circles.into_iter().map(Some).collect();
     }
 }
 

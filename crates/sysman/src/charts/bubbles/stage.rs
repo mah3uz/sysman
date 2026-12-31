@@ -630,9 +630,10 @@ impl Painter<'_> {
         }
         self.scene(scene, &circles, show, 1.);
         // two tags on top of each other could not be read, and the pointer is where one looks
-        let tagged = [show.pointed, show.selected].into_iter().flatten().next();
+        let tagged = show.pointed.or(show.selected);
         if let Some(i) = scene.items.iter().position(|b| Some(b.key) == tagged)
             && !scene.labels[i].whole
+            && (show.pointed.is_some() || scene.labels[i].lines.is_empty())
         {
             self.tag(&scene.items[i], circles[i], room);
         }

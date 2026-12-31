@@ -527,7 +527,11 @@ impl DiskMap {
                 bytes(level.rest_bytes as f64),
                 within(level.rest_bytes, level.total, &self.name_of(tree, self.zoom)),
             ];
-            let how = "Each is too small for a bubble. Enter lists them.";
+            let how = if self.unfolded {
+                "Each is too small for a bubble. Enter folds them away."
+            } else {
+                "Each is too small for a bubble. Enter lists them."
+            };
             return strip(cx)
                 .child(
                     Icon::new(IconName::Ellipsis)
