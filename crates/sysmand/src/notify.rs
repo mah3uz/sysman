@@ -13,14 +13,18 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use zbus::blocking::{Connection, MessageIterator, connection};
 use zbus::{MatchRule, Message, message, zvariant};
 
 use crate::alerts::{Alert, Change, Notice, Severity};
+use crate::crashes::{Told, fresh, runs_again};
 use crate::daemon::unix_now;
 use crate::events::Event;
 use crate::quiet::Quiet;
+use crate::reporters::Reporters;
 
 const SERVER: &str = "org.freedesktop.Notifications";
 const SERVER_PATH: &str = "/org/freedesktop/Notifications";
@@ -30,11 +34,20 @@ const TEST_WAIT: Duration = Duration::from_secs(30);
 pub const KILL_FRESH_S: i64 = 120;
 /// Notifications whose click is still answered.
 const SENT_KEPT: usize = 64;
+/// A crash this close to a kill for memory has the same cause, and the kill has its alert.
+const NEAR_KILL_S: i64 = 15;
+const TOLD: &str = "crashes_told";
+/// The abrupt end that is still to be told: the boot that ended and the one that found it.
+pub const POWER_LOSS: &str = "power_loss";
+pub const WENT_OFF: &str = "The computer went off without shutting down";
 
 pub struct Options {
     /// The user service can start before the desktop does.
     quiet: Duration,
     retry: Duration,
+    /// How long a crash waits, for the app to run again or a kill to explain it.
+    settle: Duration,
+    reporters: Reporters,
     /// How long a notice with nothing left open behind it is retried.
     one_shot: Duration,
     method_timeout: Duration,
@@ -45,9 +58,11 @@ pub struct Options {
     launch: Box<dyn Fn(Command) + Send>,
 }
 
-impl Default for Options {
-    fn default() -> Self {
+impl Options {
+    pub fn new(reporters: Reporters) -> Self {
         Self {
+            reporters,
+            settle: Duration::from_secs(10),
             quiet: Duration::from_secs(60),
             retry: Duration::from_secs(60),
             one_shot: Duration::from_secs(600),
@@ -66,6 +81,9 @@ enum Msg {
     Changes(Vec<Change>),
     Kill(Event),
     Port(Event),
+    Crash(Event),
+    Short(i64),
+    Off(Event),
     Test(SyncSender<Result<(), String>>),
     /// The quiet list has changed.
     Quieted,
@@ -77,6 +95,9 @@ pub struct Handle {
     tx: SyncSender<Msg>,
     quiet: Arc<Quiet>,
     testing: Arc<AtomicBool>,
+    reporters: Reporters,
+    address: Option<String>,
+    method_timeout: Duration,
 }
 
 impl Handle {
@@ -91,6 +112,30 @@ impl Handle {
         if self.tx.try_send(Msg::Port(opened.clone())).is_err() {
             eprintln!("alerts: busy; not announcing: {}", opened.summary);
         }
+    }
+
+    pub fn crash(&self, crash: &Event) {
+        if fresh(crash.t) && self.tx.try_send(Msg::Crash(crash.clone())).is_err() {
+            eprintln!("alerts: busy; not announcing: {}", crash.summary);
+        }
+    }
+
+    pub fn short_of_memory(&self, t: i64) {
+        if self.tx.try_send(Msg::Short(t)).is_err() {
+            eprintln!("alerts: busy; a crash for lack of memory may be announced");
+        }
+    }
+
+    pub fn went_off(&self, ended: &Event) {
+        if self.tx.try_send(Msg::Off(ended.clone())).is_err() {
+            eprintln!("alerts: busy; not announcing until the next start: {}", ended.summary);
+        }
+    }
+
+    /// Whether crashes are told; may take as long as the session bus lets it wait.
+    pub fn crash_notices(&self) -> schema::quiet::AppCrash {
+        let bus = connect(self.address.as_deref(), self.method_timeout).ok();
+        self.reporters.notices(bus.as_ref())
     }
 
     /// Notes in an event that no notification is sent for it.
@@ -234,6 +279,19 @@ impl About {
     }
 }
 
+/// What is told only once, noted when it has been.
+#[derive(Clone)]
+enum Once {
+    Crash(String),
+    PowerLoss,
+}
+
+struct Crash {
+    event: Event,
+    times: u32,
+    due: Instant,
+}
+
 struct Notification {
     /// One per alert: a later notification with the same key takes the place of the earlier.
     key: String,
@@ -245,6 +303,7 @@ struct Notification {
     /// What Show opens; without one there is no button.
     screen: Option<Cow<'static, str>>,
     until: Option<Instant>,
+    once: Option<Once>,
 }
 
 struct Sent {
@@ -304,6 +363,10 @@ struct Worker {
     rows: HashMap<String, Event>,
     /// OOM kills already announced, by key, with their time.
     kills: HashMap<String, i64>,
+    /// The times of kills for lack of memory, told or not.
+    short: Vec<i64>,
+    crashes: HashMap<String, Crash>,
+    told: Told,
     pending: Vec<Notification>,
     next_try: Instant,
     last_error: Option<String>,
@@ -311,35 +374,60 @@ struct Worker {
     sent: VecDeque<Sent>,
 }
 
-/// `open` are the rows of alerts still open and `kills` the OOM kills recorded lately; both were announced by the last
-/// run.
-pub fn spawn(
-    history: SyncSender<Value>,
-    open: Vec<Event>,
-    kills: Vec<Event>,
-    quiet: Arc<Quiet>,
-    options: Options,
-) -> Handle {
+#[derive(Default)]
+pub struct Before {
+    /// The rows of alerts still open, which were announced.
+    pub open: Vec<Event>,
+    /// The kills for lack of memory recorded lately, which were announced.
+    pub kills: Vec<Event>,
+    /// All crashes recorded; the fresh ones that were not told yet still are.
+    pub crashes: Vec<Event>,
+    pub told: Told,
+    /// The abrupt end this start found and did not tell yet.
+    pub went_off: Option<Event>,
+}
+
+impl Before {
+    pub fn told(saved: &HashMap<String, String>) -> Told {
+        Told::read(saved.get(TOLD).map(String::as_str))
+    }
+}
+
+pub fn spawn(history: SyncSender<Value>, before: Before, quiet: Arc<Quiet>, options: Options) -> Handle {
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let handle = Handle {
         tx: tx.clone(),
         quiet: quiet.clone(),
         testing: Arc::default(),
+        reporters: options.reporters.clone(),
+        address: options.address.clone(),
+        method_timeout: options.method_timeout,
     };
-    let worker = Worker {
+    let mut worker = Worker {
         next_try: Instant::now() + options.quiet,
         options,
         tx,
         testing: handle.testing.clone(),
         history,
         quiet,
-        rows: open.into_iter().map(|e| (e.key.clone(), e)).collect(),
-        kills: kills.into_iter().map(|e| (e.key, e.t)).collect(),
+        rows: before.open.into_iter().map(|e| (e.key.clone(), e)).collect(),
+        short: before.kills.iter().map(|e| e.t).collect(),
+        kills: before.kills.into_iter().map(|e| (e.key, e.t)).collect(),
+        crashes: HashMap::new(),
+        told: before.told,
         pending: Vec::new(),
         last_error: None,
         bus: None,
         sent: VecDeque::new(),
     };
+    for mut crash in before.crashes {
+        // the row of a program that crashed before has the time of its first crash
+        crash.t = last_crash(&crash);
+        if fresh(crash.t) {
+            worker.crash(crash);
+        }
+    }
+    before.went_off.into_iter().for_each(|ended| worker.went_off(ended));
     thread::Builder::new()
         .name("alerts".into())
         .spawn(move || worker.run(rx))
@@ -347,12 +435,36 @@ pub fn spawn(
     handle
 }
 
+fn last_crash(crash: &Event) -> i64 {
+    crash.data["last_us"].as_i64().map_or(crash.t, |us| us / 1_000_000)
+}
+
+/// "14:50", with the day when it is not today.
+fn at(t: i64, now: i64, zone: &TimeZone) -> String {
+    let local = |t| Timestamp::from_second(t).unwrap_or_default().to_zoned(zone.clone());
+    let (t, now) = (local(t), local(now));
+    let format = if t.date() == now.date() {
+        "%H:%M"
+    } else {
+        "%H:%M on %-d %B"
+    };
+    t.strftime(format).to_string()
+}
+
+fn connect(address: Option<&str>, timeout: Duration) -> zbus::Result<Connection> {
+    match address {
+        Some(address) => connection::Builder::address(address),
+        None => connection::Builder::session(),
+    }
+    .and_then(|b| b.method_timeout(timeout).build())
+}
+
 impl Worker {
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
-            let first = match self.pending.is_empty() {
-                true => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                false => rx.recv_timeout(self.next_try.saturating_duration_since(Instant::now())),
+            let first = match self.next() {
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
             match first {
                 Ok(msg) => self.handle(msg),
@@ -366,8 +478,16 @@ impl Worker {
             if self.quiet.take_changed() {
                 self.hush();
             }
+            self.judge();
             self.deliver();
         }
+    }
+
+    /// When there is something to do again, if nothing is asked of it.
+    fn next(&self) -> Option<Instant> {
+        let due = self.crashes.values().map(|c| c.due).min();
+        let first = if self.pending.is_empty() { due? } else { self.next_try };
+        Some(first.max(self.next_try))
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -375,6 +495,12 @@ impl Worker {
             Msg::Changes(changes) => self.changes(changes),
             Msg::Kill(kill) => self.kill(kill),
             Msg::Port(opened) => self.port(opened),
+            Msg::Crash(crash) => self.crash(crash),
+            Msg::Short(t) => {
+                self.short.retain(|old| fresh(*old));
+                self.short.push(t);
+            }
+            Msg::Off(ended) => self.went_off(ended),
             Msg::Test(reply) => {
                 let outcome = self.send(&Notification {
                     key: "test".into(),
@@ -384,6 +510,7 @@ impl Worker {
                     urgency: 1,
                     screen: None,
                     until: None,
+                    once: None,
                 });
                 self.testing.store(false, Ordering::Release);
                 let _ = reply.try_send(outcome.map_err(|f| f.why));
@@ -422,6 +549,7 @@ impl Worker {
                             },
                             screen: Some(screen(&n.alert.rule).into()),
                             until: over.then(|| Instant::now() + self.options.one_shot),
+                            once: None,
                         });
                     }
                     if !over {
@@ -455,6 +583,7 @@ impl Worker {
                 urgency: 1,
                 screen: Some("logs".into()),
                 until: Some(Instant::now() + self.options.one_shot),
+                once: None,
             });
         }
     }
@@ -478,7 +607,131 @@ impl Worker {
             urgency: 1,
             screen: Some(format!("port:{port}").into()),
             until: Some(Instant::now() + self.options.one_shot),
+            once: None,
         });
+    }
+
+    fn crash(&mut self, crash: Event) {
+        let Some(program) = crash.data["program"].as_str().map(String::from) else {
+            return;
+        };
+        let now = unix_now() as i64;
+        if crash.data["quiet"] == true || self.told.lately(&program, now, TimeZone::system()) {
+            return;
+        }
+        let due = Instant::now() + self.options.settle;
+        let waiting = self.crashes.entry(program).or_insert_with(|| Crash {
+            event: crash.clone(),
+            times: 0,
+            due,
+        });
+        // the row is sent again when the journal is read again
+        if waiting.times == 0 || last_crash(&crash) > last_crash(&waiting.event) {
+            waiting.times += 1;
+            waiting.event = crash;
+        }
+    }
+
+    fn judge(&mut self) {
+        let at_once = Instant::now();
+        if at_once < self.next_try {
+            return;
+        }
+        let due = self.crashes.extract_if(|_, c| c.due <= at_once);
+        for (program, crash) in due.collect::<Vec<_>>() {
+            let t = last_crash(&crash.event);
+            let short = self.short.iter().any(|kill| (kill - t).abs() <= NEAR_KILL_S);
+            if short {
+                continue;
+            }
+            let bus = self.bus().ok();
+            if self.options.reporters.tells(bus.as_ref()) {
+                self.tell_crash(program, &crash);
+            }
+        }
+    }
+
+    fn tell_crash(&mut self, program: String, crash: &Crash) {
+        let data = &crash.event.data;
+        let text = |k: &str| data[k].as_str().unwrap_or_default();
+        let t = last_crash(&crash.event);
+        let time = at(t, unix_now() as i64, &TimeZone::system());
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        let sys = self.options.reporters.sys();
+        let body = match crash.times {
+            1 if runs_again(sys, uid, text("exe"), text("comm"), data["died"].as_i64().unwrap_or(t)) => {
+                format!("At {time}. It is running again.")
+            }
+            1 => format!("At {time}."),
+            times => format!("{times} times, last at {time}."),
+        };
+        self.queue(Notification {
+            about: About::event(&crash.event),
+            key: format!("crash:{program}"),
+            title: format!("{} crashed", text("app")),
+            body,
+            urgency: 1,
+            screen: Some("logs".into()),
+            until: Some(Instant::now() + self.options.one_shot),
+            once: Some(Once::Crash(program)),
+        });
+    }
+
+    fn went_off(&mut self, ended: Event) {
+        let Some(last) = ended.data["last_on"].as_i64() else {
+            return;
+        };
+        let time = at(last, unix_now() as i64, &TimeZone::system());
+        self.queue(Notification {
+            about: About::event(&ended),
+            key: POWER_LOSS.into(),
+            title: WENT_OFF.into(),
+            body: format!("It was last on at about {time}."),
+            urgency: 1,
+            screen: Some("logs".into()),
+            until: None,
+            once: Some(Once::PowerLoss),
+        });
+    }
+
+    fn over(&mut self, once: Once) {
+        let state = match once {
+            Once::Crash(program) => {
+                self.told.note(&program, unix_now() as i64, TimeZone::system());
+                (TOLD.into(), json!(self.told).to_string().into())
+            }
+            Once::PowerLoss => (POWER_LOSS.into(), Value::Null),
+        };
+        self.record(&[], Map::from_iter([state]), None);
+    }
+
+    /// A machine that is reset from outside was not left without power.
+    fn is_guest(&mut self) -> Result<bool, Failure> {
+        let unknown = |why: String| Failure {
+            why: format!("whether this is a virtual machine is not known: {why}"),
+            refused: true,
+        };
+        let bus = self.bus()?;
+        let reply = bus
+            .call_method(
+                Some("org.freedesktop.systemd1"),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.systemd1.Manager", "Virtualization"),
+            )
+            .map_err(|e| unknown(e.to_string()))?;
+        let kind: zvariant::OwnedValue = reply.body().deserialize()?;
+        let kind = String::try_from(kind).map_err(|e| unknown(e.to_string()))?;
+        Ok(!kind.is_empty())
+    }
+
+    fn offer(&mut self, n: &Notification) -> Result<(), Failure> {
+        if matches!(n.once, Some(Once::PowerLoss)) && self.is_guest()? {
+            return Ok(());
+        }
+        self.send(n)
     }
 
     fn queue(&mut self, n: Notification) {
@@ -512,8 +765,11 @@ impl Worker {
             }
             // a server that is hung or gone is not asked again for each of them
             if failure.as_ref().is_none_or(|f| f.refused) {
-                match self.send(&n) {
-                    Ok(()) => continue,
+                match self.offer(&n) {
+                    Ok(()) => {
+                        n.once.into_iter().for_each(|once| self.over(once));
+                        continue;
+                    }
                     Err(f) => failure = Some(f),
                 }
             }
@@ -536,6 +792,7 @@ impl Worker {
     fn drop_quiet(&mut self) {
         let now = unix_now();
         let mut rows = Vec::new();
+        let mut never = Vec::new();
         self.pending.retain(|n| {
             let quiet = n
                 .about
@@ -545,9 +802,13 @@ impl Worker {
                 row.data["quiet"] = true.into();
                 rows.push(row.clone());
             }
+            if quiet && matches!(n.once, Some(Once::PowerLoss)) {
+                never.push(Once::PowerLoss);
+            }
             !quiet
         });
         self.record(&rows, Map::new(), None);
+        never.into_iter().for_each(|once| self.over(once));
     }
 
     fn hush(&mut self) {
@@ -589,12 +850,8 @@ impl Worker {
         if let Some(bus) = self.bus.as_ref().filter(|b| !b.is_closed()) {
             return Ok(bus.clone());
         }
-        let bus = match &self.options.address {
-            Some(address) => connection::Builder::address(address.as_str()),
-            None => connection::Builder::session(),
-        }
-        .and_then(|b| b.method_timeout(self.options.method_timeout).build())
-        .map_err(|e| Failure::new(format!("no session bus: {e}")))?;
+        let bus = connect(self.options.address.as_deref(), self.options.method_timeout)
+            .map_err(|e| Failure::new(format!("no session bus: {e}")))?;
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .sender(SERVER)?
@@ -754,11 +1011,12 @@ fn launch(mut command: Command) {
 impl Options {
     /// Never the session's bus, for tests that need a `Handle` and no notifications.
     pub fn no_bus() -> Self {
+        let rules = crate::config::Alerts::default();
         Self {
             quiet: Duration::ZERO,
             address: Some("unix:path=/nonexistent/bus".into()),
             launch: Box::new(|_| {}),
-            ..Self::default()
+            ..Self::new(Reporters::new(crate::sys::Sys::at("/nonexistent"), &rules))
         }
     }
 }
@@ -774,9 +1032,11 @@ mod tests {
 
     use super::*;
     use crate::alerts::Alerts;
-    use crate::config::{Config, Retention};
+    use crate::config::{Alerts as Rules, AppCrash, Config, Retention};
     use crate::db::Db;
     use crate::quiet::tests::ask as quiet_ask;
+    use crate::sys::Sys;
+    use crate::testutil::Fixture;
 
     const SOON: Duration = Duration::from_secs(5);
     /// Longer than several retries in `Rig::options`.
@@ -1001,6 +1261,8 @@ mod tests {
     impl Rig {
         fn options(address: &str, exe_dir: PathBuf, launched: mpsc::Sender<Vec<String>>) -> Options {
             Options {
+                settle: Duration::from_millis(50),
+                reporters: Reporters::new(Sys::at("/nonexistent"), &Rules::default()),
                 quiet: Duration::ZERO,
                 retry: Duration::from_millis(100),
                 one_shot: Duration::from_secs(60),
@@ -1019,16 +1281,15 @@ mod tests {
         }
 
         fn with(bus: &PrivateBus, open: Vec<Event>, kills: Vec<Event>, change: impl FnOnce(&mut Options)) -> Self {
-            Self::knowing(bus, open, kills, Arc::default(), change)
+            let before = Before {
+                open,
+                kills,
+                ..Before::default()
+            };
+            Self::knowing(bus, before, Arc::default(), change)
         }
 
-        fn knowing(
-            bus: &PrivateBus,
-            open: Vec<Event>,
-            kills: Vec<Event>,
-            quiet: Arc<Quiet>,
-            change: impl FnOnce(&mut Options),
-        ) -> Self {
+        fn knowing(bus: &PrivateBus, before: Before, quiet: Arc<Quiet>, change: impl FnOnce(&mut Options)) -> Self {
             let bin = bus.dir.path().join("sysman");
             std::fs::write(&bin, "").unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1036,7 +1297,7 @@ mod tests {
             let (launched_tx, launched) = mpsc::channel();
             let mut options = Self::options(&bus.address, bus.dir.path().to_path_buf(), launched_tx);
             change(&mut options);
-            let handle = spawn(tx, open, kills, quiet, options);
+            let handle = spawn(tx, before, quiet, options);
             Self {
                 handle,
                 history,
@@ -1477,7 +1738,7 @@ mod tests {
     #[test]
     fn without_a_session_bus_the_test_says_so() {
         let (tx, _history) = mpsc::sync_channel(8);
-        let handle = spawn(tx, Vec::new(), Vec::new(), Arc::default(), Options::no_bus());
+        let handle = spawn(tx, Before::default(), Arc::default(), Options::no_bus());
         let e = handle.test().unwrap_err();
         assert!(e.starts_with("no session bus"), "{e}");
     }
@@ -1714,24 +1975,390 @@ mod tests {
         let writer = crate::db::Writer::spawn(Db::open(&file, Retention::default(), Default::default()).unwrap());
         let rules = Config::parse("").unwrap().alerts;
         let quiet = Arc::new(Quiet::open(None, &rules, 2e9, writer.shared()));
-        let rig = Rig::knowing(&bus, Vec::new(), Vec::new(), quiet.clone(), |_| {});
+        let rig = Rig::knowing(&bus, Before::default(), quiet.clone(), |_| {});
         quiet.add(quiet_ask("memory", None, Span::Today), 2e9).unwrap();
         assert!(quiet.rewind(1e9));
         rig.handle.feed().send(vec![Change::Rewound]);
         let from = Instant::now();
-        loop {
-            let saved = writer.shared().soon().unwrap().events_state().unwrap();
-            let again = Quiet::open(
-                saved.get(crate::db::QUIET).map(String::as_str),
-                &rules,
-                1e9 + 9e4,
-                writer.shared(),
-            );
-            if again.list(1e9 + 9e4).is_empty() {
-                break;
+        // only read while waiting, as opening an old list writes it again, maybe over the new one
+        let saved = loop {
+            let saved = writer.shared().soon().unwrap().events_state().unwrap()[crate::db::QUIET].clone();
+            if serde_json::from_str::<Value>(&saved).unwrap()["entries"][0]["since"] == 1e9 {
+                break saved;
             }
             assert!(from.elapsed() < SOON, "a restart would make it last another day");
             thread::sleep(Duration::from_millis(5));
+        };
+        let again = Quiet::open(Some(&saved), &rules, 1e9 + 9e4, writer.shared());
+        assert!(again.list(1e9 + 9e4).is_empty());
+    }
+
+    /// The user's systemd, as much of it as is asked.
+    fn systemd(
+        bus: &PrivateBus,
+        virtualization: &'static str,
+        units: &'static [(&'static str, &'static str)],
+    ) -> Connection {
+        let conn = bus.connect();
+        let calls = MessageIterator::from(conn.clone());
+        conn.request_name("org.freedesktop.systemd1").unwrap();
+        let c = conn.clone();
+        thread::spawn(move || {
+            for call in calls.map_while(Result::ok) {
+                let header = call.header();
+                match header.member().map(|m| m.to_string()).as_deref() {
+                    Some("Get") => c.reply(&header, &zvariant::Value::from(virtualization)).unwrap(),
+                    Some("ListUnitsByPatterns") => {
+                        let path = || zvariant::ObjectPath::try_from("/").unwrap();
+                        let row = |(name, sub): &(&'static str, &'static str)| {
+                            (*name, "", "loaded", "active", *sub, "", path(), 0u32, "", path())
+                        };
+                        c.reply(&header, &units.iter().map(row).collect::<Vec<_>>()).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        conn
+    }
+
+    fn crash(app: &str, program: &str, age_s: i64) -> Event {
+        let t = unix_now() as i64 - age_s;
+        Event {
+            t,
+            kind: "crash".into(),
+            key: app.to_lowercase(),
+            boot_id: None,
+            summary: format!("{app} crashed (SIGSEGV)"),
+            data: json!({"app": app, "program": program, "exe": program, "comm": app.to_lowercase(), "died": t,
+                         "last_us": t * 1_000_000, "count": 1}),
         }
+    }
+
+    fn off(last_on: i64) -> Event {
+        Event {
+            t: last_on,
+            kind: "boot_end".into(),
+            key: "before".into(),
+            boot_id: None,
+            summary: "Ended without shutdown".into(),
+            data: json!({"last_on": last_on}),
+        }
+    }
+
+    fn clock_time(t: i64) -> String {
+        at(t, t, &TimeZone::system())
+    }
+
+    fn told(state: &Value) -> Told {
+        Told::read(state["state"][TOLD].as_str())
+    }
+
+    #[test]
+    fn an_apps_crash_is_told_once_a_day_also_after_a_restart() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        let first = crash("Firefox", "/usr/lib/firefox/firefox", 0);
+        rig.handle.crash(&first);
+        let shown = server.next();
+        assert_eq!((shown.title.as_str(), shown.urgency), ("Firefox crashed", 1));
+        assert_eq!(shown.body, format!("At {}.", clock_time(first.t)));
+        let noted = told(&rig.record());
+        rig.handle.crash(&crash("Firefox", "/usr/lib/firefox/firefox", -1));
+        server.nothing_more();
+        rig.handle.crash(&crash("Firefox", "/opt/nightly/firefox", 0));
+        assert_eq!(server.next().title, "Firefox crashed", "another program of that name");
+        emit(&server.conn, None, "ActionInvoked", shown.id, "show");
+        let argv = rig.launched.recv_timeout(SOON).unwrap();
+        assert_eq!(argv[argv.len() - 2..], ["--open", "logs"]);
+        drop(rig);
+
+        // the journal is read again from a little before
+        let before = Before {
+            told: noted,
+            crashes: vec![first.clone()],
+            ..Before::default()
+        };
+        let rig = Rig::knowing(&bus, before, Arc::default(), |_| {});
+        rig.handle.crash(&first);
+        server.nothing_more();
+    }
+
+    #[test]
+    fn a_crash_not_told_before_a_restart_is_told_after_it_while_it_is_news() {
+        // the settings page restarts the collector, which must not lose the crash of a minute ago
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let mut again = crash("Web", "/usr/bin/web", 5);
+        // the row of an app that crashed hours ago as well has that time
+        again.t -= 7200;
+        let silent = {
+            let mut silent = crash("Quiet", "/usr/bin/quiet", 5);
+            silent.data["quiet"] = true.into();
+            silent
+        };
+        let mut program = crash("test", "", 5);
+        program.data = json!({"last_us": program.data["last_us"]});
+        let twice = crash("Notes", "/usr/bin/notes", 5);
+        let before = Before {
+            crashes: vec![
+                crash("Old", "/usr/bin/old", 3600),
+                again,
+                twice.clone(),
+                silent,
+                program,
+            ],
+            ..Before::default()
+        };
+        let rig = Rig::knowing(&bus, before, Arc::default(), |o| o.settle = Duration::from_millis(400));
+        rig.handle.crash(&twice);
+        let mut shown = [server.next(), server.next()].map(|s| (s.title, s.body.starts_with("At ")));
+        shown.sort();
+        assert_eq!(
+            shown,
+            [("Notes crashed".into(), true), ("Web crashed".into(), true)],
+            "one crash, read twice"
+        );
+        server.nothing_more();
+    }
+
+    #[test]
+    fn a_crash_loop_is_one_notification_that_does_not_say_it_runs() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.settle = Duration::from_millis(400));
+        for age in [3, 2, 1] {
+            rig.handle.crash(&crash("Panel", "/usr/bin/panel", age));
+        }
+        let last = clock_time(unix_now() as i64 - 1);
+        let body = server.next().body;
+        assert!(
+            body.starts_with("3 times, last at ") && body.contains(&last[..2]),
+            "{body}"
+        );
+        server.nothing_more();
+    }
+
+    #[test]
+    fn an_app_that_was_started_again_is_said_to_run() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let started = unix_now() as i64 + 5;
+        let ticks = ["0"; 17].join(" ");
+        let root = Fixture::new()
+            .file("proc/stat", &format!("btime {started}\n"))
+            .file("proc/70/stat", &format!("70 (web) S 1 {ticks} 0 0"));
+        std::os::unix::fs::symlink("/usr/bin/web", root.path().join("proc/70/exe")).unwrap();
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| {
+            o.reporters = Reporters::new(root.sys(), &Rules::default());
+        });
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        let body = server.next().body;
+        assert!(body.ends_with(". It is running again."), "{body}");
+    }
+
+    #[test]
+    fn a_crash_beside_a_kill_for_memory_is_left_to_that_alert() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.settle = Duration::from_millis(300));
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 20));
+        rig.handle.crash(&crash("Notes", "/usr/bin/notes", 80));
+        // the kernel's line can be read after the crash it led to
+        rig.handle.short_of_memory(unix_now() as i64 - 30);
+        assert_eq!(server.next().title, "Notes crashed");
+        server.nothing_more();
+        drop(rig);
+        let rig = Rig::with(
+            &bus,
+            Vec::new(),
+            vec![kill("k", 10, "killed before the restart")],
+            |_| {},
+        );
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 5));
+        server.nothing_more();
+    }
+
+    #[test]
+    fn where_another_reporter_runs_a_crash_is_not_told_twice_unless_asked_for() {
+        type Units = &'static [(&'static str, &'static str)];
+        let cases: [(Units, bool, Option<&str>); 5] = [
+            (
+                &[("drkonqi-coredump-launcher.socket", "listening")],
+                false,
+                Some("DrKonqi"),
+            ),
+            (&[("update-notifier-crash.path", "waiting")], false, Some("Apport")),
+            (
+                &[("desk-crash-watch.service", "running")],
+                false,
+                Some("desk-crash-watch.service"),
+            ),
+            (&[], true, Some("ABRT")),
+            (
+                &[("crash-cleanup.service", "exited"), ("crashplan.service", "running")],
+                false,
+                None,
+            ),
+        ];
+        for (units, applet, by) in cases {
+            let Some(bus) = PrivateBus::start() else { return };
+            let server = Server::start(&bus, &["actions"], 10);
+            let _systemd = systemd(&bus, "", units);
+            let other = bus.connect();
+            if applet {
+                other.request_name("org.freedesktop.problems.applet").unwrap();
+            }
+            for setting in [AppCrash::On, AppCrash::Always] {
+                let rules = Rules {
+                    app_crash: setting,
+                    ..Rules::default()
+                };
+                let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| {
+                    o.reporters = Reporters::new(Sys::at("/nonexistent"), &rules);
+                });
+                let notices = rig.handle.crash_notices();
+                assert_eq!(notices.by.as_deref(), by, "{units:?}");
+                rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+                let tells = by.is_none() || setting == AppCrash::Always;
+                assert_eq!(notices.state == schema::quiet::CrashState::Told, tells);
+                match tells {
+                    true => assert_eq!(server.next().title, "Web crashed"),
+                    false => server.nothing_more(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crash_is_silenced_by_program_and_the_end_as_a_whole() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let _systemd = systemd(&bus, "", &[]);
+        let rig = Rig::start(&bus);
+        for span in [Span::Today, Span::Good] {
+            silence(&rig, "app_crash", Some("/usr/bin/web"), span);
+            silence(&rig, "power_loss", None, span);
+            let mut events = [
+                crash("Web", "/usr/bin/web", 0),
+                crash("Notes", "/usr/bin/notes", 0),
+                off(unix_now() as i64),
+            ];
+            events.iter_mut().for_each(|e| rig.handle.mark(e));
+            assert_eq!(events.each_ref().map(|e| e.data["quiet"] == true), [true, false, true]);
+            rig.handle.crash(&events[0]);
+            rig.handle.went_off(&events[2]);
+            server.nothing_more();
+            let last = rig.history.try_iter().last().unwrap();
+            assert_eq!(
+                last["state"],
+                json!({POWER_LOSS: null}),
+                "it does not come up again tomorrow"
+            );
+        }
+        // said between the crash and the notice
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.settle = Duration::from_millis(400));
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        silence(&rig, "app_crash", None, Span::Today);
+        server.nothing_more();
+        rig.handle.went_off(&off(1000));
+        let id = server.next().id;
+        silence(&rig, "power_loss", None, Span::Good);
+        assert_eq!(server.closed.recv_timeout(SOON), Ok(id));
+    }
+
+    #[test]
+    fn the_computer_that_went_off_is_told_once_with_when_it_was_last_on() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let _systemd = systemd(&bus, "", &[]);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.one_shot = Duration::ZERO);
+        let last = unix_now() as i64 - 3 * 86400;
+        server.mood(Mood::Refuses);
+        rig.handle.went_off(&off(last));
+        server.wait_until_asked(3);
+        assert!(
+            rig.history.try_iter().all(|r| r["state"].get(POWER_LOSS).is_none()),
+            "not told yet, so a restart must still tell it"
+        );
+        server.mood(Mood::Fine);
+        let shown = server.next();
+        assert_eq!(shown.title, WENT_OFF);
+        let when = at(last, unix_now() as i64, &TimeZone::system());
+        assert!(when.contains(" on "), "{when}");
+        assert_eq!(shown.body, format!("It was last on at about {when}."));
+        assert_eq!(rig.record()["state"], json!({POWER_LOSS: null}), "never again");
+        server.nothing_more();
+        drop(rig);
+
+        let before = Before {
+            went_off: Some(off(last)),
+            ..Before::default()
+        };
+        let _rig = Rig::knowing(&bus, before, Arc::default(), |_| {});
+        assert_eq!(server.next().title, WENT_OFF, "what the last run did not get to");
+    }
+
+    #[test]
+    fn a_reset_virtual_machine_or_container_is_not_a_computer_that_went_off() {
+        for kind in ["kvm", "lxc"] {
+            let Some(bus) = PrivateBus::start() else { return };
+            let server = Server::start(&bus, &["actions"], 10);
+            let _systemd = systemd(&bus, kind, &[]);
+            let rig = Rig::start(&bus);
+            rig.handle.went_off(&off(1000));
+            assert_eq!(rig.record()["state"], json!({POWER_LOSS: null}), "decided for good");
+            server.nothing_more();
+        }
+    }
+
+    #[test]
+    fn a_systemd_that_does_not_answer_holds_up_no_other_alert() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::start(&bus);
+        rig.handle.went_off(&off(1000));
+        rig.handle.feed().send(fired("memory"));
+        assert_eq!(server.next().title, "memory title");
+        server.nothing_more();
+        let _systemd = systemd(&bus, "", &[]);
+        assert_eq!(server.next().title, WENT_OFF);
+    }
+
+    #[test]
+    fn a_time_names_its_day_only_when_that_is_not_today() {
+        let midnight = 1_799_971_200;
+        assert_eq!(at(midnight, midnight + 3600, &TimeZone::UTC), "00:00");
+        assert_eq!(at(midnight - 60, midnight + 60, &TimeZone::UTC), "23:59 on 14 January");
+    }
+
+    #[test]
+    fn a_reporter_that_starts_with_the_desktop_is_waited_for() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.quiet = Duration::from_millis(1000));
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        thread::sleep(Duration::from_millis(300));
+        // anything else that comes in wakes the thread
+        rig.handle.short_of_memory(0);
+        thread::sleep(Duration::from_millis(100));
+        let _systemd = systemd(&bus, "", &[("drkonqi-coredump-launcher.socket", "listening")]);
+        thread::sleep(Duration::from_millis(600));
+        server.nothing_more();
+    }
+
+    #[test]
+    fn nothing_of_a_crash_is_told_in_the_first_minute() {
+        let Some(bus) = PrivateBus::start() else { return };
+        let server = Server::start(&bus, &["actions"], 10);
+        let _systemd = systemd(&bus, "", &[]);
+        let rig = Rig::with(&bus, Vec::new(), Vec::new(), |o| o.quiet = Duration::from_millis(1500));
+        rig.handle.crash(&crash("Web", "/usr/bin/web", 0));
+        rig.handle.went_off(&off(1000));
+        server.nothing_more();
+        let mut titles = [server.next().title, server.next().title];
+        titles.sort();
+        assert_eq!(titles, [WENT_OFF, "Web crashed"]);
     }
 }

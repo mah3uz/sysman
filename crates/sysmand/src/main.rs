@@ -5,6 +5,7 @@ mod collectors;
 mod config;
 mod conn_history;
 mod connections;
+mod crashes;
 mod crashlog;
 mod daemon;
 mod danger;
@@ -20,6 +21,7 @@ mod notify;
 mod pool;
 mod ports;
 mod quiet;
+mod reporters;
 mod socket;
 mod sys;
 #[cfg(test)]
@@ -214,10 +216,38 @@ fn run() -> Result<()> {
     let mut open = db.events("alert", 0)?;
     open.retain(|e| notify::open_alert(e).is_some());
     let kills = db.events("oom", unix_now() as i64 - notify::KILL_FRESH_S)?;
+    let newest = db.newest();
     let open_alerts = open.iter().filter_map(notify::open_alert).collect();
     let rules = &daemon.config().alerts;
     let announce_kills = rules.enabled && rules.oom;
     let announce_ports = rules.enabled && rules.new_port;
+    let announce_crashes = rules.enabled && rules.app_crash != config::AppCrash::Off;
+    let announce_power = rules.enabled && rules.power_loss;
+    let sys = Sys::host();
+    let boot = sys
+        .read_opt("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .replace('-', "");
+    let before = notify::Before {
+        open,
+        kills,
+        crashes: if announce_crashes {
+            db.events("crash", 0)?
+        } else {
+            Vec::new()
+        },
+        told: notify::Before::told(&saved),
+        went_off: match saved
+            .get(notify::POWER_LOSS)
+            .and_then(|s| serde_json::from_str::<[String; 2]>(s).ok())
+        {
+            Some([ended, found_by]) if announce_power && found_by == boot => {
+                db.events("boot_end", 0)?.into_iter().find(|e| e.key == ended)
+            }
+            _ => None,
+        },
+    };
+    let options = notify::Options::new(reporters::Reporters::new(sys, rules));
     let mut history = db::Writer::spawn(db);
     let quiet = Arc::new(quiet::Quiet::open(
         saved.get(db::QUIET).map(String::as_str),
@@ -226,7 +256,7 @@ fn run() -> Result<()> {
         history.shared(),
     ));
     let mut alerts = alerts::Alerts::new(daemon.config(), open_alerts, counters, quiet.clone());
-    let notifier = notify::spawn(history.sender(), open, kills, quiet, notify::Options::default());
+    let notifier = notify::spawn(history.sender(), before, quiet, options);
     let mut feed = notifier.feed();
     let hub = Arc::new(socket::Hub::default());
     let _ = hub.history.set(history.shared());
@@ -248,8 +278,16 @@ fn run() -> Result<()> {
         history.sender(),
         events_state,
         events_days,
-        announce_kills.then(|| notifier.clone()),
-        announce_ports.then_some(notifier),
+        events::Tell {
+            kills: announce_kills.then(|| notifier.clone()),
+            opened: announce_ports.then(|| notifier.clone()),
+            crashes: announce_crashes.then(|| notifier.clone()),
+            went_off: announce_power.then_some(events::WentOff {
+                handle: notifier,
+                boot,
+                newest,
+            }),
+        },
         kernel_error.clone(),
         history.shared().forget_events(),
     );

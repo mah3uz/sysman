@@ -12,11 +12,21 @@ use crate::alerts::Severity;
 use crate::config::Alerts as Rules;
 use crate::db::Shared;
 use crate::events::Event;
+use crate::notify::WENT_OFF;
 
 const MOST: usize = 200;
 const ENTITY_MAX: usize = 1024;
 const LEAST_S: i64 = 6 * 3600;
-const RULES: [&str; 6] = ["disk_space", "memory", "oom", "drive_health", "drive_temp", "new_port"];
+const RULES: [&str; 8] = [
+    "disk_space",
+    "memory",
+    "oom",
+    "drive_health",
+    "drive_temp",
+    "new_port",
+    "app_crash",
+    "power_loss",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
@@ -105,12 +115,14 @@ pub fn about(e: &Event) -> Option<(&str, &str)> {
         "alert" => Some((text("rule")?, e.data["entity"].as_str()?)),
         "oom" => Some(("oom", text("comm").or(text("unit")).unwrap_or_default())),
         "port" => Some(("new_port", &e.key)),
+        "crash" => Some(("app_crash", text("program")?)),
+        "boot_end" if e.data["last_on"].is_i64() => Some(("power_loss", "")),
         _ => None,
     }
 }
 
 /// The next local midnight, but at least six hours on, so that "today" said late in the evening is not over at once.
-fn day_end(now: f64, zone: TimeZone) -> i64 {
+pub fn day_end(now: f64, zone: TimeZone) -> i64 {
     let now = now as i64;
     let midnight = Timestamp::from_second(now)
         .and_then(|t| t.to_zoned(zone).tomorrow())
@@ -346,10 +358,10 @@ impl Quiet {
             return Ok((rule, None));
         };
         ensure!(entity.len() <= ENTITY_MAX, "`entity` is longer than {ENTITY_MAX} bytes");
-        if rule == "memory" {
+        if rule == "memory" || rule == "power_loss" {
             ensure!(
                 entity.is_empty(),
-                "the memory rule is about the whole computer; leave `entity` out"
+                "the {rule} rule is about the whole computer; leave `entity` out"
             );
             return Ok((rule, None));
         }
@@ -366,11 +378,15 @@ impl Quiet {
             let kind = match rule {
                 "oom" => "oom",
                 "new_port" => "port",
+                "app_crash" => "crash",
                 _ => "alert",
             };
             let past = db.soon().context(BUSY)?.events(kind, 0)?;
             if let Some(last) = past.iter().rev().find(|e| about(e) == Some((rule, entity))) {
-                return Ok(last.summary.clone());
+                return Ok(match last.data["app"].as_str() {
+                    Some(app) => format!("{app} crashed"),
+                    None => last.summary.clone(),
+                });
             }
         }
         Ok(match (rule, entity) {
@@ -385,6 +401,9 @@ impl Quiet {
             ("drive_temp", None) => "Any drive is too hot".into(),
             ("new_port", Some(port)) => format!("A port was opened to the network: {port}"),
             ("new_port", None) => "Any port was opened to the network".into(),
+            ("app_crash", Some(program)) => format!("{} crashed", program.rsplit('/').next().unwrap_or(program)),
+            ("app_crash", None) => "Any app crashed".into(),
+            ("power_loss", _) => WENT_OFF.into(),
             _ => format!("Your rule {}", rule.trim_start_matches("custom.")),
         })
     }
@@ -687,13 +706,14 @@ pub mod tests {
             (
                 "disk",
                 None,
-                "unknown rule \"disk\"; known: disk_space, memory, oom, drive_health, drive_temp, new_port, custom.cpu-hot",
+                "unknown rule \"disk\"; known: disk_space, memory, oom, drive_health, drive_temp, new_port, app_crash, power_loss, custom.cpu-hot",
             ),
             ("custom.gone", None, "unknown rule"),
             ("disk_space", Some(long.as_str()), "longer than 1024 bytes"),
             // a client that forgot the mount point must not silence every disk
             ("disk_space", Some(""), "is empty"),
             ("memory", Some("/"), "whole computer"),
+            ("power_loss", Some("/"), "whole computer"),
             ("custom.cpu-hot", Some("/cpu/power_w"), "watches /cpu/temp_c"),
         ] {
             let e = refusal(&quiet, ask(rule, entity, Span::Good));
@@ -717,6 +737,7 @@ pub mod tests {
             .sender()
             .send(json!({"type": "events", "t": 900.0, "events": [
                 row("alert", "a", "Alpha 2TB is failing", json!({"rule": "drive_health", "entity": "WD-A"})),
+                row("crash", "gecko", "gecko crashed (SIGSEGV)", json!({"app": "Firefox", "program": "/usr/lib/firefox/firefox"})),
                 row("port", "tcp:80:/usr/bin/web", "web opened TCP port 80 to the network", json!({"port": 80})),
             ]}))
             .unwrap();
@@ -727,9 +748,12 @@ pub mod tests {
             ("drive_health", "WD-A"),
             ("new_port", "tcp:80:/usr/bin/web"),
             ("disk_space", "/"),
+            ("app_crash", "/usr/lib/firefox/firefox"),
+            ("app_crash", "/usr/bin/web"),
         ] {
             quiet.add(ask(rule, Some(entity), Span::Good), 1000.0).unwrap();
         }
+        quiet.add(ask("power_loss", None, Span::Good), 1000.0).unwrap();
         let list = quiet.list(1000.0);
         let titles: Vec<&str> = list.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(
@@ -738,7 +762,10 @@ pub mod tests {
                 "Everything about /mnt/archive",
                 "Alpha 2TB is failing",
                 "web opened TCP port 80 to the network",
-                "/ is almost full"
+                "/ is almost full",
+                "Firefox crashed",
+                "web crashed",
+                "The computer went off without shutting down"
             ]
         );
         assert_eq!(

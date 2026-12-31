@@ -817,9 +817,12 @@ mod tests {
         let mut held = [0; 3];
         for round in 0..60 {
             let dir = tempfile::tempdir().unwrap();
-            small(dir.path(), 96);
-            let mut log = CrashLog::open(dir.path().into(), 1).unwrap();
-            log.ring = Ring::new(small(dir.path(), 96)).unwrap();
+            let mut log = CrashLog {
+                dir: dir.path().into(),
+                keep_days: 1,
+                day: None,
+                ring: Ring::new(small(dir.path(), 96)).unwrap(),
+            };
             let last = 40 + random.below(200) as i64;
             for t in 0..last {
                 log.write(&stamped(&mut random, t), random.below(6) == 0).unwrap();
