@@ -170,8 +170,16 @@ pub struct Db {
 struct Upkeep {
     unread_dropped: bool,
     converted: bool,
+    read_ahead: ReadAhead,
     pack: Trouble,
     convert: Trouble,
+}
+
+/// How far the database has been read before its `VACUUM`: the last table or index done, and the rows of the next.
+#[derive(Default)]
+struct ReadAhead {
+    done: String,
+    rows: i64,
 }
 
 #[derive(Default)]
@@ -207,6 +215,7 @@ const WAL_PAGES: i64 = 4_000;
 const HELD_MAX: usize = 8 * 1024 * 1024;
 const PACK_EVERY: Duration = Duration::from_secs(1);
 const CONVERT_EVERY: Duration = Duration::from_millis(50);
+const READ_FOR: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(600);
 const LOW_DISK: u64 = 256_000_000;
 const FREE_PAGES: u64 = 2048;
@@ -554,10 +563,11 @@ impl Db {
             .attempt("packing the last hour", || self.pack_some())
             .or_else(|| {
                 let (unread_dropped, converted) = (&mut upkeep.unread_dropped, &mut upkeep.converted);
+                let read_ahead = &mut upkeep.read_ahead;
                 upkeep
                     .convert
                     .attempt("packing the history from before this version", || {
-                        self.convert_some(unread_dropped, converted)
+                        self.convert_some(unread_dropped, converted, read_ahead)
                     })
             });
         self.upkeep = upkeep;
@@ -570,7 +580,12 @@ impl Db {
         Ok(more.then_some(PACK_EVERY))
     }
 
-    fn convert_some(&mut self, unread_dropped: &mut bool, converted: &mut bool) -> Result<Option<Duration>> {
+    fn convert_some(
+        &mut self,
+        unread_dropped: &mut bool,
+        converted: &mut bool,
+        read_ahead: &mut ReadAhead,
+    ) -> Result<Option<Duration>> {
         if *converted {
             return self.give_back_some();
         }
@@ -581,8 +596,7 @@ impl Db {
             let (retention, now) = (self.retention.clone(), crate::daemon::unix_now() as i64);
             store::convert_step(&mut self.conn, |kind| kept_from(&retention, kind, now))?;
         } else {
-            self.shrink()?;
-            *converted = true;
+            *converted = self.shrink(read_ahead)?;
         }
         Ok(Some(CONVERT_EVERY))
     }
@@ -623,21 +637,57 @@ impl Db {
             .query_row(&format!("PRAGMA {pragma}"), [], |r| r.get::<_, i64>(0))? as u64)
     }
 
-    /// Rewrites a database from before blocks without its free pages, and so that later ones can be given back.
-    fn shrink(&mut self) -> Result<()> {
+    /// Reads on from where the last step ended, so that the pages wait in memory; false once there is no more.
+    fn read_some(&self, at: &mut ReadAhead) -> Result<bool> {
+        let next = "SELECT name, type FROM sqlite_schema WHERE rootpage > 0 AND name > ?1 ORDER BY name LIMIT 1";
+        let next: Option<(String, String)> = self
+            .conn
+            .query_row(next, [&at.done], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((name, of)) = next else {
+            return Ok(false);
+        };
+        // dbstat leaves out the last page of a long value, which an index does not have
+        let rows = match of.as_str() {
+            "table" => format!("SELECT * FROM \"{name}\" NOT INDEXED"),
+            _ => format!("SELECT pageno FROM dbstat WHERE name = '{name}'"),
+        };
+        let started = Instant::now();
+        let mut until = None;
+        let mut read = self.conn.prepare(&format!("{rows} LIMIT -1 OFFSET ?1"))?;
+        let mut read = read.query([at.rows])?;
+        while read.next()?.is_some() {
+            at.rows += 1;
+            // no shorter than it took to get here, or a long table would never end
+            let until = until.get_or_insert_with(|| Instant::now() + READ_FOR.max(started.elapsed()));
+            if Instant::now() >= *until {
+                return Ok(true);
+            }
+        }
+        *at = ReadAhead { done: name, rows: 0 };
+        Ok(true)
+    }
+
+    /// Rewrites a database from before blocks without its free pages, and so that later ones can go too; true once done.
+    fn shrink(&mut self, read_ahead: &mut ReadAhead) -> Result<bool> {
         const INCREMENTAL: u64 = 2;
         if self.pages("auto_vacuum")? == INCREMENTAL {
-            return Ok(());
+            return Ok(true);
         }
         let used = (self.pages("page_count")? - self.pages("freelist_count")?) * self.pages("page_size")?;
         // once in a temporary file and once in the write-ahead log
         self.room_for(LOW_DISK + used * 2)?;
+        // no sample is written during the VACUUM, so it must not wait for a disk; what fails to read fails it too, or slows it
+        if let Ok(true) = self.read_some(read_ahead) {
+            return Ok(false);
+        }
+        *read_ahead = ReadAhead::default();
         self.conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         self.conn.execute_batch("VACUUM")?;
         // an app reading at this moment puts this off until the log is next reused, which is no failure
         let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         eprintln!("db: history is packed; it takes {} MB", used / 1_000_000);
-        Ok(())
+        Ok(true)
     }
 
     /// Some free pages stay, as the next hour's blocks need them.
@@ -1809,6 +1859,94 @@ mod tests {
         let said = db.room_for(u64::MAX).unwrap_err().to_string();
         assert!(said.contains("free disk space"), "{said}");
         assert!(db.room_for(0).is_ok());
+    }
+
+    /// A packed history that still has the free pages of the tables it came from, and more than one step reads.
+    fn packed_with_gaps(dir: &tempfile::TempDir) -> Db {
+        let now = crate::daemon::unix_now() as i64 / 3600 * 3600;
+        single_rows(dir, now - 7200);
+        let mut db = open(dir);
+        // SQLite counts no page of a long value that it reads from the database file rather than the log
+        db.conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        db.conn
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+                 INSERT INTO packed_rollup_15m SELECT i, randomblob(9000) FROM n;
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+                 INSERT INTO procs (id, pid, start_time, comm, cmdline, user, first_t, last_t)
+                 SELECT i, i, i, 'c', hex(randomblob(3000)), 'u', i, i FROM n;
+                 CREATE TABLE gone (b); INSERT INTO gone VALUES (zeroblob(4000000)); DROP TABLE gone",
+            )
+            .unwrap();
+        while store::converting(&db.conn).unwrap() {
+            assert!(db.step().is_some(), "{:?}", db.upkeep.convert.said);
+        }
+        db
+    }
+
+    /// Pages read from the files since the last call.
+    fn pages_read(db: &Db) -> u64 {
+        use rusqlite::ffi::{SQLITE_DBSTATUS_CACHE_MISS, sqlite3_db_status};
+        let (mut now, mut high) = (0, 0);
+        // SAFETY: the connection is open, and both numbers outlive the call.
+        unsafe { sqlite3_db_status(db.conn.handle(), SQLITE_DBSTATUS_CACHE_MISS, &mut now, &mut high, 1) };
+        now as u64
+    }
+
+    #[test]
+    fn the_vacuum_finds_every_page_it_needs_already_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = packed_with_gaps(&dir);
+        // room for all of it, so that each page counts once
+        db.conn.pragma_update(None, "cache_size", -200_000).unwrap();
+        db.conn.execute_batch("PRAGMA shrink_memory").unwrap();
+        let (all, free) = (db.pages("page_count").unwrap(), db.pages("freelist_count").unwrap());
+        assert!(free > 100, "{free} free pages");
+        pages_read(&db);
+        let mut at = ReadAhead::default();
+        while db.read_some(&mut at).unwrap() {}
+        let (read, used) = (pages_read(&db), all - free);
+        assert!(
+            (used..used + 10).contains(&read),
+            "{read} of {used}: a hard disk takes 10 ms for each page left out, while no sample is written"
+        );
+    }
+
+    #[test]
+    fn new_readings_are_written_while_the_database_is_read_for_its_vacuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = packed_with_gaps(&dir);
+        let mut steps = 0;
+        while !db.upkeep.converted {
+            assert!(db.step().is_some(), "{:?}", db.upkeep.convert.said);
+            steps += 1;
+            db.write(&sample(steps * 60, 1.0)).unwrap();
+        }
+        assert!(steps > 10, "{steps} steps, each of which lets go of the database");
+        assert_eq!(db.pages("auto_vacuum").unwrap(), 2);
+        assert!(
+            db.shrink(&mut ReadAhead::default()).unwrap(),
+            "a later start does not read it all again"
+        );
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_read_ahead_is_still_made_smaller() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = packed_with_gaps(&dir);
+        db.conn
+            .execute_batch(
+                "CREATE TABLE odd (a); INSERT INTO odd VALUES ('no json');
+                 ALTER TABLE odd ADD COLUMN b AS (json_extract(a, '$'))",
+            )
+            .unwrap();
+        let mut at = ReadAhead::default();
+        while !matches!(db.read_some(&mut at), Err(_) | Ok(false)) {}
+        assert!(db.read_some(&mut at).is_err(), "it stopped at the odd table");
+        while !db.upkeep.converted {
+            assert!(db.step().is_some(), "{:?}", db.upkeep.convert.said);
+        }
+        assert_eq!(db.pages("freelist_count").unwrap(), 0);
     }
 
     #[test]

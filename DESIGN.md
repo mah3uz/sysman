@@ -411,7 +411,9 @@ finished table is emptied 20,000 rows at a time. Which rows there are is asked o
 the table and never of `procs`: a clock set back leaves readings outside their
 process's `first_t` and `last_t`. Then one `VACUUM` rewrites the
 database, which also turns on incremental vacuum, so that space can later be
-given back. It waits while less than 256 MB is free (for the `VACUUM`, twice the
+given back. No sample is written while it runs, so what it needs is first read
+into the page cache, 100 ms at a time with the same rest: every row, and through
+`dbstat` every index, but not the free pages. The conversion waits while less than 256 MB is free (for the `VACUUM`, twice the
 packed size more), says so once, and tries again every ten minutes. New readings
 are written and packed meanwhile.
 
