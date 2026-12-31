@@ -424,6 +424,7 @@ impl Activity {
     fn times(&self, cx: &Context<Self>) -> Div {
         let back = self.outer.last().map(|outer| {
             button("activity-back", format!("Back to {}", outer.label()), cx)
+                .xsmall()
                 .icon(Icon::new(IconName::Undo2))
                 .tooltip("Esc or a double-click on the empty axis goes back too")
                 .on_click(cx.listener(|this, _, _, cx| {

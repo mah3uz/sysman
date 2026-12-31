@@ -324,7 +324,9 @@ fn enter_on_the_axis_opens_what_is_selected(cx: &mut TestAppContext) {
     }
     cx.simulate_keystrokes("enter");
     settle(cx);
-    let there = shell.read_with(cx, |shell, _| shell.screen::<crate::screens::connections::Connections>());
+    let there = shell.read_with(cx, |shell, _| {
+        shell.screen::<crate::screens::connections::Connections>()
+    });
     assert!(there.is_some());
 }
 
@@ -589,15 +591,24 @@ fn a_name_typed_is_found_among_what_was_recorded(cx: &mut TestAppContext) {
     let (_dir, shell, cx) = open(EVERYTHING, cx);
     let a = shown(&shell, cx);
     let input = a.read_with(cx, |a, _| a.field.input.clone().unwrap());
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
     cx.update(|window, cx| input.update(cx, |i, cx| i.focus(window, cx)));
+    settle(cx);
+    let offers = |cx: &mut VisualTestContext| -> Vec<String> {
+        let all = met(cx);
+        let labels = all.iter().filter_map(|e| e.label().map(str::to_owned));
+        labels
+            .filter(|l| l.ends_with(" start") || l.ends_with(" starts"))
+            .collect()
+    };
+    assert!(
+        offers(cx).contains(&"session Session 3, 5 starts".to_owned()),
+        "an empty field shows what there is"
+    );
     cx.simulate_input("mak");
     settle(cx);
-    let offered: Vec<String> = met(cx)
-        .iter()
-        .filter_map(|e| e.label().map(str::to_owned))
-        .filter(|l| l.contains("start"))
-        .collect();
-    assert!(offered.iter().any(|l| l == "program make, 1 start"), "{offered:?}");
+    assert_eq!(offers(cx), ["program make, 1 start"]);
     cx.simulate_keystrokes("enter");
     settle(cx);
     a.read_with(cx, |a, _| assert_eq!(a.whose, Whose::Program("make".into())));

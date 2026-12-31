@@ -410,7 +410,10 @@ pub fn users(table: &[Process], uid_of: impl Fn(u32) -> Option<u32>) -> Vec<Entr
             let did = Go::Link(Tab::Logs, View::Security, Subject::Activity(Whose::User(uid)));
             Some([
                 Entry::new(Kind::User, IconName::User, user, &detail, go),
-                Entry::new(Kind::User, did::ICON, user, did::THEIRS, did),
+                Entry {
+                    id: format!("did:{user}"),
+                    ..Entry::new(Kind::User, did::ICON, user, did::THEIRS, did)
+                },
             ])
         })
         .flatten()
