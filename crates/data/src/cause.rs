@@ -24,6 +24,7 @@ use facts::Stop;
 pub use facts::{AskedLine, Machine};
 pub use live::{Live, unit_of};
 
+use super::agent::message::without_secrets;
 use super::changes::{self, Change, Changes, Kind as ChangeKind};
 use super::hardware::gib;
 use super::startup::clean;
@@ -42,6 +43,7 @@ const CHANGES_TOLD: usize = 12;
 const TRAFFIC_LEAST: u64 = 1_000;
 // Longer words than this are not a name somebody typed.
 const LONG_NAMES: usize = 120;
+const IN_OUTPUT: &str = "names in the output of a command";
 // Without these an early answer would only say that nothing was found.
 const QUICK: [Source; 5] = [
     Source::SystemServices,
@@ -70,6 +72,8 @@ pub enum Start {
     },
     Moment(u64),
     Words(String),
+    /// What a command printed, asked about as it is. None of it is said again.
+    Output(String),
     /// A line of the log. It stays somebody else's text, never words of the user.
     Line(AskedLine),
 }
@@ -361,7 +365,7 @@ pub fn summed_up(answer: &Answer) -> (String, &'static str) {
         Outcome::NotKnown(words) => {
             let title = if words.is_empty() {
                 "sysman did not understand the question".to_owned()
-            } else if words.len() > LONG_NAMES {
+            } else if words.len() > LONG_NAMES || words == IN_OUTPUT {
                 "sysman knows none of the names in this text".to_owned()
             } else {
                 format!("Nothing on this computer is called “{words}”")
@@ -465,6 +469,20 @@ pub fn told<'a>(changes: impl Iterator<Item = &'a Change>) -> Told<'a> {
     told
 }
 
+/// Whether it is about a line of a log, also one that was copied into the question.
+pub fn is_about_a_line(start: &Start) -> bool {
+    asked_line::of(start).is_some()
+}
+
+/// Once it is split into words, nothing marks a secret any more.
+fn safe(start: &Start) -> Start {
+    match start {
+        Start::Words(text) => Start::Words(without_secrets(text)),
+        Start::Output(text) => Start::Output(without_secrets(text)),
+        other => other.clone(),
+    }
+}
+
 fn find_with(
     machine: Arc<dyn Machine>,
     areas: &Areas,
@@ -477,8 +495,9 @@ fn find_with(
         Start::Moment(t) => Some(*t),
         Start::Thing { at_us, .. } => *at_us,
         Start::Line(line) => line.at_us,
-        Start::Words(_) => None,
+        Start::Words(_) | Start::Output(_) => None,
     };
+    let start = &safe(start);
     let line = asked_line::of(start);
     let start = &line.clone().map_or_else(|| start.clone(), Start::Line);
     let mut gather = Gather::start(machine, moment);
@@ -546,7 +565,7 @@ impl<'a> Look<'a> {
                 vec![unit.unwrap_or(0)]
             }
             Start::Thing { thing, .. } => of_thing(&world, thing).into_iter().collect(),
-            Start::Words(text) => {
+            Start::Words(text) | Start::Output(text) => {
                 words = words::understand(text, &world, areas);
                 // the small word list is the narrower one: "wifi" is not about a cable
                 let area = words
@@ -578,7 +597,7 @@ impl<'a> Look<'a> {
             }
         };
         let symptom = |s| words.symptoms.contains(&s);
-        if matches!(start, Start::Words(_))
+        if matches!(start, Start::Words(_) | Start::Output(_))
             && (symptom(Symptom::StartUp)
                 || symptom(Symptom::Hot)
                 || (asked.is_empty() && (words.whole || !words.symptoms.is_empty())))
@@ -640,7 +659,7 @@ impl<'a> Look<'a> {
         } else {
             rank::causes(&scope, scope.signs(&self.reached), &self.reached)
         };
-        let mut about = self.told(&scope);
+        let mut about = self.told(start, &scope);
         if let Some(line) = scope.line {
             let doubt = !causes.is_empty() && scope.line_sign(line).is_none();
             about.splice(0..0, scope.line_told(line, doubt));
@@ -708,7 +727,10 @@ impl<'a> Look<'a> {
             return Outcome::NotRead((*kind).to_owned());
         }
         if self.asked.is_empty() {
-            return Outcome::NotKnown(self.words.unknown.join(" "));
+            return Outcome::NotKnown(match start {
+                Start::Output(_) => IN_OUTPUT.into(),
+                _ => self.words.unknown.join(" "),
+            });
         }
         Outcome::NothingUnusual
     }
@@ -743,16 +765,21 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn told(&self, scope: &Scope) -> Vec<String> {
+    fn told(&self, start: &Start, scope: &Scope) -> Vec<String> {
         let about = self.facts.about.iter();
         let mut out: Vec<String> = about.map(|l| clean(&journal::redact::line(l))).collect();
         let has = |s| self.words.symptoms.contains(&s);
         let computer = self.asked.contains(&0);
         if computer && !self.words.unknown.is_empty() {
-            out.push(format!(
-                "Nothing on this computer is called \"{}\", so all of it was looked at.",
-                clean(&self.words.unknown.join(" "))
-            ));
+            out.push(match start {
+                Start::Output(_) => {
+                    "Some names in this text are not known on this computer, so all of it was looked at.".into()
+                }
+                _ => format!(
+                    "Nothing on this computer is called \"{}\", so all of it was looked at.",
+                    clean(&self.words.unknown.join(" "))
+                ),
+            });
         }
         if has(Symptom::StartUp)
             && let Some(Ok(s)) = &self.facts.start_up

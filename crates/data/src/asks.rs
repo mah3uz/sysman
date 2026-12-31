@@ -4,14 +4,15 @@ mod tests;
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::agent::message::{masked, plain};
+use crate::agent::message::{masked_settings, plain, without_secrets};
 use crate::cases::title_of;
 use crate::cause::Thing;
+use crate::draft;
 use crate::prefs::prefs;
 
 pub use crate::folder::Broken;
@@ -36,13 +37,18 @@ const KEY_END: &str = "-----END ";
 
 /// Whether what is asked is kept for later.
 pub fn on() -> bool {
-    prefs().lock().ok().and_then(|p| p.get(KEPT)).unwrap_or(true)
+    prefs().lock().ok().and_then(|p| p.get_as_on_disk(KEPT)).unwrap_or(true)
 }
 
-pub fn set_on(on: bool) {
-    if let Ok(mut p) = prefs().lock() {
-        p.set(KEPT, &on);
-    }
+/// Fails when it holds only until the app ends.
+pub fn set_on(on: bool) -> Result<(), String> {
+    let mut prefs = prefs().lock().unwrap_or_else(PoisonError::into_inner);
+    prefs.try_set(KEPT, &on).map_err(|e| draft::why(&e))
+}
+
+/// For log lines and commands, which can hold a line of a settings file.
+pub fn hide_settings(text: &str) -> String {
+    masked_settings(&without_secrets(text))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +195,16 @@ impl Talk {
         title_of(self.name.as_deref().or(first).unwrap_or_default())
     }
 
+    pub fn head(&self) -> Head {
+        Head {
+            id: self.id.clone(),
+            title: self.title(),
+            started_us: self.started_us,
+            last_us: self.last_us(),
+            asks: self.asks.len(),
+        }
+    }
+
     fn last_us(&self) -> u64 {
         let asks = self.asks.iter().flat_map(|a| {
             let lines = a.talk.iter().map(|l| l.at_us);
@@ -199,34 +215,15 @@ impl Talk {
 
     fn each_text(&mut self, f: &mut impl FnMut(&mut String)) {
         self.name.iter_mut().for_each(&mut *f);
-        for ask in &mut self.asks {
-            f(&mut ask.said);
-            ask.title.iter_mut().for_each(&mut *f);
-            for part in &mut ask.parts {
-                f(&mut part.title);
-                part.lines.iter_mut().for_each(&mut *f);
-            }
-            ask.talk.iter_mut().for_each(|line| f(&mut line.text));
-            ask.assistant.iter_mut().for_each(&mut *f);
-        }
+        self.asks.iter_mut().for_each(|ask| ask.each_text(f));
     }
 
     /// A text that stands in the file already stays as it is there.
     fn hide(&mut self, there: &HashSet<String>) {
-        for ask in &mut self.asks {
-            for part in &mut ask.parts {
-                // of a key or a long command with each line on its own, none looks like one
-                let goes_on = |l: &String| l.contains(KEY_BEGIN) || l.contains(KEY_END) || l.trim_end().ends_with('\\');
-                if part.lines.iter().any(goes_on) && !part.lines.iter().all(|l| there.contains(l)) {
-                    let whole = hidden(&part.lines.join("\n"));
-                    part.lines = whole.lines().map(str::to_owned).collect();
-                }
-            }
-            ask.about.take_if(|about| tells(about));
-        }
+        self.asks.iter_mut().for_each(|ask| ask.hide(there));
         self.each_text(&mut |text| {
             if !there.contains(text) {
-                *text = short(hidden(text));
+                *text = short(std::mem::take(text));
             }
         });
     }
@@ -236,6 +233,43 @@ impl Talk {
         let mut room = ASKS_MAX;
         let asks = std::mem::take(&mut self.asks);
         self.cut |= fill(asks, &mut self.asks, &mut room).is_none();
+    }
+}
+
+impl Ask {
+    fn each_text(&mut self, f: &mut impl FnMut(&mut String)) {
+        f(&mut self.said);
+        self.title.iter_mut().for_each(&mut *f);
+        for part in &mut self.parts {
+            f(&mut part.title);
+            part.lines.iter_mut().for_each(&mut *f);
+        }
+        self.talk.iter_mut().for_each(|line| f(&mut line.text));
+        self.assistant.iter_mut().for_each(&mut *f);
+    }
+
+    fn hide(&mut self, there: &HashSet<String>) {
+        for part in &mut self.parts {
+            // of a key or a long command with each line on its own, none looks like one
+            let goes_on = |l: &String| l.contains(KEY_BEGIN) || l.contains(KEY_END) || l.trim_end().ends_with('\\');
+            if part.lines.iter().any(goes_on) && !part.lines.iter().all(|l| there.contains(l)) {
+                let whole = without_secrets(&part.lines.join("\n"));
+                part.lines = whole.lines().map(str::to_owned).collect();
+            }
+        }
+        self.about.take_if(|about| tells(about));
+        self.each_text(&mut |text| {
+            if !there.contains(text) {
+                *text = without_secrets(text);
+            }
+        });
+    }
+
+    /// As it would be kept, so that nobody is sent more than that.
+    pub fn without_secrets(&self) -> Self {
+        let mut ask = self.clone();
+        ask.hide(&HashSet::new());
+        ask
     }
 }
 
@@ -289,7 +323,7 @@ fn tells(about: &About) -> bool {
     };
     match thing {
         Thing::Unit { name, .. } | Thing::Program(name) | Thing::Device(name) | Thing::Mount(name) => {
-            hidden(name) != *name
+            without_secrets(name) != *name
         }
         Thing::Computer | Thing::Process { .. } => false,
     }
@@ -301,24 +335,4 @@ fn short(mut text: String) -> String {
         text.push_str(LEFT_OUT);
     }
     text
-}
-
-/// The whole text without its secrets, its line breaks kept.
-fn hidden(text: &str) -> String {
-    // a command that goes on in the next line is one line to the masking
-    let mut text = plain(text).replace("\\\n", "\r\r");
-    if ends_a_key(&text) {
-        text = format!("{KEY_BEGIN}PRIVATE KEY-----\n{text}");
-    }
-    masked(&text).replace("\r\r", "\\\n").replace('\r', "\n")
-}
-
-/// Whether this is the second half of a key.
-fn ends_a_key(text: &str) -> bool {
-    let mut ends = text.match_indices(KEY_END).map(|(at, _)| at);
-    let end = ends.find(|at| {
-        let title = &text[at + KEY_END.len()..];
-        redact::begins_key(&format!("{KEY_BEGIN}{}", &title[..title.floor_char_boundary(60)]))
-    });
-    end.is_some_and(|at| !redact::begins_key(&text[..at]))
 }
