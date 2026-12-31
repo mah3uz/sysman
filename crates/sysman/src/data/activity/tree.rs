@@ -123,7 +123,7 @@ pub(super) fn build(path: &Path, subject: &Subject, ask: &Ask, shells: &HashSet<
         }
         let (t, pid, ppid): (i64, u32, u32) = (r.get(0)?, r.get(1)?, r.get(2)?);
         let (end, status): (Option<i64>, Option<i64>) = (r.get(3)?, r.get(4)?);
-        let lives_at = |slot: &&Slot| slot.end.is_none_or(|end| end + SLACK_US >= t);
+        let lives_at = |slot: &&Slot| slot.end.is_none_or(|end| end.saturating_add(SLACK_US) >= t);
         // the same process going on as another program
         let before = alive
             .get(&pid)

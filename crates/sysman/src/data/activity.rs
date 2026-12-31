@@ -5,6 +5,8 @@ mod hourly;
 mod programs;
 mod signins;
 mod subject;
+#[cfg(test)]
+mod tests;
 mod tree;
 
 use std::collections::BTreeMap;
