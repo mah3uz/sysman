@@ -109,8 +109,7 @@ pub(super) struct Begin {
     pub longest: Duration,
 }
 
-/// Stands between the agent and the screen, on a thread of its own: masks what comes, makes the cards, and holds what
-/// a yes would do, so that the screen has nothing to run but the number of a card.
+/// Holds what a yes would do, so that the screen has nothing to run but the number of a card.
 pub(super) fn serve(begin: Begin, news: &SyncSender<News>) {
     let gone = |notice| News::Ended(Some(notice), true, OwnFiles::default());
     if begin.needs_network && !(begin.online)() {

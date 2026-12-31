@@ -374,6 +374,15 @@ mod tests {
         fs::remove_file(scene.at("folder")).unwrap();
         fs::rename(scene.at("elsewhere"), scene.at("folder")).unwrap();
         assert_eq!(new.apply(), Err(MOVED), "another folder under the same name");
+
+        let new = Edit::prepare(&[scene.wanted("folder/new", None, "x", false)]).unwrap();
+        fs::rename(scene.at("folder"), scene.at("moved")).unwrap();
+        symlink("moved", scene.at("folder")).unwrap();
+        assert_eq!(
+            new.apply(),
+            Err(MOVED),
+            "the same folder, but not where it was shown to be"
+        );
         assert!(!scene.at("folder/new").exists());
     }
 

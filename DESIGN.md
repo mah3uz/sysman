@@ -1112,6 +1112,35 @@ account and no keys, and sends an agent nothing but what `Talk::say` is given.
 - **Quoted text** goes in through `Quote`: masked by `crates/redact`, each line
   marked, said to be data.
 
+`crates/sysman/src/data/assist/` stands between that and the screen, free of
+GPUI. `Assist` is a list of items to draw and takes a yes only as the number of
+a card.
+
+- **A card is drawn from what would be carried out.** `act.rs` reads the raw
+  arguments (`Ask::given`), never the escaped text or the title; an argument
+  that it does not know means that nobody can allow it. For a file sysman reads
+  itself what is there now. Characters that can't be seen are spelled out and
+  said to be there. A password is masked on a card only after the answer,
+  because a mask could hide a part of what runs.
+- **sysman carries out what was allowed, and the agent gets a no.** Its limit
+  can't be lifted, and a yes to it as well would do the thing twice.
+  `Talk::take` refuses the open question and answers `Event::Taken` at most once;
+  only that starts it. If the question was closed before, nothing runs. The
+  result goes to the agent in the next message. Only reading is left to the
+  agent itself.
+- **A command** runs under a keeper of its own with no new rights, no input, a
+  time limit and the way to the user's session, but without the system bus, over
+  which polkit would put up a password window; only a plain look with `systemctl`
+  has it. It starts in an empty folder unless the request names one. It is not
+  run when it uses a file that the agent can write, and such folders are not in
+  its `PATH`.
+- **A file** is swapped with the new one in one step and swapped back if what
+  came out is not what the card showed. A link on the way there ends it.
+- **Root** is for the user in a terminal. `rights.rs` goes by the words of the
+  command; what slips through has no way to more rights.
+- **When it ends**, the files in the agent's own folders that changed during the
+  talk are listed, since nothing holds what they start later.
+
 ## Record format (schema 3)
 
 Every record has `type` (`meta` or `sample`), `schema`, `t` (Unix seconds) and

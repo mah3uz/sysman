@@ -13,8 +13,7 @@ pub enum How {
     Deleted,
 }
 
-/// A file in the assistant's own folders that is not as it was before the talk. No limit holds what is started from it
-/// later. Another program, or the same assistant in a terminal, may have written it.
+/// A file in the assistant's own folders that is not as it was before the talk, whichever program wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub path: PathBuf,
@@ -38,6 +37,7 @@ type Mark = (i64, i64, u64, u64, u32);
 pub(super) struct List {
     files: BTreeMap<PathBuf, Mark>,
     cut: bool,
+    seen: usize,
 }
 
 /// Reads no contents.
@@ -51,11 +51,13 @@ pub(super) fn list(places: &[PathBuf]) -> List {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.is_dir() {
-            open.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
-        } else if list.files.len() == FILES {
+        list.seen += 1;
+        if list.seen > FILES {
             list.cut = true;
             return list;
+        }
+        if meta.is_dir() {
+            open.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
         } else {
             let mark = (meta.ctime(), meta.ctime_nsec(), meta.ino(), meta.size(), meta.mode());
             list.files.insert(path, mark);

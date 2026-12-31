@@ -94,6 +94,13 @@ pub fn choices() -> Vec<Choice> {
     agent::find().into_iter().map(Choice::of).collect()
 }
 
+pub fn none_found() -> Notice {
+    Notice::new(
+        "There is no assistant on this computer",
+        "sysman works without one. Once Claude, Codex, Gemini, OpenCode or goose is installed, sysman finds it by itself.",
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     /// All that was sent to the assistant, by the user or by sysman itself.
@@ -181,8 +188,7 @@ impl Meter {
 
 type Look = fn(&Start, &AtomicBool) -> Answer;
 
-/// A talk with the user's own assistant. Nothing here waits; call [`Assist::poll`] about ten times a second until
-/// [`Assist::over`]. Dropping it ends the assistant and all that was started for it.
+/// Nothing here waits: call [`Assist::poll`] about ten times a second until [`Assist::over`]. Dropping it ends all of it.
 pub struct Assist {
     pub name: String,
     state: State,
@@ -390,7 +396,7 @@ impl Assist {
         let cancel = Arc::new(AtomicBool::new(false));
         self.looking = Some(cancel.clone());
         let (about, look, teller) = (self.about.clone(), self.look, self.teller.clone());
-        thread::spawn(move || teller.send(News::Looked(Box::new(look(&about, &cancel)))));
+        thread::spawn(move || _ = teller.send(News::Looked(Box::new(look(&about, &cancel)))));
     }
 
     /// Ends the assistant and all that was started for it. How that went comes with [`State::Ended`].

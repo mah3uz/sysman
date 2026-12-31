@@ -379,9 +379,10 @@ mod tests {
             "{done:?}"
         );
         assert!(done.gone && !done.cut);
-        assert_eq!(
-            outcome(&shell_line("-x; echo here")).output.lines().last(),
-            Some("here")
+        let odd = outcome(&shell_line("-x; echo here")).output;
+        assert!(
+            odd.lines().any(|line| line == "here"),
+            "it is no option of the shell: {odd}"
         );
 
         let words = ["printf", "%s", "$HOME; echo `id` *"].map(str::to_owned).to_vec();

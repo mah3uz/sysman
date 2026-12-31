@@ -79,7 +79,7 @@ const LOOKS: &[&str] = &[
     "list-dependencies",
 ];
 const WITH_VALUE: &[&str] = &["-n", "-p", "-t", "-o"];
-const READERS: &[&str] = &["head", "tail", "grep", "wc", "sort", "echo", "true"];
+const READERS: &[&str] = &["head", "tail", "grep", "wc", "echo", "true"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rights {
@@ -90,8 +90,7 @@ pub(super) enum Rights {
     More,
 }
 
-/// Which rights a command takes, going by its words. A guess on the safe side: also a quoted `sudo` counts. What slips
-/// through runs without a way to more rights.
+/// A guess on the safe side, going by the words. What slips through runs without a way to more rights.
 pub(super) fn needed(text: &str) -> Rights {
     let parts = parts(text);
     let looks = |part: &Vec<String>| {
