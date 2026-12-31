@@ -1598,7 +1598,9 @@ A start of `sysman` that finds another one hands it its request and ends. `runni
   `data::cause`, which changes nothing and sends nothing, and an agent must stay behind a click there.
 - **Its text is another's.** `Text` cannot be built, or read from a message, without being cut to 64 KB and freed of
   control characters, terminal sequences and marks that reorder text. A unit has to be named like one, and the name of
-  a process is read by the program that shows it. Standard input is read only when it is not a terminal, for at most 60
+  a process is read by the program that shows it. An event is named by a known kind and a key of at most 200 bytes
+  without control characters, and is read from the history, read only; one that is not there gets a sentence. A time
+  for Logs is digits, from 2000 to 2100. Standard input is read only when it is not a terminal, for at most 60
   s; when standard error is no terminal either, 2 s without a first byte is enough, since a desktop may leave it open.
 
 **Focus.** On Wayland only a token from the program the user just used moves the focus. GPUI uses

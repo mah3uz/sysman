@@ -713,6 +713,9 @@ it unless the user sends it to an assistant. `data/cause.rs` finds the answer, o
 - *A link* from another screen fills in the question: a service, process,
   program, disk, network card, mount, the whole computer (`Subject::Computer`),
   the user's words (`Subject::Question`), or only a moment.
+- *From a notification*: its "Ask" button asks as "Ask about this" does for
+  that event, at the time of it. An event that is no longer recorded opens Ask
+  ready to type, with a sentence that says so.
 
 Below sysman's own answer, never before it, the user can go on with an assistant
 that is installed here ("Continue with …"). It is called "assistant", by its
