@@ -1,5 +1,6 @@
 mod details;
 mod foot;
+pub(crate) mod known;
 mod review;
 mod store;
 #[cfg(test)]
@@ -16,15 +17,14 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 pub(crate) use self::foot::foot;
-use self::store::{Look, Store, known, store};
+use self::store::{Look, Store, store};
 use crate::charts::format::bytes;
-use crate::data::free_space::{self, Group, Item, Part, Removal, Way, item_at, projects, totals};
+use crate::data::free_space::{self, Group, Item, Removal, Way, item_at, projects, totals};
 use crate::screens::disk_map::{modified_text, now_s};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -34,7 +34,8 @@ use crate::ui::widgets::meter::meter;
 use crate::ui::widgets::rows::{LIST_CONTEXT, ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::text::{body_said, caption_said, footnote_said, said};
+use crate::ui::widgets::tick::tick;
+use crate::ui::widgets::text::{body_said, footnote_said, said};
 use crate::ui::widgets::toolbar::{status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector, layout};
 
@@ -187,6 +188,7 @@ pub struct FreeSpace {
     details: Entity<Sidebar>,
     /// A folder another screen asked for, once the look is done.
     wanted: Option<PathBuf>,
+    unfocused: bool,
     rem: Pixels,
 }
 
@@ -214,6 +216,7 @@ impl FreeSpace {
             open: false,
             details,
             wanted: None,
+            unfocused: true,
             rem: px(16.),
         }
     }
@@ -479,8 +482,8 @@ impl FreeSpace {
         let sum = totals(mine()).all();
         let unknown = match mine().filter(|i| i.bytes.is_none()).count() {
             0 => String::new(),
-            1 => " and one not known".into(),
-            n => format!(" and {n} not known"),
+            1 => "and one not known".into(),
+            n => format!("and {n} not known"),
         };
         let line = div()
             .w_full()
@@ -509,14 +512,20 @@ impl FreeSpace {
                         .flex_row()
                         .items_baseline()
                         .gap(rem_px(3.))
+                        .text_size(t.caption)
+                        .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
-                        .child(caption_said("up to", cx))
+                        .id("sum")
+                        .role(Role::Label)
+                        .aria_label(format!("{}: {} {unknown}", of.name, up_to(sum)))
+                        .child(div().text_size(t.small_caption).child("up to"))
                         .child(
-                            footnote_said(bytes(sum as f64), cx)
+                            div()
                                 .text_color(t.text)
-                                .font_weight(t.weight_semibold),
+                                .font_weight(t.weight_semibold)
+                                .child(bytes(sum as f64)),
                         )
-                        .child(footnote_said(unknown, cx)),
+                        .when(!unknown.is_empty(), |d| d.child(unknown)),
                 )
             })
     }
@@ -655,10 +664,17 @@ impl FreeSpace {
             .flex()
             .flex_col()
             .gap(rem_px(1.))
-            .child(div().text_size(t.panel_title).truncate().child(name))
+            .child(
+                div()
+                    .text_size(t.panel_title)
+                    .line_height(rem_px(17.))
+                    .truncate()
+                    .child(name),
+            )
             .child(
                 div()
                     .text_size(t.caption)
+                    .line_height(rem_px(15.))
                     .text_color(t.text_secondary)
                     .truncate()
                     .child(says),
@@ -747,6 +763,7 @@ impl FreeSpace {
                     .gap(rem_px(5.))
                     .pt(rem_px(1.))
                     .text_size(t.caption)
+                    .line_height(rem_px(16.))
                     .text_color(ink)
                     .child(Icon::new(icon).size(rem_px(12.)).mt(rem_px(2.)).flex_shrink_0())
                     .child(div().min_w_0().child(text))
@@ -761,14 +778,13 @@ impl FreeSpace {
         let front = match boxed {
             true => {
                 let (this, id) = (cx.entity().downgrade(), id.to_owned());
-                Checkbox::new(gpui::SharedString::from(format!("tick-{id}")))
-                    .accessibility_label(format!("Tick {}", item.name))
-                    .tab_stop(false)
-                    .checked(on)
+                let name = gpui::SharedString::from(format!("tick-{id}"));
+                tick(name, format!("Tick {}", item.name), on, cx)
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         this.update(cx, |this, cx| this.toggle(&id, cx)).ok();
                     })
+                    .test_support()
                     .into_any_element()
             }
             false => div().into_any_element(),
@@ -840,6 +856,9 @@ impl Render for FreeSpace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.arrange(cx);
         self.find_wanted(cx);
+        if std::mem::take(&mut self.unfocused) {
+            self.keys.focus(window, cx);
+        }
         if std::mem::replace(&mut self.rem, window.rem_size()) != window.rem_size() {
             self.list.remeasure();
         }
@@ -894,9 +913,4 @@ impl Render for FreeSpace {
             .child(body)
             .child(foot)
     }
-}
-
-/// What this page knows of a folder that Disk Map shows, if it was looked at already.
-pub(crate) fn at<'a>(path: &Path, cx: &'a App) -> Option<(&'a Item, Part)> {
-    item_at(&known(cx)?.read(cx).items, path)
 }

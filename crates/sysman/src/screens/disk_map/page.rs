@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::Role;
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
     px, relative,
 };
@@ -21,6 +21,7 @@ use crate::charts::bubbles::{Bubbles, REST, Show, bubbles};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{DIR, FOLD, Kind, OTHER_FS, ROOT, Tree, UNREADABLE};
 use crate::screens::disk::item;
+use crate::screens::free_space::known::{self, Known};
 use crate::ui::context::find_in;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{Theme, rem_px, theme};
@@ -44,6 +45,9 @@ pub(super) struct Row {
     pub share: f32,
     pub end: Option<IconName>,
     pub counting: bool,
+    /// The place of a box, which only what can be cleared has.
+    pub front: Option<Option<AnyElement>>,
+    pub mark: Option<AnyElement>,
 }
 
 pub(super) fn marked(colour: Option<Hsla>, t: &Theme) -> Hsla {
@@ -66,9 +70,12 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(t.panel_title)
-                .child(of.name),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(rem_px(8.))
+                .child(div().min_w_0().truncate().text_size(t.panel_title).child(of.name))
+                .children(of.mark),
         )
         .child(
             div()
@@ -104,6 +111,7 @@ pub(super) fn row(index: usize, of: Row, selected: bool, pointed: bool, cx: &App
         .gap(rem_px(10.))
         .when(selected, |d| d.bg(t.row_selected))
         .when(pointed && !selected, |d| d.bg(t.card_hover))
+        .children(of.front.map(|front| div().w(rem_px(16.)).flex_shrink_0().children(front)))
         .child(
             Icon::new(of.icon)
                 .size(rem_px(16.))
@@ -323,10 +331,15 @@ impl DiskMap {
         let (chosen, pointed) = (self.chosen(), self.pointed);
         let count = level.rows(unfolded);
         let this = cx.entity().downgrade();
+        let clears = |item| known(&tree, item, cx).is_some_and(|k| k.ticks());
+        let boxes = (0..count).filter_map(|i| level.item(i)).any(clears);
         let build = move |range: Range<usize>, _: &mut Window, cx: &mut App| {
             let made = range.filter_map(|i| {
                 let item = level.item(i)?;
-                let look = look(&tree, learned.as_deref(), &level, item, unfolded);
+                let mut look = look(&tree, learned.as_deref(), &level, item, unfolded);
+                let known = known(&tree, item, cx);
+                look.front = boxes.then(|| known.as_ref().and_then(|k| k.tick(cx)));
+                look.mark = known.map(|k| k.mark(cx));
                 // pointing at the bubble of the rest means its row, also while the rows below it are in sight
                 let lit = pointed.is_some_and(|(_, p)| p == item);
                 let (on_row, on_end, on_hover) = (this.clone(), this.clone(), this.clone());
@@ -539,8 +552,12 @@ impl DiskMap {
             Some(why) => Some(why.trim_end_matches('.').to_string()),
             None => (!badges.is_empty()).then(|| badges.join(", ")),
         };
-        let place = item::place(shown, cx)
-            .children(note.map(|note| caption(note, cx).flex_shrink_0().text_color(t.text_tertiary)));
+        let known = known::at(&path, cx).filter(|_| !fold);
+        let place = match &known {
+            Some(known) => known.line(&path, cx),
+            None => item::place(shown, cx)
+                .children(note.map(|note| caption(note, cx).flex_shrink_0().text_color(t.text_tertiary))),
+        };
         let tint = tint(if dir { fills } else { Some(n.kind) });
         item::strip(cx)
             .child(
@@ -596,6 +613,14 @@ impl DiskMap {
     }
 }
 
+/// What the page that frees space knows of it.
+pub(super) fn known(tree: &Tree, item: Item, cx: &App) -> Option<Known> {
+    match item {
+        Item::Node(id) if !tree.node(id).is(FOLD) => known::at(&tree.path(id), cx),
+        _ => None,
+    }
+}
+
 fn path_of(tree: &Tree, id: u32) -> PathBuf {
     let n = tree.node(id);
     tree.path(if n.is(FOLD) { n.parent } else { id })
@@ -637,6 +662,8 @@ fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item, unfol
                     IconName::ChevronRight
                 }),
                 counting: false,
+                front: None,
+                mark: None,
             };
         }
     };
@@ -657,6 +684,8 @@ fn look(tree: &Tree, learned: Option<&Learned>, level: &Level, item: Item, unfol
         share: share(n.bytes),
         end: tree.openable(id).then_some(IconName::ChevronRight),
         counting: false,
+        front: None,
+        mark: None,
     }
 }
 

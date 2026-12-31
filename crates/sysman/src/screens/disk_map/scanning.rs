@@ -173,6 +173,8 @@ impl DiskMap {
                     colour: tint(Some(top.kind)),
                     name: top.name.clone().into(),
                     note: if top.done { "" } else { "counting" }.into(),
+                    front: None,
+                    mark: None,
                     size: size.into(),
                     share: top.bytes as f32 / total.max(1) as f32,
                     end: None,

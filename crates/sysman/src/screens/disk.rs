@@ -1825,6 +1825,9 @@ impl Render for Disk {
         {
             self.found = Some(find.read(cx).keep(cx));
         }
+        if view != View::FreeSpace {
+            self.free = None;
+        }
         // most samples change nothing on these two, and a map of a whole disk is not drawn again for them
         let whole = StyleRefinement::default().size_full();
         let body = match view {

@@ -137,6 +137,15 @@ impl Item {
         }
     }
 
+    /// Whether clearing something would help.
+    pub fn wants_space(&self) -> bool {
+        match &self.target {
+            Target::Alert(event) => event.alert.as_ref().is_some_and(|a| a.active && a.rule == "disk_space"),
+            Target::Mount(_) => self.kind == Kind::DiskFilling,
+            _ => false,
+        }
+    }
+
     pub fn screen(&self) -> (Tab, Link) {
         let logs = |query: String, at_us| {
             let subject = Some(context::Subject::LogQuery(query));

@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle, Size, StatefulInteractiveElement, Styled, Window,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, StyledText, Window,
     canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -189,16 +189,20 @@ fn does_icon(does: &Does, t: &Theme) -> AnyElement {
 
 fn step_row(step: &Step, cx: &App) -> Div {
     let t = theme(cx);
+    let text = format!("{} {}", step.promise(), step.text());
+    let strong = HighlightStyle {
+        color: Some(t.text),
+        font_weight: Some(t.weight_semibold),
+        ..HighlightStyle::default()
+    };
+    let strong = (!step.undo()).then_some((0..step.promise().len(), strong));
     let text = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap_x(rem_px(4.))
-        .child(
-            footnote_said(step.promise(), cx)
-                .when(!step.undo(), |d| d.text_color(t.text).font_weight(t.weight_semibold)),
-        )
-        .child(footnote_said(step.text(), cx).min_w_0());
+        .id(SharedString::from(format!("text-{}", step.id)))
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .text_size(t.caption)
+        .text_color(t.text_secondary)
+        .child(StyledText::new(text).with_highlights(strong));
     let mut lines = vec![text.into_any_element()];
     match step.command() {
         Some(line) => lines.push(mono(line, cx)),
@@ -581,6 +585,6 @@ impl Render for Review {
     }
 }
 
-pub(super) fn small(text: impl Into<gpui::SharedString>, cx: &App) -> Div {
+pub(super) fn small(text: impl Into<SharedString>, cx: &App) -> Div {
     caption_said(text, cx)
 }

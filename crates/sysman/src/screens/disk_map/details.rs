@@ -13,6 +13,7 @@ use super::kinds::kind_colour;
 use super::{DiskMap, Mode, compact, modified_text, now_s, share};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{self, DIR, FOLD, HARD_LINK, Kind, OTHER_FS, ROOT, SYMLINK, Tree, UNREADABLE};
+use crate::screens::free_space::known;
 use crate::ui::context::find_in;
 use crate::ui::shell::navigate;
 use crate::ui::theme::{rem_px, theme};
@@ -203,6 +204,10 @@ impl DiskMap {
             .when(!badges.is_empty(), |d| {
                 d.child(div().flex().flex_row().flex_wrap().gap(rem_px(5.)).children(badges))
             })
+            .children(known::at(&path, cx).filter(|_| !fold).map(|known| {
+                let line = known.line(&path, cx).flex_wrap();
+                line.children(known.tick(cx))
+            }))
             .when_some(note, |d, note| {
                 d.child(div().text_size(t.caption).text_color(t.text_secondary).child(note))
             })
