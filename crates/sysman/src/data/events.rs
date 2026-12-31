@@ -20,8 +20,11 @@ pub enum Kind {
     UncleanEnd,
     Oom,
     Alert,
+    /// A second account with UID 0, or a new SSH key.
+    AccountRisk,
     RestartLoop,
     UnitFailed,
+    Account,
     Packages,
     /// Read from the journal and the adapters' counters for the Network screen, never stored.
     LinkDrop,
@@ -41,6 +44,8 @@ impl Kind {
             "unit_failed" => Self::UnitFailed,
             "restart_loop" => Self::RestartLoop,
             "packages" => Self::Packages,
+            "account" if data["severity"] == "warning" => Self::AccountRisk,
+            "account" => Self::Account,
             "boot" => Self::Boot,
             "boot_end" if data["clean"].as_bool() == Some(false) => Self::UncleanEnd,
             "boot_end" => Self::Shutdown,
@@ -64,6 +69,7 @@ impl Kind {
             Self::RestartLoop => IconName::RefreshCw,
             Self::UnitFailed => IconName::CircleX,
             Self::Packages => IconName::Blocks,
+            Self::Account | Self::AccountRisk => IconName::UserCog,
             Self::LinkDrop => IconName::Unplug,
             Self::Boot => IconName::Play,
             Self::Shutdown | Self::Suspend | Self::Resume => IconName::Pause,
@@ -73,8 +79,13 @@ impl Kind {
     pub fn color(self, t: &Theme) -> Hsla {
         match self {
             Self::CriticalAlert | Self::Crash | Self::Oom => t.red,
-            Self::Alert | Self::UncleanEnd | Self::RestartLoop | Self::UnitFailed | Self::LinkDrop => t.orange,
-            Self::Packages => t.blue,
+            Self::Alert
+            | Self::AccountRisk
+            | Self::UncleanEnd
+            | Self::RestartLoop
+            | Self::UnitFailed
+            | Self::LinkDrop => t.orange,
+            Self::Account | Self::Packages => t.blue,
             _ => t.text_secondary,
         }
     }
@@ -110,6 +121,9 @@ impl Event {
 
     /// Where clicking it leads: a full disk where it can be cleared, the rest at its time.
     pub fn screen(&self) -> (Tab, Link) {
+        if matches!(self.kind, Kind::Account | Kind::AccountRisk) {
+            return (Tab::Logs, Link::about(Subject::Accounts, self.t_us()));
+        }
         let charted = |chart: &str| {
             let subject = Subject::Series(chart.into());
             (Tab::Explorer, Link::about(subject, self.t_us()))
@@ -131,6 +145,16 @@ pub fn between(history: &History, from: i64, to: i64) -> Result<Option<Vec<Event
         "SELECT t, kind, summary, data FROM events WHERE t >= ?1 AND t < ?2 ORDER BY t, kind",
         params![from, to],
     )
+}
+
+/// The data of each account or key change in `[from, to)`, with its time.
+pub fn account_changes(history: &History, from: i64, to: i64) -> Result<Vec<(i64, Value)>> {
+    let mut stmt = history
+        .conn()
+        .prepare_cached("SELECT t, data FROM events WHERE kind = 'account' AND t >= ?1 AND t < ?2 ORDER BY t")?;
+    let rows = stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    let parsed = |(t, data): (i64, String)| (t, serde_json::from_str(&data).unwrap_or(Value::Null));
+    Ok(rows.map(|row| row.map(parsed)).collect::<rusqlite::Result<_>>()?)
 }
 
 /// Alerts not yet ended, however long ago they fired.
@@ -334,6 +358,23 @@ mod tests {
         );
         assert_eq!(active.iter().map(|e| e.kind).collect::<Vec<_>>(), [Kind::Alert]);
         assert_eq!(ranged[2].screen().0, Tab::Logs);
+    }
+
+    #[test]
+    fn a_new_key_outranks_an_ordinary_account_change_and_both_open_the_accounts_view() {
+        let (_dir, h) = history(&format!(
+            r#"{}INSERT INTO events VALUES
+                (9, 'account', 'a', NULL, 'New account bo', '{{"severity":"normal"}}'),
+                (5, 'account', 'b', NULL, 'New SSH key for ana: x', '{{"severity":"warning"}}')"#,
+            schema::db::SCHEMA
+        ));
+        let events = between(&h, 0, 10).unwrap().unwrap();
+        let rows = worst(&events, &[], 2);
+        assert_eq!(titles(&rows), ["New SSH key for ana: x", "New account bo"]);
+        for row in rows {
+            let (tab, link) = row.screen();
+            assert_eq!((tab, link.subject), (Tab::Logs, Some(Subject::Accounts)));
+        }
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub enum Subject {
         instance: Option<(u32, u64)>,
         remote: String,
     },
+    /// The account and key changes around the link's time.
+    Accounts,
     /// For Help: the whole of it, or a question in the user's words.
     Computer,
     Question(String),
