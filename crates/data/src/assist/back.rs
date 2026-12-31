@@ -134,7 +134,7 @@ fn tidy(folder: &Path, new: u64) {
             .filter_map(|file| file.metadata().ok())
             .map(|m| m.len())
             .sum::<u64>();
-        if time != new && (bytes > KEPT_BYTES || time < new.saturating_sub(KEPT_US)) {
+        if bytes > KEPT_BYTES || time < new.saturating_sub(KEPT_US) {
             fs::remove_dir_all(path).ok();
         }
     }

@@ -508,7 +508,9 @@ impl Help {
                 (Some(IconName::Check), Tone::Quiet)
             }
             CardState::Changed(files, Some(_)) if !files.is_empty() => (Some(IconName::TriangleAlert), Tone::Warning),
-            CardState::Taking | CardState::Running(_) => (None, Tone::Quiet),
+            CardState::TakenBack(_, Some(_)) => (Some(IconName::TriangleAlert), Tone::Warning),
+            CardState::TakenBack(_, None) => (Some(IconName::Undo2), Tone::Quiet),
+            CardState::Taking | CardState::Running(_) | CardState::TakingBack => (None, Tone::Quiet),
             _ => (Some(IconName::X), Tone::Quiet),
         };
         let what = match &*card.what {
@@ -528,7 +530,15 @@ impl Help {
             CardState::Running(since) => format!("Running for {}", seconds(since.elapsed().as_secs())),
             _ => assist::answered(card).unwrap_or_default(),
         };
-        let runs = icon.is_none();
+        let runs = matches!(card.state, CardState::Taking | CardState::Running(_));
+        let back = card.can_take_back.then(|| {
+            button(("card-back", id), "Take back", cx)
+                .icon(Icon::new(IconName::Undo2))
+                .debug_selector(|| "card-back".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.assistant.update(cx, |a, cx| a.put_back(id, cx));
+                }))
+        });
         let open = !runs && self.is_opened(Open::Card(id));
         let end = if runs {
             button(("card-stop", id), "Stop", cx)
@@ -546,7 +556,7 @@ impl Help {
         if open {
             let when = match &card.state {
                 CardState::Done(done) if !matches!(done.end, End::NotStarted(_)) => When::Did,
-                CardState::Changed(_, None) => When::Did,
+                CardState::Changed(_, None) | CardState::TakingBack | CardState::TakenBack(..) => When::Did,
                 _ => When::Asked,
             };
             details = parts(&card.what, &card.way, when);
@@ -601,6 +611,7 @@ impl Help {
                             )
                             .child(footnote_said(text, cx)),
                     )
+                    .children(back.filter(|_| !runs))
                     .child(end),
             )
             .children(details.into_iter().map(|p| detail(p, cx)))
