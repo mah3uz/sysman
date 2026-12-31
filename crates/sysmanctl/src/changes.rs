@@ -6,10 +6,11 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde::Serialize;
 use sysman_data::cause::told;
-use sysman_data::changes::{Change, Changes, LeftOut};
+use sysman_data::changes::{Change, Changes, Kind, LeftOut, PackageChange, Subject};
+use sysman_data::events;
 use sysman_data::logs::time;
 
-use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, snake, word};
+use crate::common::{self, More, NotRead, Options, Report, outside, rfc3339, short, word};
 
 pub const HELP: &str = "sysmanctl changes [--since WHEN] [--limit N] [--json]
 What changed on this computer, newest first. WHEN: 2h, 3d, yesterday, tue, 2026-12-01,
@@ -71,6 +72,65 @@ fn weekday(word: &str) -> Option<Weekday> {
     days.into_iter().find_map(|(name, day)| named(name).then_some(day))
 }
 
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Package(PackageChange::Installed) => "package_installed",
+        Kind::Package(PackageChange::Removed) => "package_removed",
+        Kind::Package(PackageChange::Upgraded) => "package_upgraded",
+        Kind::Package(PackageChange::Downgraded) => "package_downgraded",
+        Kind::Package(PackageChange::Reinstalled) => "package_reinstalled",
+        Kind::Package(PackageChange::InstalledOrUpgraded) => "package_installed_or_upgraded",
+        Kind::Kernel => "kernel",
+        Kind::Firmware => "firmware",
+        Kind::FileWritten => "file_written",
+        Kind::FileMovedOrPermissions => "file_moved_or_permissions",
+        Kind::UnitEnabled => "unit_enabled",
+        Kind::UnitMasked => "unit_masked",
+        Kind::UnitLinkRemoved => "unit_link_removed",
+        Kind::BeganFailing => "began_failing",
+        Kind::StoppedFailing => "stopped_failing",
+        Kind::DeviceAdded => "device_added",
+        Kind::DeviceLost => "device_lost",
+        Kind::LinkSpeed => "link_speed",
+        Kind::LinkLost => "link_lost",
+        Kind::Event(events::Kind::CriticalAlert) => "event_critical_alert",
+        Kind::Event(events::Kind::Crash) => "event_crash",
+        Kind::Event(events::Kind::UncleanEnd) => "event_unclean_end",
+        Kind::Event(events::Kind::Oom) => "event_oom",
+        Kind::Event(events::Kind::Alert) => "event_alert",
+        Kind::Event(events::Kind::AccountRisk) => "event_account_risk",
+        Kind::Event(events::Kind::RestartLoop) => "event_restart_loop",
+        Kind::Event(events::Kind::UnitFailed) => "event_unit_failed",
+        Kind::Event(events::Kind::Port) => "event_port",
+        Kind::Event(events::Kind::Account) => "event_account",
+        Kind::Event(events::Kind::Packages) => "event_packages",
+        Kind::Event(events::Kind::LinkDrop) => "event_link_drop",
+        Kind::Event(events::Kind::Boot) => "event_boot",
+        Kind::Event(events::Kind::Shutdown) => "event_shutdown",
+        Kind::Event(events::Kind::Suspend) => "event_suspend",
+        Kind::Event(events::Kind::Resume) => "event_resume",
+        Kind::Event(events::Kind::Mark) => "event_mark",
+    }
+}
+
+fn subject_name(subject: Subject) -> &'static str {
+    match subject {
+        Subject::Packages => "packages",
+        Subject::Flatpak => "flatpak",
+        Subject::Snap => "snap",
+        Subject::Kernel => "kernel",
+        Subject::Devices => "devices",
+        Subject::Bluetooth => "bluetooth",
+        Subject::Displays => "displays",
+        Subject::SystemFiles => "system files",
+        Subject::UserFiles => "user files",
+        Subject::UnitLinks => "unit links",
+        Subject::SystemUnits => "system units",
+        Subject::UserUnits => "user units",
+        Subject::Events => "events",
+    }
+}
+
 fn entry(change: &Change, tz: &TimeZone) -> Entry {
     let others = match change.more {
         0 => String::new(),
@@ -79,7 +139,7 @@ fn entry(change: &Change, tz: &TimeZone) -> Entry {
     Entry {
         time: rfc3339(change.when.to_us, tz),
         by: change.when.to_us - change.when.from_us > SAME_MOMENT_US,
-        kind: snake(change.kind),
+        kind: kind_name(change.kind).into(),
         text: outside(&format!("{}{others}", change.says())),
     }
 }
@@ -124,10 +184,7 @@ fn data(read: &Changes, from_us: u64, limit: Option<usize>, command: &str, tz: &
     let mut not_read: Vec<NotRead> = read
         .checked
         .iter()
-        .filter_map(|c| {
-            let what = snake(c.subject).replace('_', " ");
-            Some(NotRead::new(&what, outside(c.unread.as_ref()?)))
-        })
+        .filter_map(|c| Some(NotRead::new(subject_name(c.subject), outside(c.unread.as_ref()?))))
         .collect();
     let (places, hidden) = left_out(&read.left_out, paths);
     not_read.extend(places);
