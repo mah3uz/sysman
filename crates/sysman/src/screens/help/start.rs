@@ -16,13 +16,14 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
+use crate::ui::widgets::answer::part_title;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::now::{checks, explained, reading, verdict};
-use crate::ui::widgets::panel::{caption_label, heading};
-use crate::ui::widgets::text::{footnote, said};
+use crate::ui::widgets::panel::heading;
+use crate::ui::widgets::text::{footnote_said, said};
 
 const FINDINGS: usize = 2;
 const NOTICED: usize = 4;
@@ -92,26 +93,18 @@ impl Help {
             )
             .child(self.field(cx));
         let lately = section()
-            .child(caption_label("Did it start not long ago?", cx))
+            .child(part_title("Did it start not long ago?", cx))
             .child(
                 self.lately("help-moment", IconName::Clock, "It just happened", cx, |this, cx| {
                     this.ask_link(&Link::at(now_us()), cx);
                 })
-                .child(
-                    footnote("", cx)
-                        .child(said("sysman looks at what was unusual in the last minutes."))
-                        .min_w_0(),
-                ),
+                .child(footnote_said("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
             )
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
                     this.ask(CHANGES, Question::Changes, None, cx);
                 })
-                .child(
-                    footnote("", cx)
-                        .child(said("Updates, settings, devices and services."))
-                        .min_w_0(),
-                ),
+                .child(footnote_said("Updates, settings, devices and services.", cx).min_w_0()),
             );
         column(cx)
             .py(rem_px(36.))
@@ -120,7 +113,7 @@ impl Help {
             .gap(rem_px(28.))
             .child(ask)
             .child(self.known(cx))
-            .child(section().child(caption_label("Often asked", cx)).child(self.often(cx)))
+            .child(section().child(part_title("Often asked", cx)).child(self.often(cx)))
             .child(lately)
     }
 

@@ -12,7 +12,7 @@ use crate::ui::views::View;
 use crate::ui::widgets::link_line::link_line;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::text::{footnote, said};
+use crate::ui::widgets::text::footnote_said;
 
 pub fn verdict(verdict: Verdict) -> (IconName, Tone, &'static str) {
     match verdict {
@@ -60,16 +60,15 @@ pub fn checks(now: &Now, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap(rem_px(4.))
-        .children(now.read().map(|read| footnote("", cx).child(said(read))))
+        .children(now.read().map(|read| footnote_said(read, cx)))
         .when(!unread.is_empty(), |d| {
             d.child(
-                footnote("", cx)
-                    .child(said("Not fully checked:"))
+                footnote_said("Not fully checked:", cx)
                     .text_color(t.text)
                     .font_weight(t.weight_semibold),
             )
         })
-        .children(unread.into_iter().map(|line| footnote("", cx).child(said(line))))
+        .children(unread.into_iter().map(|line| footnote_said(line, cx)))
 }
 
 pub fn reading(cx: &App) -> Div {
@@ -79,5 +78,5 @@ pub fn reading(cx: &App) -> Div {
         .items_center()
         .gap(rem_px(8.))
         .child(spinner(cx))
-        .child(footnote("", cx).child(said("Reading what needs attention…")))
+        .child(footnote_said("Reading what needs attention…", cx))
 }

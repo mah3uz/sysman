@@ -26,7 +26,7 @@ use crate::ui::widgets::inspector::{action, actions, fact, facts_card, outcome};
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
-use crate::ui::widgets::text::{body, caption, footnote, said};
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said};
 
 const FACT_LABEL: f32 = 130.;
 
@@ -48,7 +48,7 @@ fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
         .items_center()
         .gap(rem_px(8.))
         .child(spinner(cx))
-        .child(footnote("", cx).child(said(text)).min_w_0())
+        .child(footnote_said(text, cx).min_w_0())
 }
 
 fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
@@ -163,8 +163,8 @@ impl Help {
             .items_center()
             .gap(rem_px(8.))
             .child(Icon::new(icon).small().text_color(tone.colour(t)).flex_shrink_0())
-            .child(body("", cx).child(said(text)).min_w_0())
-            .children(sure.map(|sure| caption("", cx).child(said(sure)).flex_shrink_0()))
+            .child(body_said(text, cx).min_w_0())
+            .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
             .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0())
     }
 
@@ -231,9 +231,10 @@ impl Help {
     fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
         let tries: Vec<&Try> = c.tries.iter().filter(|t| !matches!(t, Try::Look { .. })).collect();
         let none = tries.is_empty().then(|| {
-            footnote("", cx).child(said(
+            footnote_said(
                 "sysman knows nothing safe to try here. Details has more to look at.",
-            ))
+                cx,
+            )
         });
         let rows = tries.into_iter().enumerate().map(|(n, t)| match t {
             Try::Act { action, says } => self.attempt(i, n, c, action, says, cx),
@@ -322,7 +323,7 @@ impl Help {
         let looked = (!answer.read.is_empty()).then(|| {
             let text = question::list(&answer.read);
             let text = text[..1].to_uppercase() + &text[1..] + ".";
-            part("What was looked at", cx).child(body("", cx).child(said(text)))
+            part("What was looked at", cx).child(body_said(text, cx))
         });
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
         let tries = match &answer.outcome {
@@ -351,7 +352,7 @@ impl Help {
         });
         frame(cx)
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
-            .when(!detail.is_empty(), |d| d.child(body("", cx).child(said(detail))))
+            .when(!detail.is_empty(), |d| d.child(body_said(detail, cx)))
             .children(bullets("What sysman sees", &answer.about, cx))
             .children(looked.filter(|_| done && !unknown))
             .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
@@ -380,8 +381,8 @@ impl Help {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(body("", cx).child(said(title)).font_weight(t.weight_medium))
-                    .child(footnote("", cx).child(said(note))),
+                    .child(body_said(title, cx).font_weight(t.weight_medium))
+                    .child(footnote_said(note, cx)),
             )
             .child(
                 button("help-again", "Check again", cx)

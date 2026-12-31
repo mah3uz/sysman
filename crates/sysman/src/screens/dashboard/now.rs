@@ -13,7 +13,7 @@ use crate::ui::widgets::button::button;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::now::{checks, explained, line, lines, reading, verdict};
 use crate::ui::widgets::popover::popover;
-use crate::ui::widgets::text::{footnote, said};
+use crate::ui::widgets::text::{footnote, footnote_said, said};
 
 const HEIGHT: f32 = 36.;
 const LINE: f32 = 24.;
@@ -99,7 +99,7 @@ pub fn strip(now: Option<&Now>, cx: &App) -> impl IntoElement + use<> {
         )
         .when(state == Verdict::Partly, |d| {
             let text = format!("{unread} of {} checks incomplete", now.checked.len());
-            d.child(footnote("", cx).child(said(text)).flex_shrink_0().pr(rem_px(INSET)))
+            d.child(footnote_said(text, cx).flex_shrink_0().pr(rem_px(INSET)))
         })
         .test_support()
 }

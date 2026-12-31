@@ -13,27 +13,51 @@ pub fn said(text: impl Into<SharedString>) -> Text {
     Text::new(id, text)
 }
 
+fn small(cx: &App) -> Div {
+    let t = theme(cx);
+    div().text_size(t.small_caption).text_color(t.text_secondary)
+}
+
+fn plain(cx: &App) -> Div {
+    let t = theme(cx);
+    div().text_size(t.caption).text_color(t.text_secondary)
+}
+
+fn sentence(cx: &App) -> Div {
+    div().text_size(theme(cx).panel_title)
+}
+
 /// A small secondary line under a chart or value.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .text_size(t.small_caption)
-        .text_color(t.text_secondary)
-        .child(text.into())
+    small(cx).child(text.into())
+}
+
+/// [`caption`] that a screen reader can reach.
+#[track_caller]
+pub fn caption_said(text: impl Into<SharedString>, cx: &App) -> Div {
+    small(cx).child(said(text))
 }
 
 /// Explanatory body text, one size up from a caption.
 pub fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
-    let t = theme(cx);
-    div()
-        .text_size(t.caption)
-        .text_color(t.text_secondary)
-        .child(text.into())
+    plain(cx).child(text.into())
+}
+
+/// [`footnote`] that a screen reader can reach.
+#[track_caller]
+pub fn footnote_said(text: impl Into<SharedString>, cx: &App) -> Div {
+    plain(cx).child(said(text))
 }
 
 /// A sentence to be read, not scanned.
 pub fn body(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_size(theme(cx).panel_title).child(text.into())
+    sentence(cx).child(text.into())
+}
+
+/// [`body`] that a screen reader can reach.
+#[track_caller]
+pub fn body_said(text: impl Into<SharedString>, cx: &App) -> Div {
+    sentence(cx).child(said(text))
 }
 
 pub fn mono(text: impl Into<SharedString>, cx: &App) -> Div {

@@ -10,7 +10,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::{tile, tinted};
 use crate::ui::widgets::inspector::{copyable, facts_card};
 use crate::ui::widgets::mark::Tone;
-use crate::ui::widgets::text::{body, caption, footnote, mono, said};
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said, mono, said};
 
 pub enum Change {
     Command(&'static str),
@@ -58,14 +58,14 @@ pub fn permission(
                     .flex()
                     .flex_col()
                     .gap(rem_px(3.))
-                    .child(caption("", cx).child(said(who)))
+                    .child(caption_said(who, cx))
                     .child(
                         div()
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .child(said(p.what)),
                     )
-                    .child(footnote("", cx).child(said(p.why))),
+                    .child(footnote_said(p.why, cx)),
             )
             .child(change(p, cx))
             .child(take_back(p, cx))
@@ -108,9 +108,10 @@ pub fn change(p: &Permission, cx: &App) -> Div {
                         .flex()
                         .flex_row()
                         .gap(rem_px(4.))
-                        .child(caption("", cx).child(said("What changes in")).flex_shrink_0())
+                        .child(caption_said("What changes in", cx).flex_shrink_0())
                         .child(
-                            mono("", cx)
+                            div()
+                                .font_family(t.mono.clone())
                                 .child(said(file))
                                 .text_size(t.small_caption)
                                 .min_w_0()
@@ -152,14 +153,9 @@ fn take_back(p: &Permission, cx: &App) -> Div {
                 .flex_shrink_0()
                 .mt(rem_px(3.)),
         )
-        .child(
-            body("", cx)
-                .child(said(text))
-                .min_w_0()
-                .when(p.take_back.is_err(), |d| {
-                    d.text_color(colour).font_weight(t.weight_medium)
-                }),
-        )
+        .child(body_said(text, cx).min_w_0().when(p.take_back.is_err(), |d| {
+            d.text_color(colour).font_weight(t.weight_medium)
+        }))
 }
 
 #[cfg(test)]

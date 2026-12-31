@@ -18,10 +18,12 @@ pub fn panel(
 ) -> Div {
     let title = title.into();
     let id = ElementId::Name(format!("expand-{title}").into());
+    // every panel's arrow has the same tooltip, which alone would not say which is which
+    let name = format!("Larger view of {title}");
     frame(cx).child(
         heading(icon, title, cx)
             .child(div().flex_1())
-            .child(expand(id, on_expand, cx)),
+            .child(expand(id, on_expand, cx).aria_label(name)),
     )
 }
 

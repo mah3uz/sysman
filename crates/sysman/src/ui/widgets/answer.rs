@@ -1,5 +1,6 @@
 use gpui::{
-    AnyElement, App, Div, Hsla, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use gpui_kit_assets::IconName;
 
@@ -9,7 +10,7 @@ use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
 use crate::ui::widgets::panel::caption_label;
 use crate::ui::widgets::rows::cell;
-use crate::ui::widgets::text::{body, footnote, mono, said};
+use crate::ui::widgets::text::{body_said, footnote_said, mono, said};
 
 /// What was found, in one sentence; callers add how sure that is.
 pub fn headline(icon: IconName, tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
@@ -31,7 +32,16 @@ pub fn headline(icon: IconName, tint: Hsla, text: impl Into<SharedString>, cx: &
 }
 
 pub fn part(label: &str, cx: &App) -> Div {
-    div().flex().flex_col().gap(rem_px(8.)).child(caption_label(label, cx))
+    div().flex().flex_col().gap(rem_px(8.)).child(part_title(label, cx))
+}
+
+/// A [`caption_label`] a screen reader can jump to.
+pub fn part_title(label: &str, cx: &App) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(label.to_owned()))
+        .role(Role::Heading)
+        .aria_label(label.to_owned())
+        .child(caption_label(label, cx))
 }
 
 pub fn bullet(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -41,7 +51,7 @@ pub fn bullet(text: impl Into<SharedString>, cx: &App) -> Div {
         .items_start()
         .gap(rem_px(9.))
         .child(dot(theme(cx).text_tertiary, 4.).mt(rem_px(8.)))
-        .child(body("", cx).min_w_0().child(said(text)))
+        .child(body_said(text, cx).min_w_0())
 }
 
 /// A thing to do or that was done and what it means; its button goes in at the end.
@@ -62,8 +72,8 @@ pub fn step(first: bool, title: impl Into<SharedString>, detail: impl Into<Share
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(body("", cx).child(said(title)).font_weight(t.weight_medium))
-                .when(!detail.is_empty(), |d| d.child(footnote("", cx).child(said(detail)))),
+                .child(body_said(title, cx).font_weight(t.weight_medium))
+                .when(!detail.is_empty(), |d| d.child(footnote_said(detail, cx))),
         )
 }
 
