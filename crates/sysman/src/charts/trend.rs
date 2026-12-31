@@ -1088,7 +1088,7 @@ pub(crate) fn dot(center: Point<Pixels>, r: Pixels, color: Hsla) -> gpui::PaintQ
 
 impl TrendChart {
     /// Each line in words: its newest reading, and the lowest and highest of the time shown.
-    fn sentence(&self) -> String {
+    pub fn sentence(&self) -> String {
         let lines = self.lines.iter().filter_map(|line| {
             let data = || self.visible(line);
             let now = data().last()?.avg;

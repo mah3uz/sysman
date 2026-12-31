@@ -1,3 +1,5 @@
+use crate::ui::widgets::ring::press;
+use gpui_base::TestSupportExt as _;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -564,8 +566,7 @@ impl Hardware {
 
     fn link(&self, id: impl Into<SharedString>, label: String, target: Item, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
-        div()
-            .id(gpui::ElementId::Name(id.into()))
+        press(div().id(gpui::ElementId::Name(id.into())), label.clone(), t.blue)
             .flex()
             .flex_row()
             .items_center()
@@ -577,6 +578,7 @@ impl Hardware {
             .child(label)
             .child(Icon::new(IconName::ChevronRight).xsmall())
             .on_click(cx.listener(move |this, _, _, cx| this.open_item(&target, cx)))
+            .test_support()
             .into_any_element()
     }
 

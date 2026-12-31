@@ -1,3 +1,4 @@
+use crate::ui::widgets::ring::press;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -833,14 +834,16 @@ impl Logs {
                     .child(column.label())
                     .children(arrow)
                     .when(sorts && column != Column::Chart, |d| {
-                        d.cursor_pointer().hover(|d| d.text_color(t.text)).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        let name = format!("Sort by {}", column.label());
+                        press(d, name, t.blue)
+                            .cursor_pointer()
+                            .hover(|d| d.text_color(t.text))
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.similar.sort = toggle_sort(this.similar.sort, column);
                                 this.similar.arrange();
                                 this.similar.list.scroll_to_item(0, ScrollStrategy::Top);
                                 cx.notify();
-                            },
-                        ))
+                            }))
                     })
             }))
     }

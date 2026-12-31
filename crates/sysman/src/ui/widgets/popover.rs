@@ -39,6 +39,9 @@ pub fn option(id: impl Into<ElementId>, highlighted: bool, cx: &App) -> Stateful
         .when(!highlighted, |d| d.hover(|d| d.bg(t.card_hover)))
 }
 
+/// Goes on a panel with things to press: the popover's own Enter and Space would only close it.
+pub const PRESSING: &str = "Pressing";
+
 /// The panel a toolbar or picker button opens.
 pub fn popover(id: impl Into<ElementId>, t: &Theme) -> Popover {
     surface(Popover::new(id), t).p(rem_px(14.))

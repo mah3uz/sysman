@@ -1,3 +1,4 @@
+use crate::ui::widgets::rows::menu_by_key;
 use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
@@ -293,7 +294,7 @@ impl Logs {
                     Some(span) => format!("{query} · {}", self.span_name(span)),
                     None => query,
                 };
-                item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx)
+                menu_by_key(item(format!("logs-saved-{i}"), IconName::ListFilter, name, active, cx))
                     .group("logs-saved")
                     .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(query.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.use_filter(&chosen, cx)))

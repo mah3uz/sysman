@@ -6,6 +6,7 @@ use crate::ui::keys_sheet;
 use crate::ui::settings;
 use crate::ui::shell::{self, Tab};
 use crate::ui::views;
+use crate::ui::widgets::popover;
 
 actions!(
     sysman,
@@ -193,6 +194,7 @@ pub fn install(cx: &mut App) {
         });
         KeyBinding::load(&b.keys, b.action, context, false, None, &gpui::DummyKeyboardMapper).expect("valid keys")
     }));
+    cx.bind_keys(["enter", "space"].map(|key| KeyBinding::new(key, gpui::NoAction, Some(popover::PRESSING))));
     cx.on_action(|_: &Find, cx| unless_dialog(cx, shell::find));
     cx.on_action(|_: &Search, cx| unless_dialog(cx, shell::search));
     cx.on_action(|_: &ShowKeys, cx| unless_dialog(cx, keys_sheet::open));

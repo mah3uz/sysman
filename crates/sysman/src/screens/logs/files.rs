@@ -1,3 +1,4 @@
+use crate::ui::widgets::rows::menu_by_key;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -560,7 +561,7 @@ impl Logs {
             }
         };
         let (menu, this) = (path.to_path_buf(), cx.entity().downgrade());
-        let row = row.group("logs-files-added").context_menu(move |m, _, _| {
+        let row = menu_by_key(row).group("logs-files-added").context_menu(move |m, _, _| {
             let (this, path) = (this.clone(), menu.clone());
             m.item(PopupMenuItem::new("Take off this list").on_click(move |_, _, cx| {
                 this.update(cx, |this, cx| this.remove_added(&path, cx)).ok();
