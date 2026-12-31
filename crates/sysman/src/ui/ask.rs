@@ -24,7 +24,6 @@ pub fn ask_about(subject: impl Into<Option<Subject>>, at_us: Option<u64>, cx: &m
     navigate(SCREEN, View::Main, link, cx);
 }
 
-/// A way that leads to an answer, for what also leads to other screens.
 pub fn way(link: Link) -> (Tab, Link) {
     (SCREEN, link)
 }
@@ -47,12 +46,10 @@ pub fn menu_item(subject: Subject, at_us: Option<u64>) -> PopupMenuItem {
         .on_click(move |_, _, cx| ask_about(subject.clone(), at_us, cx))
 }
 
-/// In an inspector's row of actions.
 pub fn action(id: impl Into<ElementId>, subject: Subject, at_us: Option<u64>) -> Button {
     inspector::action(id, ICON, LABEL).on_click(move |_, _, cx| ask_about(subject.clone(), at_us, cx))
 }
 
-/// For what has failed, where asking is the next thing to do.
 pub fn button(id: impl Into<ElementId>, subject: Subject, at_us: Option<u64>, cx: &App) -> Button {
     button::button(id, LABEL, cx)
         .xsmall()

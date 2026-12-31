@@ -345,7 +345,6 @@ pub fn enabled(state: &str) -> &str {
 }
 
 /// `.service` goes without saying, as it does for `systemctl`.
-/// What a question about it is about, and since when.
 pub fn asked_of(u: &Unit) -> (Subject, Option<u64>) {
     let (name, user) = (u.name.clone(), u.user);
     if u.active == "failed" {
