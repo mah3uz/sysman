@@ -2,7 +2,7 @@ mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,20 +50,42 @@ fn stop(mut collector: Collector) -> ExitStatus {
     collector.0.wait().unwrap()
 }
 
-/// A program with a name and arguments of its own, gone at once.
-fn run(dir: &Path, name: &str, args: &[&str]) {
+/// A program with a name and arguments of its own that runs until `end`; the kernel has told of its start.
+fn begin(dir: &Path, name: &str, args: &[&str]) -> Child {
     let program = dir.join(name);
     if !program.exists() {
-        std::fs::copy("/usr/bin/true", &program).unwrap();
+        std::fs::copy("/bin/sh", &program).unwrap();
     }
-    assert!(Command::new(program).args(args).status().unwrap().success());
+    let mut child = Command::new(program)
+        .args(["-c", "echo; read _; :"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "\n");
+    child
 }
 
-fn command_lines(home: &Path, name: &str) -> Vec<Option<String>> {
+fn end(mut child: Child) -> u32 {
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    child.id()
+}
+
+fn run(dir: &Path, name: &str, args: &[&str]) -> u32 {
+    end(begin(dir, name, args))
+}
+
+/// By PID, as every collector on this machine is told of the programs of all the others.
+fn command_lines(home: &Path, pid: u32) -> Vec<Option<String>> {
     let db = Connection::open(home.join("sysman/history.db")).unwrap();
-    let sql = "SELECT cmdline FROM execs JOIN programs ON id = program_id WHERE comm = ?1 ORDER BY t_us";
-    let mut read = db.prepare(sql).unwrap();
-    let rows = read.query_map([name], |r| r.get(0)).unwrap();
+    let mut read = db.prepare("SELECT cmdline FROM execs WHERE pid = ?1").unwrap();
+    let rows = read.query_map([pid], |r| r.get(0)).unwrap();
     rows.map(Result::unwrap).collect()
 }
 
@@ -84,12 +106,10 @@ fn a_stop_writes_what_is_held_and_no_password_is_ever_in_a_file() {
     let Some(collector) = recording(home.path(), "enabled = true") else {
         return;
     };
-    run(
-        bin.path(),
-        "stopone",
-        &["--password=hunter2secret", "--token", "abcsecret", "plainword"],
-    );
-    assert!(command_lines(home.path(), "stopone").is_empty(), "it is still held");
+    let secrets = ["--password=hunter2secret", "--token", "abcsecret", "plainword"];
+    let running = begin(bin.path(), "stopone", &secrets);
+    let gone = run(bin.path(), "stopone", &secrets);
+    assert!(command_lines(home.path(), running.id()).is_empty(), "it is still held");
     let begun = Instant::now();
     let ended = stop(collector);
     assert!(begun.elapsed() < Duration::from_secs(5), "a stop waits for no batch");
@@ -97,7 +117,12 @@ fn a_stop_writes_what_is_held_and_no_password_is_ever_in_a_file() {
         std::os::unix::process::ExitStatusExt::signal(&ended),
         Some(libc::SIGTERM)
     );
-    let lines = command_lines(home.path(), "stopone");
+    assert_eq!(
+        command_lines(home.path(), gone).len(),
+        1,
+        "one that ended is written by the stop"
+    );
+    let lines = command_lines(home.path(), end(running));
     let line = lines
         .first()
         .and_then(Option::as_deref)
@@ -106,21 +131,22 @@ fn a_stop_writes_what_is_held_and_no_password_is_ever_in_a_file() {
     assert!(!holds(home.path(), "hunter2secret") && !holds(home.path(), "abcsecret"));
 
     let again = recording(home.path(), "enabled = true").unwrap();
-    run(bin.path(), "stopone", &["second"]);
+    let second = run(bin.path(), "stopone", &["second"]);
     until("a batch is written without a stop", || {
-        command_lines(home.path(), "stopone").len() == 2
+        command_lines(home.path(), second).len() == 1
     });
-    let said = ask(home.path(), &json!({"cmd": "activity"}));
+    let mut said = Value::Null;
+    until("it says what the batch changed", || {
+        said = ask(home.path(), &json!({"cmd": "activity"}));
+        said["programs"]["rows"].as_u64() >= Some(3) && said["mode"].is_string()
+    });
     assert_eq!(
         (said["type"].as_str(), said["mode"].as_str()),
         (Some("activity"), Some("full")),
         "{said}"
     );
-    assert!(
-        said["programs"]["rows"].as_u64() >= Some(2) && said["programs"]["oldest"].is_i64(),
-        "{said}"
-    );
-    drop(again);
+    assert!(said["programs"]["oldest"].is_i64(), "{said}");
+    stop(again);
 
     let off = start(home.path());
     let said = ask(home.path(), &json!({"cmd": "activity"}));
@@ -130,15 +156,15 @@ fn a_stop_writes_what_is_held_and_no_password_is_ever_in_a_file() {
         "{said}"
     );
     assert!(
-        said["programs"]["rows"].as_u64() >= Some(2),
+        said["programs"]["rows"].as_u64() >= Some(3),
         "what is stored is still told: {said}"
     );
-    run(bin.path(), "stopone", &["third"]);
+    let third = run(bin.path(), "stopone", &["third"]);
     until("the rest goes on", || {
         ask(home.path(), &json!({"cmd": "latest"}))["cpu"].is_object()
     });
     stop(off);
-    assert_eq!(command_lines(home.path(), "stopone").len(), 2);
+    assert!(command_lines(home.path(), third).is_empty());
 }
 
 #[test]
@@ -147,15 +173,19 @@ fn told_so_it_stores_no_argument() {
     let Some(collector) = recording(home.path(), "enabled = true\ncommand_lines = false") else {
         return;
     };
-    run(bin.path(), "quietone", &["plainargument"]);
+    let quiet = run(bin.path(), "quietone", &["plainargument"]);
     stop(collector);
-    assert_eq!(command_lines(home.path(), "quietone"), [None]);
+    assert_eq!(command_lines(home.path(), quiet), [None]);
     assert!(!holds(home.path(), "plainargument"));
 }
 
 #[test]
 fn a_program_held_when_its_time_is_deleted_is_in_no_file_afterwards() {
     let (home, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (name, argument) = (
+        format!("gone{}", std::process::id()),
+        format!("marked{}", std::process::id()),
+    );
     let Some(collector) = recording(home.path(), "enabled = true") else {
         return;
     };
@@ -165,7 +195,7 @@ fn a_program_held_when_its_time_is_deleted_is_in_no_file_afterwards() {
     let program = bin.path().join("shortgone");
     std::fs::copy("/usr/bin/sleep", &program).unwrap();
     let mut long = Command::new(&program).arg("60").spawn().unwrap();
-    run(bin.path(), "goneone", &["markedargument"]);
+    let gone = run(bin.path(), &name, &[&argument]);
     let asked = ask(home.path(), &json!({"cmd": "delete", "kinds": ["processes"]}));
     assert_eq!(asked["state"], "deleting", "{asked}");
     until("the delete is done", || {
@@ -173,9 +203,9 @@ fn a_program_held_when_its_time_is_deleted_is_in_no_file_afterwards() {
     });
     long.kill().unwrap();
     long.wait().unwrap();
-    run(bin.path(), "shortlater", &[]);
-    until("it records on", || command_lines(home.path(), "shortlater").len() == 1);
+    let later = run(bin.path(), "shortlater", &[]);
+    until("it records on", || command_lines(home.path(), later).len() == 1);
     stop(collector);
-    assert!(command_lines(home.path(), "goneone").is_empty() && command_lines(home.path(), "shortgone").is_empty());
-    assert!(!holds(home.path(), "markedargument") && !holds(home.path(), "goneone"));
+    assert!(command_lines(home.path(), gone).is_empty() && command_lines(home.path(), long.id()).is_empty());
+    assert!(!holds(home.path(), &argument) && !holds(home.path(), &name));
 }
