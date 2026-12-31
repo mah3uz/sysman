@@ -1428,9 +1428,9 @@ a card.
     file. Of more than 100 KB the end of a log is sent, else the start, in whole
     lines, and its size says so. A value that stands on another line than its name
     is not recognised as a password.
-  - It goes as an embedded resource with the address `attachment:<name>`. Where the
-    agent takes none, or a picture goes along (Gemini CLI then drops the picture),
-    it goes as words between two lines with its own checksum.
+  - It goes as words between two lines with its own checksum, also where the agent
+    takes embedded files: an agent puts such a file between marks that a text can
+    hold itself, and what follows them would stand where the user's words do.
   - An agent that did not say it takes pictures gets none. If it fails on a message
     with files, `Assist::take_back` gives the message back. Files are kept in
     memory until their message is answered, 32 MB for a talk, and not on disk.

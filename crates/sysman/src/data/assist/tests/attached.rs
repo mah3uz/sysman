@@ -62,7 +62,7 @@ fn an_agent_without_eyes_is_told_nothing_and_the_message_stays_with_the_user() {
     back.remove_pictures();
     scene.assist.say_with("look", back).unwrap();
     scene.until(|a| idle(a) && a.items().len() > items + 1);
-    assert!(scene.said().contains("attachment:app.log"));
+    assert!(scene.said().contains("app.log"));
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_picture_that_the_agent_refuses_does_not_cost_the_message() {
     scene.until(|a| idle(a) && a.items().len() > items + 1);
     let said = scene.said();
     assert!(
-        said.contains("what is this?") && said.contains("attachment:app.log"),
+        said.contains("what is this?") && said.contains("app.log"),
         "{said}"
     );
     assert!(
