@@ -89,7 +89,7 @@ impl ProcessScanner {
                 continue;
             }
             // the process may exit between the listing and any of these reads
-            let Some(stat) = self.sys.read_opt(format!("/proc/{pid}/stat")) else {
+            let Some(stat) = self.sys.read_lossy(format!("/proc/{pid}/stat")) else {
                 continue;
             };
             let Ok((mut snap, start, ticks)) = self.parse_stat(&pid, &stat) else {
@@ -201,7 +201,7 @@ impl ProcessScanner {
             .ok()
             .map(|m| m.uid());
         let user = uid.map(|u| self.users.name(u).map_or_else(|| u.to_string(), str::to_owned));
-        let cmdline = self.sys.read_opt(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let cmdline = self.sys.read_lossy(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         // on the whole text: a value cut short may no longer be recognised
         let cmdline = if self.redact {
             journal::redact::args(&cmdline.split('\0').collect::<Vec<_>>())
@@ -476,6 +476,25 @@ mod tests {
         assert_eq!(row(&t, 5).comm, "Web (Content) x");
         assert_eq!(row(&t, 5).ppid, 1);
         assert_eq!(row(&t, 5).rss_bytes, 7 * s.page_size);
+    }
+
+    #[test]
+    fn a_program_cannot_hide_by_a_name_that_is_no_text() {
+        let f = Fixture::new();
+        let put = |pid: u32, line: &str| {
+            let bytes: Vec<u8> = line.bytes().map(|b| if b == b'!' { 0xff } else { b }).collect();
+            let dir = f.path().join(format!("proc/{pid}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("stat"), &bytes).unwrap();
+            std::fs::write(dir.join("cmdline"), b"\xfftool\0--fast\0").unwrap();
+        };
+        put(5, &stat(5, "!hidden", 1, 0, 1, 10, 7));
+        let mut s = scanner(&f);
+        s.scan().unwrap();
+        let mut t = s.scan().unwrap().unwrap();
+        s.fill_table(&mut t.rows);
+        assert_eq!(row(&t, 5).comm, "\u{fffd}hidden");
+        assert_eq!(row(&t, 5).cmdline, "\u{fffd}tool --fast");
     }
 
     #[test]

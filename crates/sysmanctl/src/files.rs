@@ -191,7 +191,8 @@ fn short(data: &mut Data, missed: &schema::open_files::Missed, others: Option<&s
         .extend(why.into_iter().map(|s| NotRead::new("open files", outside(&s.line))));
 }
 
-fn users(source: &dyn Source, typed: &str, limit: usize, data: &mut Data) -> bool {
+/// `alone`: programs outside a sandbox are not seen, and nothing else tells of them.
+fn users(source: &dyn Source, typed: &str, limit: usize, alone: bool, data: &mut Data) -> bool {
     data.mode = "path";
     let path = std::path::absolute(typed).unwrap_or_else(|_| PathBuf::from(typed));
     let users = match source.users(&path) {
@@ -223,7 +224,7 @@ fn users(source: &dyn Source, typed: &str, limit: usize, data: &mut Data) -> boo
         )
     });
     let count = found.len();
-    data.complete = open_files::whole_answer(&answer.missed, answer.total);
+    data.complete = !alone && open_files::whole_answer(&answer.missed, answer.total);
     data.summary = format!("{}.", open_files::headline(count, false, data.complete));
     data.more = common::cut(
         &mut found,
@@ -302,7 +303,7 @@ fn of_process(source: &dyn Source, pid: u32, limit: Option<usize>, data: &mut Da
     true
 }
 
-fn deleted(source: &dyn Source, limit: usize, data: &mut Data) -> bool {
+fn deleted(source: &dyn Source, limit: usize, alone: bool, data: &mut Data) -> bool {
     data.mode = "deleted";
     let found = match source.deleted() {
         Ok(found) => found,
@@ -313,7 +314,7 @@ fn deleted(source: &dyn Source, limit: usize, data: &mut Data) -> bool {
         }
     };
     let answer = found.answer;
-    data.complete = open_files::whole_answer(&answer.missed, answer.total);
+    data.complete = !alone && open_files::whole_answer(&answer.missed, answer.total);
     let (memory, mut files): (Vec<_>, Vec<_>) = answer.files.into_iter().partition(|f| f.memory);
     files.sort_by_key(|f| std::cmp::Reverse(f.held));
     data.deleted_bytes = Some(answer.bytes);
@@ -452,10 +453,11 @@ fn asked(options: &Options) -> Result<Asked<'_>, String> {
 
 fn report(source: &dyn Source, options: &Options, now_us: u64, tz: &TimeZone) -> Result<Report, String> {
     let mut data = Data::default();
+    let alone = options.here.own_processes;
     let answered = match asked(options)? {
-        Asked::Deleted => deleted(source, options.limit.unwrap_or(PROGRAMS), &mut data),
+        Asked::Deleted => deleted(source, options.limit.unwrap_or(PROGRAMS), alone, &mut data),
         Asked::Pid(pid) => of_process(source, pid, options.limit, &mut data),
-        Asked::Path(path) => users(source, path, options.limit.unwrap_or(PROGRAMS), &mut data),
+        Asked::Path(path) => users(source, path, options.limit.unwrap_or(PROGRAMS), alone, &mut data),
     };
     Ok(Report {
         answered,
@@ -654,6 +656,22 @@ mod tests {
             gone.starts_with("Deleted files that are still open take at least 8.6 MB."),
             "{gone}"
         );
+    }
+
+    #[test]
+    fn in_a_sandbox_no_answer_about_all_programs_is_whole() {
+        for words in [&["/mnt/my disk"][..], &[]] {
+            for own_processes in [false, true] {
+                let out = shown(&ALL, Format::Json, words, |o| {
+                    o.deleted = words.is_empty();
+                    o.here.own_processes = own_processes;
+                });
+                let json: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+                assert_eq!(json["complete"], !own_processes, "{json}");
+                let hedged = json["summary"].as_str().unwrap().to_lowercase().contains("at least");
+                assert_eq!(hedged, own_processes, "{json}");
+            }
+        }
     }
 
     #[test]

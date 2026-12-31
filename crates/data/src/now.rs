@@ -3,6 +3,7 @@ pub mod dev;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use journal::Entry;
@@ -12,6 +13,7 @@ use journal::findings::{Detector, Finding, FindingKind};
 use journal::reader::{Access, Fields, Filter, Seek};
 use schema::series::escape;
 
+use super::changes::run_within;
 use super::desktop::{Behind, Program, Who};
 use super::events::{self, Event, Kind as EventKind};
 use super::history::{Bucket, History, bucket_width, db_path};
@@ -19,7 +21,6 @@ use super::insights::{self, Severity};
 use super::logs;
 use super::pressure::Band;
 use super::units::{self, Listed};
-use super::why::{bus_within, get_all};
 
 const DAY_S: f64 = 86400.;
 const JOURNAL_WINDOW_S: u64 = 86400;
@@ -44,7 +45,16 @@ const RATE_DAYS: usize = 7;
 const FILLING_DAYS: usize = 4;
 const RECENT_DAYS: usize = 3;
 const RESIZE_TOLERANCE: f64 = 0.01;
-const CLOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const DISK_TIMEOUT: Duration = Duration::from_secs(2);
+/// The services that count as setting the clock, one list from each package that brings one.
+const TIME_SERVICE_LISTS: [&str; 4] = [
+    "/etc/systemd/ntp-units.d",
+    "/run/systemd/ntp-units.d",
+    "/usr/local/lib/systemd/ntp-units.d",
+    "/usr/lib/systemd/ntp-units.d",
+];
+/// The kernel's bound on the error of a clock that nothing has set for a long time.
+const CLOCK_ADRIFT_US: libc::c_long = 16_000_000;
 const TEXT_CHARS: usize = 200;
 const NAMES: usize = 3;
 pub const TIME_SERVICES: &str = "unit:systemd-timesyncd unit:chronyd unit:chrony unit:ntpd unit:ntpsec unit:openntpd";
@@ -662,6 +672,71 @@ pub fn watched(mountinfo: &str, removable: impl Fn(&str) -> bool) -> Vec<String>
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
+/// Of each mount in turn, or why it is not known.
+pub fn spaces(mounts: &[String]) -> Vec<std::io::Result<Space>> {
+    spaces_from("stat", mounts)
+}
+
+fn spaces_from(stat: &str, mounts: &[String]) -> Vec<std::io::Result<Space>> {
+    std::thread::scope(|all| {
+        let asked: Vec<_> = mounts.iter().map(|m| all.spawn(move || space(stat, m))).collect();
+        let failed = |_| Err(std::io::Error::other("it could not be asked"));
+        asked.into_iter().map(|a| a.join().unwrap_or_else(failed)).collect()
+    })
+}
+
+/// In a program of its own: one that waits for a disk which no longer answers cannot be ended, not even by a kill.
+fn space(stat: &str, mount: &str) -> std::io::Result<Space> {
+    let never = AtomicBool::new(false);
+    let ran = run_within(DISK_TIMEOUT, &never, stat, &["-f", "-c", "%S %b %f %a", "--", mount])?;
+    let numbers: Vec<u64> = ran.stdout.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    match numbers[..] {
+        [size, blocks, free, available] => Ok(Space {
+            total: blocks * size,
+            used: blocks.saturating_sub(free) * size,
+            available: available * size,
+        }),
+        _ => Err(std::io::Error::other("it could not be asked")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mounted {
+    pub file_system: String,
+    /// The mount that is watched for the disk this one is on.
+    pub watched: Option<String>,
+}
+
+/// `None` where nothing is mounted at `mount`.
+pub fn mounted(mount: &str) -> std::io::Result<Option<Mounted>> {
+    let bytes = std::fs::read("/proc/self/mountinfo")?;
+    Ok(mounted_in(&String::from_utf8_lossy(&bytes), mount, removable))
+}
+
+fn mounted_in(mountinfo: &str, mount: &str, removable: impl Fn(&str) -> bool) -> Option<Mounted> {
+    let of = |mount: &str| {
+        let lines = mountinfo.lines().rev();
+        lines.filter_map(|l| l.split_once(" - ")).find_map(|(before, after)| {
+            let mut before = before.split_whitespace().skip(2);
+            let (device, point) = (before.next()?, before.nth(1)?);
+            (unescape(point) == mount).then_some((device, after.split_whitespace().next()?))
+        })
+    };
+    let (device, file_system) = of(mount)?;
+    let same_disk = |w: &String| of(w).is_some_and(|w| w.0 == device);
+    Some(Mounted {
+        file_system: file_system.to_owned(),
+        watched: watched(mountinfo, removable).into_iter().find(same_disk),
+    })
+}
+
 fn below_media(mount: &str) -> bool {
     ["/media", "/run/media"].iter().any(|p| Path::new(mount).starts_with(p))
 }
@@ -709,9 +784,11 @@ pub fn load() -> Now {
         Err("sysmand has not recorded any history yet".into())
     };
     let failed = |e: anyhow::Error| format!("History unavailable: {e}");
+    let system_units = units::connect(false).and_then(|m| m.list_units());
     assess(Inputs {
         now,
-        system_units: units::connect(false).and_then(|m| m.list_units()),
+        clock: load_clock(&system_units),
+        system_units,
         user_units: units::connect(true).and_then(|m| m.list_units()),
         alerts: history
             .as_ref()
@@ -727,7 +804,6 @@ pub fn load() -> Now {
             .map_err(Clone::clone)
             .and_then(|h| load_disks(h, now as i64)),
         restart: restart_needed(Path::new("/")),
-        clock: load_clock(),
     })
 }
 
@@ -839,21 +915,49 @@ fn load_journal() -> Result<JournalRead, String> {
     })
 }
 
-fn load_clock() -> Result<Clock, String> {
-    const NAME: &str = "org.freedesktop.timedate1";
-    let bus = bus_within(true, CLOCK_TIMEOUT)?;
-    let props = get_all(&bus, NAME, "/org/freedesktop/timedate1", NAME)
-        .map_err(|e| format!("The time service did not answer ({e})"))?;
-    let flag = |key: &str| {
-        props
-            .get(key)
-            .and_then(|v| v.downcast_ref::<bool>().ok())
-            .ok_or_else(|| format!("The time service does not report {key}"))
+/// Asks the kernel and the service manager: the time service that knows both would be started by the question.
+fn load_clock(units: &Result<Vec<Listed>, String>) -> Result<Clock, String> {
+    let error_us = clock_error_us().ok_or("The kernel did not tell whether the clock is set")?;
+    clock(error_us, units, &time_services(&TIME_SERVICE_LISTS.map(Path::new)))
+}
+
+fn clock(error_us: libc::c_long, units: &Result<Vec<Listed>, String>, services: &[String]) -> Result<Clock, String> {
+    let synced = error_us < CLOCK_ADRIFT_US;
+    let on = |u: &Listed| services.contains(&u.name) && !["inactive", "failed"].contains(&u.active.as_str());
+    let ntp = match units {
+        Ok(units) => units.iter().any(on),
+        Err(_) if synced => false,
+        Err(why) => return Err(why.clone()),
     };
-    Ok(Clock {
-        ntp: flag("NTP")?,
-        synced: flag("NTPSynchronized")?,
-    })
+    Ok(Clock { ntp, synced })
+}
+
+fn time_services(lists: &[&Path]) -> Vec<String> {
+    let files = lists
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten();
+    let listed: String = files
+        .filter_map(|f| Some(std::fs::read_to_string(f.path()).ok()? + "\n"))
+        .collect();
+    let listed = listed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let known = TIME_SERVICES.split_whitespace().filter_map(|u| u.strip_prefix("unit:"));
+    listed
+        .map(str::to_owned)
+        .chain(known.map(|u| format!("{u}.service")))
+        .collect()
+}
+
+fn clock_error_us() -> Option<libc::c_long> {
+    let mut t = std::mem::MaybeUninit::<libc::timex>::zeroed();
+    // SAFETY: with `modes` zero nothing is set, and `t` is a valid place for the answer.
+    let state = unsafe { libc::adjtimex(t.as_mut_ptr()) };
+    // SAFETY: all of it is plain numbers, and it was zeroed.
+    (state >= 0).then(|| unsafe { t.assume_init() }.maxerror)
 }
 
 #[cfg(test)]

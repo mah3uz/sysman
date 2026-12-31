@@ -916,7 +916,7 @@ pub fn run() -> ExitCode {
     let server = Arc::new(Server {
         out: Mutex::new(Box::new(output)),
         open: Mutex::default(),
-        answer: crate::answer,
+        answer: crate::answer_in_time,
     });
     let ended = serve(server.clone(), BufReader::new(input));
     // an answer being written is let finish, unless nobody takes it

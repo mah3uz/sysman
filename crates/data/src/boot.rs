@@ -11,7 +11,7 @@ use journal::reader::{self, Access, Fields, Filter, Journal, Seek};
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedObjectPath;
 
-use super::why::{Props, bus_within, get_all};
+use super::why::{Props, bus_within, call, get_all};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -95,10 +95,7 @@ struct Bus(Connection);
 
 impl Bus {
     fn unit_path(&self, name: &str) -> Result<OwnedObjectPath, String> {
-        self.0
-            .call_method(Some(SYSTEMD), PATH, Some(MANAGER), "GetUnit", &(name,))
-            .and_then(|m| m.body().deserialize())
-            .map_err(|e| e.to_string())
+        call(&self.0, SYSTEMD, PATH, MANAGER, "GetUnit", &(name,)).map_err(|e| e.to_string())
     }
 }
 
@@ -120,11 +117,7 @@ impl System for Bus {
             String,
             OwnedObjectPath,
         );
-        let rows: Vec<Row> = self
-            .0
-            .call_method(Some(SYSTEMD), PATH, Some(MANAGER), "ListUnits", &())
-            .and_then(|m| m.body().deserialize())
-            .map_err(|e| e.to_string())?;
+        let rows: Vec<Row> = call(&self.0, SYSTEMD, PATH, MANAGER, "ListUnits", &()).map_err(|e| e.to_string())?;
         Ok(rows
             .iter()
             .filter_map(|r| get_all(&self.0, SYSTEMD, r.6.as_str(), UNIT).ok())

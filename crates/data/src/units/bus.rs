@@ -1,6 +1,6 @@
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use zbus::zvariant::OwnedObjectPath;
 
 use super::{Connect, Listed, Manager, ReadError, Signal, get, kind, which};
 use crate::format::sentence_case;
-use crate::why::{Props, binds_to, bus_within, get_all, holds_session};
+use crate::why::{Props, binds_to, bus_within, call, get_all, holds_session};
 
 /// Longer than a single property read needs: listing unit files reads the disk.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,13 +27,7 @@ pub(super) fn connect(user: bool) -> Connect {
         if !Path::new("/run/systemd/system").is_dir() {
             return Err("This system is not run by systemd.".into());
         }
-        // the method time limit does not cover the handshake with a bus that never answers
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || tx.send(bus_within(!user, TIMEOUT)));
-        let conn = rx
-            .recv_timeout(TIMEOUT)
-            .map_err(|_| format!("The {} bus did not answer.", which(!user)))?
-            .map_err(|e| format!("{}.", sentence_case(&e)))?;
+        let conn = bus_within(!user, TIMEOUT).map_err(|e| format!("{}.", sentence_case(&e)))?;
         Ok(Box::new(Bus { conn, user }) as Box<dyn Manager>)
     })
 }
@@ -56,13 +50,12 @@ impl Drop for Bus {
 }
 
 impl Bus {
-    fn manager<B>(&self, method: &str, body: &B) -> Result<Message, String>
+    fn manager<R, B>(&self, method: &str, body: &B) -> Result<R, String>
     where
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
         B: serde::Serialize + zbus::zvariant::DynamicType,
     {
-        self.conn
-            .call_method(Some(SYSTEMD), PATH, Some(MANAGER), method, body)
-            .map_err(|e| self.reason(&e.to_string()))
+        call(&self.conn, SYSTEMD, PATH, MANAGER, method, body).map_err(|e| self.reason(&e.to_string()))
     }
 
     fn reason(&self, error: &str) -> String {
@@ -109,7 +102,7 @@ impl Manager for Bus {
                 .spawn(move || forward(&conn, messages, &*sink))
                 .map_err(|e| e.to_string())?;
         }
-        self.manager("Subscribe", &()).map(|_| ())
+        self.manager("Subscribe", &())
     }
 
     fn list_units(&self) -> Result<Vec<Listed>, String> {
@@ -125,11 +118,7 @@ impl Manager for Bus {
             String,
             OwnedObjectPath,
         );
-        let rows: Vec<Row> = self
-            .manager("ListUnits", &())?
-            .body()
-            .deserialize()
-            .map_err(|e| self.reason(&e.to_string()))?;
+        let rows: Vec<Row> = self.manager("ListUnits", &())?;
         Ok(rows
             .into_iter()
             .map(|r| Listed {
@@ -143,10 +132,7 @@ impl Manager for Bus {
     }
 
     fn list_unit_files(&self) -> Result<Vec<(String, String)>, String> {
-        self.manager("ListUnitFiles", &())?
-            .body()
-            .deserialize()
-            .map_err(|e| self.reason(&e.to_string()))
+        self.manager("ListUnitFiles", &())
     }
 
     fn properties(&self, name: &str) -> Result<Props, ReadError> {

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::CString;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -217,7 +218,7 @@ fn own_processes() -> Vec<Process> {
     let pids = fs::read_dir("/proc").into_iter().flatten().flatten();
     pids.filter_map(|e| {
         let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-        let stat = fs::read_to_string(e.path().join("stat")).ok()?;
+        let stat = open_files::proc_text(Path::new("/proc"), pid, "stat").ok()?;
         let (head, tail) = stat.rsplit_once(')')?;
         let fields: Vec<&str> = tail.split_whitespace().collect();
         Some(Process {
@@ -494,19 +495,6 @@ pub fn parse_sinks(info: &str, list: &str) -> Option<DeviceFact> {
     Some(fact)
 }
 
-fn statvfs(mount: &str) -> Option<(u64, u64, u64)> {
-    let path = CString::new(mount).ok()?;
-    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
-    // SAFETY: `path` is NUL-terminated and `s` is a valid place for the result.
-    if unsafe { libc::statvfs(path.as_ptr(), s.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: statvfs returned 0, so it filled the structure, which was zeroed before.
-    let s = unsafe { s.assume_init() };
-    let size = s.f_frsize;
-    Some((s.f_blocks * size, (s.f_blocks - s.f_bfree) * size, s.f_bavail * size))
-}
-
 pub fn line_of(e: &Entry, me: u32) -> Option<Line> {
     let get = |k: &str| e.get(k);
     let own = get("_UID").and_then(|u| u.parse::<u32>().ok());
@@ -616,27 +604,30 @@ impl Machine for Live {
     }
 
     fn processes(&self) -> (Vec<ProcessFact>, Option<String>) {
-        let asked = socket_path()
-            .ok_or_else(|| "no session folder".to_owned())
-            .and_then(|p| process::table(&p).map_err(|e| e.to_string()));
-        let live = asked.is_ok();
+        let asked = socket_path().ok_or("is not running").and_then(|p| {
+            process::table(&p).map_err(|e| match e.downcast_ref().map(std::io::Error::kind) {
+                Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => "is not running",
+                _ => "did not answer",
+            })
+        });
+        let silent = asked.as_ref().err().copied();
         let rows = asked.map_or_else(|_| own_processes(), |t| t.rows);
         let programs = rows
             .iter()
             .filter(|p| p.pid != 2 && p.ppid != 2 && p.pid != std::process::id());
         let mut facts: Vec<ProcessFact> = programs.map(process_fact).collect();
-        if !live {
+        if silent.is_some() {
             facts.iter_mut().for_each(|p| p.cpu_pct = None);
         }
-        let unread = if !live {
-            Some("How much each program uses is not known: sysmand is not running")
+        let unread = if let Some(why) = silent {
+            Some(format!("How much each program uses is not known: sysmand {why}"))
         } else if facts.iter().all(|p| p.net_bps.is_none()) {
-            Some("What each program sends and receives is only known with the helper")
+            Some("What each program sends and receives is only known with the helper".into())
         } else {
             None
         };
         *self.table.lock().unwrap_or_else(PoisonError::into_inner) = rows;
-        (facts, unread.map(Into::into))
+        (facts, unread)
     }
 
     fn devices(&self) -> Read<Vec<DeviceFact>> {
@@ -666,18 +657,27 @@ impl Machine for Live {
         Ok(parse_sinks(&ask(&["info"])?, &ask(&["list", "sinks"])?))
     }
 
-    fn volumes(&self) -> Read<Vec<VolumeFact>> {
-        let mounts =
-            fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("Mounts could not be read ({e})"))?;
+    fn volumes(&self) -> (Vec<VolumeFact>, Option<String>) {
+        let mounts = match fs::read_to_string("/proc/self/mountinfo") {
+            Ok(mounts) => mounts,
+            Err(e) => return (Vec::new(), Some(format!("Mounts could not be read ({e})"))),
+        };
         let now = now_s();
         let recorded = history()
             .and_then(|h| now::load_disks(&h, now))
             .map(|d| d.volumes)
             .unwrap_or_default();
-        let mut out = Vec::new();
-        for mount in now::watched(&mounts, now::removable) {
-            let Some((total, used, available)) = statvfs(&mount).filter(|v| v.0 > 0) else {
-                continue;
+        let (mut out, mut unread) = (Vec::new(), Vec::new());
+        let watched = now::watched(&mounts, now::removable);
+        let spaces = now::spaces(&watched);
+        for (mount, space) in watched.into_iter().zip(spaces) {
+            let now::Space { total, used, available } = match space {
+                Ok(space) if space.total > 0 => space,
+                Ok(_) => continue,
+                Err(why) => {
+                    unread.push(format!("{mount}: {why}"));
+                    continue;
+                }
             };
             let mut volume = VolumeFact {
                 total,
@@ -698,7 +698,7 @@ impl Machine for Live {
             volume.mount = mount;
             out.push(volume);
         }
-        Ok(out)
+        (out, (!unread.is_empty()).then(|| unread.join("; ")))
     }
 
     fn measures(&self) -> (Vec<Measure>, Option<String>) {

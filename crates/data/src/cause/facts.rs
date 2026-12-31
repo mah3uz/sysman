@@ -241,7 +241,7 @@ pub trait Machine: Send + Sync {
     fn processes(&self) -> (Vec<ProcessFact>, Option<String>);
     fn devices(&self) -> Read<Vec<DeviceFact>>;
     fn sound_output(&self) -> Read<Option<DeviceFact>>;
-    fn volumes(&self) -> Read<Vec<VolumeFact>>;
+    fn volumes(&self) -> (Vec<VolumeFact>, Option<String>);
     fn measures(&self) -> (Vec<Measure>, Option<String>);
     fn usual_of_program(&self, name: &str, what: What) -> Read<Option<Usual>>;
     fn restart_needed(&self) -> Option<Vec<String>>;

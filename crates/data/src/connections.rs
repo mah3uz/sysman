@@ -3,10 +3,9 @@ use std::ffi::CStr;
 use std::io::{BufRead, BufReader, Write};
 use std::mem;
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use schema::connections::{Proto, Table};
 use schema::listeners::Listeners;
@@ -14,6 +13,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::logs::user_name;
+use crate::socket::Until;
 
 /// The daemon itself waits up to 3 s on the helper.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -41,7 +41,7 @@ pub struct Reading {
 
 #[derive(Default)]
 pub struct Client {
-    stream: Option<BufReader<UnixStream>>,
+    stream: Option<BufReader<Until>>,
     asked: u64,
     began: u64,
     commands: HashMap<(u32, u64), String>,
@@ -115,22 +115,23 @@ impl Client {
     }
 
     fn request<T: DeserializeOwned>(&mut self, path: &Path, cmd: &str) -> Result<T, Problem> {
-        let line = match self.exchange(cmd) {
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        let line = match self.exchange(cmd, deadline) {
             Some(line) => line,
             None => {
-                let stream = UnixStream::connect(path).map_err(|_| Problem::NoDaemon)?;
-                stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok();
+                let stream = Until::connect(path, deadline).map_err(|_| Problem::NoDaemon)?;
                 self.stream = Some(BufReader::new(stream));
                 (self.asked, self.began) = (0, 0);
-                self.exchange(cmd)
+                self.exchange(cmd, deadline)
                     .ok_or_else(|| Problem::Failed("The collector did not answer.".into()))?
             }
         };
         parse(&line)
     }
 
-    fn exchange(&mut self, cmd: &str) -> Option<String> {
+    fn exchange(&mut self, cmd: &str, deadline: Instant) -> Option<String> {
         let mut stream = self.stream.take()?;
+        stream.get_mut().deadline = deadline;
         let mut line = String::new();
         writeln!(stream.get_mut(), r#"{{"cmd":"{cmd}"}}"#).ok()?;
         (stream.read_line(&mut line).ok()? > 0).then(|| {

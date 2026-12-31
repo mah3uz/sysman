@@ -430,6 +430,20 @@ fn only_writable_fixed_disks_are_watched_once_per_device() {
 }
 
 #[test]
+fn every_mount_is_known_and_leads_to_the_watched_one_of_its_disk() {
+    let info = "20 1 0:30 /@ / rw - btrfs /dev/nvme0n1p2 rw\n\
+                21 20 0:30 /@home /home rw shared:3 - btrfs /dev/nvme0n1p2 rw\n\
+                22 20 0:40 / /run rw - tmpfs tmpfs rw\n\
+                23 20 0:50 / /srv/my\\040share rw - nfs4 server:/x rw\n";
+    let of = |mount| mounted_in(info, mount, |_| false).map(|m| (m.file_system, m.watched));
+    assert_eq!(of("/home"), Some(("btrfs".into(), Some("/".into()))));
+    assert_eq!(of("/"), Some(("btrfs".into(), Some("/".into()))));
+    assert_eq!(of("/run"), Some(("tmpfs".into(), None)));
+    assert_eq!(of("/srv/my share"), Some(("nfs4".into(), None)));
+    assert_eq!(of("/srv"), None);
+}
+
+#[test]
 fn an_unsynchronised_clock_counts_only_with_a_time_service_on() {
     let clock = |ntp, synced| {
         assess(Inputs {
@@ -446,6 +460,58 @@ fn an_unsynchronised_clock_counts_only_with_a_time_service_on() {
         unread(&other_service, Subject::Clock),
         None,
         "synchronised all the same"
+    );
+}
+
+#[test]
+fn a_disk_that_does_not_answer_is_named_while_the_others_are_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stat = dir.path().join("stat");
+    let script = "#!/bin/sh\ncase \"$5\" in /hangs*) exec sleep 60;; esac\necho 4096 100 40 30\n";
+    std::fs::write(&stat, script).unwrap();
+    std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let began = Instant::now();
+    let mounts = ["/hangs", "/", "/hangs/2", "/hangs/3", "/hangs/4", "/hangs/5"].map(str::to_owned);
+    let found = spaces_from(stat.to_str().unwrap(), &mounts);
+    assert!(began.elapsed() < DISK_TIMEOUT * 3, "all are asked at once");
+    let whole = Space {
+        total: 409_600,
+        used: 245_760,
+        available: 122_880,
+    };
+    assert_eq!(*found[1].as_ref().unwrap(), whole);
+    assert_eq!(found[0].as_ref().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    let real = spaces(&["/".into()]).remove(0).unwrap();
+    let asked = rustix::fs::statvfs("/").unwrap();
+    assert_eq!(real.total, asked.f_blocks * asked.f_frsize);
+}
+
+#[test]
+fn the_clock_is_judged_as_the_time_service_would_without_starting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("50-own.list"), "# a comment\n\nown-time.service\n").unwrap();
+    let services = time_services(&[dir.path(), &dir.path().join("none")]);
+    let unit = |name: &str, active: &str| Listed {
+        name: name.into(),
+        active: active.into(),
+        ..Listed::default()
+    };
+    let ntp = |name, active| clock(CLOCK_ADRIFT_US, &Ok(vec![unit(name, active)]), &services).unwrap();
+    let on = Clock {
+        ntp: true,
+        synced: false,
+    };
+    assert_eq!(ntp("own-time.service", "active"), on);
+    assert_eq!(ntp("chronyd.service", "activating"), on);
+    for (name, active) in [("chronyd.service", "inactive"), ("web.service", "active")] {
+        assert!(!ntp(name, active).ntp, "{name}");
+    }
+    let no_bus = Err("no bus".to_owned());
+    assert_eq!(clock(CLOCK_ADRIFT_US, &no_bus, &services), Err("no bus".into()));
+    assert!(
+        clock(1_000, &no_bus, &services).unwrap().synced,
+        "the kernel says so by itself"
     );
 }
 

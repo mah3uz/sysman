@@ -6,6 +6,9 @@ use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::task::Poll;
+use std::thread;
 use std::time::Duration;
 
 use schema::cgroups::cgroup_path;
@@ -13,6 +16,7 @@ use schema::processes::Process;
 
 use super::desktop::data_dirs;
 use super::history::{History, Origin, Proc};
+use crate::open_files::proc_text;
 use crate::units::restartable_unit;
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -471,31 +475,65 @@ fn bus(system: bool) -> Result<zbus::blocking::Connection, String> {
 }
 
 pub fn bus_within(system: bool, timeout: Duration) -> Result<zbus::blocking::Connection, String> {
-    let builder = if system {
-        zbus::blocking::connection::Builder::system()
-    } else {
-        zbus::blocking::connection::Builder::session()
+    let builder = move || {
+        if system {
+            zbus::blocking::connection::Builder::system()
+        } else {
+            zbus::blocking::connection::Builder::session()
+        }
     };
-    builder.and_then(|b| b.method_timeout(timeout).build()).map_err(|e| {
-        format!(
-            "the {} bus did not answer ({e})",
-            if system { "system" } else { "session" }
-        )
-    })
+    let bus = if system { "system" } else { "session" };
+    connect_within(builder, timeout).map_err(|why| format!("the {bus} bus did not answer{why}"))
+}
+
+fn connect_within(
+    builder: impl FnOnce() -> zbus::Result<zbus::blocking::connection::Builder<'static>> + Send + 'static,
+    timeout: Duration,
+) -> Result<zbus::blocking::Connection, String> {
+    // the method time limit does not cover the handshake with a bus that never answers
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || tx.send(builder().and_then(|b| b.method_timeout(timeout).build())));
+    match rx.recv_timeout(timeout) {
+        Ok(connected) => connected.map_err(|e| format!(" ({e})")),
+        Err(_) => Err(String::new()),
+    }
+}
+
+/// Asks only what runs already: reading must not start a service.
+pub(crate) fn call<R, B>(
+    bus: &zbus::blocking::Connection,
+    dest: &str,
+    path: &str,
+    iface: &str,
+    method: &str,
+    body: &B,
+) -> zbus::Result<R>
+where
+    R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let asked = async {
+        let proxy = zbus::Proxy::new(bus.inner(), dest, path, iface).await?;
+        let flags = zbus::proxy::MethodFlags::NoAutoStart.into();
+        let answer = proxy.call_with_flags(method, flags, body).await?;
+        answer.ok_or(zbus::Error::InvalidReply)
+    };
+    let Some(limit) = bus.inner().method_timeout() else {
+        return async_io::block_on(asked);
+    };
+    let (mut asked, mut late) = (std::pin::pin!(asked), async_io::Timer::after(limit));
+    async_io::block_on(std::future::poll_fn(|cx| match asked.as_mut().poll(cx) {
+        Poll::Pending => std::pin::Pin::new(&mut late)
+            .poll(cx)
+            .map(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into())),
+        answer => answer,
+    }))
 }
 
 pub(crate) type Props = HashMap<String, zbus::zvariant::OwnedValue>;
 
 pub(crate) fn get_all(bus: &zbus::blocking::Connection, dest: &str, path: &str, iface: &str) -> Result<Props, String> {
-    bus.call_method(
-        Some(dest),
-        path,
-        Some("org.freedesktop.DBus.Properties"),
-        "GetAll",
-        &(iface,),
-    )
-    .and_then(|m| m.body().deserialize::<Props>())
-    .map_err(|e| e.to_string())
+    call(bus, dest, path, "org.freedesktop.DBus.Properties", "GetAll", &(iface,)).map_err(|e| e.to_string())
 }
 
 pub(crate) fn take<T: TryFrom<zbus::zvariant::OwnedValue>>(props: &mut Props, key: &str) -> Option<T> {
@@ -510,9 +548,8 @@ pub(crate) fn object_path(
     method: &str,
     arg: &str,
 ) -> Result<String, String> {
-    bus.call_method(Some(dest), path, Some(iface), method, &(arg,))
-        .and_then(|m| m.body().deserialize::<zbus::zvariant::OwnedObjectPath>())
-        .map(|p| p.as_str().to_owned())
+    call(bus, dest, path, iface, method, &(arg,))
+        .map(|p: zbus::zvariant::OwnedObjectPath| p.as_str().to_owned())
         .map_err(|e| e.to_string())
 }
 
@@ -582,16 +619,15 @@ pub fn socket_unit(system: bool, port: u16) -> Result<Option<(String, Vec<String
     );
     const SYSTEMD: &str = "org.freedesktop.systemd1";
     let bus = bus(system)?;
-    let listed: Vec<Listed> = bus
-        .call_method(
-            Some(SYSTEMD),
-            "/org/freedesktop/systemd1",
-            Some("org.freedesktop.systemd1.Manager"),
-            "ListUnitsByPatterns",
-            &(Vec::<&str>::new(), vec!["*.socket"]),
-        )
-        .and_then(|m| m.body().deserialize())
-        .map_err(|e| e.to_string())?;
+    let listed: Vec<Listed> = call(
+        &bus,
+        SYSTEMD,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "ListUnitsByPatterns",
+        &(Vec::<&str>::new(), vec!["*.socket"]),
+    )
+    .map_err(|e| e.to_string())?;
     let units: Vec<(String, Vec<(String, String)>)> = listed
         .iter()
         .filter_map(|u| {
@@ -617,7 +653,7 @@ impl Probe for Live {
     }
 
     fn proc_file(&self, pid: u32, name: &str) -> io::Result<String> {
-        std::fs::read_to_string(self.proc_root.join(pid.to_string()).join(name))
+        proc_text(&self.proc_root, pid, name)
     }
 
     fn read(&self, path: &Path) -> io::Result<String> {
@@ -2494,5 +2530,47 @@ mod tests {
             "{:?}",
             w.cause
         );
+    }
+
+    fn pair() -> (zbus::blocking::connection::Builder<'static>, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (
+            zbus::blocking::connection::Builder::async_io_unix_stream(ours).p2p(),
+            theirs,
+        )
+    }
+
+    #[test]
+    fn a_bus_that_accepts_and_never_answers_is_given_up() {
+        let (builder, _silent) = pair();
+        let limit = Duration::from_millis(50);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(connect_within(|| Ok(builder), limit).err()));
+        let answer = rx.recv_timeout(Duration::from_secs(20)).expect("it hangs");
+        assert_eq!(answer, Some(String::new()));
+    }
+
+    #[test]
+    fn a_reading_asks_no_bus_to_start_a_service_and_does_not_wait_for_ever() {
+        let (builder, theirs) = pair();
+        let (listens, listening) = mpsc::channel();
+        let service = thread::spawn(move || {
+            let guid = zbus::Guid::generate();
+            let builder = zbus::blocking::connection::Builder::async_io_unix_stream(theirs);
+            let bus = builder.server(guid).unwrap().p2p().build().unwrap();
+            let mut calls = zbus::blocking::MessageIterator::from(&bus);
+            listens.send(()).unwrap();
+            let call = calls.next().unwrap().unwrap();
+            bus.reply(&call.header(), &Props::new()).unwrap();
+            let flags = call.primary_header().flags();
+            (flags.contains(zbus::message::Flags::NoAutoStart), calls)
+        });
+        let bus = connect_within(|| Ok(builder), Duration::from_secs(1)).unwrap();
+        listening.recv().unwrap();
+        let ask = || get_all(&bus, "org.example.Idle", "/x", "org.example.Idle");
+        assert_eq!(ask(), Ok(Props::new()));
+        let (told_not_to, _silent) = service.join().unwrap();
+        assert!(told_not_to, "the bus would start the service that is asked");
+        assert!(ask().is_err_and(|e| e.contains("timed out")));
     }
 }

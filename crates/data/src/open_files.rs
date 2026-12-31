@@ -3,7 +3,6 @@ use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,12 +174,18 @@ pub fn open_of(pid: u32, start_time: u64, cancel: &Cancel) -> Result<Found<Answe
     Ok(Found { answer, others: None })
 }
 
+/// A program can put bytes into its name and command line that are not text, and must not be hidden by them.
+pub fn proc_text(proc_root: &Path, pid: u32, file: &str) -> std::io::Result<String> {
+    let bytes = std::fs::read(proc_root.join(pid.to_string()).join(file))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn start_time(pid: u32) -> Option<u64> {
     started_at(ticks(pid)?)
 }
 
 fn ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = proc_text(Path::new("/proc"), pid, "stat").ok()?;
     // comm may contain spaces and parentheses, so fields are counted from the last ")"
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
@@ -341,7 +346,7 @@ fn run<T: Send + 'static>(cancel: &Cancel, work: impl FnOnce(Stop) -> T + Send +
 
 pub(super) fn ask<T: DeserializeOwned>(socket: &Path, request: &Request, cancel: &Cancel) -> Result<T, String> {
     let deadline = Instant::now() + HELPER_TIMEOUT;
-    let mut stream = UnixStream::connect(socket).map_err(|e| match e.kind() {
+    let mut stream = crate::socket::connect(socket, HELPER_TIMEOUT).map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => "The privileged helper is not running".to_string(),
         ErrorKind::PermissionDenied => "This user may not ask the privileged helper".to_string(),
         _ => format!("The privileged helper could not be reached: {e}"),

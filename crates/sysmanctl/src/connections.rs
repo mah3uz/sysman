@@ -3,7 +3,6 @@ use std::fmt::Write;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use jiff::tz::TimeZone;
@@ -11,9 +10,10 @@ use schema::connections::{Direction, Proto, Table};
 use schema::listeners::{Listeners, Protocol, reachable};
 use serde::Serialize;
 use sysman_data::connections::{Client, Problem, service};
+use sysman_data::socket::connect;
 
 use crate::common::{self, More, NotRead, Options, Report, outside, word};
-use crate::here::{REFUSED, UNITS_UNSEEN};
+use crate::here::{COLLECTOR_TAKES, REFUSED, UNITS_UNSEEN};
 
 pub const HELP: &str = "sysmanctl connections [WORDS] [--listening] [--limit N] [--json]
 Who talks to whom now, by program and unit. --listening: the open ports instead, and whether
@@ -66,9 +66,10 @@ fn unreachable_collector(socket: Option<&Path>) -> Option<&'static str> {
     let Some(socket) = socket else {
         return Some("XDG_RUNTIME_DIR is not set, so the collector's socket cannot be found");
     };
-    match UnixStream::connect(socket) {
+    match connect(socket, COLLECTOR_TAKES) {
         Ok(_) => None,
         Err(e) if e.kind() == ErrorKind::PermissionDenied => Some(REFUSED),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Some("the collector does not answer"),
         Err(_) => Some("the collector is not running"),
     }
 }
@@ -221,9 +222,9 @@ fn ports(
                 port: l.port,
                 service: service(proto, l.port),
                 reachable_from: if reachable(l.address) {
-                    "the network"
+                    "bound for the network"
                 } else {
-                    "this computer only"
+                    "bound for this computer only"
                 },
                 programs,
                 unit: serving.and_then(|h| unit(h.pid)).map(|u| outside(&u.0)),
@@ -349,7 +350,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "{} open ports.", total(list.len()));
         for p in list {
             let at = end(p.address, p.port, p.service);
-            let _ = write!(out, "{} {at}, from {}", p.protocol, p.reachable_from);
+            let _ = write!(out, "{} {at}, {}", p.protocol, p.reachable_from);
             if !p.programs.is_empty() {
                 let programs: Vec<String> = p.programs.iter().map(|n| quoted(n)).collect();
                 let _ = write!(out, ": {}", programs.join(" "));
@@ -504,12 +505,14 @@ mod tests {
     }
 
     #[test]
-    fn open_ports_say_who_can_reach_them_with_those_for_the_network_first() {
+    fn open_ports_say_what_they_are_bound_for_with_those_for_the_network_first() {
+        // a firewall may still close a port, so that the network reaches it is not known
         let port = |o: &mut Options| o.listening = true;
         let text = shown(listening(), Format::Text, port);
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[1].starts_with("tcp 0.0.0.0:8080") && lines[1].contains("from the network: \"systemd\" \"web\""),
+            lines[1].starts_with("tcp 0.0.0.0:8080")
+                && lines[1].contains(", bound for the network: \"systemd\" \"web\""),
             "{text}"
         );
         assert!(
@@ -517,7 +520,7 @@ mod tests {
             "who serves it, not process 1: {text}"
         );
         assert!(
-            lines[2].starts_with("tcp [::1]:631") && lines[2].contains("from this computer only"),
+            lines[2].starts_with("tcp [::1]:631") && lines[2].contains(", bound for this computer only"),
             "{text}"
         );
         let one = shown(listening(), Format::Text, |o| {

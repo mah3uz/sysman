@@ -438,12 +438,21 @@ fn add(options: &Options, given: Given, sources: &Sources) -> Result<Report, Str
             )
         };
         let (mut answer, mut thing) = ask(false);
-        if matches!(answer.outcome, Outcome::NotPresent(_)) {
+        let not_found = |a: &Answer| matches!(a.outcome, Outcome::NotPresent(_) | Outcome::NotRead(_));
+        if not_found(&answer) {
             let own = ask(true);
-            if !matches!(own.0.outcome, Outcome::NotPresent(_)) {
+            if !not_found(&own.0) {
                 (answer, thing) = own;
             } else {
-                unknown.push(NotRead::new(&name, "no service of this name was found"));
+                let absent = [&answer, &own.0]
+                    .iter()
+                    .all(|a| matches!(a.outcome, Outcome::NotPresent(_)));
+                let why = if absent {
+                    "no service of this name was found"
+                } else {
+                    "whether there is such a service could not be read"
+                };
+                unknown.push(NotRead::new(&name, why));
             }
         }
         things.push(thing);
@@ -706,8 +715,13 @@ mod tests {
             return Answer::default();
         };
         if !matches!(thing, Thing::Unit { user: true, name } if name == "pipewire.service") {
+            let unread = matches!(thing, Thing::Unit { user: true, name } if name == "unread.service");
             return Answer {
-                outcome: Outcome::NotPresent("pipewire".into()),
+                outcome: if unread {
+                    Outcome::NotRead("unread".into())
+                } else {
+                    Outcome::NotPresent("pipewire".into())
+                },
                 ..Answer::default()
             };
         }
@@ -841,6 +855,11 @@ mod tests {
         let text = said(&["add", "--title", "x", "--unit", "pipewier"]);
         assert!(
             text.contains("pipewier.service: no service of this name was found"),
+            "{text}"
+        );
+        let text = said(&["add", "--title", "x", "--unit", "unread"]);
+        assert!(
+            text.contains("unread.service: whether there is such a service could not be read"),
             "{text}"
         );
     }
