@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use jiff::tz::TimeZone;
 
+use crate::data::activity;
 use crate::data::logs::{Moment, Part, time, written};
 use crate::data::open_files::start_time;
 use crate::request::Text;
@@ -65,6 +66,8 @@ pub enum Subject {
     },
     /// The account and key changes around the link's time.
     Accounts,
+    /// What was recorded of one of these, on one time axis.
+    Activity(activity::Subject),
     /// For Ask: the whole of it, or a question in the user's words.
     Computer,
     Question(String),

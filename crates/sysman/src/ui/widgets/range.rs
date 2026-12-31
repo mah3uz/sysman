@@ -19,7 +19,7 @@ pub(crate) use exact::{Form, Typed, typed};
 pub use picker::{link_mark, range_picker};
 
 /// Narrower than this, a series read every few seconds shows too little to read.
-const LEAST_S: i64 = 60;
+pub const LEAST_S: i64 = 60;
 /// The collector writes what it holds every minute or two, so a read this long after an exact end is final.
 const SETTLED_S: i64 = 240;
 /// Pruning runs now and then, so a range of exactly the time kept is not short of it.
@@ -202,13 +202,14 @@ pub enum Scope {
     Hardware,
     Logs,
     Security,
+    Activity,
     Findings,
     Connections,
     Explorer,
 }
 
 impl Scope {
-    const ALL: [Scope; 16] = [
+    const ALL: [Scope; 17] = [
         Self::Dashboard,
         Self::Processes,
         Self::Process,
@@ -222,6 +223,7 @@ impl Scope {
         Self::Hardware,
         Self::Logs,
         Self::Security,
+        Self::Activity,
         Self::Findings,
         Self::Connections,
         Self::Explorer,
@@ -239,7 +241,7 @@ impl Scope {
             Self::Energy => Tab::Energy,
             Self::Hardware => Tab::Hardware,
             Self::Logs => Tab::Logs,
-            Self::Security => return (Tab::Logs, View::Security),
+            Self::Security | Self::Activity => return (Tab::Logs, View::Security),
             Self::Findings => return (Tab::Help, View::Findings),
             Self::Connections => return (Tab::Network, View::Connections),
             Self::Explorer => Tab::Explorer,
@@ -254,7 +256,7 @@ impl Scope {
     /// What it shows until a range is picked anywhere.
     fn first(self) -> Range {
         match self {
-            Self::Services => Range::H24,
+            Self::Services | Self::Activity => Range::H24,
             Self::Disk | Self::Findings | Self::Connections | Self::Explorer => Range::H1,
             Self::Security => Range::D7,
             _ => Range::M30,
@@ -407,9 +409,9 @@ pub fn leave_exact(tab: Tab, view: View, cx: &mut App) -> bool {
     if dropped(cx).is_some() {
         return true;
     }
-    // Logs and Security have presets that are exact times to the others, which Escape never took back there
+    // Logs and Security have presets that are exact times to the others, and Activity goes back by steps of its own
     let exact: Vec<Scope> = Scope::at(tab, view)
-        .filter(|&s| !matches!(s, Scope::Logs | Scope::Security) && !period(s, cx).live())
+        .filter(|&s| !matches!(s, Scope::Logs | Scope::Security | Scope::Activity) && !period(s, cx).live())
         .collect();
     for &scope in &exact {
         go_live(scope, cx);

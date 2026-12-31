@@ -92,6 +92,11 @@ pub fn user_name(uid: u32) -> Option<String> {
     user_by_id(uid).ok().flatten().map(|u| u.name)
 }
 
+/// Blocks while a directory server is asked.
+pub fn user_id(name: &str) -> Option<u32> {
+    user_named(name).ok().flatten().map(|u| u.uid)
+}
+
 /// Blocks while a directory server is asked, and an account it could not answer for counts as none.
 pub fn is_user(name: &str) -> bool {
     matches!(user_named(name), Ok(Some(_)))

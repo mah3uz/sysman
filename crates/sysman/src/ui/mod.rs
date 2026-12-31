@@ -5,6 +5,7 @@ use gpui::{AssetSource, Result, SharedString};
 pub mod actions;
 pub mod ask;
 pub mod context;
+pub mod did;
 pub mod keys_sheet;
 pub mod palette;
 pub mod places;
@@ -134,6 +135,7 @@ gpui_kit_assets::icon_assets!(
         FileCode,
         ScrollText,
         MessageCircleQuestionMark,
+        ChartGantt,
     ]
 );
 
