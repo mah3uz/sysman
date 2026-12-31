@@ -211,14 +211,21 @@ fn serve<P: Procs>(
 ) -> Option<Batch> {
     short_slice();
     let mut due = Instant::now() + BATCH_EVERY;
+    let mut stop_ns = None;
     loop {
         let asked = clock(libc::CLOCK_MONOTONIC);
         let fds = [stopped.as_raw_fd(), listener.fd.as_raw_fd()];
-        match poll(fds, due.saturating_duration_since(Instant::now())) {
-            Ok([true, _]) => break,
-            Ok([_, false]) => tracker.caught_up(asked),
+        let polled = poll(fds, due.saturating_duration_since(Instant::now()));
+        if let Ok([true, _]) = polled {
+            stop_ns.get_or_insert_with(|| clock(libc::CLOCK_MONOTONIC));
+        }
+        match polled {
+            Ok([true, false]) => break,
+            Ok([false, false]) => tracker.caught_up(asked),
             // an interrupted poll does not say that the queue is empty
             Ok(_) | Err(_) => match listener.recv() {
+                // or a busy system would never let it end
+                Ok(Some(event)) if stop_ns.is_some_and(|at| event.mono_ns > at) => break,
                 Ok(Some(event)) => tracker.handle(event),
                 Ok(None) => {}
                 Err(e) => {
@@ -2071,6 +2078,36 @@ mod tests {
         assert_eq!(rx.recv().unwrap().records.len(), 1);
         assert_eq!(rx.recv(), Err(RecvError), "the thread is gone");
         assert!(kernel.send(&exec(T0, 71)).is_err(), "the socket is gone");
+    }
+
+    #[test]
+    fn a_stop_reads_what_still_waits_and_nothing_later() {
+        let (l, kernel) = pair();
+        let (tx, rx) = sync_channel(QUEUE);
+        let (stop, stopped) = UnixStream::pair().unwrap();
+        let mut t = tracker();
+        for pid in [70, 71, 72] {
+            t.show(pid, "make");
+        }
+        kernel.send(&exec(T0, 70)).unwrap();
+        kernel.send(&exit(T0 + MS, 70, 0, 10)).unwrap();
+        kernel.send(&exec(T0 + MS, 71)).unwrap();
+        let later = clock(libc::CLOCK_MONOTONIC) + 3600 * SEC;
+        for ns in [later, later + 1] {
+            kernel.send(&exec(ns, 72)).unwrap();
+        }
+        drop(stop);
+        assert_eq!(serve(l, stopped, t, tx), None);
+        let told: Vec<_> = rx
+            .recv()
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| (r.pid, r.stage))
+            .collect();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(matches!(told[0], (70, Stage::Finished(_))), "{told:?}");
+        assert_eq!(told[1], (71, Stage::Running));
     }
 
     #[test]
