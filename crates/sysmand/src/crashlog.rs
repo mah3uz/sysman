@@ -229,7 +229,7 @@ fn open_ring(dir: &Path, bytes: u64) -> Result<File> {
 }
 
 /// Two writers would overwrite each other's samples.
-fn lock(file: &File, path: &Path) -> Result<()> {
+pub fn lock(file: &File, path: &Path) -> Result<()> {
     match file.try_lock() {
         Err(TryLockError::WouldBlock) => bail!("{} is in use; is another sysmand running?", path.display()),
         // some network filesystems have no locks

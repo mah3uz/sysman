@@ -277,6 +277,9 @@ only once it is gone, as each would otherwise change a page per process.
   its time is past everything stored, so none is counted twice.
 - **Checkpoints** run every 4,000 WAL pages (16 MB) rather than SQLite's 1,000,
   which writes about a seventh less; more pages save little beyond that.
+- **One collector** at a time: it locks `sysmand.lock` in the data folder before it
+  opens the database and until it ends, and a second one stops with a message.
+  `--once` and `--log` take no lock.
 
 ### Database
 
