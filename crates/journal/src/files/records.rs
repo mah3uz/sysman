@@ -10,6 +10,9 @@ use crate::redact;
 
 const HELD_LINES: usize = 2_000;
 const HELD_BYTES: usize = 1 << 20;
+const KEY_LINES: usize = 500;
+const KEY_END: &str = "-----END ";
+const HIDDEN: &str = "***";
 
 /// How an entry's time is known. All but the first two are estimates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,7 @@ pub struct Records {
     newest_anchor: Option<(u64, u64)>,
     held: Vec<Line>,
     open: Vec<Line>,
+    in_key: bool,
 }
 
 impl Records {
@@ -88,6 +92,7 @@ impl Records {
             newest_anchor: None,
             held: Vec::new(),
             open: Vec::new(),
+            in_key: false,
         }
     }
 
@@ -111,7 +116,9 @@ impl Records {
         if self.format.is_none() {
             self.learn(&lines);
         }
-        let groups = self.group(&lines);
+        let mut groups = self.group(&lines);
+        let in_key = maybe_in_key(&groups);
+        hide_keys(&mut groups, false);
         self.timed |= groups.iter().any(|g| g.parsed.stamp.is_some());
         let mut held = 0;
         if !start && !groups.is_empty() {
@@ -121,6 +128,7 @@ impl Records {
                 None if self.timed => groups.len(),
                 None => 1,
             };
+            let hold = hold.max(in_key);
             let from = groups.get(hold).map_or(lines.len(), |g| g.first);
             let bytes: usize = lines[..from].iter().map(|l| l.text.len()).sum();
             if from <= HELD_LINES && bytes <= HELD_BYTES {
@@ -128,8 +136,10 @@ impl Records {
                 self.held = lines.drain(..from).collect();
             }
         }
-        // the last one held gives its time to the lines after it that have none
-        self.place_back(groups).split_off(held)
+        // the last time held is that of the lines after it that have none; those before it are placed when they are given
+        let timed = groups[..held].iter().rposition(|g| g.parsed.stamp.is_some());
+        let from = timed.unwrap_or(held.saturating_sub(1));
+        self.place_back(groups.split_off(from)).split_off(held - from)
     }
 
     /// The last record is kept back until the next one, or a call without lines, shows that it is whole.
@@ -262,6 +272,7 @@ impl Records {
     }
 
     fn place_forward(&mut self, mut groups: Vec<Group>, now_us: u64) -> Vec<Record> {
+        self.in_key = hide_keys(&mut groups, self.in_key);
         let last = groups.iter().rev().find_map(|g| match g.parsed.stamp {
             Some(Stamp::Uptime(up)) => Some(up),
             _ => None,
@@ -347,6 +358,87 @@ impl Group {
             }
         }
     }
+}
+
+/// Whether a private key that began in an earlier entry ends in this one, and whether one begins that does not end.
+fn key_marks(text: &str) -> (bool, bool) {
+    let Some(first) = text.find(KEY_END) else {
+        return (false, redact::begins_key(text));
+    };
+    let is_key = redact::begins_key(&text[first..].replacen(KEY_END, "-----BEGIN ", 1));
+    let last = text.rfind(KEY_END).unwrap_or(first);
+    (
+        is_key && !redact::begins_key(&text[..first]),
+        redact::begins_key(&text[last..]),
+    )
+}
+
+fn is_key_text(text: &str) -> bool {
+    const HEADS: &[&str] = &[
+        "Proc-Type: ",
+        "DEK-Info: ",
+        "Version: ",
+        "Comment: ",
+        "Hash: ",
+        "Charset: ",
+    ];
+    let encoded = |b: u8| b.is_ascii_alphanumeric() || b"+/=".contains(&b);
+    text.lines()
+        .map(str::trim)
+        .all(|l| l.bytes().all(encoded) || HEADS.iter().any(|h| l.starts_with(h)))
+}
+
+fn key_run<'a>(groups: impl Iterator<Item = &'a Group>) -> usize {
+    groups
+        .take(KEY_LINES)
+        .take_while(|g| is_key_text(&g.parsed.message))
+        .count()
+}
+
+/// How many of the first entries are lines of a private key if one begins before them.
+fn maybe_in_key(groups: &[Group]) -> usize {
+    let marks = groups.iter().take(KEY_LINES).map(|g| key_marks(&g.parsed.message));
+    match marks.enumerate().find(|(_, (ends, begins))| *ends || *begins) {
+        Some((at, (true, _))) => at + 1,
+        _ => key_run(groups.iter()),
+    }
+}
+
+/// Where one end of a key is missing only what looks like one is hidden, or a message about a key would hide the log.
+fn hide_keys(groups: &mut [Group], mut inside: bool) -> bool {
+    let hide = |groups: &mut [Group]| groups.iter_mut().for_each(|g| g.parsed.message = HIDDEN.into());
+    let mut from = 0;
+    for at in 0..groups.len() {
+        let (ends, begins) = key_marks(&groups[at].parsed.message);
+        if !ends && !begins {
+            continue;
+        }
+        let (before, rest) = groups.split_at_mut(at);
+        let lines = &mut before[from..];
+        let whole = inside && ends && lines.len() < KEY_LINES;
+        if whole {
+            hide(lines);
+        } else {
+            let first = if inside { key_run(lines.iter()) } else { 0 };
+            let last = if ends { key_run(lines.iter().rev()) } else { 0 };
+            hide(&mut lines[..first]);
+            let last = lines.len() - last;
+            hide(&mut lines[last..]);
+        }
+        let message = &mut rest[0].parsed.message;
+        let end = message.find(KEY_END).filter(|_| ends).unwrap_or(0);
+        if end > 0 && (whole || is_key_text(&message[..end])) {
+            message.replace_range(..end, HIDDEN);
+        }
+        (inside, from) = (begins, at + 1);
+    }
+    let rest = &mut groups[from..];
+    if inside {
+        let run = key_run(rest.iter());
+        hide(&mut rest[..run]);
+        inside = run == rest.len();
+    }
+    inside
 }
 
 fn finish_if_block(g: &mut Group) {
