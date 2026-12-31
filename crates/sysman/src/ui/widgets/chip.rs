@@ -1,5 +1,5 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, ParentElement, SharedString, Stateful,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
@@ -7,6 +7,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::text::said;
 
 pub const HEIGHT: f32 = 20.;
 const MAX_WIDTH: f32 = 220.;
@@ -49,13 +50,13 @@ pub fn words(key: impl Into<SharedString>, value: impl Into<SharedString>, cx: &
         .flex()
         .flex_row()
         .gap(rem_px(4.))
-        .child(div().flex_shrink_0().text_color(t.text_secondary).child(key.into()))
+        .child(div().flex_shrink_0().text_color(t.text_secondary).child(said(key)))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .font_weight(t.weight_medium)
-                .child(value.into()),
+                .child(said(value)),
         )
 }
 
@@ -64,6 +65,8 @@ pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>,
     let tooltip = tooltip.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(tooltip.clone())
         .flex_shrink_0()
         .p(rem_px(2.))
         .rounded(rem_px(3.))

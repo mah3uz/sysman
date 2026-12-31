@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Decorations, Entity, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, SharedString,
+    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Rems, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowControlArea, div,
     prelude::FluentBuilder, px,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, SelectAll};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -18,6 +19,7 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 use serde::{Deserialize, Serialize};
 
+use crate::ui::widgets::button::named;
 use crate::charts::format::TempUnit;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Event, Live};
@@ -766,9 +768,8 @@ impl Shell {
         let t = theme(cx);
         let rem = window.rem_size();
         let compact = strip_width(window, t) > window.viewport_size().width - SIDE_WIDTH.to_pixels(rem) * 2.;
-        let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t)
-            .w(CONTROL_HEIGHT)
-            .tooltip("Settings")
+        let gear = pill(Button::new("settings").ghost().icon(Icon::new(IconName::Settings)), t).w(CONTROL_HEIGHT);
+        let gear = named(gear, "Settings")
             .on_click(|_, _, cx| settings::open(cx));
         let setting = self.drag;
         let drag = move |id: &'static str| {
@@ -793,10 +794,9 @@ impl Shell {
                 })
         };
         let way = |id: &'static str, icon, tooltip: &'static str, direction| {
-            pill(Button::new(id).ghost().icon(Icon::new(icon)), t)
+            named(pill(Button::new(id).ghost().icon(Icon::new(icon)), t), tooltip)
                 .w(CONTROL_HEIGHT)
                 .disabled(!self.places.has(direction))
-                .tooltip(tooltip)
                 .on_click(move |_, _, cx| step(direction, cx))
         };
         let ways = title_controls("title-ways")
@@ -846,6 +846,9 @@ impl Shell {
         let active = Tab::ALL.iter().position(|&tab| tab == self.tab).unwrap_or(0);
         hairline(
             div()
+                .id("tabs")
+                .role(Role::TabList)
+                .aria_label("Screens")
                 .flex()
                 .flex_row()
                 .items_center()
@@ -870,6 +873,9 @@ impl Shell {
                 .child(
                     div()
                         .id(("tab", i))
+                        .role(Role::Tab)
+                        .aria_label(tab.label())
+                        .aria_selected(selected)
                         .h(rem_px(30.))
                         .min_w(if compact { rem_px(38.) } else { TAB_MIN_WIDTH })
                         .px(if compact { rem_px(11.) } else { TAB_PADDING_X })
@@ -894,7 +900,8 @@ impl Shell {
                         })
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             shell.show(tab, views::current(tab, cx), &Link::default(), cx)
-                        })),
+                        }))
+                        .test_support(),
                 )
         }))
     }
@@ -913,6 +920,7 @@ impl Shell {
             t,
         )
         .px(rem_px(12.))
+        .accessibility_label(format!("Redraw interval: {}", current.label()))
         .tooltip("Redraw interval")
         .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
             for choice in Refresh::CHOICES {

@@ -1,4 +1,7 @@
-use gpui::{App, Div, Hsla, InteractiveElement, ParentElement, SharedString, Stateful, Styled, div};
+use gpui::{
+    App, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, div,
+};
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -16,13 +19,16 @@ pub fn metric_card(
     cx: &App,
 ) -> Stateful<Div> {
     let t = theme(cx);
+    let value = value.into();
     card(id, label, color, cx)
+        .role(Role::Button)
+        .aria_label(format!("{label}: {value}"))
         .child(
             div()
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .child(value.into()),
+                .child(value),
         )
         .child(spark)
 }

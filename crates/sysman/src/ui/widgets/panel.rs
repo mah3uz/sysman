@@ -1,5 +1,5 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::tooltip::Tooltip;
@@ -32,14 +32,17 @@ pub fn expand(
 ) -> Stateful<Div> {
     let t = theme(cx);
     let hover = (t.card_hover, t.text);
+    const OPENS: &str = "Opens a larger view with statistics and explanations";
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(OPENS)
         .p(rem_px(3.))
         .rounded(rem_px(4.))
         .text_color(t.text_tertiary)
         .hover(move |d| d.bg(hover.0).text_color(hover.1))
         .child(Icon::new(IconName::Maximize2).xsmall())
-        .tooltip(|window, cx| Tooltip::new("Opens a larger view with statistics and explanations").build(window, cx))
+        .tooltip(|window, cx| Tooltip::new(OPENS).build(window, cx))
         .on_click(on_click)
 }
 

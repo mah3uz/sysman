@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use gpui_component::{Icon, Sizable};
@@ -26,7 +26,7 @@ use crate::ui::widgets::inspector::{action, actions, fact, facts_card, outcome};
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
-use crate::ui::widgets::text::{body, caption, footnote};
+use crate::ui::widgets::text::{body, caption, footnote, said};
 
 const FACT_LABEL: f32 = 130.;
 
@@ -35,7 +35,10 @@ fn stack() -> Div {
 }
 
 fn bullets(label: &str, lines: &[String], cx: &App) -> Option<Div> {
-    (!lines.is_empty()).then(|| part(label, cx).children(lines.iter().map(|line| bullet(line.clone(), cx))))
+    let lines_of = || lines.iter().enumerate();
+    // an id of its own keeps two lines with the same words apart
+    (!lines.is_empty())
+        .then(|| part(label, cx).children(lines_of().map(|(n, line)| bullet(line.clone(), cx).id(("bullet", n)))))
 }
 
 fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -45,7 +48,7 @@ fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
         .items_center()
         .gap(rem_px(8.))
         .child(spinner(cx))
-        .child(footnote(text, cx).min_w_0())
+        .child(footnote("", cx).child(said(text)).min_w_0())
 }
 
 fn command_row(first: bool, says: &str, text: &str, cx: &App) -> Div {
@@ -160,8 +163,8 @@ impl Help {
             .items_center()
             .gap(rem_px(8.))
             .child(Icon::new(icon).small().text_color(tone.colour(t)).flex_shrink_0())
-            .child(body(text, cx).min_w_0())
-            .children(sure.map(|sure| caption(sure, cx).flex_shrink_0()))
+            .child(body("", cx).child(said(text)).min_w_0())
+            .children(sure.map(|sure| caption("", cx).child(said(sure)).flex_shrink_0()))
             .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0())
     }
 
@@ -198,7 +201,13 @@ impl Help {
             sure += ", so far";
         }
         let head = headline(question::icon(&c.thing), tone.colour(t), c.sentence.clone(), cx)
-            .child(badge(sure, t.text_secondary, cx).flex_shrink_0());
+            .child(
+                badge(sure.clone(), t.text_secondary, cx)
+                    .id(("sure", n))
+                    .role(Role::Label)
+                    .aria_value(format!("How sure: {sure}"))
+                    .flex_shrink_0(),
+            );
         let card = frame(cx).child(head);
         let card = if n > 0 {
             let (open, line) = self.fold(i, "Why, and what to try", Fold::Cause(c.thing.clone()), cx);
@@ -223,10 +232,7 @@ impl Help {
     fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
         let tries: Vec<&Try> = c.tries.iter().filter(|t| !matches!(t, Try::Look { .. })).collect();
         let none = tries.is_empty().then(|| {
-            footnote(
-                "sysman knows nothing safe to try here. Details has more to look at.",
-                cx,
-            )
+            footnote("", cx).child(said("sysman knows nothing safe to try here. Details has more to look at."))
         });
         let rows = tries.into_iter().enumerate().map(|(n, t)| match t {
             Try::Act { action, says } => self.attempt(i, n, c, action, says, cx),
@@ -315,7 +321,7 @@ impl Help {
         let looked = (!answer.read.is_empty()).then(|| {
             let text = question::list(&answer.read);
             let text = text[..1].to_uppercase() + &text[1..] + ".";
-            part("What was looked at", cx).child(body(text, cx))
+            part("What was looked at", cx).child(body("", cx).child(said(text)))
         });
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
         let tries = match &answer.outcome {
@@ -333,6 +339,8 @@ impl Help {
                         let (tab, link) = screen(&l.thing, &l.label);
                         fact(l.label.clone(), l.state.clone(), FACT_LABEL * 2., cx)
                             .id(("help-looked", n))
+                            .role(Role::Button)
+                            .aria_label(format!("{}: {}", l.label, l.state))
                             .cursor_pointer()
                             .hover(|d| d.bg(theme(cx).card_hover))
                             .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx))
@@ -342,7 +350,7 @@ impl Help {
         });
         frame(cx)
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
-            .when(!detail.is_empty(), |d| d.child(body(detail, cx)))
+            .when(!detail.is_empty(), |d| d.child(body("", cx).child(said(detail))))
             .children(bullets("What sysman sees", &answer.about, cx))
             .children(looked.filter(|_| done && !unknown))
             .children(bullets("What could not be read", &question::unread(&answer.unread), cx).filter(|_| done))
@@ -371,8 +379,8 @@ impl Help {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(body(title, cx).font_weight(t.weight_medium))
-                    .child(footnote(note, cx)),
+                    .child(body("", cx).child(said(title)).font_weight(t.weight_medium))
+                    .child(footnote("", cx).child(said(note))),
             )
             .child(
                 button("help-again", "Check again", cx)
@@ -428,9 +436,12 @@ fn details(c: &Cause, cx: &App) -> Div {
     let lines = log.iter().enumerate().map(|(n, e)| {
         let link = logs(&c.thing, e.at_us);
         let at = e.at_us.map_or_else(String::new, |us| when(us, now));
+        let name = format!("{at} {}: {}", c.label, e.text);
         div().child(
             log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx)
                 .id(("help-log", n))
+                .role(Role::Button)
+                .aria_label(name)
                 .cursor_pointer()
                 .hover(|d| d.bg(theme(cx).card_hover))
                 .on_click(move |_, _, cx| navigate(Tab::Logs, View::Main, link.clone(), cx)),
@@ -452,9 +463,14 @@ fn details(c: &Cause, cx: &App) -> Div {
         })
         .when(!other.is_empty(), |d| {
             d.child(
-                part("What was read", cx).child(facts_card(cx).children(other.iter().map(|e| {
+                part("What was read", cx).child(facts_card(cx).children(other.iter().enumerate().map(|(n, e)| {
                     let at = e.at_us.map_or_else(String::new, |us| format!(" ({})", when(us, now)));
-                    fact(e.source.title(), format!("{}{at}", e.text), FACT_LABEL, cx)
+                    let value = format!("{}{at}", e.text);
+                    let name = format!("{}: {value}", e.source.title());
+                    fact(e.source.title(), value, FACT_LABEL, cx)
+                        .id(("help-read", n))
+                        .role(Role::Label)
+                        .aria_value(name)
                 }))),
             )
         })

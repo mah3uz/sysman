@@ -17,8 +17,10 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
+    Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, accesskit::Live as Politeness,
+    div,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -413,6 +415,44 @@ impl Help {
             )
     }
 
+    /// What a screen reader is told: that the search runs, then once what it found.
+    fn spoken(&self) -> Option<String> {
+        let asked = self.talk.asked.last()?;
+        let Some(reply) = asked.reply.as_deref().filter(|_| asked.done) else {
+            return Some("Looking at this computer…".into());
+        };
+        Some(match reply {
+            Reply::Changes(changes) => changed::title(changes),
+            Reply::Cause(answer) => match answer.causes.split_first() {
+                Some((first, rest)) => {
+                    let more = match rest.len() {
+                        0 => String::new(),
+                        1 => " One more possible cause.".into(),
+                        n => format!(" {n} more possible causes."),
+                    };
+                    format!("{} {}.{more}", first.sentence, first.sure.words())
+                }
+                None => question::said(answer).title,
+            },
+        })
+    }
+
+    /// A node of its own, since all inside a live region is read out piece by piece.
+    fn announcer(&self) -> Option<impl IntoElement + use<>> {
+        // an answer kept from an earlier visit is not news
+        let spoken = self.search.as_ref().and_then(|_| self.spoken())?;
+        Some(
+            div()
+                .id("help-announce")
+                .role(Role::Status)
+                .aria_label(spoken)
+                .a11y_synthetic_children(|node| node.parent_node().set_live(Politeness::Polite))
+                .absolute()
+                .size_0()
+                .test_support(),
+        )
+    }
+
     fn entry(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let asked = &self.talk.asked[i];
         let last = i + 1 == self.talk.asked.len();
@@ -447,6 +487,8 @@ impl Help {
         let you = who("You", true).child(
             body(asked.said.clone(), cx)
                 .id(("help-said", i))
+                .role(Role::Label)
+                .aria_value(format!("You asked: {}", asked.said))
                 .flex_1()
                 .min_w_0()
                 .max_h(rem_px(SAID))
@@ -493,6 +535,7 @@ impl Render for Help {
             .flex()
             .flex_col()
             .child(bar)
+            .children(self.announcer())
             .child(
                 div()
                     .relative()

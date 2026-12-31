@@ -1,6 +1,8 @@
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    Context, Div, InteractiveElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
+use gpui_base::TestSupportExt as _;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
@@ -20,7 +22,7 @@ use crate::ui::widgets::fold::fold;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::now::{checks, explained, reading, verdict};
 use crate::ui::widgets::panel::{caption_label, heading};
-use crate::ui::widgets::text::footnote;
+use crate::ui::widgets::text::{footnote, said};
 
 const FINDINGS: usize = 2;
 const NOTICED: usize = 4;
@@ -86,7 +88,7 @@ impl Help {
                 div()
                     .text_size(t.card_value)
                     .font_weight(t.weight_semibold)
-                    .child("What's wrong?"),
+                    .child(said("What's wrong?")),
             )
             .child(self.field(cx));
         let lately = section()
@@ -95,13 +97,21 @@ impl Help {
                 self.lately("help-moment", IconName::Clock, "It just happened", cx, |this, cx| {
                     this.ask_link(&Link::at(now_us()), cx);
                 })
-                .child(footnote("sysman looks at what was unusual in the last minutes.", cx).min_w_0()),
+                .child(
+                    footnote("", cx)
+                        .child(said("sysman looks at what was unusual in the last minutes."))
+                        .min_w_0(),
+                ),
             )
             .child(
                 self.lately("help-changes", IconName::Calendar, CHANGES, cx, |this, cx| {
                     this.ask(CHANGES, Question::Changes, None, cx);
                 })
-                .child(footnote("Updates, settings, devices and services.", cx).min_w_0()),
+                .child(
+                    footnote("", cx)
+                        .child(said("Updates, settings, devices and services."))
+                        .min_w_0(),
+                ),
             );
         column(cx)
             .py(rem_px(36.))
@@ -176,7 +186,7 @@ impl Help {
             })
     }
 
-    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn thing(&self, i: usize, n: Noticed, cx: &mut Context<Self>) -> gpui_base::ObservedElement<gpui::Stateful<Div>> {
         let t = theme(cx);
         let tint = n.tone.colour(t);
         let (tab, link) = n.to;
@@ -185,9 +195,15 @@ impl Help {
         } else {
             format!("{} Opens {}.", n.detail, tab.label())
         };
+        let name = match n.tone.word() {
+            Some(word) => format!("{word}: {}. {detail}", n.title),
+            None => format!("{}. {detail}", n.title),
+        };
         callout(n.icon, tint, n.title, detail, cx)
             .id(("help-noticed", i))
             .debug_selector(move || format!("help-noticed-{i}"))
+            .role(Role::Button)
+            .aria_label(name)
             .cursor_pointer()
             .tab_index(0)
             .hover(|d| d.bg(tint.opacity(0.13)))
@@ -206,6 +222,7 @@ impl Help {
                     .flex_shrink_0()
                     .my_auto(),
             )
+            .test_support()
     }
 
     pub(super) fn often(&self, cx: &mut Context<Self>) -> Div {

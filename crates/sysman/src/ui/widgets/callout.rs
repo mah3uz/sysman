@@ -3,6 +3,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
+use crate::ui::widgets::text::said;
 
 /// One thing worth saying, tinted by how much it matters; callers add what follows the text.
 pub fn callout(
@@ -24,13 +25,13 @@ pub fn callout(
                 div()
                     .text_size(t.panel_title)
                     .font_weight(t.weight_semibold)
-                    .child(title.into()),
+                    .child(said(title)),
             )
             .child(
                 div()
                     .text_size(t.caption)
                     .text_color(t.text_secondary)
-                    .child(detail.into()),
+                    .child(said(detail)),
             ),
     )
 }

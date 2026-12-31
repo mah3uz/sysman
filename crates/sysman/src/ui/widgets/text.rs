@@ -1,6 +1,17 @@
-use gpui::{App, Div, Hsla, ParentElement, SharedString, Styled, div};
+use std::panic::Location;
+
+use gpui::{App, Div, ElementId, Hsla, ParentElement, SharedString, Styled, Text, div};
 
 use crate::ui::theme::{rem_px, theme};
+
+/// Words a screen reader can reach; a plain string child is drawn but never reported.
+#[track_caller]
+pub fn said(text: impl Into<SharedString>) -> Text {
+    let text = text.into();
+    // two of the same words from one line of code need a parent with an id of its own
+    let id = ElementId::Name(format!("{}/{text}", Location::caller()).into());
+    Text::new(id, text)
+}
 
 /// A small secondary line under a chart or value.
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {

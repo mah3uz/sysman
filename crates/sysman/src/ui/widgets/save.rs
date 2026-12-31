@@ -7,6 +7,7 @@ use gpui_component::notification::Notification;
 use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
+use crate::ui::widgets::button::named;
 use crate::data::draft;
 
 fn downloads_dir() -> PathBuf {
@@ -58,10 +59,9 @@ pub fn save_as<S: 'static>(name: String, text: String, window: &mut Window, cx: 
 }
 
 pub fn share_button(id: &'static str) -> Button {
-    Button::new(id)
+    named(Button::new(id), "Copy or save what is listed")
         .small()
         .icon(Icon::new(IconName::Share))
-        .tooltip("Copy or save what is listed")
 }
 
 /// A spreadsheet must not run a cell as a formula, and quotes inside a cell are doubled.

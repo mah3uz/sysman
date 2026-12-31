@@ -13,6 +13,7 @@ use gpui_component::switch::Switch;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
+use crate::ui::widgets::button::named;
 use crate::charts::format::TempUnit;
 use crate::data::helper::{self, State};
 use crate::data::live::{Conn, Live};
@@ -443,11 +444,10 @@ impl Settings {
             .child(tabs)
             .child(div().flex_1())
             .child(
-                Button::new("settings-close")
+                named(Button::new("settings-close"), "Close")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
-                    .tooltip("Close")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
     }
@@ -470,6 +470,7 @@ impl Settings {
             })
             .child(
                 Switch::new(label)
+                    .accessibility_label(label)
                     .color(t.blue)
                     .checked(toggle.checked())
                     .disabled(!toggle.usable())

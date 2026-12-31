@@ -26,6 +26,12 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
     labelled(button, label, cx)
 }
 
+/// An icon-only button has no words, so its tooltip is also its name.
+pub fn named(button: Button, name: impl Into<SharedString>) -> Button {
+    let name = name.into();
+    button.accessibility_label(name.clone()).tooltip(name)
+}
+
 /// The component library sets its own size for a button's label, larger than the text around it here.
 pub fn labelled(button: Button, label: impl Into<SharedString>, cx: &App) -> Button {
     let label = label.into();

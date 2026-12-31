@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::menu::PopupMenu;
@@ -11,6 +11,7 @@ use gpui_kit_assets::IconName;
 
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows;
+use crate::ui::widgets::text::said;
 
 const SCROLLBAR: f32 = 16.;
 const CELL_PAD: f32 = 6.;
@@ -253,7 +254,7 @@ pub fn number(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .flex()
         .justify_end()
         .font_features(theme(cx).numbers.clone())
-        .child(text.into())
+        .child(said(text))
         .into_any_element()
 }
 
@@ -264,7 +265,7 @@ pub fn text(text: impl Into<SharedString>, colour: Hsla) -> AnyElement {
         .text_ellipsis()
         .whitespace_nowrap()
         .text_color(colour)
-        .child(text.into())
+        .child(said(text))
         .into_any_element()
 }
 
@@ -274,7 +275,7 @@ pub fn absent(col: impl Col, cx: &App) -> Div {
         .flex()
         .when(col.numeric(), |d| d.justify_end())
         .text_color(theme(cx).text_tertiary)
-        .child("–")
+        .child(said("–"))
 }
 
 pub fn not_permitted(row: usize, col: impl Col, cx: &App) -> AnyElement {
@@ -312,6 +313,9 @@ pub fn disclosure<R: Rows>(
                 .size(rem_px(12.))
                 .text_color(t.text_secondary),
             )
+            .role(Role::Button)
+            .aria_label(if open { "Close the branch" } else { "Open the branch" })
+            .aria_expanded(open)
             .on_click(cx.listener(move |state, _, _, cx| {
                 cx.stop_propagation();
                 toggle(&mut state.delegate_mut().rows);
@@ -344,6 +348,15 @@ impl<R: Rows> TableDelegate for Table<R> {
         let (sort, descending) = self.rows.sort();
         div()
             .id(("th", col_ix))
+            .role(Role::ColumnHeader)
+            .aria_label(col.label())
+            .when(col == sort, |d| {
+                d.aria_description(if descending {
+                    "Sorted, largest first"
+                } else {
+                    "Sorted, smallest first"
+                })
+            })
             .size_full()
             .flex()
             .flex_row()
@@ -391,6 +404,9 @@ impl<R: Rows> TableDelegate for Table<R> {
         let selected = key.is_some() && key == self.rows.selected();
         div()
             .id(("row", row))
+            .role(Role::Row)
+            .aria_selected(selected)
+            .aria_row_index(row + 1)
             .when(age == Age::New, |d| d.bg(new))
             .when(age == Age::Gone, |d| d.opacity(GONE))
             .when(selected, |d| d.bg(tint))
@@ -403,6 +419,8 @@ impl<R: Rows> TableDelegate for Table<R> {
     fn render_td(&mut self, row: usize, col_ix: usize, _: &mut Window, cx: &mut Context<State<R>>) -> impl IntoElement {
         let col = self.cols[col_ix];
         div()
+            .id(("td", col_ix))
+            .role(Role::Cell)
             .size_full()
             .min_w_0()
             .flex()

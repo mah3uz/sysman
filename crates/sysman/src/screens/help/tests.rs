@@ -1,4 +1,5 @@
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, Role, TestAppContext, VisualTestContext};
+use gpui_base::test_support::ElementSnapshot;
 
 use super::question::{Sign, compare, of_link, said, screen};
 use super::start::noticed;
@@ -13,6 +14,7 @@ use crate::ui::context::Subject;
 use crate::ui::requests::carry_out;
 use crate::ui::shell::{Shell, navigate, settle, test_window};
 use crate::ui::views::View;
+use crate::ui::widgets::{met, nameless};
 
 macro_rules! machine {
     ($name:literal) => {
@@ -317,5 +319,78 @@ fn a_thing_opens_where_the_app_shows_it() {
     assert_eq!(
         (device("disk:sda"), device("net:eth0"), device("usb:1-1")),
         (Tab::Disk, Tab::Network, Tab::Hardware)
+    );
+}
+
+fn names(all: &[ElementSnapshot], role: Role) -> Vec<String> {
+    let of = all.iter().filter(|e| e.role() == Some(role));
+    of.filter_map(|e| e.label().map(str::to_owned)).collect()
+}
+
+fn announced(all: &[ElementSnapshot]) -> Vec<String> {
+    names(all, Role::Status)
+}
+
+#[gpui::test]
+fn whoever_cannot_see_the_screen_can_tell_what_every_button_does(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let empty = met(cx);
+    assert_eq!(nameless(&empty), Vec::<String>::new());
+    let buttons = names(&empty, Role::Button);
+    for needed in ["Ask", "No sound", "It just happened", CHANGES, "Settings", "Back (Alt+Left)"] {
+        assert!(buttons.iter().any(|b| b == needed), "{needed:?} is not among {buttons:?}");
+    }
+
+    open(question("there is no sound"), cx);
+    let answered = met(cx);
+    assert_eq!(nameless(&answered), Vec::<String>::new());
+    let buttons = names(&answered, Role::Button);
+    for needed in ["New question", "Restart", "Check again", "Details"] {
+        assert!(buttons.iter().any(|b| b == needed), "{needed:?} is not among {buttons:?}");
+    }
+}
+
+#[gpui::test]
+fn the_tab_that_is_open_says_so(cx: &mut TestAppContext) {
+    let (_, cx) = test_window(cx);
+    open(Link::default(), cx);
+    let tabs: Vec<(String, Option<bool>)> = met(cx)
+        .iter()
+        .filter(|e| e.role() == Some(Role::Tab))
+        .map(|e| (e.label().unwrap_or_default().to_owned(), e.selected()))
+        .collect();
+    assert_eq!(tabs.len(), Tab::ALL.len());
+    let selected: Vec<&str> = tabs
+        .iter()
+        .filter(|(_, s)| *s == Some(true))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(selected, ["Help"]);
+}
+
+#[gpui::test]
+fn a_finished_answer_is_told_once_with_how_sure_it_is(cx: &mut TestAppContext) {
+    ask_about(&[SOUND]);
+    let (shell, cx) = test_window(cx);
+    cx.update(|_, cx| navigate(Tab::Help, View::Main, question("there is no sound"), cx));
+    assert_eq!(announced(&met(cx)), ["Looking at this computer…"]);
+    wait(cx);
+    let cause = asked(&shell, cx)[0].causes()[0].clone();
+    let told = announced(&met(cx));
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains(&cause.sentence) && told[0].contains(cause.sure.words()),
+        "{told:?}"
+    );
+
+    cx.update(|_, cx| navigate(Tab::Services, View::Main, Link::default(), cx));
+    settle(cx);
+    open(Link::default(), cx);
+    assert_eq!(
+        announced(&met(cx)),
+        Vec::<String>::new(),
+        "an old answer is not read out again"
     );
 }
