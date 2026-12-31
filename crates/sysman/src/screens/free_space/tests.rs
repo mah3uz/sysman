@@ -3,15 +3,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Modifiers, Pixels, Point, Role, TestAppContext, VisualTestContext, px, size};
 use gpui_base::test_support::ElementSnapshot;
 use gpui_component::WindowExt;
 
+use super::names::promise;
 use super::store::{Look, Source, Store, store};
 use super::work::told;
 use crate::data::free_space::clear::made_up::{Teller, by_hand, done, summary};
-use crate::data::free_space::clear::{Done, Progress};
-use crate::data::free_space::{Item, made_up};
+use crate::data::free_space::clear::{Done, Plan, Progress};
+use crate::data::free_space::{Item, Removal, made_up};
 use crate::ui::context::{Link, free_space};
 use crate::ui::shell::{Tab, navigate, settle, test_window};
 use crate::ui::views::View;
@@ -64,6 +65,11 @@ impl Scene<'_> {
         let at = self.find(id).unwrap_or_else(|| panic!("{id} is drawn"));
         self.cx.simulate_click(at.bounds().center(), Modifiers::default());
         settle(self.cx);
+    }
+
+    /// One press at a place, whatever is there by then, and no time for anything after it.
+    fn press_at(&mut self, at: Point<Pixels>) {
+        self.cx.simulate_click(at, Modifiers::default());
     }
 
     fn keys(&mut self, keys: &str) {
@@ -187,7 +193,13 @@ fn the_sums_never_call_a_decision_something_that_comes_back(cx: &mut TestAppCont
 fn a_yes_counts_only_once_all_of_its_list_was_on_the_screen(cx: &mut TestAppContext) {
     let mut scene = page(cx);
     scene.cx.simulate_resize(size(px(1000.), px(480.)));
-    scene.tick(&["maps", "previews", "trash", "build:weather-station", "build:photo-wall"]);
+    scene.tick(&[
+        "maps",
+        "previews",
+        "build:harbour-engine",
+        "build:weather-station",
+        "build:photo-wall",
+    ]);
     scene.click("free-space-review");
     scene.click("free-space-clear");
     assert_eq!(scene.begun(), 0, "most of it was not seen");
@@ -330,7 +342,7 @@ fn leaving_the_page_stops_nothing_and_coming_back_shows_it(cx: &mut TestAppConte
     assert!(scene.store.read_with(scene.cx, |s, _| !s.clearing()));
     let (title, _) = scene
         .store
-        .read_with(scene.cx, |s, _| s.work.as_ref().map(told))
+        .read_with(scene.cx, |s, _| s.work.as_ref().map(|w| told(w, s.home.as_ref())))
         .expect("its result waits");
     assert!(scene.texts().contains(&title), "{title}");
 }
@@ -424,13 +436,15 @@ fn all_there_is_to_press_has_a_name(cx: &mut TestAppContext) {
     let none = Vec::<String>::new();
     scene.keys("down down enter");
     assert_eq!(nameless(&met(scene.cx)), none, "the list and the details");
-    scene.tick(&["maps", "previews", "cache:notes", "models"]);
+    scene.tick(&["maps", "trash", "cache:notes", "models"]);
     scene.click("free-space-review");
+    scene.keys("pagedown pagedown");
     assert_eq!(nameless(&met(scene.cx)), none, "the review");
     scene.click("free-space-clear");
     assert_eq!(nameless(&met(scene.cx)), none, "a question");
     scene.click("free-space-yes");
-    scene.click("free-space-for-good");
+    assert_eq!(nameless(&met(scene.cx)), none, "the question about what goes for good");
+    scene.agree_to_all();
     scene.tell(Progress::Started(0));
     assert_eq!(nameless(&met(scene.cx)), none, "at work");
     scene.finish();
@@ -448,6 +462,266 @@ fn the_review_opens_and_runs_by_keys_alone(cx: &mut TestAppContext) {
         scene.find("free-space-clear").is_some(),
         "no stop of Tab is in details that are closed"
     );
-    scene.keys("pagedown pagedown tab tab space");
+    scene.keys("pagedown pagedown");
+    scene.keys("tab tab space");
+    assert_eq!(scene.begun(), 0);
+    scene.keys("pagedown pagedown");
+    scene.keys("tab space");
     assert_eq!(scene.begun(), 1);
+}
+
+/// The made-up items, with this many things in the Trash.
+fn with_trash(names: &[(&str, Option<&str>)]) -> Vec<Item> {
+    let mut items = made_up::items();
+    let trash = items.iter_mut().find(|i| i.id == "trash").expect("a Trash");
+    let things = names.iter().map(|(name, from)| (*name, from.map(PathBuf::from)));
+    made_up::put_in(trash, things.collect());
+    items
+}
+
+#[gpui::test]
+fn emptying_the_trash_is_asked_about_with_all_that_goes(cx: &mut TestAppContext) {
+    let items = with_trash(&[
+        ("report.2.odt", Some("/home/sam/Documents/report.odt")),
+        ("no note", None),
+    ]);
+    let mut scene = page_of(items, cx);
+    scene.tick(&["trash"]);
+    scene.click("free-space-review");
+    scene.click("free-space-clear");
+    assert_eq!(scene.begun(), 0, "it is for good, so it has a question of its own");
+    let texts = scene.texts();
+    for told in [
+        "Empty the Trash for good? 2 things.",
+        "Empty the Trash for good",
+        "report.odt, from /home/sam/Documents",
+        "no note",
+        "What came into it after sysman looked stays there.",
+    ] {
+        assert!(texts.contains(told), "{told}: {texts}");
+    }
+    assert!(!texts.contains("can't take"), "{texts}");
+    scene.click("free-space-for-good");
+    assert_eq!(scene.begun(), 1);
+}
+
+#[gpui::test]
+fn a_long_trash_is_emptied_only_once_all_its_names_were_seen(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..80).map(|n| format!("thing {n:02}")).collect();
+    let things: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+    let mut scene = page_of(with_trash(&things), cx);
+    scene.tick(&["trash"]);
+    scene.click("free-space-review");
+    scene.click("free-space-clear");
+    let mut met = std::collections::BTreeSet::new();
+    let mut note = |scene: &mut Scene| {
+        let texts = scene.texts();
+        met.extend(names.iter().filter(|n| texts.contains(n.as_str())).cloned());
+    };
+    note(&mut scene);
+    scene.keys("end");
+    scene.click("free-space-for-good");
+    assert_eq!(scene.begun(), 0, "what is between was passed over");
+    scene.keys("home");
+    for _ in 0..8 {
+        scene.keys("pagedown");
+        note(&mut scene);
+    }
+    scene.click("free-space-for-good");
+    assert_eq!(scene.begun(), 1);
+    assert_eq!(met.len(), names.len(), "and each name was drawn on the way");
+}
+
+#[gpui::test]
+fn what_sysman_said_can_be_put_back_is_named_when_the_trash_is_emptied(cx: &mut TestAppContext) {
+    let items = with_trash(&[
+        ("harbour-notes", Some("/home/sam/.cache/harbour-notes")),
+        ("song.ogg", Some("/home/sam/Music/song.ogg")),
+    ]);
+    let mut scene = page_of(items, cx);
+    let ask = |scene: &mut Scene| {
+        scene.tick(&["trash"]);
+        scene.click("free-space-review");
+        scene.click("free-space-clear");
+        let texts = scene.texts();
+        scene.cx.update(|window, cx| window.close_all_dialogs(cx));
+        settle(scene.cx);
+        let promise = scene.store.read_with(scene.cx, |s, _| {
+            promise(Plan::of(s.ticked()).for_good().unwrap().asks(), s)
+        });
+        (texts, promise)
+    };
+    assert_eq!(ask(&mut scene).1, None, "sysman moved nothing yet");
+    scene.store.update(scene.cx, |s, cx| s.tick("trash", false, cx));
+    scene.tick(&["cache:notes"]);
+    scene.click("free-space-review");
+    scene.agree_to_all();
+    scene.finish();
+    scene.click("free-space-finish");
+    let (texts, promise) = ask(&mut scene);
+    let said = "It said that you can put it back. Once the Trash is emptied, you no longer can.";
+    assert_eq!(promise.as_deref(), Some(said));
+    assert!(texts.contains("harbour-notes, from /home/sam/.cache, moved here by sysman"));
+    assert!(!texts.contains("song.ogg, from /home/sam/Music, moved"));
+}
+
+#[gpui::test]
+fn two_presses_on_one_spot_never_answer_two_questions(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    scene.tick(&["cache:notes", "models"]);
+    scene.click("free-space-review");
+    for (id, next) in [
+        ("free-space-clear", "free-space-yes"),
+        ("free-space-yes", "free-space-for-good"),
+    ] {
+        let at = scene.find(id).unwrap().bounds().center();
+        scene.press_at(at);
+        scene.press_at(at);
+        settle(scene.cx);
+        assert!(scene.find(next).is_some(), "right after it");
+        for _ in 0..2 {
+            scene.press_at(at);
+            settle(scene.cx);
+            assert!(scene.find(next).is_some(), "and long after it");
+        }
+    }
+    assert_eq!(scene.begun(), 0);
+}
+
+#[gpui::test]
+fn a_yes_works_only_after_its_list_was_there_for_a_second(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    scene.tick(&["cache:notes", "trash"]);
+    scene.click("free-space-review");
+    for (id, next) in [
+        ("free-space-clear", "free-space-yes"),
+        ("free-space-yes", "free-space-for-good"),
+    ] {
+        let at = scene.find(id).unwrap().bounds().center();
+        scene.press_at(at);
+        let yes = scene.find(next).expect("the next question").bounds().center();
+        scene.press_at(yes);
+        assert!(scene.find(next).is_some(), "too soon to have read it");
+        assert_eq!(scene.begun(), 0);
+        settle(scene.cx);
+    }
+    scene.click("free-space-for-good");
+    assert_eq!(scene.begun(), 1, "and it does work then");
+}
+
+#[gpui::test]
+fn a_screen_reader_is_told_that_a_question_came(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    scene.tick(&["cache:notes", "models"]);
+    scene.click("free-space-review");
+    for (id, press, told) in [
+        ("free-space-steps", "free-space-clear", "Clear these 2? sysman does"),
+        (
+            "free-space-your-decision",
+            "free-space-yes",
+            "Your decision: may this one go? 1 thing. Read this first.",
+        ),
+        (
+            "free-space-question-for-good",
+            "free-space-for-good",
+            "Delete this one for good? 1 thing. What the Trash can't take",
+        ),
+    ] {
+        let has = scene.find(id).unwrap_or_else(|| panic!("{id} is drawn"));
+        assert_eq!((has.role(), has.focused()), (Some(Role::Dialog), Some(true)));
+        assert!(has.label().is_some_and(|l| l.starts_with(told)), "{:?}", has.label());
+        scene.click(press);
+    }
+}
+
+#[gpui::test]
+fn a_question_says_what_cannot_be_undone(cx: &mut TestAppContext) {
+    let mut items = made_up::items();
+    let build = items.iter_mut().find(|i| i.id == "build:weather-station").unwrap();
+    (build.running, build.program) = (true, Some("weather-station".into()));
+    let mut scene = page_of(items, cx);
+    let told = |scene: &mut Scene, id: &str| scene.find(id).unwrap().label().unwrap().to_string();
+    scene.tick(&["build:weather-station"]);
+    scene.click("free-space-review");
+    scene.click("free-space-clear");
+    assert!(told(&mut scene, "ask-build:weather-station").contains("Can't be undone."));
+    assert!(!scene.texts().contains("can be put back"), "nothing goes to the Trash");
+    scene.click("free-space-back");
+    scene.click("free-space-back");
+    scene.tick(&["cache:notes"]);
+    scene.click("free-space-review");
+    scene.click("free-space-clear");
+    assert!(told(&mut scene, "ask-build:weather-station").contains("Can't be undone."));
+    assert!(told(&mut scene, "ask-cache:notes").contains("You can put it back."));
+    assert!(scene.texts().contains("What goes to the Trash can be put back"));
+}
+
+/// The result of a clearing in which the Trash refused the previews for this reason.
+fn refused(why: &str, scene: &mut Scene) {
+    scene.tick(&["previews"]);
+    scene.click("free-space-review");
+    scene.agree_to_all();
+    let mut done = scene.done().remove(0);
+    let offered = done.for_good.as_mut().expect("it is offered");
+    offered.removal = Removal::Delete { why: why.into() };
+    scene.tell(Progress::Done(0, done.clone()));
+    scene.tell(Progress::Finished(summary(&[done])));
+}
+
+#[gpui::test]
+fn what_the_trash_refused_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    refused("You have no permission to do that.", &mut scene);
+    let texts = scene.texts();
+    let told = "could not take Picture previews: you have no permission to do that. You can fix that and try again, \
+                or delete it for good.";
+    assert!(texts.contains(told), "{texts}");
+    assert!(scene.find("free-space-empty-first").is_none());
+    scene.click("free-space-retry");
+    assert!(scene.texts().contains("You can put it back."), "it goes to the Trash");
+    scene.click("free-space-clear");
+    assert_eq!(scene.begun(), 2, "which needs no question");
+}
+
+#[gpui::test]
+fn a_full_disk_is_helped_by_emptying_the_trash_first(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    refused("The disk is too full even for the note the Trash keeps.", &mut scene);
+    assert!(scene.texts().contains("Empty the Trash first and try again"));
+    scene.click("free-space-empty-first");
+    let mut top = |id: &str| scene.find(id).unwrap().bounds().top();
+    assert!(top("step-trash") < top("step-previews"));
+    scene.click("free-space-clear");
+    assert!(scene.texts().contains("Empty the Trash for good?"), "with its question");
+    assert_eq!(scene.begun(), 1);
+}
+
+#[gpui::test]
+fn the_reason_is_said_again_where_deleting_is_asked_about(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    refused("You have no permission to do that.", &mut scene);
+    scene.click("free-space-offer");
+    scene.click("free-space-clear");
+    let ask = scene.find("ask-previews").unwrap();
+    assert!(ask.label().unwrap().contains("You have no permission to do that."));
+}
+
+#[gpui::test]
+fn another_disk_than_the_one_above_is_named(cx: &mut TestAppContext) {
+    let mut scene = page(cx);
+    scene.tick(&["trash"]);
+    scene.click("free-space-review");
+    scene.agree_to_all();
+    let mut done = summary(&scene.done());
+    scene.tell(Progress::Finished(done.clone()));
+    let told = |scene: &Scene| {
+        let store = &scene.store;
+        store.read_with(scene.cx, |s, _| told(s.work.as_ref().unwrap(), s.home.as_ref()).1)
+    };
+    assert!(told(&scene).starts_with("You now have"));
+    (done.disks[0].disk.mount, done.disks[0].disk.source) = ("/mnt/archive".into(), "/dev/sdb1".into());
+    scene
+        .store
+        .update(scene.cx, |s, _| s.work.as_mut().unwrap().summary = Some(done));
+    assert!(told(&scene).starts_with("/mnt/archive: "), "{}", told(&scene));
 }

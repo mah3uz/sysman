@@ -12,7 +12,7 @@ use super::store::{Store, Turn, Work, known};
 use super::up_to;
 use crate::charts::format::bytes;
 use crate::data::free_space::clear::Outcome;
-use crate::data::free_space::{Removal, totals};
+use crate::data::free_space::{Disk, Removal, totals};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::hairline_top;
@@ -23,7 +23,7 @@ use crate::ui::widgets::text::footnote;
 pub(crate) fn foot(cx: &App) -> Option<AnyElement> {
     let store = known(cx)?.read(cx);
     if let Some(work) = &store.work {
-        return Some(at_work(work, cx).into_any_element());
+        return Some(at_work(work, store.home.as_ref(), cx).into_any_element());
     }
     store.ticked().next()?;
     Some(ticked(store, cx).into_any_element())
@@ -103,7 +103,7 @@ fn ticked(store: &Store, cx: &App) -> Div {
         )
 }
 
-fn at_work(work: &Work, cx: &App) -> Div {
+fn at_work(work: &Work, home: Option<&Disk>, cx: &App) -> Div {
     let t = theme(cx);
     let show = button("free-space-show", "Show", cx).on_click(|_, window, cx| {
         review::open(window, cx);
@@ -117,7 +117,7 @@ fn at_work(work: &Work, cx: &App) -> Div {
             .child(words(format!("Clearing {at} of {}", steps.len()), text, cx))
             .child(show);
     }
-    let (title, detail) = super::work::told(work);
+    let (title, detail) = super::work::told(work, home);
     let went = |t: &Turn| matches!(t, Turn::Done(d) if matches!(d.outcome, Outcome::Cleared | Outcome::InTrash));
     let good = work.summary.is_some() && work.turns.iter().all(went);
     bar(cx)

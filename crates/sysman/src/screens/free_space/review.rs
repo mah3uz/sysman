@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
-    Size, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, point, prelude::FluentBuilder, px,
+    Size, StatefulInteractiveElement, Styled, StyledText, Task, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
@@ -9,11 +11,14 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
 
+use super::names::{counted, names, promise};
 use super::store::{Store, store};
 use super::up_to;
+use crate::data::free_space::Item;
 use crate::data::free_space::clear::{Ask, Does, Plan, Question, Step, Yes};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::button::{button, labelled, named};
+use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::sheet::growing;
 use crate::ui::widgets::text::{body_said, footnote, footnote_said, key_value};
@@ -22,6 +27,7 @@ const WIDTH: f32 = 720.;
 /// What stands around the list, so that the dialog fits into the window.
 const AROUND: f32 = 190.;
 const LINE: f32 = 40.;
+const REST: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -59,6 +65,11 @@ impl Sight {
         self.parts = joined;
     }
 
+    /// The end was seen, and something before it was not.
+    fn gaps(&self) -> bool {
+        self.parts.len() > 1 && self.parts.last().is_some_and(|l| l.1 >= self.of.height - px(1.))
+    }
+
     fn whole(&self) -> bool {
         let all = |(from, to): &(Pixels, Pixels)| *from <= px(1.) && *to >= self.of.height - px(1.);
         self.of.height > px(0.) && self.parts.first().is_some_and(all)
@@ -73,6 +84,9 @@ pub(super) struct Review {
     said: Vec<(Stage, Yes)>,
     refused: Option<&'static str>,
     sight: Sight,
+    /// The list has been in sight for `REST`, so a press is an answer to it and not to what was there before.
+    rested: bool,
+    _rest: Option<Task<()>>,
     pub(super) scroll: ScrollHandle,
     pub(super) keys: FocusHandle,
 }
@@ -91,13 +105,16 @@ pub(super) fn open(window: &mut Window, cx: &mut App) -> Entity<Review> {
             said: vec![],
             refused: None,
             sight: Sight::default(),
+            rested: false,
+            _rest: None,
             scroll: ScrollHandle::new(),
             keys: cx.focus_handle(),
         }
     });
     let shown = review.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        growing(dialog, shown.clone(), WIDTH, window, cx)
+        // its height changes between two questions, so a second press can land beside it
+        growing(dialog, shown.clone(), WIDTH, window, cx).overlay_closable(false)
     });
     let keys = review.read(cx).keys.clone();
     // the dialog takes the keys as it opens; the list has them, so that no button does
@@ -108,6 +125,7 @@ pub(super) fn open(window: &mut Window, cx: &mut App) -> Entity<Review> {
 pub(super) struct Page {
     pub title: String,
     pub under: String,
+    pub count: Option<String>,
     pub body: Vec<AnyElement>,
     pub foot: Div,
 }
@@ -181,7 +199,7 @@ pub(super) fn entry<const N: usize>(
         _ => format!("{name}, {}", amount.join(" ")),
     };
     let told = [head.as_str()].into_iter().chain(lines.iter().map(Line::text));
-    let told = told.collect::<Vec<_>>().join(". ");
+    let told = told.collect::<Vec<_>>().join(". ").replace(".. ", ". ");
     let amount = amount.into_iter().enumerate().map(|(i, text)| match i {
         0 => div()
             .text_size(t.caption)
@@ -194,7 +212,7 @@ pub(super) fn entry<const N: usize>(
     });
     div()
         .id(SharedString::from(id))
-        .role(Role::ListItem)
+        .role(Role::Group)
         .aria_label(told)
         .flex()
         .flex_row()
@@ -261,10 +279,37 @@ fn step_row(step: &Step, cx: &App) -> AnyElement {
 fn ask_row(ask: &Ask, step: Option<&Step>, colour: Hsla, cx: &App) -> AnyElement {
     let ink = theme(cx).ink(colour);
     let warnings = ask.warnings.iter().map(|w| Line::Warning(w.clone(), ink));
-    let loses = step.map(|s| Line::Plain(s.loses.clone()));
-    let lines = warnings.chain(loses).chain(paths(&ask.paths)).collect();
+    let because = ask.because.iter().map(|why| Line::Plain(why.clone()));
+    let loses = step.map(|step| match step.undo() {
+        true => Line::Plain(format!("{} {}", step.promise(), step.loses)),
+        false => Line::Strong(step.promise().len(), format!("{} {}", step.promise(), step.loses)),
+    });
+    let count = ask
+        .thrown
+        .iter()
+        .map(|all| Line::Plain(format!("{} in it:", counted(all.len()))));
+    let lines = warnings
+        .chain(loses)
+        .chain(because)
+        .chain(paths(&ask.paths))
+        .chain(count);
     let (id, icon) = (format!("ask-{}", ask.id), icon(IconName::TriangleAlert, ink));
-    entry(id, icon, ask.name.clone(), lines, [up_to(ask.bytes)], cx)
+    entry(id, icon, ask.name.clone(), lines.collect(), [up_to(ask.bytes)], cx)
+}
+
+/// What deleting for good is called: emptying a Trash, removing folders, or both.
+fn for_good(asks: &[Ask]) -> String {
+    let (emptied, deleted): (Vec<_>, Vec<_>) = asks.iter().partition(|a| a.thrown.is_some());
+    let empty = match &emptied[..] {
+        [] => None,
+        [one] => Some(format!("Empty the {}", one.name)),
+        all => Some(format!("Empty {} Trash folders", all.len())),
+    };
+    match (empty, deleted.len()) {
+        (None, n) => format!("Delete {} for good", these(n)),
+        (Some(empty), 0) => format!("{empty} for good"),
+        (Some(empty), n) => format!("{empty} and delete {} for good", these(n)),
+    }
 }
 
 fn these(n: usize) -> String {
@@ -297,16 +342,15 @@ impl Review {
     fn turn_to(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = stage;
         self.sight = Sight::default();
+        (self.rested, self._rest) = (false, None);
         self.refused = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.keys.focus(window, cx);
         cx.notify();
     }
 
-    /// A new plan with new questions for what the Trash could not take.
-    pub(super) fn offer_for_good(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let items = store.work.as_ref().map(|w| w.for_good()).unwrap_or_default();
+    /// A new plan with new questions.
+    pub(super) fn offer(&mut self, items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.plan = Some(Plan::of(&items));
         self.said.clear();
         self.turn_to(Stage::Steps, window, cx);
@@ -316,7 +360,7 @@ impl Review {
     fn agree(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let by_enter = matches!(e, ClickEvent::Keyboard(k) if k.button == gpui::KeyboardButton::Enter);
         // the second press of a double click would land on the button that has just come
-        if by_enter || e.click_count() > 1 || !self.sight.whole() {
+        if by_enter || e.click_count() > 1 || !self.rested || !self.sight.whole() {
             return;
         }
         let Some(plan) = &self.plan else { return };
@@ -366,6 +410,7 @@ impl Review {
         let question = self.question();
         let count = question.as_ref().map_or(plan.steps().len(), |q| q.asks().len());
         let them = these(count);
+        let good = question.as_ref().map_or(String::new(), |q| for_good(q.asks()));
         let (title, under, yes) = match self.stage {
             Stage::Steps if count == 0 => (
                 "Nothing to clear".into(),
@@ -383,21 +428,29 @@ impl Review {
             ),
             Stage::YourDecision => (
                 format!("Your decision: may {them} go?"),
-                question.as_ref().map_or(String::new(), |q| q.text().into()),
+                question.as_ref().map_or(String::new(), Question::text),
                 format!("Yes, {them} may go"),
             ),
             Stage::ForGood => (
-                format!("Delete {them} for good?"),
-                question.as_ref().map_or(String::new(), |q| q.text().into()),
-                format!("Delete {them} for good"),
+                format!("{good}?"),
+                question.as_ref().map_or(String::new(), Question::text),
+                good.clone(),
             ),
         };
         let mut body = Vec::new();
         if let Some(q) = &question {
             let colour = if self.stage == Stage::ForGood { t.red } else { t.orange };
             let step = |ask: &Ask| plan.steps().iter().find(|s| s.id == ask.id);
-            let rows = q.asks().iter().map(|a| ask_row(a, step(a), colour, cx)).collect();
-            body.push(frame(rows, cx).into_any_element());
+            let store = self.store.read(cx);
+            if let Some(text) = promise(q.asks(), store) {
+                let title = "sysman moved some of this here";
+                body.push(callout(IconName::TriangleAlert, t.orange, title, text, cx).into_any_element());
+            }
+            let rows = q.asks().iter().flat_map(|a| {
+                let all = a.thrown.clone().map(|all| names(&a.id, all, store).into_any_element());
+                [Some(ask_row(a, step(a), colour, cx)), all]
+            });
+            body.push(frame(rows.flatten().collect(), cx).into_any_element());
             let sum = format!("Together {}.", up_to(q.bytes()));
             body.push(footnote_said(sum, cx).into_any_element());
         } else {
@@ -406,7 +459,11 @@ impl Review {
         let left = match (&self.refused, self.sight.whole()) {
             (Some(why), _) => footnote_said(*why, cx).text_color(t.ink(t.red)),
             (_, false) if count > 0 => {
-                footnote_said("Scroll to the end: the button works once you have seen all of it.", cx)
+                let text = match self.sight.gaps() {
+                    true => "Part of it was passed over. The button works once you have seen all of it.",
+                    false => "Scroll to the end: the button works once you have seen all of it.",
+                };
+                footnote_said(text, cx)
             }
             _ if at > 0 => footnote_said(format!("Question {at} of {}", stages.len() - 1), cx),
             _ => div(),
@@ -422,18 +479,25 @@ impl Review {
         });
         let go = labelled(go, yes, cx)
             .flex_shrink_0()
-            .disabled(!self.sight.whole())
+            .disabled(!self.rested)
             .on_click(cx.listener(|this, e, window, cx| this.agree(e, window, cx)));
-        let foot = div()
-            .child(left.flex_1().min_w_0())
-            .child(
-                button("free-space-back", "Go back", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-            )
-            .when(count > 0, |d| d.child(go));
+        let back =
+            button("free-space-back", "Go back", cx).on_click(cx.listener(|this, _, window, cx| this.back(window, cx)));
+        let go = (count > 0).then(|| go.into_any_element());
+        let left = left.flex_1().min_w_0();
+        // two presses on one spot never answer two questions, as a yes is never where the last one was
+        let foot = match at % 2 {
+            1 => div().children(go).child(back).child(left),
+            _ => div().child(left).child(back).children(go),
+        };
+        let count = question.as_ref().map(|q| {
+            let one = |a: &Ask| a.thrown.as_ref().map_or(1, |all| all.len());
+            counted(q.asks().iter().map(one).sum())
+        });
         Page {
             title,
             under,
+            count,
             body,
             foot,
         }
@@ -469,12 +533,28 @@ impl Review {
         }
         let asks = match questions {
             0 => None,
+            1 if plan.your_decision().is_none() => Some("One question of its own follows. Nothing goes before it."),
             1 => Some("Not all of this is sure, so one question of its own follows. Nothing goes before it."),
             _ => Some("Not all of this is sure, so two questions of their own follow. Nothing goes before them."),
         };
-        let again = "sysman looks at each one again right before it goes. If something has changed, it is left alone.";
+        let moves = plan.steps().iter().any(Step::undo);
+        let parts = |s: &Step| matches!(s.does, Does::Empty | Does::Delete);
+        let again = [
+            (
+                true,
+                "sysman checks each one again right before it goes, and leaves it if something else has taken its place.",
+            ),
+            (moves, "A folder moves to the Trash as it is then."),
+            (
+                plan.steps().iter().any(parts),
+                "Of what is deleted for good, what has changed since is left, and the rest goes.",
+            ),
+        ];
+        let again = again.into_iter().filter(|a| a.0).map(|a| a.1);
+        let again = again.collect::<Vec<_>>().join(" ");
         out.extend(
-            asks.into_iter()
+            asks.map(String::from)
+                .into_iter()
                 .chain([again])
                 .map(|text| footnote_said(text, cx).into_any_element()),
         );
@@ -498,6 +578,20 @@ impl Review {
         cx.notify();
     }
 
+    fn rest(&mut self, cx: &mut Context<Self>) {
+        self.rested = false;
+        self._rest = self.sight.whole().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REST).await;
+                this.update(cx, |this, cx| {
+                    this.rested = true;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+    }
+
     /// Notes what each frame really shows of the list.
     fn watched(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let (scroll, this, stage) = (self.scroll.clone(), cx.entity().downgrade(), self.stage);
@@ -516,6 +610,7 @@ impl Review {
                             this.sight.see(content, from, from + view.height);
                         }
                         if this.sight.whole() != before {
+                            this.rest(cx);
                             cx.notify();
                         }
                     })
@@ -535,6 +630,16 @@ impl Render for Review {
             None => self.work(cx),
         };
         let t = theme(cx);
+        let first = page.under.split_inclusive(". ").next().unwrap_or_default().trim();
+        let count = page.count.as_ref().map(|n| format!(" {n}."));
+        let told = format!("{}{} {first}", page.title, count.unwrap_or_default());
+        // another id for each, so that a screen reader is told of what comes as something new
+        let id = match (&self.plan, self.stage) {
+            (None, _) => "free-space-work",
+            (_, Stage::Steps) => "free-space-steps",
+            (_, Stage::YourDecision) => "free-space-your-decision",
+            (_, Stage::ForGood) => "free-space-question-for-good",
+        };
         let room = window.viewport_size().height - rem_px(AROUND).to_pixels(window.rem_size());
         let head = div()
             .flex()
@@ -548,7 +653,12 @@ impl Render for Review {
                 div()
                     .id("free-space-title")
                     .role(Role::Heading)
-                    .aria_label(format!("{}. {}", page.title, page.under))
+                    .aria_label(format!(
+                        "{}{} {}",
+                        page.title,
+                        if page.title.ends_with('?') { "" } else { "." },
+                        page.under
+                    ))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -577,7 +687,11 @@ impl Render for Review {
             .child(head)
             .child(
                 div()
+                    .id(id)
+                    .role(Role::Dialog)
+                    .aria_label(told)
                     .relative()
+                    .test_support()
                     .track_focus(&self.keys)
                     .on_key_down(cx.listener(Self::scroll_by_key))
                     .child(

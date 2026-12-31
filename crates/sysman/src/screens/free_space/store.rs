@@ -1,13 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::mem;
+use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, Global, Task, Window};
 use gpui_component::WindowExt;
 
-use crate::data::free_space::clear::{Clearing, Done, NotAgreed, Plan, Progress, Summary, Yes};
-use crate::data::free_space::{self, Disk, Event, Item, Run};
+use crate::data::free_space::clear::{Clearing, Done, NotAgreed, Outcome, Plan, Progress, Summary, Yes};
+use crate::data::free_space::{self, Disk, Event, Item, Removal, Run, Thrown};
 use crate::screens::help;
 use crate::ui::shell;
 use crate::ui::widgets::confirm::Confirm;
@@ -107,6 +108,26 @@ impl Work {
         done.collect()
     }
 
+    pub fn too_full(&self) -> bool {
+        let full = |t: &Turn| matches!(t, Turn::Done(done) if done.too_full());
+        self.turns.iter().any(full)
+    }
+
+    /// The folders that are in the Trash now.
+    fn in_trash(&self) -> impl Iterator<Item = &PathBuf> {
+        let turns = self.plan().steps().iter().zip(&self.turns);
+        turns.flat_map(|(step, turn)| {
+            let went = match turn {
+                Turn::Done(done) if step.undo() && matches!(done.outcome, Outcome::InTrash | Outcome::Partly) => {
+                    Some(done)
+                }
+                _ => None,
+            };
+            let stayed = move |p: &&PathBuf| went.is_some_and(|d| !d.left.iter().any(|l| l.0 == **p));
+            step.paths.iter().filter(stayed)
+        })
+    }
+
     fn take(&mut self, event: Progress) {
         match event {
             Progress::Started(i) => self.turns[i] = Turn::Now(Instant::now()),
@@ -124,6 +145,8 @@ pub(super) struct Store {
     pub look: Look,
     run: Option<Run>,
     ticked: BTreeSet<String>,
+    /// What was moved to the Trash with the word that it can be put back.
+    promised: HashSet<PathBuf>,
     pub work: Option<Work>,
     window: Option<AnyWindowHandle>,
     closing: bool,
@@ -145,6 +168,7 @@ pub(super) fn store(cx: &mut App) -> Entity<Store> {
         look: Look::Never,
         run: None,
         ticked: BTreeSet::new(),
+        promised: HashSet::new(),
         work: None,
         window: None,
         closing: false,
@@ -218,6 +242,21 @@ impl Store {
     pub fn untick_all(&mut self, cx: &mut Context<Self>) {
         self.ticked.clear();
         cx.notify();
+    }
+
+    pub fn promised(&self, thrown: &Thrown) -> bool {
+        thrown.from.as_ref().is_some_and(|from| self.promised.contains(from))
+    }
+
+    /// The Trash whose emptying makes room for what it refused.
+    pub fn trash_in_the_way(&self) -> Vec<Item> {
+        let Some(work) = self.work.as_ref().filter(|w| w.too_full()) else {
+            return vec![];
+        };
+        let refused = work.for_good();
+        let on = |a: &Item, b: &Item| a.disk.as_ref().zip(b.disk.as_ref()).is_some_and(|(a, b)| a.same(b));
+        let helps = |i: &&Item| i.removal == Removal::Empty && i.can_tick() && refused.iter().any(|r| on(i, r));
+        self.items.iter().filter(helps).cloned().collect()
     }
 
     pub fn ticked(&self) -> impl Iterator<Item = &Item> {
@@ -327,6 +366,7 @@ impl Store {
             changed |= turn.is_some_and(second);
         }
         if ended {
+            self.promised.extend(self.work.iter().flat_map(Work::in_trash).cloned());
             self.ended(cx);
         }
         if changed {

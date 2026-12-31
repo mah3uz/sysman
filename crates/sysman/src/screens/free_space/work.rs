@@ -1,6 +1,10 @@
 use std::path::Path;
 
-use gpui::{App, Context, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder};
+use gpui::{
+    App, Context, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
+};
+use gpui_base::TestSupportExt as _;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable, WindowExt};
 use gpui_kit_assets::IconName;
@@ -12,15 +16,16 @@ use super::up_to;
 use crate::charts::format::bytes;
 use crate::data::diskmap;
 use crate::data::free_space::clear::{Done, Outcome, Step, Summary};
+use crate::data::free_space::{Disk, Item, Removal};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::state::spinner;
-use crate::ui::widgets::text::footnote_said;
+use crate::ui::widgets::text::{footnote, footnote_said};
 
 const LOST: &str = "sysman could not follow it to the end. Look again to see what is still there.";
 
 /// What came of it, as measured: a title and what stands under it.
-pub(super) fn told(work: &Work) -> (String, String) {
+pub(super) fn told(work: &Work, home: Option<&Disk>) -> (String, String) {
     let Some(summary) = &work.summary else {
         return (Summary::UNKNOWN.into(), LOST.into());
     };
@@ -40,7 +45,8 @@ pub(super) fn told(work: &Work) -> (String, String) {
         .iter()
         .map(|m| {
             let (now, before) = (bytes(m.after.free as f64), bytes(m.before.free as f64));
-            match several {
+            let named = several || home.is_none_or(|home| !home.same(&m.disk));
+            match named {
                 true => format!("{}: {now} free now, {before} before.", m.disk.mount.display()),
                 false => format!("You now have {now} free. Before, it was {before}."),
             }
@@ -117,6 +123,35 @@ fn turn(step: &Step, turn: &Turn, cx: &App) -> gpui::AnyElement {
     entry(id, front, step.name.clone(), lines, [up_to(step.bytes)], cx)
 }
 
+/// What the Trash did not take, by the reason, and what can be done about it.
+fn refusal(items: &[Item], full: bool) -> String {
+    let mut reasons: Vec<(&str, Vec<&str>)> = Vec::new();
+    for item in items {
+        let why = match &item.removal {
+            Removal::Delete { why } => why.as_str(),
+            _ => "",
+        };
+        match reasons.iter_mut().find(|r| r.0 == why) {
+            Some(same) => same.1.push(&item.name),
+            None => reasons.push((why, vec![&item.name])),
+        }
+    }
+    let them = if items.len() == 1 { "it" } else { "them" };
+    let fix = match full {
+        true => "Empty the Trash first and try again",
+        false => "You can fix that and try again",
+    };
+    let reasons = reasons.iter().map(|(why, names)| {
+        let mut why = why.chars();
+        let start = why.next().map(|c| c.to_lowercase().to_string()).unwrap_or_default();
+        format!("The Trash could not take {}: {start}{}", names.join(", "), why.as_str())
+    });
+    format!(
+        "{} {fix}, or delete {them} for good.",
+        reasons.collect::<Vec<_>>().join(" ")
+    )
+}
+
 impl Review {
     pub(super) fn work(&self, cx: &Context<Self>) -> Page {
         match &self.store.read(cx).work {
@@ -125,6 +160,7 @@ impl Review {
             None => Page {
                 title: "Nothing is being cleared".into(),
                 under: String::new(),
+                count: None,
                 body: vec![],
                 foot: div(),
             },
@@ -153,7 +189,8 @@ impl Review {
         let (after, now) = (work.stopping.is_none() && more, work.stopping != Some(Stopping::Now));
         Page {
             title: format!("Clearing {} of {}", work.at(), steps.len()),
-            under: "You can close this window; it goes on, and the page shows the result.".into(),
+            under: "You can close this and go on working. The page shows the result.".into(),
+            count: None,
             body,
             foot: div()
                 .child(footnote_said("What is done stays done.", cx).flex_1().min_w_0())
@@ -170,7 +207,7 @@ impl Review {
 
     fn over(&self, work: &Work, cx: &Context<Self>) -> Page {
         let t = theme(cx);
-        let (title, under) = told(work);
+        let (title, under) = told(work, self.store.read(cx).home.as_ref());
         let rows = work
             .plan()
             .steps()
@@ -183,24 +220,48 @@ impl Review {
         let mut body = vec![frame(rows.collect(), cx).into_any_element()];
         let again = work.for_good();
         if !again.is_empty() {
-            let names = again.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ");
-            let text = format!(
-                "The Trash could not take {names}. It can only be deleted for good. That is asked about once more \
-                 before anything goes."
-            );
-            let line = div()
+            let trash = self.store.read(cx).trash_in_the_way();
+            let retried = again.iter().cloned().map(|mut item| {
+                item.removal = Removal::Trash;
+                item
+            });
+            let retried: Vec<Item> = retried.collect();
+            let first: Vec<Item> = trash.into_iter().chain(retried.clone()).collect();
+            let offer = |id: &'static str, label: &'static str, items: Vec<Item>| {
+                button(id, label, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| this.offer(items.clone(), window, cx)))
+            };
+            let told = refusal(&again, first.len() > retried.len());
+            let words = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(rem_px(12.))
+                .child(icon(IconName::TriangleAlert, t.ink(t.orange)))
+                .child(footnote(told.clone(), cx).flex_1().min_w_0());
+            let buttons = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .justify_end()
+                .gap(rem_px(8.))
+                .when(first.len() > retried.len(), |d| {
+                    d.child(offer("free-space-empty-first", "Empty the Trash and try again…", first))
+                })
+                .child(offer("free-space-retry", "Try again…", retried))
+                .child(offer("free-space-offer", "Delete for good…", again));
+            let line = div()
+                .id("free-space-refused")
+                .role(Role::Group)
+                .aria_label(told)
+                .flex()
+                .flex_col()
+                .gap(rem_px(8.))
                 .px(rem_px(14.))
                 .py(rem_px(10.))
-                .child(icon(IconName::TriangleAlert, t.ink(t.orange)))
-                .child(footnote_said(text, cx).flex_1().min_w_0())
-                .child(
-                    button("free-space-offer", "Delete for good…", cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.offer_for_good(window, cx))),
-                );
+                .child(words)
+                .child(buttons)
+                .test_support();
             body.push(frame(vec![line.into_any_element()], cx).into_any_element());
         }
         let measured = work.summary.as_ref().is_some_and(|s| !s.disks.is_empty());
@@ -211,6 +272,7 @@ impl Review {
         Page {
             title,
             under,
+            count: None,
             body,
             foot: div()
                 .child(div().flex_1())

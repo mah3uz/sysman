@@ -1,6 +1,7 @@
 mod details;
 mod foot;
 pub(crate) mod known;
+mod names;
 mod review;
 mod store;
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod tests;
 mod work;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
@@ -40,12 +41,13 @@ use crate::ui::widgets::toolbar::{status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector, layout};
 
 const DETAILS: Widths = Widths::new(384., 320., 600.);
+const MINUTE: Duration = Duration::from_secs(60);
 const OVERDRAW: f32 = 400.;
 const ROW: f32 = 40.;
 const TICK: f32 = 16.;
 const HOW: f32 = 222.;
 const HOW_NARROW: f32 = 200.;
-const AGE: f32 = 128.;
+const AGE: f32 = 150.;
 const SIZE: f32 = 104.;
 /// Where the list is narrower than this, the age is only in the details.
 const WITH_AGE: f32 = 940.;
@@ -113,7 +115,11 @@ fn size(item: &Item) -> String {
 
 fn changed(at: SystemTime) -> String {
     let seconds = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    modified_text(seconds, now_s())
+    match now_s() - seconds {
+        // seconds would change the line with every look at it
+        0..60 => "just now".into(),
+        _ => modified_text(seconds, now_s()),
+    }
 }
 
 fn counted_seconds(n: u64) -> String {
@@ -205,6 +211,16 @@ impl FreeSpace {
         if store.read(cx).look == Look::Never {
             store.update(cx, |s, cx| s.look(cx));
         }
+        cx.spawn(async move |this, cx| {
+            // the page says how long ago things were
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let details = cx.new(|_| Sidebar::on_demand("free-space.right", Side::Right, DETAILS));
         cx.observe(&details, |_, _, cx| cx.notify()).detach();
         Self {
@@ -648,6 +664,8 @@ impl FreeSpace {
                         .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
+                        .line_height(rem_px(15.))
+                        .truncate()
                         .children(age),
                 )
             })
