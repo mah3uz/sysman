@@ -118,6 +118,7 @@ pub(super) enum News {
     Refused(Notice),
     TurnOver(Stop),
     TurnFailed(Notice),
+    NotSent(u64),
     Looked(Box<cause::Answer>),
     Ended(Option<Notice>, bool, OwnFiles),
 }
@@ -265,8 +266,8 @@ pub(super) enum In {
     Made(Box<Card>, Option<Act>, String),
     /// A command that was allowed has ended or did not start.
     Over(u64, Outcome),
-    /// By the number and the mark of what was allowed: the files that were changed, and why no more were.
-    Changed(u64, u64, Vec<String>, Option<&'static str>),
+    /// The files that were changed, and why no more were.
+    Changed(u64, Vec<String>, Option<&'static str>),
     /// No more events come.
     Last,
 }
@@ -374,10 +375,10 @@ impl Desk {
                 }
                 return Some(News::Done(id, outcome));
             }
-            In::Changed(id, mark, changed, why) => {
+            In::Changed(id, changed, why) => {
                 self.runs -= 1;
-                if why.is_none() {
-                    self.done.push((id, mark));
+                if why.is_some() {
+                    self.done.retain(|(card, _)| *card != id);
                     self.compare();
                 }
                 return Some(News::Changed(id, changed, why));
@@ -430,6 +431,7 @@ impl Desk {
             }),
             Event::TurnOver(stop) => News::TurnOver(stop),
             Event::TurnFailed(trouble) => News::TurnFailed(words::notice(&trouble, &self.ground.name)),
+            Event::NotSent(number) => News::NotSent(number),
             Event::Ended { .. } => return None,
         })
     }
@@ -487,7 +489,8 @@ impl Desk {
 
     /// On a thread of its own, as a look at a file can take for ever where its disk is gone.
     fn carry_out(&mut self, id: u64, act: Act) {
-        let mark = act.mark();
+        self.done.push((id, act.mark()));
+        self.compare();
         self.runs += 1;
         let (stops, inbox, ground) = (self.stops.clone(), self.inbox.clone(), self.ground.clone());
         match act {
@@ -497,8 +500,6 @@ impl Desk {
                 blind,
                 starts,
             } => {
-                self.done.push((id, mark));
-                self.compare();
                 let news = self.news.clone();
                 thread::spawn(move || {
                     let over = move |outcome| _ = inbox.send(In::Over(id, Outcome { blind, ..outcome }));
@@ -543,7 +544,7 @@ impl Desk {
                             Err(e) => why = Some(e),
                         }
                     }
-                    inbox.send(In::Changed(id, mark, changed, why)).ok();
+                    inbox.send(In::Changed(id, changed, why)).ok();
                 });
             }
         }

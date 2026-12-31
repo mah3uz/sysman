@@ -4,6 +4,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -112,6 +113,8 @@ pub enum Event {
     RefusedForGood(Step),
     TurnOver(Stop),
     TurnFailed(Trouble),
+    /// By its number: it was stopped before it went to the agent.
+    NotSent(u64),
     /// The last event.
     Ended {
         /// `None` when the user ended it.
@@ -122,7 +125,7 @@ pub enum Event {
 }
 
 enum Order {
-    Say(Message),
+    Say(u64, Message),
     Answer(u64, Answer),
     Take(u64),
     Stop,
@@ -143,6 +146,9 @@ pub struct Talk {
     keeper: i32,
     folder: PathBuf,
     takes: Arc<OnceLock<Takes>>,
+    said: AtomicU64,
+    /// No message up to this number goes to the agent any more.
+    stopped: Arc<AtomicU64>,
 }
 
 impl Talk {
@@ -186,8 +192,10 @@ impl Talk {
         let (out, lines) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || while lines.recv().is_ok_and(|line| stdin.write_all(&line).is_ok()) {});
         let takes = Arc::new(OnceLock::new());
+        let stopped = Arc::new(AtomicU64::new(0));
         let session = Session {
             takes: takes.clone(),
+            stopped: stopped.clone(),
             launch: launch.clone(),
             folder: place.work.clone(),
             held,
@@ -217,13 +225,17 @@ impl Talk {
             keeper,
             folder,
             takes,
+            said: AtomicU64::new(0),
+            stopped,
         };
         Ok((talk, outbox))
     }
 
-    /// Waits its turn while the agent still works on the one before.
-    pub fn say(&self, message: Message) {
-        self.order(Order::Say(message));
+    /// Waits its turn while the agent still works on the one before. Gives its number.
+    pub fn say(&self, message: Message) -> u64 {
+        let number = self.said.fetch_add(1, Ordering::SeqCst) + 1;
+        self.order(Order::Say(number, message));
+        number
     }
 
     /// An answer to a question that is no longer open does nothing.
@@ -236,8 +248,9 @@ impl Talk {
         self.order(Order::Take(ask));
     }
 
-    /// Stops what it does now. Open questions are closed as not allowed.
+    /// Stops what it does now. Open questions are closed as not allowed, and no message that still waits is sent.
     pub fn stop(&self) {
+        self.stopped.store(self.said.load(Ordering::SeqCst), Ordering::SeqCst);
         self.order(Order::Stop);
     }
 
@@ -410,6 +423,7 @@ struct Asked {
 
 struct Session {
     takes: Arc<OnceLock<Takes>>,
+    stopped: Arc<AtomicU64>,
     launch: Launch,
     folder: PathBuf,
     held: Held,
@@ -422,7 +436,7 @@ struct Session {
     waiting: Option<u64>,
     next_id: u64,
     deadline: Option<Instant>,
-    queue: VecDeque<Message>,
+    queue: VecDeque<(u64, Message)>,
     steps: HashMap<String, Fields>,
     asks: Vec<Asked>,
     next_ask: u64,
@@ -608,8 +622,8 @@ impl Session {
 
     fn order(&mut self, order: Order) {
         match order {
-            Order::Say(message) => {
-                self.queue.push_back(message);
+            Order::Say(number, message) => {
+                self.queue.push_back((number, message));
                 self.next();
             }
             Order::Answer(id, answer) => {
@@ -633,7 +647,7 @@ impl Session {
                 }
             }
             Order::Stop => {
-                self.queue.clear();
+                self.drop_stopped();
                 if self.phase == Phase::Working {
                     self.send(json!({ "method": "session/cancel", "params": { "sessionId": self.session } }));
                     self.phase = Phase::Stopping;
@@ -645,11 +659,19 @@ impl Session {
         }
     }
 
+    fn drop_stopped(&mut self) {
+        let stopped = self.stopped.load(Ordering::SeqCst);
+        while let Some((number, _)) = self.queue.pop_front_if(|(number, _)| *number <= stopped) {
+            self.tell(Event::NotSent(number));
+        }
+    }
+
     fn next(&mut self) {
         if self.phase != Phase::Idle {
             return;
         }
-        let Some(message) = self.queue.pop_front() else {
+        self.drop_stopped();
+        let Some((_, message)) = self.queue.pop_front() else {
             return;
         };
         let Some(prompt) = message.prompt(self.takes.get().copied().unwrap_or_default()) else {

@@ -147,6 +147,15 @@ pub struct Draft {
     untold: Vec<(String, Vec<Quote>)>,
 }
 
+/// A message that the assistant has not finished with.
+struct Waiting {
+    number: u64,
+    /// Of its item.
+    key: u64,
+    by_user: bool,
+    draft: Draft,
+}
+
 /// What the assistant writes. Only text: a picture or a link in it is not to be loaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words {
@@ -232,9 +241,9 @@ pub struct Assist {
     news: Receiver<News>,
     teller: SyncSender<News>,
     /// To be sent as soon as the assistant runs.
-    first: Option<(Message, Option<Draft>)>,
-    /// One for each message that it has not finished with; what is attached stays here until it has.
-    ahead: VecDeque<Option<Draft>>,
+    first: Option<(Message, Waiting)>,
+    /// What is attached stays here until it has finished with the message.
+    ahead: VecDeque<Waiting>,
     returned: Vec<Draft>,
     /// The user stopped it, so sysman does not set it going again by itself.
     stopped: bool,
@@ -281,18 +290,20 @@ impl Assist {
         if let Some(Body::Sent { attached: shown, .. }) = self.items.front_mut().map(|item| &mut item.body) {
             *shown = names(&attached);
         }
-        self.first = self.first.take().map(|(message, _)| {
-            let draft = Draft {
-                text: text.to_owned(),
-                attached,
-                untold: vec![],
-            };
-            (message.with_parts(draft.attached.parts()), Some(draft))
+        self.first = self.first.take().map(|(message, mut waiting)| {
+            waiting.draft.text = text.to_owned();
+            waiting.draft.attached = attached;
+            (message.with_parts(waiting.draft.attached.parts()), waiting)
         });
     }
 
     fn begin(begin: Begin, first: &str, about: Start, look: Look) -> Self {
         let (teller, news) = mpsc::sync_channel(NEWS_AHEAD);
+        let draft = Draft {
+            text: first.to_owned(),
+            attached: Attachments::default(),
+            untold: vec![],
+        };
         let first = Message::new(first);
         let mut assist = Self {
             name: begin.name.clone(),
@@ -317,12 +328,7 @@ impl Assist {
             look,
             looking: None,
         };
-        assist.push(Body::Sent {
-            text: first.as_str().to_owned(),
-            by_user: true,
-            attached: vec![],
-        });
-        assist.first = Some((first, None));
+        assist.hand_over(first, true, draft);
         let stops = assist.stops.clone();
         thread::spawn(move || desk::serve(begin, stops, &teller));
         assist
@@ -374,11 +380,16 @@ impl Assist {
     }
 
     pub fn say(&mut self, text: &str) {
-        if text.trim().is_empty() || self.talk.is_none() || matches!(self.state, State::Ended(_)) {
+        if text.trim().is_empty() || !self.takes_messages() {
             return;
         }
         self.stopped = false;
         self.send(Some(text), Attachments::default());
+    }
+
+    /// Not while the first one waits for the assistant to start. After a stop, another can take its place.
+    fn takes_messages(&self) -> bool {
+        self.talk.is_some() || self.state == State::Starting && self.first.is_none() && !self.closed
     }
 
     /// `None` until the assistant has said it.
@@ -389,7 +400,7 @@ impl Assist {
     /// Sends all of it or nothing: what is not sent is given back with the reason.
     pub fn say_with(&mut self, text: &str, attached: Attachments) -> Result<(), (Attachments, Notice)> {
         let not_sent = |text: &str| Notice::new("Your message was not sent", text);
-        let notice = if self.talk.is_none() || matches!(self.state, State::Ended(_)) {
+        let notice = if !self.takes_messages() {
             not_sent(&format!("{} is not running.", self.name))
         } else if attached.has_pictures() && self.takes_pictures() == Some(false) {
             no_pictures(&self.name)
@@ -407,7 +418,8 @@ impl Assist {
         Err((attached, notice))
     }
 
-    /// A message with files that failed, or that waited when the assistant broke down; the oldest first.
+    /// A message that was stopped before it was sent, or one with files that failed or that waited when the assistant broke
+    /// down; the oldest first. To be asked after each [`Assist::poll`] and each [`Assist::stop`].
     pub fn take_back(&mut self) -> Option<Draft> {
         if self.returned.is_empty() {
             return None;
@@ -419,8 +431,9 @@ impl Assist {
     }
 
     fn attached_bytes(&self) -> usize {
-        let waiting = self.ahead.iter().flatten().chain(&self.returned);
-        waiting.map(|draft| draft.attached.bytes()).sum()
+        let first = self.first.iter().map(|(_, waiting)| waiting);
+        let waiting = first.chain(&self.ahead).map(|waiting| &waiting.draft);
+        waiting.chain(&self.returned).map(|draft| draft.attached.bytes()).sum()
     }
 
     /// Only for a card that is open. A second yes to it does nothing.
@@ -482,14 +495,23 @@ impl Assist {
         }
     }
 
-    /// Stops what the assistant does now. A command that was allowed goes on; see [`Assist::stop_command`].
+    /// Stops what the assistant does now, and before it runs too. No message that still waits is sent: it comes back with
+    /// [`Assist::take_back`]. A command that was allowed goes on; see [`Assist::stop_command`].
     pub fn stop(&mut self) {
-        let Some(talk) = &self.talk else {
-            return;
-        };
-        talk.stop();
         self.stopped = true;
-        self.ahead.truncate(usize::from(self.state != State::Starting));
+        if let Some(talk) = &self.talk {
+            talk.stop();
+        } else if let Some((_, waiting)) = self.first.take() {
+            self.not_sent(waiting);
+        }
+    }
+
+    fn not_sent(&mut self, mut waiting: Waiting) {
+        self.items.retain(|item| item.key != waiting.key);
+        self.untold.splice(..0, std::mem::take(&mut waiting.draft.untold));
+        if waiting.by_user {
+            self.returned.push(waiting.draft);
+        }
     }
 
     /// sysman answers the question once more, as things are now.
@@ -525,31 +547,46 @@ impl Assist {
     }
 
     fn send(&mut self, by_user: Option<&str>, attached: Attachments) {
-        let Some(talk) = &self.talk else {
-            return;
-        };
         let untold = std::mem::take(&mut self.untold);
-        let shown = names(&attached);
-        let parts = attached.parts();
-        let draft = (!attached.is_empty()).then(|| Draft {
+        let draft = Draft {
             text: by_user.unwrap_or_default().to_owned(),
             attached,
             untold: untold.clone(),
-        });
+        };
         let (texts, quotes): (Vec<_>, Vec<_>) = untold.into_iter().unzip();
         let text = by_user.map(str::to_owned).into_iter().chain(texts).collect::<Vec<_>>();
         let message = Message::with_quotes(&text.join("\n\n"), &quotes.concat());
-        let text = message.as_str().to_owned();
-        talk.say(message.with_parts(parts));
-        self.ahead.push_back(draft);
+        self.hand_over(message, by_user.is_some(), draft);
+    }
+
+    fn hand_over(&mut self, message: Message, by_user: bool, draft: Draft) {
+        let waiting = Waiting {
+            number: 0,
+            key: self.next_key,
+            by_user,
+            draft,
+        };
+        self.push(Body::Sent {
+            text: message.as_str().to_owned(),
+            by_user,
+            attached: names(&waiting.draft.attached),
+        });
+        let message = message.with_parts(waiting.draft.attached.parts());
+        self.first = Some((message, waiting));
+        self.pass_on();
         if self.state == State::Idle {
             self.state = State::Working;
         }
-        self.push(Body::Sent {
-            text,
-            by_user: by_user.is_some(),
-            attached: shown,
-        });
+    }
+
+    fn pass_on(&mut self) {
+        let Some(talk) = &self.talk else {
+            return;
+        };
+        if let Some((message, mut waiting)) = self.first.take() {
+            waiting.number = talk.say(message);
+            self.ahead.push_back(waiting);
+        }
     }
 
     /// Tells the assistant how it went, once nothing is on its way any more.
@@ -564,9 +601,9 @@ impl Assist {
     }
 
     fn turn_over(&mut self) -> Option<Draft> {
-        let draft = self.ahead.pop_front().flatten();
+        let done = self.ahead.pop_front();
         self.state = self.awake();
-        draft
+        done.map(|done| done.draft).filter(|draft| !draft.attached.is_empty())
     }
 
     fn awake(&self) -> State {
@@ -581,11 +618,8 @@ impl Assist {
         match news {
             News::Started(talk) => {
                 if !self.closed {
-                    if let Some((first, draft)) = self.first.take() {
-                        talk.say(first);
-                        self.ahead.push_back(draft);
-                    }
                     self.talk = Some(talk);
+                    self.pass_on();
                 }
             }
             News::Ready(held) => {
@@ -692,6 +726,16 @@ impl Assist {
                 };
                 self.push(Body::Notice(notice));
             }
+            News::NotSent(number) => {
+                if let Some(at) = self.ahead.iter().position(|waiting| waiting.number == number) {
+                    if let Some(waiting) = self.ahead.remove(at) {
+                        self.not_sent(waiting);
+                    }
+                    if self.state == State::Working {
+                        self.state = self.awake();
+                    }
+                }
+            }
             News::TurnFailed(notice) => {
                 let draft = self.turn_over();
                 let blind = self.takes_pictures() == Some(false);
@@ -725,10 +769,10 @@ impl Assist {
                 let ids: Vec<_> = ids.collect();
                 ids.into_iter().for_each(|id| self.close_card(id));
                 self.untold.clear();
-                let first = self.first.take().and_then(|(_, draft)| draft);
-                let waiting = self.ahead.drain(..).flatten().chain(first);
+                let first = self.first.take().map(|(_, waiting)| waiting);
+                let waiting = self.ahead.drain(..).chain(first).map(|waiting| waiting.draft);
                 if notice.is_some() {
-                    self.returned.extend(waiting);
+                    self.returned.extend(waiting.filter(|draft| !draft.attached.is_empty()));
                 }
                 self.state = State::Ended(Ending { notice, gone, own });
             }
