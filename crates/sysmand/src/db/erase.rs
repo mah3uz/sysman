@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::Connection;
 use schema::history::{CRASH_LOG, Delete, Deletion, DeletionState, KINDS};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use store::{Erase, Kind};
 
 use super::{
@@ -29,7 +28,28 @@ const LAST_SAMPLE: Duration = Duration::from_secs(120);
 const LAST_MINUTE: Duration = Duration::from_secs(300);
 /// Far from the ends, so that rounding cannot overflow.
 const EVER: i64 = i64::MIN / 4;
-pub const NO_TIME: i64 = i64::MIN;
+
+/// The times the events thread is asked to forget, as it remembers more than the events it has written.
+#[derive(Clone, Default)]
+pub struct Forget(Arc<Mutex<Option<(i64, i64)>>>);
+
+impl Forget {
+    fn ask(&self, times: (i64, i64)) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(times);
+    }
+
+    pub fn asked(&self) -> Option<(i64, i64)> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Unless another delete has asked since.
+    pub fn done(&self, times: (i64, i64)) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|asked| *asked == times);
+    }
+}
 
 /// Rows with a time of their own, by the kind they belong to: deleted from `?1` until before `?2`, a few at once.
 const ROWS: [(&str, &str); 6] = [
@@ -69,8 +89,9 @@ pub(super) struct Erasure {
     minutes: Option<(i64, i64, Instant)>,
     unused_series: HashSet<i64>,
     unused_procs: HashSet<i64>,
-    /// Up to when the events thread is to forget what it has read, or `NO_TIME`.
-    pub(super) forget: Arc<AtomicI64>,
+    pub(super) forget: Forget,
+    /// What it still has to say it forgot, before the file is rewritten without it.
+    forgetting: Option<(i64, i64)>,
     last: Option<Deletion>,
 }
 
@@ -122,11 +143,12 @@ impl Erasure {
         let events: Vec<(i64, i64)> = saved(conn, EVENTS_DELETED)?.unwrap_or_default();
         let job = last.as_ref().map(|s| s.job.clone());
         let running = last.filter(|s| s.job.state != DeletionState::Done).map(Running::new);
-        let forget = events
-            .last()
-            .filter(|_| running.as_ref().is_some_and(|r| r.has("events")));
+        let forgetting = running.as_ref().and_then(Running::forgets);
+        let forget = Forget::default();
+        forgetting.into_iter().for_each(|times| forget.ask(times));
         Ok(Self {
-            forget: Arc::new(AtomicI64::new(forget.map_or(NO_TIME, |e| e.1))),
+            forget,
+            forgetting,
             last: job,
             running,
             events,
@@ -139,6 +161,12 @@ impl Erasure {
             "alert" => e.t < *to && e.data["ended"].as_i64().is_some_and(|end| end >= *from && end < *to),
             _ => e.t >= *from && e.t < *to,
         })
+    }
+
+    pub(super) fn forgot(&mut self, times: &Value) {
+        if self.forgetting.is_some_and(|asked| *times == json!([asked.0, asked.1])) {
+            self.forgetting = None;
+        }
     }
 
     pub(super) fn took_minute(&self, t: i64) -> bool {
@@ -192,6 +220,12 @@ impl Running {
         }
     }
 
+    /// The deleted time as far as it is over.
+    fn forgets(&self) -> Option<(i64, i64)> {
+        let until = self.erase.to.min(self.saved.job.asked + 2);
+        self.has("events").then_some((self.erase.from, until))
+    }
+
     fn series(&self) -> bool {
         SERIES_KINDS.iter().any(|k| self.erase.kinds.contains(k))
     }
@@ -242,7 +276,7 @@ impl Db {
         };
         ensure!(!kinds.is_empty(), "no kinds to delete");
         // a sample's time is rounded, so one from this very moment can carry the next second
-        let present = now.ceil() as i64 + 1;
+        let present = now as i64 + 2;
         let to = request
             .to
             .unwrap_or(i64::MAX)
@@ -306,7 +340,9 @@ impl Db {
         written?;
         if running.has("events") {
             self.erasure.events = events;
-            self.erasure.forget.store(until, Ordering::Relaxed);
+            self.erasure.forgetting = running.forgets();
+            let asked = self.erasure.forgetting.into_iter();
+            asked.for_each(|times| self.erasure.forget.ask(times));
         }
         if running.has("connections") {
             self.erasure.minutes = Some((running.erase.from, until, Instant::now() + LAST_MINUTE));
@@ -345,7 +381,7 @@ impl Db {
         let job = &mut running.saved.job;
         match &next {
             Err(e) => job.error = Some(format!("{e:#}")),
-            Ok(_) if job.state != DeletionState::WaitingForRoom => job.error = None,
+            Ok(Next::Go | Next::Done) if job.state != DeletionState::WaitingForRoom => job.error = None,
             _ => {}
         }
         if let Ok(Next::Done) = next {
@@ -459,6 +495,10 @@ impl Db {
                 };
                 r.stage = next.map_or_else(|| Stage::Rewrite(ReadAhead::default()), Stage::Names);
             }
+            Stage::Rewrite(_) if self.erasure.forgetting.is_some() => {
+                r.saved.job.error = Some("waiting for the events thread, which remembers more than it wrote".into());
+                return Ok(Next::Wait(READER_EVERY));
+            }
             Stage::Rewrite(read_ahead) => {
                 // once in a temporary file and once in the write-ahead log
                 let (needs, free) = (self.used()? * 2 + WAL_LIMIT as u64, (self.disk)()?.free);
@@ -487,6 +527,7 @@ impl Db {
             Stage::Log => {
                 let started = Instant::now();
                 if !self.empty_log()? {
+                    r.saved.job.error = Some("waiting for a program that is reading the history".into());
                     return Ok(Next::Wait(READER_EVERY));
                 }
                 r.saved.job.pause_ms += started.elapsed().as_millis() as u64;
@@ -803,7 +844,6 @@ impl Eraser {
 pub(super) mod tests {
     use std::path::Path;
 
-    use serde_json::json;
     use store::KINDS as STORED;
 
     use super::super::tests::{
@@ -818,8 +858,17 @@ pub(super) mod tests {
         Delete { kinds, from, to }
     }
 
+    /// With what the events thread answers.
+    fn forgetful(db: &mut Db) -> &mut Db {
+        if let Some((from, to)) = db.erasure.forget.asked() {
+            db.write(&json!({"type": "events", "t": to, "forgot": [from, to]}))
+                .unwrap();
+        }
+        db
+    }
+
     fn finish(db: &mut Db) -> Deletion {
-        while db.erase_some().unwrap() != Next::Done {}
+        while forgetful(db).erase_some().unwrap() != Next::Done {}
         db.erasure.last.clone().unwrap()
     }
 
@@ -1045,7 +1094,7 @@ pub(super) mod tests {
         let mut kills = vec![copy(&dir)];
         let mut steps = 0;
         let mut last = "";
-        while db.erase_some().unwrap() != Next::Done {
+        while forgetful(&mut db).erase_some().unwrap() != Next::Done {
             steps += 1;
             let stage = match db.erasure.running.as_ref().unwrap().stage {
                 Stage::Held => "held",
@@ -1091,7 +1140,7 @@ pub(super) mod tests {
         recorded(&mut db, 4);
         on_disk(&mut db, 400 << 20, 40 << 20);
         db.begin_erasure(request(&[], None, None), NOON as f64).unwrap();
-        while db.erase_some().unwrap() == Next::Go {}
+        while forgetful(&mut db).erase_some().unwrap() == Next::Go {}
         let job = db.erasure.last.clone().unwrap();
         assert_eq!(job.state, DeletionState::WaitingForRoom);
         assert!(
@@ -1129,7 +1178,7 @@ pub(super) mod tests {
         let reader = Connection::open(dir.path().join("h.db")).unwrap();
         reader.execute_batch("BEGIN; SELECT count(*) FROM recent").unwrap();
         db.begin_erasure(request(&[], None, None), NOON as f64).unwrap();
-        while db.erase_some().unwrap() == Next::Go {}
+        while forgetful(&mut db).erase_some().unwrap() == Next::Go {}
         assert_ne!(db.erasure.last.as_ref().unwrap().state, DeletionState::Done);
         db.write(&sample(NOON + 60, 5.0)).unwrap();
         assert_eq!(db.erase_some().unwrap(), Next::Wait(READER_EVERY));
@@ -1302,7 +1351,7 @@ pub(super) mod tests {
         db.write(&sample(NOON + 200, 1.0)).unwrap();
         db.begin_erasure(request(&[], None, None), (NOON + 200) as f64).unwrap();
         let mut steps = 0;
-        while db.erase_some().unwrap() != Next::Done {
+        while forgetful(&mut db).erase_some().unwrap() != Next::Done {
             steps += 1;
             assert!(steps < 200, "it never ends while samples come");
             db.write(&met(NOON + 240 + steps * 60, steps)).unwrap();

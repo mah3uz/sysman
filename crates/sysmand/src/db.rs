@@ -3,7 +3,6 @@ mod erase;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::AtomicI64;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -24,7 +23,7 @@ use crate::config::{Connections, Retention};
 use crate::conn_history::Row;
 use crate::events::{Event, crash_summary};
 
-pub use erase::{Eraser, NO_TIME};
+pub use erase::{Eraser, Forget};
 
 const ENVELOPE: [&str; 5] = ["type", "schema", "t", "time", "errors"];
 
@@ -454,6 +453,11 @@ impl Db {
                     "INSERT OR REPLACE INTO meta (t, data) VALUES (?1, ?2)",
                     params![t, record.to_string()],
                 )?;
+            }
+            Some("events") if record.get("forgot").is_some() => {
+                tx.commit()?;
+                self.erasure.forgot(&record["forgot"]);
+                return Ok(());
             }
             Some("events") => write_events(&tx, t, record, |e| self.erasure.took(e))?,
             Some("connections") if self.reduced || self.erasure.took_minute(t) => {}
@@ -1691,8 +1695,8 @@ impl Shared {
         self.with(Db::flush)
     }
 
-    /// Up to when the events thread is to forget what it has read, set by a delete.
-    pub fn forget_events(&self) -> Arc<AtomicI64> {
+    /// Where a delete asks the events thread to forget.
+    pub fn forget_events(&self) -> Forget {
         self.with(|db| db.erasure.forget.clone())
     }
 }

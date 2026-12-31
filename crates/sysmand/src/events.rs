@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::accounts::{self, Watch};
 use crate::daemon::unix_now;
-use crate::db::NO_TIME;
+use crate::db::Forget;
 use crate::notify::Handle;
 use crate::ports;
 use crate::sys::Sys;
@@ -99,9 +99,9 @@ impl State {
         }
     }
 
-    /// Goes on as if nothing from before `t` had been read, so that what a deleted event began is not taken up again.
-    fn forget(&mut self, t: i64) {
-        let us = t.max(0) as u64 * 1_000_000;
+    /// Goes on as if nothing from before `to` had been read, so that what a deleted event began is not taken up again.
+    fn forget(&mut self, to: i64) {
+        let us = to.max(0) as u64 * 1_000_000;
         self.since_us = self.since_us.map(|since| since.max(us));
         self.packages_us = self.packages_us.map(|newest| newest.max(us));
     }
@@ -660,7 +660,7 @@ struct Out {
     kills: Option<Handle>,
     opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
-    forget: Arc<AtomicI64>,
+    forget: Forget,
 }
 
 impl Out {
@@ -700,7 +700,7 @@ pub fn spawn(
     kills: Option<Handle>,
     opened: Option<Handle>,
     kernel_error: Arc<AtomicBool>,
-    forget: Arc<AtomicI64>,
+    forget: Forget,
 ) {
     let out = Out {
         tx,
@@ -742,6 +742,20 @@ fn serve(mut out: Out, events_days: u32) {
 }
 
 fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible> {
+    let mut ports = ports::Watch::new(Sys::host());
+    if let Some((from, to)) = out.forget.asked() {
+        let mut state = out.saved.clone();
+        state.forget(to);
+        let accounts = state.accounts.as_deref();
+        let opened = ports::Watch::forget(&mut state.ports, (from, to), |saved| {
+            ports.read(saved, unix_now() as i64, |uid| accounts::name_of(accounts, uid))
+        });
+        out.send(opened, &state, None)?;
+        out.forget.done((from, to));
+        out.tx
+            .send(json!({"type": "events", "t": unix_now(), "forgot": [from, to]}))
+            .map_err(|_| anyhow!("the database writer has stopped"))?;
+    }
     let access = reader::access();
     if access == Access::OwnOnly && !out.said_own_only {
         let saved = out.saved.clone();
@@ -778,7 +792,6 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     // SAFETY: geteuid has no preconditions and cannot fail.
     let mut watch = Watch::new(Path::new("/"), &home, unsafe { libc::geteuid() });
     let mut accounts_due = Instant::now();
-    let mut ports = ports::Watch::new(Sys::host());
     let mut ports_due = Instant::now();
     // Set once caught up and following on a handle restricted to the files that can still grow.
     let mut following: Option<Vec<(PathBuf, u64)>> = None;
@@ -786,11 +799,7 @@ fn follow(out: &mut Out, events_days: u32, log_dir: &Path) -> Result<Infallible>
     let mut files_checked = Instant::now();
     let mut change = Change::Nothing;
     loop {
-        let forget = out.forget.swap(NO_TIME, Ordering::Relaxed);
-        if forget != NO_TIME {
-            let mut state = out.saved.clone();
-            state.forget(forget);
-            out.send(Vec::new(), &state, None)?;
+        if out.forget.asked().is_some() {
             return follow(out, events_days, log_dir);
         }
         if let Some(active) = &following {
@@ -1038,6 +1047,7 @@ mod tests {
             kills: None,
             opened: None,
             kernel_error: Arc::default(),
+            forget: Forget::default(),
         };
         let state = State {
             accounts: Some("{}".into()),
