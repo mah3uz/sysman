@@ -29,7 +29,7 @@ fn notices(assist: &Assist) -> Vec<&Notice> {
 }
 
 #[test]
-fn the_agent_gets_what_was_shown_and_then_nothing_of_it_is_kept() {
+fn the_agent_gets_what_was_shown_and_the_talk_still_shows_it() {
     let mut scene = ready("echo with pictures");
     assert_eq!(scene.assist.takes_pictures(), Some(true));
     let files = files(&["password=hunter2 is wrong\n"], 1);
@@ -47,7 +47,10 @@ fn the_agent_gets_what_was_shown_and_then_nothing_of_it_is_kept() {
         Body::Sent { attached, .. } => Some(attached.clone()),
         _ => None,
     });
-    assert_eq!(sent.unwrap().len(), 2, "the talk still says what went along");
+    let sent = sent.unwrap();
+    assert_eq!(sent.len(), 2, "the talk still says what went along");
+    let kept = sent.iter().find_map(|file| file.kept.as_ref()?.as_text());
+    assert_eq!(kept, Some(&*shown), "and shows it as it was sent");
     assert!(scene.assist.take_back().is_none());
 }
 
@@ -135,6 +138,32 @@ fn files_that_wait_are_bounded_and_go_with_the_talk() {
     assert!(scene.assist.attached_bytes() <= ATTACHED_BYTES);
     scene.assist.close();
     assert_eq!(scene.assist.attached_bytes(), 0);
+}
+
+#[test]
+fn a_long_talk_keeps_the_last_files_and_only_the_names_of_the_old_ones() {
+    let mut scene = ready("echo");
+    let large = "x y\n".repeat(25_000);
+    let large = files(&[&large, &large], 0);
+    for _ in 0..200 {
+        let attached = names(&large);
+        let body = Body::Sent {
+            text: String::new(),
+            by_user: true,
+            attached,
+        };
+        scene.assist.push(body);
+        scene.assist.keep_the_last_files();
+    }
+    let all = scene.assist.items().flat_map(|item| match &item.body {
+        Body::Sent { attached, .. } => &attached[..],
+        _ => &[],
+    });
+    let all: Vec<_> = all.collect();
+    let bytes: usize = all.iter().filter_map(|f| f.kept.as_ref()).map(Attachment::bytes).sum();
+    assert!(bytes <= ATTACHED_BYTES, "{bytes}");
+    assert!(all.first().unwrap().kept.is_none() && all.last().unwrap().kept.is_some());
+    assert!(all.iter().all(|f| f.name == "app.log" && f.size.contains("KB")));
 }
 
 fn sent(assist: &Assist) -> Vec<&str> {

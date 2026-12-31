@@ -22,6 +22,7 @@ pub mod now;
 pub mod open_files;
 pub mod panel;
 pub mod permission;
+pub mod picture;
 pub mod popover;
 pub mod range;
 pub mod ring;

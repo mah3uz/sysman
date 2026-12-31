@@ -16,7 +16,7 @@ use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
 use crate::ui::widgets::callout::callout;
-use crate::ui::widgets::inspector::facts_card;
+use crate::ui::widgets::inspector::{actions, facts_card};
 use crate::ui::widgets::layout::stacked;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::panel::frame;
@@ -246,7 +246,9 @@ impl Help {
             .when(also, |d| {
                 let field = field(&boxes.also, "offer-rest", "What is sent with it");
                 d.child(field.font_family(t.mono.clone()))
-            });
+            })
+            .children(self.tray(window, cx).map(|tray| tray.px(rem_px(4.)).pt(rem_px(4.))))
+            .child(actions().ml_0().children(self.adding(true, cx)));
         let title = headline(IconName::Share, t.blue, format!("What you share with {name}"), cx);
         frame(cx)
             .id("help-offer")
@@ -293,7 +295,9 @@ impl Help {
     pub(super) fn offer_foot(&self, cx: &Context<Self>) -> Div {
         let assistant = self.assistant.read(cx);
         let Some(offer) = &assistant.offer else { return div() };
-        let ready = !offer.whole().is_empty() && offer.choice.problem().is_none();
+        let files = assistant.tray.to_send(assistant.sees());
+        let ready =
+            !offer.whole().is_empty() && offer.choice.problem().is_none() && files.is_some_and(|files| files.is_ok());
         let send: SharedString = format!("Send to {}", offer.choice.name).into();
         let not_now = button("help-not-now", "Not now", cx)
             .debug_selector(|| "help-not-now".into())
