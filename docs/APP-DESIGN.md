@@ -305,6 +305,34 @@ means" and "How it is calculated". Panels without a chart have no arrow.
   cursor. Earlier runs of the same command (same name and command line,
   started before this one) are summed and drawn as dashed lines on the
   Memory, CPU and FD charts.
+- **Pause or slow down** (in the row's menu above End, and in the inspector
+  after Why it's running): Pause / Continue and "Give it less of the
+  processor" / "Back to normal". Both act on the program's own unit in the
+  user's service manager over the session bus (`FreezeUnit`, `ThawUnit`,
+  `SetUnitProperties` with `CPUWeight` 20), never on a system unit, so no
+  password is asked. Rules in `data/calm.rs`.
+  - A unit is paused whole, so the question names what it holds: the processes
+    the program started, or each name when it is a terminal or a mixed group.
+    Slowing asks nothing. PID, start time, unit and rules are checked again
+    right before.
+  - Refused with the reason, and whenever it can't be told: anything outside
+    `app.slice` and `background.slice`; what other units need or a socket
+    starts; services tied to a session target; helpers with a bus name and no
+    app in the menu; a group holding another user's process, sysman, what
+    sysman was started from, a screen locker or password prompt (`libpam`,
+    `libpolkit-agent-1`), a panel (`layer-shell`), a display, sound, keyring or
+    bus socket, a keyboard or mouse device, or a bus name the desktop calls.
+    A list of known desktop programs comes last.
+  - An app with a slice of its own is weighed on that slice, since a weight
+    counts only among neighbours. The share it had before is noted in
+    `$XDG_RUNTIME_DIR/sysman-weights.json`.
+  - The mark (a badge with the way back in the list, a line above it, and the
+    inspector) is read from the cgroups at every refresh and confirmed by the
+    unit's `FreezerState` and `CPUWeight`, so it also shows what was done with
+    `systemctl` or before sysman was closed.
+  - End on a paused program continues it first. systemd 256 and newer neither
+    stops nor restarts a paused unit, so Stop and Restart continue it too, and
+    one left paused can hold up the log out.
 - **Why it's running**: one plain sentence naming the cause of the selected
   running process, the chain that leads to it, and what ending it would do.
   Worked out only for the selected process, once per selection (pid + start
