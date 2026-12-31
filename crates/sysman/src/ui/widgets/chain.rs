@@ -79,7 +79,7 @@ pub fn chain(parts: &[Part], cx: &App) -> Div {
                     .whitespace_nowrap()
                     .text_size(t.small_caption)
                     .text_color(t.text_secondary)
-                    .when(failing, |d| d.text_color(colour)),
+                    .when(failing, |d| d.text_color(t.ink(colour))),
             );
             next.map(IntoElement::into_any_element)
                 .into_iter()

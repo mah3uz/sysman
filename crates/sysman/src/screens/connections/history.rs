@@ -602,7 +602,7 @@ impl Connections {
             match chart.apps.get(i) {
                 Some(&(app, _)) => key
                     .cursor_pointer()
-                    .hover(|d| d.text_color(t.blue))
+                    .hover(|d| d.text_color(t.ink(t.blue)))
                     .when(place == Some(i), |d| d.font_weight(t.weight_semibold))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let key = Some(Key::App(app));

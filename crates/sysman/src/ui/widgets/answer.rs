@@ -50,7 +50,7 @@ pub fn bullet(text: impl Into<SharedString>, cx: &App) -> Div {
         .flex_row()
         .items_start()
         .gap(rem_px(9.))
-        .child(dot(theme(cx).text_tertiary, 4.).mt(rem_px(8.)))
+        .child(dot(theme(cx).faint, 4.).mt(rem_px(8.)))
         .child(body_said(text, cx).min_w_0())
 }
 

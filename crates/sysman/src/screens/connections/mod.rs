@@ -602,7 +602,7 @@ impl Connections {
                 .flex_shrink_0()
                 .items_center()
                 .gap(rem_px(4.))
-                .child(Icon::new(icon).xsmall().text_color(colour))
+                .child(Icon::new(icon).xsmall().text_color(t.ink(colour)))
                 .child(v.unwrap_or_else(|| "–".into()))
         };
         div()

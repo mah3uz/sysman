@@ -63,7 +63,7 @@ fn mark(scope: Scope, cx: &App) -> Stateful<gpui::Div> {
     };
     control(("linked", scope as usize), false, tip, cx)
         .px(rem_px(6.))
-        .child(Icon::new(icon).xsmall().text_color(colour))
+        .child(Icon::new(icon).xsmall().text_color(t.ink(colour)))
         .on_click(move |_, _, cx| link(scope, !linked, cx))
 }
 

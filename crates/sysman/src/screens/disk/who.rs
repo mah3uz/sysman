@@ -757,7 +757,7 @@ impl Render for AskPath {
                             .on_click(cx.listener(|this, _, _, cx| this.look(cx))),
                     ),
             )
-            .children(self.problem.map(|p| footnote(p, cx).text_color(tint)))
+            .children(self.problem.map(|p| footnote(p, cx).text_color(theme(cx).ink(tint))))
             .when(asked, |d| d.child(self.who.clone()))
     }
 }

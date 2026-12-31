@@ -1075,7 +1075,7 @@ impl Explorer {
                     .small()
                     .icon(Icon::new(if live { IconName::Pause } else { IconName::Play }))
                     .label(if live { "Live" } else { "Resume live" })
-                    .when(live, |b| b.text_color(t.green).bg(t.green.opacity(0.12)))
+                    .when(live, |b| b.text_color(t.ink(t.green)).bg(t.green.opacity(0.12)))
                     .tooltip(if live {
                         "Pause at the current window"
                     } else {
@@ -1380,7 +1380,9 @@ impl Explorer {
                                 })
                                 .size_3p5()
                                 .mt(px(1.))
-                                .text_color(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                .text_color(
+                                    t.ink(chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t))),
+                                ),
                             )
                             .child(
                                 div()
@@ -1697,11 +1699,13 @@ impl Explorer {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .children(
-                self.error
-                    .clone()
-                    .map(|e| div().p(rem_px(14.)).text_size(t.caption).text_color(t.orange).child(e)),
-            )
+            .children(self.error.clone().map(|e| {
+                div()
+                    .p(rem_px(14.))
+                    .text_size(t.caption)
+                    .text_color(t.ink(t.orange))
+                    .child(e)
+            }))
             .children(rows)
             .when(count == 0, |d| {
                 d.child(
@@ -2054,7 +2058,7 @@ impl Explorer {
                                             IconName::Plus
                                         })
                                         .text_color(
-                                            chosen.map_or(t.text_secondary, |s| Hue::PROCESSES[s.slot].color(t)),
+                                            chosen.map_or(t.text_secondary, |s| t.ink(Hue::PROCESSES[s.slot].color(t))),
                                         ),
                                     )
                                     .disabled(chosen.is_none() && full)
@@ -2207,7 +2211,7 @@ impl Explorer {
                     .flex_row()
                     .items_center()
                     .gap(rem_px(6.))
-                    .child(dot(if self.view.live { t.green } else { t.text_tertiary }, 6.))
+                    .child(dot(if self.view.live { t.green } else { t.faint }, 6.))
                     .child(status),
             )
             .child(match self.enabled.len() {
@@ -2231,7 +2235,7 @@ impl Render for Explorer {
         let notice = self.notice.clone().map(|notice| {
             let t = theme(cx);
             let line = div().flex_shrink_0().px(rem_px(14.)).py(rem_px(4.));
-            line.text_size(t.caption).text_color(t.orange).child(notice)
+            line.text_size(t.caption).text_color(t.ink(t.orange)).child(notice)
         });
         let workspace = self.workspace(centre, now, cx).into_any_element();
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(now, cx).into_any_element());

@@ -625,7 +625,11 @@ impl table::Rows for Listening {
                         div()
                             .id(("port-note", row))
                             .flex_shrink_0()
-                            .child(Icon::new(IconName::Info).size(rem_px(12.)).text_color(colour))
+                            .child(
+                                Icon::new(IconName::Info)
+                                    .size(rem_px(12.))
+                                    .text_color(theme(cx).ink(colour)),
+                            )
                             .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx)),
                     )
                 })

@@ -999,7 +999,7 @@ impl Hardware {
                         .items_center()
                         .gap(px(3.))
                         .text_size(t.small_caption)
-                        .text_color(t.blue)
+                        .text_color(t.ink(t.blue))
                         .hover(|d| d.opacity(0.75))
                         .child(Icon::new(IconName::ChevronRight).xsmall())
                         .child("Details")
@@ -1231,7 +1231,7 @@ impl Hardware {
                         .border_1()
                         .border_color(t.blue.opacity(0.35))
                         .text_size(rem_px(12.))
-                        .child(Icon::new(IconName::Zap).small().text_color(t.blue))
+                        .child(Icon::new(IconName::Zap).small().text_color(t.ink(t.blue)))
                         .child(
                             div()
                                 .font_weight(t.weight_medium)
@@ -1766,7 +1766,12 @@ impl Hardware {
                                     .text_ellipsis()
                                     .child(domain.title()),
                             )
-                            .child(div().font_features(t.numbers.clone()).text_color(colour).child(value)),
+                            .child(
+                                div()
+                                    .font_features(t.numbers.clone())
+                                    .text_color(t.ink(colour))
+                                    .child(value),
+                            ),
                     )
                     .child(chart)
                     .on_click(cx.listener(move |this, _, window, cx| this.open_sensors(domain, window, cx)))
@@ -2001,7 +2006,7 @@ impl Render for SensorSheet {
                                     .flex()
                                     .justify_end()
                                     .font_features(t.numbers.clone())
-                                    .text_color(colour)
+                                    .text_color(t.ink(colour))
                                     .child(value),
                             )
                     })),

@@ -640,7 +640,9 @@ impl table::Rows for ScheduleRows {
                     Tone::Quiet => t.text_secondary,
                     _ => t.text,
                 };
-                status(tone.colour(t), word).text_color(colour).into_any_element()
+                status(tone.colour(t), word)
+                    .text_color(t.ink(colour))
+                    .into_any_element()
             }
             Col::Name => div()
                 .flex()
@@ -662,7 +664,7 @@ impl table::Rows for ScheduleRows {
             },
             Col::Next => match r.next.first() {
                 Some(us) if r.status() == Status::Overdue => {
-                    let due = div().text_color(tone.colour(t)).child(near(*us, wall_clock()));
+                    let due = div().text_color(t.ink(tone.colour(t))).child(near(*us, wall_clock()));
                     div().w_full().flex().justify_end().child(due).into_any_element()
                 }
                 Some(us) => number(near(*us, wall_clock()), cx),

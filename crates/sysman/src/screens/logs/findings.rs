@@ -88,7 +88,7 @@ impl Logs {
                 .id("logs-findings-more")
                 .flex_shrink_0()
                 .text_size(t.caption)
-                .text_color(t.blue)
+                .text_color(t.ink(t.blue))
                 .cursor_pointer()
                 .hover(|d| d.underline())
                 .child(if self.findings_all {
@@ -148,7 +148,7 @@ impl Logs {
                 .child(
                     div()
                         .id("logs-findings-outside")
-                        .text_color(t.blue)
+                        .text_color(t.ink(t.blue))
                         .cursor_pointer()
                         .hover(|d| d.underline())
                         .child("Clear filters")
@@ -224,7 +224,7 @@ impl Logs {
                                 .child(Icon::new(kind_icon(card.kind)).xsmall().text_color(if selected {
                                     gpui::white()
                                 } else {
-                                    colour
+                                    t.ink(colour)
                                 })),
                         )
                         .child(
@@ -250,7 +250,7 @@ impl Logs {
                                     .text_size(t.caption)
                                     .font_weight(t.weight_semibold)
                                     .font_features(t.numbers.clone())
-                                    .text_color(colour)
+                                    .text_color(t.ink(colour))
                                     .child(format!("×{}", card.count)),
                             )
                         })
@@ -335,7 +335,7 @@ impl Logs {
             .children(now.map(|now| {
                 div()
                     .flex_shrink_0()
-                    .text_color(now.tone.colour(t))
+                    .text_color(t.ink(now.tone.colour(t)))
                     .font_weight(t.weight_medium)
                     .child(now.text.clone())
             }))
@@ -405,7 +405,7 @@ impl Logs {
                                     .flex_row()
                                     .items_center()
                                     .gap(rem_px(7.))
-                                    .child(Icon::new(kind_icon(card.kind)).small().text_color(colour))
+                                    .child(Icon::new(kind_icon(card.kind)).small().text_color(t.ink(colour)))
                                     .child(
                                         div()
                                             .min_w_0()

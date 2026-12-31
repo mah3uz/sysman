@@ -198,7 +198,7 @@ impl Render for TextSheet {
                         .h_full()
                         .text_size(rem_px(12.)),
                 ),
-                Err(e) => d.text_size(t.caption).text_color(t.red).child(e.clone()),
+                Err(e) => d.text_size(t.caption).text_color(t.ink(t.red)).child(e.clone()),
             })
             .when(self.page.is_none(), |d| {
                 d.text_size(t.caption)

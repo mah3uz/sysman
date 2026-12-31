@@ -703,7 +703,7 @@ fn capsule(text: impl Into<SharedString>, color: Hsla, cx: &App) -> impl IntoEle
         .py(px(1.))
         .rounded_full()
         .bg(color.opacity(0.16))
-        .text_color(color)
+        .text_color(t.ink(color))
         .text_size(t.small_caption)
         .font_weight(t.weight_semibold)
         .child(text.into())
@@ -839,7 +839,7 @@ impl Disk {
                         cx,
                     ))
                     .when_some(self.error.clone(), |d, e| {
-                        d.child(div().text_size(t.caption).text_color(t.orange).child(e))
+                        d.child(div().text_size(t.caption).text_color(t.ink(t.orange)).child(e))
                     }),
             )
             .child(
@@ -961,7 +961,7 @@ impl Disk {
                             .text_size(t.card_value)
                             .font_weight(t.weight_semibold)
                             .font_features(t.numbers.clone())
-                            .text_color(tint)
+                            .text_color(t.ink(tint))
                             .child(busy.map_or("–".into(), |b| format!("{b:.0}%"))),
                     )
                     .child(bar(busy.unwrap_or(0.) / 100., tint, cx).w(rem_px(80.))),
@@ -1112,7 +1112,12 @@ impl Disk {
                 .flex_row()
                 .gap(px(4.))
                 .child(div().text_color(t.text_tertiary).child(label))
-                .child(div().text_color(color).font_features(t.numbers.clone()).child(value))
+                .child(
+                    div()
+                        .text_color(t.ink(color))
+                        .font_features(t.numbers.clone())
+                        .child(value),
+                )
         };
         let medium = drive.map(|d| if d.rotational { "Rotational" } else { "Solid state" }.to_owned());
         let state_label = state.clone().unwrap_or_else(|| "–".into());
@@ -1211,7 +1216,7 @@ impl Disk {
             .items_center()
             .gap(rem_px(6.))
             .text_size(t.caption)
-            .child(Icon::new(IconName::CircleCheck).small().text_color(tint))
+            .child(Icon::new(IconName::CircleCheck).small().text_color(t.ink(tint)))
             .child(div().font_weight(t.weight_semibold).child(match &state {
                 Some(s) => format!("Controller {s}"),
                 None => "Controller state –".into(),

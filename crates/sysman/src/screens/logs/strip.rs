@@ -97,7 +97,7 @@ pub(super) fn levels(t: &Theme) -> [(&'static str, Hsla, Level); 4] {
         ("Errors", t.red, Level::Errors),
         ("Warnings", t.orange, Level::Warning),
         ("Notices", t.blue, Level::Notice),
-        ("Info", t.text_tertiary.opacity(0.35), Level::All),
+        ("Info", t.faint.opacity(0.35), Level::All),
     ]
 }
 
@@ -362,7 +362,7 @@ impl Logs {
             ring(div().id(id), t.blue)
                 .flex_shrink_0()
                 .rounded(rem_px(3.))
-                .text_color(t.blue)
+                .text_color(t.ink(t.blue))
                 .cursor_pointer()
                 .hover(|d| d.underline())
                 .child(name)
@@ -465,7 +465,7 @@ impl Logs {
             order.push(PARTS);
             made.push(Made {
                 name: "Other".into(),
-                colour: t.text_tertiary.opacity(0.35),
+                colour: t.faint.opacity(0.35),
                 count: other,
                 click: Click::Nothing,
             });
@@ -552,7 +552,7 @@ impl Logs {
         let (made, bars) = self.made_of(t);
         let most = bars.iter().map(|b| b.iter().sum::<u64>()).max().unwrap_or(0);
         let lit = self.strip.lit;
-        let mut colours = [t.text_tertiary; PARTS + 1];
+        let mut colours = [t.faint; PARTS + 1];
         for (i, (to, made)) in colours.iter_mut().zip(&made).enumerate() {
             let dim = lit.is_some_and(|lit| lit != i);
             *to = made.colour.opacity(if dim { UNLIT } else { 1. });

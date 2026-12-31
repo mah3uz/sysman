@@ -561,7 +561,9 @@ pub(crate) fn readout(
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(color)))
+                .when_some(icon, |d, icon| {
+                    d.child(Icon::new(icon).xsmall().text_color(t.ink(color)))
+                })
                 .child(caption_label(label, cx)),
         )
         .child(
@@ -569,7 +571,7 @@ pub(crate) fn readout(
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
-                .text_color(color)
+                .text_color(t.ink(color))
                 .child(value),
         )
 }
@@ -686,7 +688,9 @@ impl Dashboard {
                                         .child(format!("booted {}", clock(s.boot_time as f64, "%b %-d %H:%M"))),
                                 )
                             })
-                            .when_some(self.error.clone(), |d, e| d.child(div().text_color(t.orange).child(e))),
+                            .when_some(self.error.clone(), |d, e| {
+                                d.child(div().text_color(t.ink(t.orange)).child(e))
+                            }),
                     ),
             )
             .child(
@@ -1139,12 +1143,12 @@ impl Dashboard {
                 Segment {
                     name: "Other".into(),
                     bytes: other,
-                    color: t.text_tertiary,
+                    color: t.faint,
                 },
                 Segment {
                     name: "Free".into(),
                     bytes: free,
-                    color: t.text_tertiary.opacity(0.4),
+                    color: t.faint.opacity(0.4),
                 },
             ]);
             stacked_bar(segments, total, cx)

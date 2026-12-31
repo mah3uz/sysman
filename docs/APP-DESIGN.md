@@ -117,8 +117,34 @@ Dark and light, with System following the desktop; every token lives in
 | panel fill | white 5% over window |
 | card fill / hover | white 5% / 8% |
 | hairline | white 8%, 0.5 px |
-| text / secondary / tertiary | white 92% / 60% / 38% |
+| selected row / picked item | `#0A5AD0` 34% / white 10% |
+| text / secondary / tertiary | white 92% / 72% / 58% |
+| faint | white 38% |
 | green orange red blue teal purple pink indigo | `30D158 FF9F0A FF453A 0A84FF 40C8E0 BF5AF2 FF375F 5E5CE6` |
+| the same as text | `41D565 FFA922 FF9382 7BBDFF 50CDE3 D899F7 FF8EA4 AAA9F2` |
+
+**Contrast.** Text and small icons have at least 4.5:1 on every surface they can
+stand on, in dark and light: window, panel, card, sidebar, popover, and a row that
+is hovered, selected or new. A test in `ui/theme.rs` works it out with the real
+blending and prints the table
+(`cargo test -p sysman --lib -- theme::tests::everything --nocapture`); a new
+surface or text colour goes into it.
+
+| On the panel (lowest anywhere) | Dark | Light |
+| --- | --- | --- |
+| text | 11.7 (8.6) | 16.6 (12.5) |
+| secondary | 7.8 (5.2) | 7.9 (6.3) |
+| tertiary | 5.6 (4.6) | 5.1 (4.7) |
+| accents as text | 6.2–7.2 (4.5) | 6.3–7.6 (4.5) |
+
+- An accent is a fill, a line or a dot. To write in it, or to draw a small icon in
+  it, use `t.ink(colour)`: darker on light, lighter on dark. Any other hue is
+  written in the nearest accent.
+- `faint` is for decoration, controls that are off and marks that are named beside
+  them. Nothing that has to be read uses it, and `opacity` is not a way to make
+  text quieter: secondary and tertiary are.
+- White on the accent blue of a selected segment is the exception: 3.7:1 on dark,
+  4.8:1 on light.
 
 Selected segments of every segmented control and range picker are filled with
 the accent blue.

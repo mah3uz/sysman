@@ -105,6 +105,7 @@ impl Appearance {
 }
 
 const RAIL_SHARE: f32 = 0.3;
+const ROW_HOVER: f32 = 0.08;
 
 /// A size given in pixels at the regular text size; it follows the text size setting like the theme's tokens.
 pub const fn rem_px(px: f32) -> Rems {
@@ -134,6 +135,8 @@ pub struct Theme {
     pub text: Hsla,
     pub text_secondary: Hsla,
     pub text_tertiary: Hsla,
+    /// Decoration, disabled controls and marks that are named elsewhere; too weak for anything that is read.
+    pub faint: Hsla,
     /// Lightens on dark and darkens on light; drawn at a low opacity for stripes, washes and outlines.
     pub wash: Hsla,
     /// Dims the window behind a dialog or sheet.
@@ -147,6 +150,15 @@ pub struct Theme {
     pub purple: Hsla,
     pub pink: Hsla,
     pub indigo: Hsla,
+
+    pub green_text: Hsla,
+    pub orange_text: Hsla,
+    pub red_text: Hsla,
+    pub blue_text: Hsla,
+    pub teal_text: Hsla,
+    pub purple_text: Hsla,
+    pub pink_text: Hsla,
+    pub indigo_text: Hsla,
 
     pub font: SharedString,
     pub mono: SharedString,
@@ -215,8 +227,36 @@ impl Theme {
             gpui::pattern_slash(self.purple, 2., 2.),
             gpui::checkerboard(self.pink, 3.),
             gpui::checkerboard(self.indigo, 2.),
-            self.text_tertiary.opacity(0.35).into(),
+            self.faint.opacity(0.35).into(),
         ]
+    }
+
+    fn accents(&self) -> [(Hsla, Hsla); 8] {
+        [
+            (self.green, self.green_text),
+            (self.orange, self.orange_text),
+            (self.red, self.red_text),
+            (self.blue, self.blue_text),
+            (self.teal, self.teal_text),
+            (self.purple, self.purple_text),
+            (self.pink, self.pink_text),
+            (self.indigo, self.indigo_text),
+        ]
+    }
+
+    /// `colour` as text, which is the readable form of the accent nearest to it in hue; greys come back as they are.
+    pub fn ink(&self, colour: Hsla) -> Hsla {
+        if colour.s == 0. {
+            return colour;
+        }
+        let apart = |fill: Hsla| {
+            let turn = (fill.h - colour.h).abs();
+            turn.min(1. - turn)
+        };
+        let accents = self.accents().into_iter();
+        accents
+            .min_by(|a, b| apart(a.0).total_cmp(&apart(b.0)))
+            .map_or(colour, |(_, text)| text)
     }
 
     /// Sizes a screen's right rail with its gutters: a share of the row it ends, between `rail_width` and
@@ -253,16 +293,17 @@ impl Theme {
             hairline: white(0.08),
             hairline_width: px(0.5),
             tooltip: rgb(0x2D2F3B).into(),
-            selection: white(0.13),
-            row_selected: Hsla::from(rgb(0x0A84FF)).opacity(0.28),
+            selection: white(0.10),
+            row_selected: Hsla::from(rgb(0x0A5AD0)).opacity(0.34),
             strip: white(0.06),
             strip_border: white(0.10),
             strip_active: white(0.14),
             control: white(0.04),
             control_border: white(0.12),
             text: white(0.92),
-            text_secondary: white(0.60),
-            text_tertiary: white(0.38),
+            text_secondary: white(0.72),
+            text_tertiary: white(0.58),
+            faint: white(0.38),
             wash: gpui::white(),
             scrim: black(0.5),
 
@@ -274,6 +315,15 @@ impl Theme {
             purple: rgb(0xBF5AF2).into(),
             pink: rgb(0xFF375F).into(),
             indigo: rgb(0x5E5CE6).into(),
+
+            green_text: rgb(0x41D565).into(),
+            orange_text: rgb(0xFFA922).into(),
+            red_text: rgb(0xFF9382).into(),
+            blue_text: rgb(0x7BBDFF).into(),
+            teal_text: rgb(0x50CDE3).into(),
+            purple_text: rgb(0xD899F7).into(),
+            pink_text: rgb(0xFF8EA4).into(),
+            indigo_text: rgb(0xAAA9F2).into(),
 
             font: system_fonts().0.clone(),
             mono: system_fonts().1.clone(),
@@ -304,7 +354,7 @@ impl Theme {
         }
     }
 
-    /// White surfaces on a cool grey window; accents a shade deeper than on dark so they hold contrast on white.
+    /// White surfaces on a cool grey window; accents a shade deeper than on dark so they stand out on white.
     pub fn light_at(text_size: TextSize) -> Self {
         Self {
             mode: ThemeMode::Light,
@@ -322,8 +372,9 @@ impl Theme {
             control: rgb(0xFFFFFF).into(),
             control_border: black(0.12),
             text: black(0.88),
-            text_secondary: black(0.58),
-            text_tertiary: black(0.42),
+            text_secondary: black(0.68),
+            text_tertiary: black(0.57),
+            faint: black(0.42),
             wash: gpui::black(),
             scrim: black(0.3),
 
@@ -335,6 +386,15 @@ impl Theme {
             purple: rgb(0xA44CD8).into(),
             pink: rgb(0xE5306A).into(),
             indigo: rgb(0x5552D9).into(),
+
+            green_text: rgb(0x196E31).into(),
+            orange_text: rgb(0x934C00).into(),
+            red_text: rgb(0xB7231B).into(),
+            blue_text: rgb(0x074FB0).into(),
+            teal_text: rgb(0x12697A).into(),
+            purple_text: rgb(0x8E2BC8).into(),
+            pink_text: rgb(0xB9174B).into(),
+            indigo_text: rgb(0x4E4AD7).into(),
             ..Self::dark_at(text_size)
         }
     }
@@ -388,11 +448,12 @@ pub fn install(appearance: Appearance, size: TextSize, cx: &mut App) {
         table_head = clear,
         table_row_border = clear,
         table_even = theme.wash.opacity(0.03),
-        table_hover = theme.wash.opacity(0.08),
+        table_hover = theme.wash.opacity(ROW_HOVER),
         table_active = theme.row_selected,
         ring = theme.blue,
         // the default dialog backdrop is too faint to read as dimmed
-        overlay = theme.scrim
+        overlay = theme.scrim,
+        muted_foreground = theme.text_tertiary
     );
     cx.set_global(theme);
     cx.refresh_windows();
@@ -623,6 +684,7 @@ mod tests {
                 t.text,
                 t.text_secondary,
                 t.text_tertiary,
+                t.faint,
                 t.wash,
                 t.scrim,
                 t.green,
@@ -633,6 +695,14 @@ mod tests {
                 t.purple,
                 t.pink,
                 t.indigo,
+                t.green_text,
+                t.orange_text,
+                t.red_text,
+                t.blue_text,
+                t.teal_text,
+                t.purple_text,
+                t.pink_text,
+                t.indigo_text,
             ]
         };
         // a colour left out of the light constructor would silently keep its dark value
@@ -650,33 +720,137 @@ mod tests {
         assert_eq!(light.weight_body, dark.weight_body);
     }
 
-    #[test]
-    fn light_accents_hold_contrast_on_white() {
+    fn over(top: Hsla, below: Hsla) -> Hsla {
+        let (t, b) = (top.to_rgb(), below.to_rgb());
+        let mix = |t_: f32, b_: f32| t_ * t.a + b_ * (1. - t.a);
+        gpui::Rgba {
+            r: mix(t.r, b.r),
+            g: mix(t.g, b.g),
+            b: mix(t.b, b.b),
+            a: 1.,
+        }
+        .into()
+    }
+
+    fn contrast(ink: Hsla, surface: Hsla) -> f32 {
         fn luminance(c: Hsla) -> f32 {
             let c = c.to_rgb();
-            let lin = |v: f32| {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
+            let lin = |v: f32| match v <= 0.04045 {
+                true => v / 12.92,
+                false => ((v + 0.055) / 1.055).powf(2.4),
             };
             0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
         }
+        let (a, b) = (luminance(over(ink, surface)), luminance(surface));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    fn surfaces(t: &Theme) -> Vec<(&'static str, Hsla)> {
+        let on = |tint: Hsla| (over(tint, t.window), over(tint, over(t.panel, t.window)));
+        let sidebar = over(t.panel.opacity(0.5), t.window);
+        let (window, panel) = on(gpui::transparent_black());
+        let (card_window, card) = on(t.card);
+        let (hover_window, hover) = on(t.wash.opacity(ROW_HOVER));
+        let (selected_window, selected) = on(t.row_selected);
+        let (new_window, new) = on(t.green.opacity(0.14));
+        vec![
+            ("window", window),
+            ("sidebar", sidebar),
+            ("panel", panel),
+            ("card", card),
+            ("card/win", card_window),
+            ("strip", over(t.strip, t.window)),
+            ("hover", hover),
+            ("hover/win", hover_window),
+            ("hover card", over(t.card_hover, panel)),
+            ("selected", selected),
+            ("sel/win", selected_window),
+            ("picked", over(t.selection, panel)),
+            ("picked/side", over(t.selection, sidebar)),
+            ("new", new),
+            ("new/win", new_window),
+            ("popover", t.tooltip),
+            ("pop hover", over(t.card_hover, t.tooltip)),
+            ("pop select", over(t.row_selected, t.tooltip)),
+        ]
+    }
+
+    #[test]
+    fn everything_written_can_be_read_on_every_surface() {
+        const READABLE: f32 = 4.5;
+        let mut weak = Vec::new();
+        for t in [Theme::dark(), Theme::light_at(TextSize::Regular)] {
+            let surfaces = surfaces(&t);
+            println!("\n{:?}", t.mode);
+            print!("{:<14}", "");
+            surfaces.iter().for_each(|(name, _)| print!("{name:>12}"));
+            println!();
+            let mut check = |name: &str, ink: Hsla, on: &[(&str, Hsla)]| {
+                print!("{name:<14}");
+                for (surface, colour) in on {
+                    let ratio = contrast(ink, *colour);
+                    print!("{ratio:>12.2}");
+                    if ratio < READABLE {
+                        weak.push(format!("{:?} {name} on {surface}: {ratio:.2}", t.mode));
+                    }
+                }
+                println!();
+            };
+            let names = ["green", "orange", "red", "blue", "teal", "purple", "pink", "indigo"];
+            let accents: Vec<_> = names.into_iter().zip(t.accents().map(|(fill, _)| fill)).collect();
+            check("text", t.text, &surfaces);
+            check("secondary", t.text_secondary, &surfaces);
+            check("tertiary", t.text_tertiary, &surfaces);
+            for (name, fill) in &accents {
+                check(name, t.ink(*fill), &surfaces);
+            }
+            println!("in a badge of its own colour");
+            let badge = |fill: Hsla, on: &[&str]| -> Vec<_> {
+                let on = surfaces.iter().filter(|(name, _)| on.contains(name));
+                on.map(|(name, below)| (*name, over(fill.opacity(fill.a * 0.16), *below)))
+                    .collect()
+            };
+            let still = ["window", "panel", "card"];
+            let rows = ["window", "panel", "card", "hover", "hover/win", "selected", "sel/win"];
+            check("secondary", t.text_secondary, &badge(t.text_secondary, &rows));
+            check("blue", t.ink(t.blue), &badge(t.blue, &rows));
+            for (name, fill) in &accents {
+                check(name, t.ink(*fill), &badge(*fill, &still));
+            }
+        }
+        assert!(weak.is_empty(), "below {READABLE}:1\n{}", weak.join("\n"));
+    }
+
+    #[test]
+    fn writing_in_a_colour_keeps_its_hue_and_leaves_greys_alone() {
+        for t in [Theme::dark(), Theme::light_at(TextSize::Regular)] {
+            for (fill, text) in t.accents() {
+                assert_eq!(t.ink(fill), text);
+                assert_eq!(t.ink(fill.opacity(0.2)), text, "a pale fill is still written in full");
+            }
+            let heat = |degrees: f32| t.ink(gpui::hsla(degrees / 360., 0.68, 0.56, 1.));
+            assert_eq!([0., 45., 135.].map(heat), [t.red_text, t.orange_text, t.green_text]);
+            assert_eq!(t.ink(t.text_secondary), t.text_secondary);
+        }
+    }
+
+    #[test]
+    fn secondary_and_tertiary_text_stay_apart() {
+        for t in [Theme::dark(), Theme::light_at(TextSize::Regular)] {
+            let on = over(t.panel, t.window);
+            let ratios = [t.text, t.text_secondary, t.text_tertiary].map(|ink| contrast(ink, on));
+            for step in ratios.windows(2) {
+                assert!(step[0] / step[1] > 1.3, "{:?}: {ratios:.2?}", t.mode);
+            }
+        }
+    }
+
+    #[test]
+    fn marks_and_lines_stand_out_on_white() {
         let t = Theme::light_at(TextSize::Regular);
-        // status words such as "Running" are drawn in the accents, so they must read as text, not only as marks
-        for (name, c) in [
-            ("green", t.green),
-            ("orange", t.orange),
-            ("red", t.red),
-            ("blue", t.blue),
-            ("teal", t.teal),
-            ("purple", t.purple),
-            ("pink", t.pink),
-            ("indigo", t.indigo),
-        ] {
-            let ratio = 1.05 / (luminance(c) + 0.05);
-            assert!(ratio >= 3., "{name} is {ratio:.2}:1 on white");
+        for (n, (fill, _)) in t.accents().into_iter().enumerate() {
+            let ratio = contrast(fill, t.panel);
+            assert!(ratio >= 3., "accent {n} is {ratio:.2}:1 on white");
         }
     }
 }

@@ -480,7 +480,7 @@ impl Services {
                 cx,
             )
             .child(count.when(failed, |d| {
-                d.text_color(Tone::Bad.colour(t)).font_weight(t.weight_semibold)
+                d.text_color(t.ink(Tone::Bad.colour(t))).font_weight(t.weight_semibold)
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(|f| f.status = s, cx)))
         });
