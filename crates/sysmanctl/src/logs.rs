@@ -86,7 +86,8 @@ fn told(priority: u8) -> String {
 pub struct Data {
     pub since: Option<String>,
     pub until: String,
-    pub matched: usize,
+    /// Null when nothing could be read.
+    pub matched: Option<usize>,
     /// Reading stopped for time, so only what was logged from this on was looked at.
     pub read_since: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,7 +241,7 @@ fn answer(
     Ok(Data {
         since: (q.from_us > 0).then(|| rfc3339(q.from_us, tz)),
         until: rfc3339(until, tz),
-        matched: got.matched,
+        matched: Some(got.matched),
         read_since: read_to.map(|us| rfc3339(us, tz)),
         entries,
         groups,
@@ -283,9 +284,12 @@ fn text(data: &Data) -> String {
         None => format!("up to {}", short(&data.until)),
     };
     let at_least = if data.read_since.is_some() { "At least " } else { "" };
-    let n = data.matched;
-    let entries = if n == 1 { "entry" } else { "entries" };
-    let _ = writeln!(out, "{at_least}{n} {entries} matched {period}.");
+    if let Some(n) = data.matched {
+        let entries = if n == 1 { "entry" } else { "entries" };
+        let _ = writeln!(out, "{at_least}{n} {entries} matched {period}.");
+    } else {
+        out.push_str("The log could not be read.\n");
+    }
     if let Some(since) = &data.read_since {
         let _ = writeln!(
             out,
@@ -363,6 +367,7 @@ pub fn read(
     let late = || started.elapsed() > BUDGET;
     let mut data = answer(&question, next, lines, late, now_us, tz).map_err(|e| format!("{e:#}"))?;
     data.not_read = missing(&status, asked.journal, failed, &files, tz);
+    data.matched = data.matched.filter(|_| answered);
     Ok((data, answered))
 }
 
@@ -489,8 +494,8 @@ mod tests {
         let out = shown(&all("unit:sshd failed", &entries), Format::Text);
         assert!(out.starts_with("1 entry matched"), "{out}");
         assert!(out.contains(" err sshd: \"Failed password\""), "{out}");
-        assert_eq!(all("-unit:sshd", &entries).matched, 1);
-        assert_eq!(all("since:3h unit:sshd prio:err", &entries).matched, 2);
+        assert_eq!(all("-unit:sshd", &entries).matched, Some(1));
+        assert_eq!(all("since:3h unit:sshd prio:err", &entries).matched, Some(2));
         let calm = shown(&all("accepted", &entries), Format::Text);
         assert!(calm.contains("09:19:40 sshd: \"Accepted key\""), "{calm}");
     }
@@ -582,7 +587,8 @@ mod tests {
     fn reading_stops_in_time_and_says_how_far_back_it_got() {
         let entries: Vec<Entry> = (1..=3000).map(|n| logged(n, 6, "web", "tick")).collect();
         let data = asked("", &entries, false, 3, 20);
-        assert!(data.matched > 0 && data.matched < 3000, "{}", data.matched);
+        let matched = data.matched.unwrap();
+        assert!(matched > 0 && matched < 3000, "{matched}");
         let out = shown(&data, Format::Text);
         assert!(out.starts_with("At least "), "{out}");
         assert!(
@@ -590,7 +596,11 @@ mod tests {
             "{out}"
         );
         let whole = asked("", &entries, false, 3, usize::MAX);
-        assert_eq!((whole.matched, whole.read_since), (3000, None));
+        assert_eq!((whole.matched, whole.read_since), (Some(3000), None));
+        let mut unread = all("x", &[]);
+        assert!(text(&unread).starts_with("0 entries matched"));
+        unread.matched = None;
+        assert!(text(&unread).starts_with("The log could not be read.\n"));
     }
 
     #[test]

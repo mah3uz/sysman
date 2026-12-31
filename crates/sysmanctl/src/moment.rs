@@ -59,9 +59,14 @@ pub struct Data {
     pub cpu_temp_c: Option<f64>,
     pub by_processor: Vec<Process>,
     pub by_memory: Vec<Process>,
-    pub events: Vec<Happening>,
+    /// False when some of it could not be read.
+    pub complete: bool,
+    /// Null when they could not be read, as the log below.
+    pub events: Option<Vec<Happening>>,
     pub events_see: Option<String>,
-    pub log: Vec<Group>,
+    pub log: Option<Vec<Group>>,
+    #[serde(skip)]
+    pub log_whole: bool,
     pub log_read_since: Option<String>,
     pub log_see: Option<String>,
     pub more: Vec<More>,
@@ -138,7 +143,7 @@ fn recorded(ask: &Ask, data: &mut Data) -> Result<bool> {
     data.cpu_temp_c = mean("/cpu/temp_c")?;
     match events::between(&history, t - EVENTS_S, t + EVENTS_S)? {
         Some(found) => {
-            data.events = found
+            let events = found
                 .iter()
                 .map(|e| Happening {
                     time: rfc3339(e.t_us(), tz),
@@ -146,6 +151,7 @@ fn recorded(ask: &Ask, data: &mut Data) -> Result<bool> {
                     text: outside(&e.summary),
                 })
                 .collect();
+            data.events = Some(events);
         }
         None => data
             .not_read
@@ -176,7 +182,9 @@ fn data(ask: &Ask, log: impl FnOnce(&str, usize) -> Result<(logs::Data, bool), S
             .push(NotRead::new("history", "sysmand has not recorded any yet"));
     }
     let command = format!("sysmanctl moment {}", word(&written(ask.t_us, tz)));
-    data.more = common::cut(&mut data.events, limit, "events", &command)
+    let events = data.events.as_mut();
+    data.more = events
+        .and_then(|e| common::cut(e, limit, "events", &command))
         .into_iter()
         .collect();
 
@@ -189,13 +197,15 @@ fn data(ask: &Ask, log: impl FnOnce(&str, usize) -> Result<(logs::Data, bool), S
     match log(&format!("{range} prio:warning"), limit) {
         Ok((found, answered)) => {
             readable = answered;
-            data.log = found.groups.unwrap_or_default();
+            data.log = found.groups.filter(|_| answered);
+            data.log_whole = found.not_read.is_empty();
             data.log_read_since = found.read_since;
             data.more.extend(found.more);
             data.not_read.extend(found.not_read);
         }
         Err(why) => data.not_read.push(NotRead::new("log", why)),
     }
+    data.complete = data.not_read.is_empty() && data.log_read_since.is_none();
     data.log_see = Some(format!("sysmanctl logs {}", word(&range)));
     (data, !before_all && (history || readable))
 }
@@ -238,25 +248,28 @@ fn text(data: &Data) -> String {
         }
     }
     let more = |of: &str| data.more.iter().find(|m| m.of == of);
+    out.push_str(match &data.events {
+        None => "Events could not be read.\n",
+        Some(none) if none.is_empty() => "No event recorded within 10 minutes.\n",
+        Some(_) => "Within 10 minutes:\n",
+    });
+    for e in data.events.iter().flatten() {
+        let _ = writeln!(out, "  {}  {}", short(&e.time), e.text);
+    }
+    if let Some(more) = more("events") {
+        let _ = writeln!(out, "  {}", more.line());
+    }
     if let Some(see) = &data.events_see {
-        if data.events.is_empty() {
-            out.push_str("No event recorded within 10 minutes.\n");
-        } else {
-            out.push_str("Within 10 minutes:\n");
-        }
-        for e in &data.events {
-            let _ = writeln!(out, "  {}  {}", short(&e.time), e.text);
-        }
-        if let Some(more) = more("events") {
-            let _ = writeln!(out, "  {}", more.line());
-        }
         let _ = writeln!(out, "  see: {see}");
     }
-    if data.log.is_empty() {
-        out.push_str("No warning or error found in the log within 2 minutes.\n");
-    } else {
-        out.push_str("Warnings and errors within 2 minutes:\n");
-    }
+    out.push_str(match &data.log {
+        None => "The log could not be read.\n",
+        Some(none) if none.is_empty() && data.log_whole => "No warning or error found in the log within 2 minutes.\n",
+        Some(none) if none.is_empty() => {
+            "No warning or error found within 2 minutes in what could be read of the log.\n"
+        }
+        Some(_) => "Warnings and errors within 2 minutes:\n",
+    });
     if let Some(since) = &data.log_read_since {
         let _ = writeln!(
             out,
@@ -264,7 +277,7 @@ fn text(data: &Data) -> String {
             short(since)
         );
     }
-    for g in &data.log {
+    for g in data.log.iter().flatten() {
         let _ = writeln!(out, "  {}", g.line());
     }
     if let Some(more) = more("groups") {
@@ -449,6 +462,61 @@ pub(crate) mod tests {
         assert_eq!(json["log"][0]["quoted"], "read error");
         understood(json["log_see"].as_str().unwrap());
         understood(json["events_see"].as_str().unwrap());
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_not_told_as_nothing_happened() {
+        let dir = tempfile::tempdir().unwrap();
+        let damaged = dir.path().join("history.db");
+        std::fs::write(
+            &damaged,
+            "not a database, but long enough to be looked at as one".repeat(20),
+        )
+        .unwrap();
+        let said = |path: &Path, format, log: Result<(logs::Data, bool), String>| {
+            let ask = Ask {
+                path,
+                t_us: us(T),
+                now_us: us(T + 3600),
+                keep_days: 7,
+                limit: None,
+                tz: &TimeZone::UTC,
+            };
+            let options = Options {
+                format,
+                ..Options::default()
+            };
+            report(&ask, &options, |_, _| log).text
+        };
+        let empty = || logs::of_entries("prio:warning", &[], us(T), 5);
+        let text = said(&damaged, Format::Text, Err("no journal".into()));
+        assert!(
+            text.contains("\nEvents could not be read.\n") && !text.contains("No event"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nThe log could not be read.\n") && !text.contains("No warning"),
+            "{text}"
+        );
+        for log in [Err("no journal".into()), Ok((empty(), false))] {
+            let json: serde_json::Value = serde_json::from_str(&said(&damaged, Format::Json, log)).unwrap();
+            assert!(json["events"].is_null() && json["log"].is_null(), "{json}");
+            assert_eq!(json["complete"], false);
+        }
+        let mut part = empty();
+        part.not_read.push(NotRead::new("system journal", "only your own"));
+        let (_dir, path) = made_up("");
+        let text = said(&path, Format::Text, Ok((part, true)));
+        assert!(text.contains("\nNo event recorded within 10 minutes.\n"), "{text}");
+        assert!(
+            text.contains("within 2 minutes in what could be read of the log."),
+            "{text}"
+        );
+        let whole: serde_json::Value = serde_json::from_str(&said(&path, Format::Json, Ok((empty(), true)))).unwrap();
+        assert_eq!(
+            (&whole["complete"], &whole["log"]),
+            (&true.into(), &serde_json::json!([]))
+        );
     }
 
     #[test]
