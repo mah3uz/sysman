@@ -23,6 +23,7 @@ use crate::screens::dashboard::cpu_colour;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::panel::{caption_label, panel, section};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -781,7 +782,7 @@ impl Gpu {
         })
     }
 
-    fn cards(&self, d: &Device, cx: &App) -> impl IntoElement {
+    fn cards(&self, d: &Device, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let pct = |v: Option<f64>| v.map_or("–".into(), |v| format!("{v:.0}%"));
         let mut cards = Vec::new();
@@ -880,7 +881,7 @@ impl Gpu {
                 cx,
             ));
         }
-        div().flex().flex_row().gap(rem_px(10.)).children(cards)
+        layout::cards(cards.len(), layout::page_room(window, cx), window).children(cards)
     }
 
     fn util_panel(&self, d: &Device, info: Option<&DeviceInfo>, cx: &App) -> impl IntoElement {
@@ -1200,7 +1201,7 @@ impl Gpu {
 }
 
 impl Render for Gpu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let gpu = self
             .live
             .read(cx)
@@ -1249,7 +1250,7 @@ impl Render for Gpu {
             ))),
             Some(d) if suspended(d) => main.child(self.suspended_panel(d, cx)),
             Some(d) => main
-                .child(self.cards(d, cx))
+                .child(self.cards(d, window, cx))
                 .when(self.reported(Field::Util), |m| {
                     m.child(self.util_panel(d, info.as_ref(), cx))
                 })
@@ -1265,28 +1266,14 @@ impl Render for Gpu {
                 .child(self.category_panel(&split, cx))
                 .child(self.process_panel(&procs, cx))
         });
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .id("gpu-main")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(main),
-            )
-            .child(
-                div()
-                    .id("gpu-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).children(rail)),
-            )
+        layout::railed(
+            div().id("gpu-main").child(main),
+            div()
+                .id("gpu-rail")
+                .child(div().pl(t.gap).pr(t.page_padding).py(t.page_padding).children(rail)),
+            window,
+            cx,
+        )
     }
 }
 

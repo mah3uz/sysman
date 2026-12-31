@@ -113,7 +113,7 @@ pub fn field(
 }
 
 pub fn sidebar_button(sidebar: &Entity<Sidebar>, cx: &App) -> Button {
-    let shown = !sidebar.read(cx).collapsed();
+    let shown = sidebar.read(cx).open();
     let sidebar = sidebar.downgrade();
     named(
         Button::new("sidebar-toggle"),

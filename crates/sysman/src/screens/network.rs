@@ -39,6 +39,7 @@ use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::detail_sheet::{Detail, Series, opener};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::hint::helper_hint;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::legend::legend;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::{caption_label, expand, panel, section};
@@ -1179,7 +1180,7 @@ impl Network {
 }
 
 impl Render for Network {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sample = self.live.read(cx).latest.clone();
         let sample = sample.as_deref();
         if helper::running(sample) {
@@ -1188,48 +1189,31 @@ impl Render for Network {
         let this = cx.entity().downgrade();
         let cx: &App = cx;
         let t = theme(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(
+        layout::railed(
+            div().id("network-main").track_scroll(&self.scroll).child(
                 div()
-                    .id("network-main")
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.gap)
-                            .pl(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.header(sample, cx))
-                            .child(self.throughput(cx))
-                            .child(self.health_panel(sample, cx))
-                            .child(self.per_app_panel(sample, cx))
-                            .child(self.adapters_panel(sample, &this, cx))
-                            .child(self.configuration(cx)),
-                    ),
-            )
-            .child(
+                    .flex()
+                    .flex_col()
+                    .gap(t.gap)
+                    .pl(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.header(sample, cx))
+                    .child(self.throughput(cx))
+                    .child(self.health_panel(sample, cx))
+                    .child(self.per_app_panel(sample, cx))
+                    .child(self.adapters_panel(sample, &this, cx))
+                    .child(self.configuration(cx)),
+            ),
+            div().id("network-rail").child(
                 div()
-                    .id("network-rail")
-                    .flex_shrink_0()
-                    .map(|d| t.rail(d))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .pl(t.gap)
-                            .pr(t.page_padding)
-                            .py(t.page_padding)
-                            .child(self.rail(sample, cx)),
-                    ),
-            )
+                    .pl(t.gap)
+                    .pr(t.page_padding)
+                    .py(t.page_padding)
+                    .child(self.rail(sample, cx)),
+            ),
+            window,
+            cx,
+        )
     }
 }
 

@@ -13,6 +13,7 @@ use crate::screens::processes::InspectorPref;
 use crate::ui::shell::Tab;
 use crate::ui::views;
 use crate::ui::widgets::inspector as panel;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::rows::{ListKey, list_key, step};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
 use crate::ui::widgets::table::{self, Held, Rows, Table};
@@ -215,6 +216,7 @@ pub(super) trait Framed: Render + Sized {
         cx: &mut Context<Self>,
     ) -> Panes {
         let (left, right) = (self.frame().left.clone(), self.frame().right.clone());
+        let room = layout::place(Some(&left), Some(&right), window, cx);
         let groups = sidebar::showing(&left, cx).then(|| groups(self, cx));
         let groups = sidebar::sidebar(&left, groups, window, cx);
         let inspector = sidebar::showing(&right, cx)
@@ -223,7 +225,7 @@ pub(super) trait Framed: Render + Sized {
         Panes {
             left: groups,
             right: inspector,
-            room: window.viewport_size().width - left.read(cx).width() - right.read(cx).width(),
+            room,
         }
     }
 

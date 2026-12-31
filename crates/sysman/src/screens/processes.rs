@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use gpui::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, Global, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -60,6 +60,7 @@ use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::inspector::{
     Outcome, action, actions, chart_section, copyable, fact, facts_card, inspector, outcome, section, sections, title,
 };
+use crate::ui::widgets::layout;
 use crate::ui::widgets::listening::{in_order, sockets};
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -2069,15 +2070,17 @@ fn value_row(value: String, detail: Option<String>, cx: &App) -> impl IntoElemen
         .flex()
         .flex_row()
         .items_baseline()
+        .gap(rem_px(6.))
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(t.card_value)
                 .font_weight(t.weight_semibold)
                 .font_features(t.numbers.clone())
                 .child(value),
         )
         .child(div().flex_1())
-        .children(detail.map(|d| caption(d, cx).font_features(t.numbers.clone())))
+        .children(detail.map(|d| caption(d, cx).min_w_0().truncate().font_features(t.numbers.clone())))
 }
 
 impl Processes {
@@ -2139,7 +2142,7 @@ impl Processes {
         }
     }
 
-    fn header(&self, sample: Option<&Sample>, cx: &App) -> impl IntoElement {
+    fn header(&self, sample: Option<&Sample>, room: Pixels, window: &Window, cx: &App) -> impl IntoElement {
         let t = theme(cx);
         let cpu = sample.and_then(|s| s.cpu.as_ref());
         let load = sample.and_then(|s| s.system.as_ref()).map(|s| s.load);
@@ -2193,6 +2196,8 @@ impl Processes {
         };
         let count = self.feed.read(cx).table().map(|t| t.count);
         let cpu_color = cpu_colour(total.unwrap_or(0.), t);
+        let cards = room - t.page_padding * 2.;
+        let whole = !layout::short(window) || layout::one_row(4, cards, window);
         div()
             .flex()
             .flex_col()
@@ -2215,10 +2220,7 @@ impl Processes {
             )
             .children(not_kept(Scope::Processes, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(rem_px(10.))
+                layout::cards(4, cards, window)
                     .child(
                         card("card-cpu", "CPU usage", cpu_color, cx)
                             .on_click(self.expand(Card::Cpu))
@@ -2234,7 +2236,7 @@ impl Processes {
                             .child(core_bars(bars, px(58.), cx))
                             .child(core_legend),
                     )
-                    .child(
+                    .children(whole.then(|| {
                         card("card-load", "Load average", t.orange, cx)
                             .on_click(self.expand(Card::Load))
                             .child(value_row(
@@ -2245,9 +2247,9 @@ impl Processes {
                             .child(with_peak(
                                 self.spark(Card::Load, t.orange),
                                 self.peak(Card::Load).map(|v| format!("peak {v:.2}")),
-                            )),
-                    )
-                    .child(
+                            ))
+                    }))
+                    .children(whole.then(|| {
                         card("card-temp", "CPU temperature", t.orange, cx)
                             .on_click(self.expand(Card::Temp))
                             .child(value_row(
@@ -2258,8 +2260,8 @@ impl Processes {
                             .child(with_peak(
                                 self.spark(Card::Temp, t.orange),
                                 peak(Card::Temp, Unit::Celsius),
-                            )),
-                    ),
+                            ))
+                    })),
             )
             .child(
                 caption(count.map_or(String::new(), |c| format!("{c} processes")), cx)
@@ -2730,8 +2732,7 @@ impl Render for Processes {
             .columns
             .clone()
             .unwrap_or_else(|| Col::defaults(helper::net_columns(&self.rows(cx).model.table, helper_running)));
-        let inspector_width = self.inspector.read(cx).width();
-        let room = window.viewport_size().width - inspector_width;
+        let room = layout::place(None, Some(&self.inspector), window, cx);
         let mem_total = sample.as_ref().and_then(|s| s.memory.as_ref()).map(|m| m.total_bytes);
         if let Some(table) = &self.table {
             if table.read(cx).delegate().rows.mem_total != mem_total {
@@ -2788,7 +2789,7 @@ impl Render for Processes {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.header(sample.as_deref(), cx))
+                    .child(self.header(sample.as_deref(), room, window, cx))
                     .child(toolbar)
                     .children(self.port_search.as_ref().map(|search| {
                         let strip = div()

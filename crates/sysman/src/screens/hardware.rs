@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, prelude::FluentBuilder, px,
+    ParentElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -31,12 +31,15 @@ use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::count;
 use crate::ui::widgets::range::{Period, Ranges, Scope, period};
 use crate::ui::widgets::ring::field_ring;
 use crate::ui::widgets::save::save_as;
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Widths};
 
+/// Narrower than this, a card beside another breaks its values into single words.
+const TWO_CARDS: f32 = 38.;
 const OUTLINE: Widths = Widths::new(300., 240., 440.);
 const CHART_SPAN_S: f64 = 300.;
 const CHART_BUCKETS: u32 = 120;
@@ -1008,10 +1011,11 @@ impl Hardware {
         )
     }
 
-    fn overview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn overview(&self, room: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let gap = t.gap;
-        let pair = |a: Div, b: Div| div().flex().flex_row().gap(gap).child(a).child(b);
+        let columns = if room < window.rem_size() * TWO_CARDS { 1 } else { 2 };
+        let pair = |a: Div, b: Div| div().grid().grid_cols(columns).gap(gap).child(a).child(b);
         let live = self.live.read(cx);
         let meta = live.meta.clone();
         let sample = live.latest.clone();
@@ -1874,9 +1878,10 @@ impl Render for Hardware {
             }
         }
         let header = self.header(cx).into_any_element();
+        let room = layout::place(Some(&self.outline), None, window, cx);
         let sidebar = sidebar::showing(&self.outline, cx).then(|| self.sidebar(cx).into_any_element());
         let detail = match self.selected {
-            Selection::Overview => self.overview(window, cx),
+            Selection::Overview => self.overview(room, window, cx),
             Selection::Category(c) => self.detail(c, None, cx),
             Selection::Node(c, i) => self.detail(c, Some(i), cx),
         };

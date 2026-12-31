@@ -37,6 +37,7 @@ use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::confirm::Confirm;
 use crate::ui::widgets::hairline;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::mark::dot;
 use crate::ui::widgets::panel::{caption_label, frame, heading};
 use crate::ui::widgets::range::{Period, Ranges, Scope, not_kept, period, range_picker};
@@ -1283,6 +1284,7 @@ impl Render for Groups {
             cx.defer_in(window, move |this, window, cx| this.open_editor(target, window, cx));
         }
         let header = self.header(cx).into_any_element();
+        layout::place(Some(&self.list), None, window, cx);
         let sidebar = sidebar::showing(&self.list, cx).then(|| self.sidebar(cx).into_any_element());
         let sidebar = sidebar::sidebar(&self.list, sidebar, window, cx);
         let detail = match self.selected {

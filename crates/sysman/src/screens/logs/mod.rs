@@ -55,6 +55,7 @@ use crate::ui::actions::{BookmarkRow, CopyRow, SelectAbove, SelectAll, SelectBel
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::paused;
 use crate::ui::theme::theme;
+use crate::ui::widgets::layout;
 use crate::ui::widgets::range::{Period, Ranges, Scope, picked};
 use crate::ui::widgets::rows::{ListKey, list_key};
 use crate::ui::widgets::sidebar::{self, Side, Sidebar, Toggled, Widths};
@@ -315,7 +316,7 @@ pub struct Logs {
 impl Logs {
     pub fn new(kept: Option<Kept>, link: &Link, cx: &mut Context<Self>) -> Self {
         let left = cx.new(|_| Sidebar::new("logs.left", Side::Left, SIDEBAR));
-        let right = cx.new(|_| Sidebar::on_demand("logs.right", Side::Right, INSPECTOR));
+        let right = cx.new(|_| Sidebar::on_demand("logs.right", Side::Right, INSPECTOR).or_under());
         cx.subscribe(&right, |this: &mut Self, sidebar, _: &Toggled, cx| {
             // its own hide button folds it away just as the toolbar's toggle does
             let collapsed = sidebar.read(cx).collapsed();
@@ -1821,6 +1822,7 @@ impl Render for Logs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         self.ensure_note(window, cx);
+        layout::place(Some(&self.left), Some(&self.right), window, cx);
         #[cfg(debug_assertions)]
         self.dev_action(window, cx);
         let toolbar = self.toolbar(window, cx).into_any_element();
@@ -1849,6 +1851,14 @@ impl Render for Logs {
         };
         let inspector = sidebar::showing(&self.right, cx).then(|| self.inspector(cx));
         let inspector = sidebar::sidebar(&self.right, inspector, window, cx);
+        let under = self.right.read(cx).is_under();
+        let (below, beside) = if under {
+            (Some(inspector), None)
+        } else {
+            (None, Some(inspector))
+        };
+        // both have their use before an entry is chosen, and a short window has no room for them with its details
+        let whole = !(under && charts::short(window));
         let status = self.status_bar(cx).into_any_element();
         let t = theme(cx);
         let keys = self.keys.clone();
@@ -1914,12 +1924,13 @@ impl Render for Logs {
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| keys.focus(window, cx))
                             .child(header)
                             // above what a slice adds or takes away, or it would move under the pointer
-                            .child(strip)
-                            .children(findings)
+                            .children(whole.then_some(strip))
+                            .children(findings.filter(|_| whole))
                             .children(group)
-                            .child(list),
+                            .child(list)
+                            .children(below),
                     )
-                    .child(inspector),
+                    .children(beside),
             )
             .child(status)
     }
