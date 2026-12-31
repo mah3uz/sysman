@@ -164,13 +164,25 @@ static KNOWN: &[Known] = &[
         keys: &[&["OPENAI_API_KEY", "CODEX_API_KEY"]],
         needs_hold: true,
         modes: &["external-sandbox"],
+        apart: Some(Apart::codex),
         own: &[("CODEX_HOME", ".codex", "")],
         ..PLAIN
     },
     Known {
         name: "Gemini",
         program: "gemini",
-        args: &["--acp", "--approval-mode", "default", "--admin-policy", SETTINGS],
+        args: &[
+            "--acp",
+            "--approval-mode",
+            "default",
+            "--admin-policy",
+            SETTINGS,
+            "--extensions",
+            "none",
+            "--allowed-mcp-server-names",
+            "none",
+        ],
+        apart: Some(Apart::gemini),
         modes: &["default"],
         settings: Some(("policy.toml", GEMINI)),
         keys: &[&[

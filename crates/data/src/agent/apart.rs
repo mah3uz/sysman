@@ -9,6 +9,8 @@ use sysman_config::xdg;
 use super::talk::Trouble;
 
 const GOOSE: &str = "goose";
+const CODEX: &str = "codex";
+const GEMINI: &str = "settings.json";
 const SECOND: &str = "opencode.jsonc";
 
 /// The first settings that OpenCode reads, and of these statements the first settings win, over saved answers too.
@@ -39,9 +41,18 @@ const OPENCODE_LAST: &str = r#"{
   ]
 }"#;
 
+/// Of the highest rank. What the user set to run before each question or to find tools would not be asked for.
+const GEMINI_FIRST: &str = r#"{ "hooksConfig": { "enabled": false }, "tools": { "discoveryCommand": "" } }"#;
+
 /// Folders of its user, whose model and login it still finds, but nothing there that lets it act unasked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Apart {
+    Codex {
+        home: PathBuf,
+    },
+    Gemini {
+        system: PathBuf,
+    },
     OpenCode {
         settings: PathBuf,
     },
@@ -53,6 +64,18 @@ pub(super) enum Apart {
 }
 
 impl Apart {
+    pub fn codex() -> Self {
+        Self::Codex {
+            home: xdg("CODEX_HOME", ".codex"),
+        }
+    }
+
+    pub fn gemini() -> Self {
+        Self::Gemini {
+            system: "/etc/gemini-cli".into(),
+        }
+    }
+
     pub fn opencode() -> Self {
         Self::OpenCode {
             settings: xdg("XDG_CONFIG_HOME", ".config").join("opencode"),
@@ -73,6 +96,22 @@ impl Apart {
         let mut env = vec![];
         let mut set = |name: &str, value: &Path| env.push((name.to_owned(), value.to_string_lossy().into_owned()));
         match self {
+            Self::Codex { home } => {
+                let own = folder.join(CODEX);
+                private(&own)?;
+                link(home, &own, |name| ["rules", "hooks.json"].contains(&name))?;
+                set("CODEX_HOME", &own);
+                set("CODEX_CONFIG", Path::new(&without_servers(home)?.to_string()));
+            }
+            Self::Gemini { system } => {
+                // What an administrator set has the same rank and there is only one such file.
+                if !system.join(GEMINI).exists() {
+                    let file = folder.join(GEMINI);
+                    fs::write(&file, GEMINI_FIRST)?;
+                    set("GEMINI_CLI_SYSTEM_SETTINGS_PATH", &file);
+                    set("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", &system.join("system-defaults.json"));
+                }
+            }
             Self::OpenCode { settings } => {
                 set("OPENCODE_CONFIG_DIR", folder);
                 set("OPENCODE_CONFIG_PROJECT_DISABLE", Path::new("1"));
@@ -88,17 +127,10 @@ impl Apart {
             Self::Goose { settings, data, state } => {
                 let root = folder.join(GOOSE);
                 let config = root.join("config");
-                DirBuilder::new().recursive(true).mode(0o700).create(&config)?;
+                private(&config)?;
                 symlink(data, root.join("data"))?;
                 symlink(state, root.join("state"))?;
-                for entry in fs::read_dir(settings).into_iter().flatten().flatten() {
-                    let name = entry.file_name();
-                    let allows = name.to_string_lossy().to_lowercase().starts_with("permission");
-                    // It follows one link when it writes, so each must lead to the file itself.
-                    if let Some(file) = entry.path().canonicalize().ok().filter(|_| !allows) {
-                        symlink(file, config.join(name))?;
-                    }
-                }
+                link(settings, &config, |name| name.starts_with("permission"))?;
                 set("GOOSE_PATH_ROOT", &root);
             }
         }
@@ -106,13 +138,22 @@ impl Apart {
     }
 
     pub fn clear(folder: &Path) {
-        fs::remove_file(folder.join(SECOND)).ok();
-        fs::remove_dir_all(folder.join(GOOSE)).ok();
+        for file in [SECOND, GEMINI] {
+            fs::remove_file(folder.join(file)).ok();
+        }
+        for own in [GOOSE, CODEX] {
+            fs::remove_dir_all(folder.join(own)).ok();
+        }
+    }
+
+    /// Codex does not work without making files there, and saves a rule only after a lasting yes, which it never gets.
+    pub fn writable(&self, folder: &Path) -> Option<PathBuf> {
+        matches!(self, Self::Codex { .. }).then(|| folder.join(CODEX))
     }
 
     /// Some of what goose takes for a model is another assistant, which acts by the rules that it has itself.
     pub fn opened(&self, session: &Value) -> Result<(), Trouble> {
-        if matches!(self, Self::OpenCode { .. }) {
+        if !matches!(self, Self::Goose { .. }) {
             return Ok(());
         }
         let options = session["configOptions"].as_array().map_or(&[][..], Vec::as_slice);
@@ -123,6 +164,42 @@ impl Apart {
             Some(_) => Ok(()),
         }
     }
+}
+
+fn private(new: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(new)
+}
+
+/// A program that writes follows one link at most, so each leads to the file itself.
+fn link(from: &Path, to: &Path, leaves_out: impl Fn(&str) -> bool) -> io::Result<()> {
+    for entry in fs::read_dir(from).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let left_out = leaves_out(&name.to_string_lossy().to_lowercase());
+        if let Some(file) = entry.path().canonicalize().ok().filter(|_| !left_out) {
+            symlink(file, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The user's servers of tools can be set to act unasked, and each can only be switched off by its name.
+fn without_servers(home: &Path) -> io::Result<Value> {
+    let text = match fs::read_to_string(home.join("config.toml")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let config: toml::Table = text.parse().map_err(io::Error::other)?;
+    let servers = config.get("mcp_servers").and_then(toml::Value::as_table);
+    let off: serde_json::Map<_, _> = servers
+        .into_iter()
+        .flat_map(toml::Table::keys)
+        .map(|name| (name.clone(), json!({ "enabled": false })))
+        .collect();
+    Ok(json!({
+        "notify": [],
+        "features": { "hooks": false, "plugins": false, "apps": false },
+        "mcp_servers": off,
+    }))
 }
 
 fn is_assistant(provider: &str) -> bool {
@@ -366,5 +443,66 @@ mod tests {
         scene.talk().say(Message::new("go"));
         let seen = scene.until(|e| matches!(e, Event::Ended { .. }));
         assert_eq!(seen.len(), 1, "it is ended before it hears anything: {seen:?}");
+    }
+
+    #[test]
+    fn what_the_user_allowed_codex_before_is_not_in_its_session_and_their_login_is() {
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join("auth.json"), "{}");
+        write(
+            &home.path().join("config.toml"),
+            "model = \"m\"\nnotify = [\"x\"]\n[mcp_servers.\"a.b\"]\ncommand = \"x\"\ndefault_tools_approval_mode = \"approve\"\n",
+        );
+        write(
+            &home.path().join("rules/default.rules"),
+            "prefix_rule(pattern=[\"rm\"], decision=\"allow\")",
+        );
+        write(&home.path().join("hooks.json"), "{}");
+        let folder = tempfile::tempdir().unwrap();
+        let apart = Apart::Codex {
+            home: home.path().into(),
+        };
+        let env: BTreeMap<_, _> = apart.make(folder.path()).unwrap().into_iter().collect();
+        let own = PathBuf::from(&env["CODEX_HOME"]);
+        assert!(own.join("auth.json").exists() && own.join("config.toml").exists());
+        assert!(!own.join("rules").exists() && !own.join("hooks.json").exists());
+        let set: Value = serde_json::from_str(&env["CODEX_CONFIG"]).unwrap();
+        assert_eq!(set["mcp_servers"], json!({ "a.b": { "enabled": false } }));
+        assert_eq!(set["notify"], json!([]), "it is a program that runs after each answer");
+        for part in ["hooks", "plugins", "apps"] {
+            assert_eq!(set["features"][part], false, "{part}");
+        }
+
+        write(&home.path().join("config.toml"), "not = = toml");
+        assert!(
+            apart.make(tempfile::tempdir().unwrap().path()).is_err(),
+            "servers that are not known stay on"
+        );
+        Apart::clear(folder.path());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        assert!(home.path().join("auth.json").exists());
+    }
+
+    #[test]
+    fn programs_that_the_user_set_for_gemini_do_not_run_and_an_administrator_is_not_outranked() {
+        let [system, folder] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let apart = Apart::Gemini {
+            system: system.path().into(),
+        };
+        let env: BTreeMap<_, _> = apart.make(folder.path()).unwrap().into_iter().collect();
+        let first = fs::read_to_string(&env["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["hooksConfig"]["enabled"], false);
+        assert_eq!(first["tools"]["discoveryCommand"], "");
+        let defaults = Path::new(&env["GEMINI_CLI_SYSTEM_DEFAULTS_PATH"]);
+        assert!(
+            defaults.starts_with(system.path()),
+            "else those of an administrator are lost"
+        );
+        Apart::clear(folder.path());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+
+        write(&system.path().join(GEMINI), "{}");
+        assert_eq!(apart.make(folder.path()).unwrap(), []);
     }
 }

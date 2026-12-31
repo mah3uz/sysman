@@ -368,6 +368,7 @@ fn job(launch: &Launch, place: &Place) -> Job {
         &setup::root(),
     );
     writable.extend([place.work.clone(), place.temporary.clone()]);
+    writable.extend(launch.apart.as_ref().and_then(|apart| apart.writable(&place.folder)));
     Job {
         program: launch.program.clone(),
         args: launch.args.iter().map(|arg| arg.replace(SETTINGS, &settings)).collect(),
