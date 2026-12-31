@@ -37,14 +37,19 @@ const whyMore = [
 
 const bubbles = [
   { x: 38, y: 50, r: 25, name: 'Pictures', size: '82 GB', color: 'var(--orange)' },
-  { x: 91, y: 34, r: 22, name: 'Games', size: '61 GB', color: 'var(--teal)' },
-  { x: 137, y: 56, r: 21, name: 'Videos', size: '65 GB', color: 'var(--purple)' },
-  { x: 83, y: 76, r: 13, name: 'Music', size: '28 GB', color: 'var(--red)' },
-  { x: 172, y: 28, r: 13, name: 'Cache', size: '29 GB', color: 'var(--green)' },
+  { x: 91, y: 34, r: 21, name: 'Games', size: '61 GB', color: 'var(--teal)' },
+  { x: 137, y: 56, r: 22, name: 'Videos', size: '65 GB', color: 'var(--purple)' },
+  { x: 83, y: 76, r: 15, name: 'Music', size: '28 GB', color: 'var(--red)' },
+  { x: 172, y: 28, r: 15, name: 'Cache', size: '29 GB', color: 'var(--green)' },
   { x: 112, y: 81, r: 6, color: 'var(--blue)' },
   { x: 62, y: 20, r: 6, color: 'var(--blue)' },
   { x: 171, y: 76, r: 8, color: 'var(--orange)' },
-]
+].map((b) => {
+  const wide = b.name ? b.r * 0.4 + 3 : b.r * 0.95
+  const high = (wide * 26) / 32
+  const top = b.y - (b.name ? high + 14 : high) / 2
+  return { ...b, folder: { x: b.x - wide / 2, y: top, width: wide, height: high }, text: top + high + 6 }
+})
 
 const talks = [
   { app: 'firefox', to: '192.0.2.12:443', rate: '800 KB/s' },
@@ -186,11 +191,22 @@ const recorded = [
           </p>
           <div class="art mt-auto" style="--tint: var(--orange)" aria-hidden="true">
             <svg viewBox="0 0 200 100" class="block h-auto w-full">
+              <linearGradient id="folder-light" x2="0" y2="1">
+                <stop stop-color="#fff" stop-opacity="0" />
+                <stop offset="1" stop-color="#fff" stop-opacity="0.22" />
+              </linearGradient>
+              <symbol id="folder" viewBox="0 0 32 26">
+                <path d="M0 3.4A3.4 3.4 0 0 1 3.4 0H10.6C12.2 0 13 .4 14 1.3L14.7 1.9C15.5 2.6 16.2 2.8 17.4 2.8H28.6A3.4 3.4 0 0 1 32 6.2V14H0Z" style="fill: color-mix(in srgb, currentColor 74%, #000)" />
+                <rect y="6.2" width="32" height="19.8" rx="3.2" fill="currentColor" />
+                <rect y="6.2" width="32" height="19.8" rx="3.2" fill="url(#folder-light)" />
+                <path d="M0 9.4A3.2 3.2 0 0 1 3.2 6.2H28.8A3.2 3.2 0 0 1 32 9.4V10.1A3.2 3.2 0 0 0 28.8 6.9H3.2A3.2 3.2 0 0 0 0 10.1Z" fill="#fff" fill-opacity="0.45" />
+              </symbol>
               <g v-for="b in bubbles" :key="`${b.x}-${b.y}`">
                 <circle :cx="b.x" :cy="b.y" :r="b.r" :fill="b.color" fill-opacity="0.18" :stroke="b.color" stroke-opacity="0.75" stroke-width="0.7" />
+                <use href="#folder" v-bind="b.folder" :style="{ color: b.color }" />
                 <template v-if="b.name">
-                  <text :x="b.x" :y="b.y" text-anchor="middle" class="fill-ink text-[5.6px] font-medium">{{ b.name }}</text>
-                  <text :x="b.x" :y="b.y + 7" text-anchor="middle" class="fill-muted text-[5px]">{{ b.size }}</text>
+                  <text :x="b.x" :y="b.text" text-anchor="middle" class="fill-ink text-[5.6px] font-medium">{{ b.name }}</text>
+                  <text :x="b.x" :y="b.text + 6.6" text-anchor="middle" class="fill-muted text-[5px]">{{ b.size }}</text>
                 </template>
               </g>
             </svg>
