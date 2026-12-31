@@ -605,6 +605,12 @@ impl Disk {
         cx.notify();
     }
 
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        self.attempt = None;
+        self.stored = None;
+        self.refresh(cx);
+    }
+
     fn load(&mut self, key: Key, now: f64, cx: &mut Context<Self>) {
         self.loading = true;
         self.attempt = Some((key.clone(), now));
