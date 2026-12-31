@@ -553,6 +553,9 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
+        ];
+        out.extend(self.programs_group(window, cx));
+        out.extend([
             group_title("Connection history", cx).into_any_element(),
             group(connections, cx).into_any_element(),
             footnote(
@@ -562,8 +565,7 @@ impl CollectorForm {
                 cx,
             )
             .into_any_element(),
-        ];
-        out.extend(self.programs_group(window, cx));
+        ]);
         out
     }
 
