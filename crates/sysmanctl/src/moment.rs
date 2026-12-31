@@ -23,7 +23,7 @@ WHEN: 19:40 (yesterday if still to come), \"yesterday 22:10\", tue 09:00, 2h,
 \"2026-12-01 14:00\".
 Example: sysmanctl moment \"yesterday 22:10\"";
 
-const LIMIT: usize = 10;
+pub const LIMIT: usize = 10;
 const BUSIEST: usize = 5;
 const SECOND: u64 = 1_000_000;
 const EVENTS_S: i64 = 600;
@@ -250,7 +250,7 @@ fn text(data: &Data) -> String {
         if let Some(more) = more("events") {
             let _ = writeln!(out, "  {}", more.line());
         }
-        let _ = writeln!(out, "  see: {see}");
+        let _ = writeln!(out, "  {}", common::see(see));
     }
     if data.log.is_empty() {
         out.push_str("No warning or error found in the log within 2 minutes.\n");
@@ -271,7 +271,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "  {}", more.line());
     }
     if let Some(see) = &data.log_see {
-        let _ = writeln!(out, "  see: {see}");
+        let _ = writeln!(out, "  {}", common::see(see));
     }
     common::not_read_text(&mut out, &data.not_read);
     out
@@ -323,7 +323,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         tz: &tz,
     };
     Ok(report(&ask, options, |query, limit| {
-        logs::read(query, true, Some(limit), now_us, &tz)
+        logs::read(query, true, Some(limit), &options.stop, now_us, &tz)
     }))
 }
 

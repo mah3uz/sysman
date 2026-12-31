@@ -37,3 +37,4 @@ __sysmanctl_command logs 'search the system log' similar json limit help
 __sysmanctl_command moment 'what went on at one time' json limit help
 __sysmanctl_command case 'problems and what helped' title moment unit report what command helped cause fix by json limit help
 __sysmanctl_command agent 'teach your AI agents this computer' for replace help
+__sysmanctl_command mcp 'the same as tools for AI agents' help

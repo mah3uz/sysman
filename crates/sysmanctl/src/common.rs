@@ -1,4 +1,6 @@
 use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -15,6 +17,30 @@ pub enum Format {
     #[default]
     Text,
     Json,
+}
+
+/// Set from another thread when nobody waits for the answer any more.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+}
+
+impl PartialEq for Stop {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_set() == other.is_set()
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -35,6 +61,7 @@ pub struct Options {
     pub replace: bool,
     pub only: Option<String>,
     pub here: Here,
+    pub stop: Stop,
 }
 
 pub struct Report {
@@ -68,8 +95,23 @@ pub struct More {
 
 impl More {
     pub fn line(&self) -> String {
-        format!("{} more of the {}. Show all: {}", self.count, self.of, self.command)
+        let Self { of, count, command } = self;
+        match WORDED.get() {
+            // such an answer may be too short for all
+            Some(worded) => format!("{count} more of the {of}. Show more: {}", worded(command)),
+            None => format!("{count} more of the {of}. Show all: {command}"),
+        }
     }
+}
+
+/// Puts a command as its reader can ask it, set where the reader has no terminal.
+pub static WORDED: OnceLock<fn(&str) -> String> = OnceLock::new();
+
+pub fn see(command: &str) -> String {
+    let command = WORDED
+        .get()
+        .map_or_else(|| command.to_owned(), |worded| worded(command));
+    format!("see: {command}")
 }
 
 /// `command` is what was asked, without its limit.

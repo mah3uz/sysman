@@ -21,7 +21,7 @@ they are bound for the network or for this computer only (a firewall may still c
 WORDS: each has to be in the program, unit, user, address or port. Addresses are not looked up.
 Example: sysmanctl connections --listening";
 
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 
 #[derive(Debug, Serialize)]
 pub struct Talk {

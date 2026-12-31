@@ -13,7 +13,7 @@ pub const HELP: &str = "sysmanctl now [--limit N] [--json]
 What needs attention now, worst first, with what shows it and a command that shows the same.
 Example: sysmanctl now";
 
-const LIMIT: usize = 10;
+pub const LIMIT: usize = 10;
 const LINES: usize = 3;
 
 #[derive(Debug, Serialize)]
@@ -246,7 +246,7 @@ fn text(data: &Data) -> String {
             let _ = writeln!(out, "  {}: \"{}\"", q.label, q.quoted.replace('"', "'"));
         }
         if let Some(see) = &item.see {
-            let _ = writeln!(out, "  see: {see}");
+            let _ = writeln!(out, "  {}", common::see(see));
         }
     }
     if let Some(more) = &data.more {

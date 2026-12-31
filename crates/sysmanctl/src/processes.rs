@@ -21,7 +21,7 @@ The programs running now. WORDS: each has to be in the name, command line or uni
 100% processor is one core in full use.
 Example: sysmanctl processes --by memory";
 
-const LIMIT: usize = 15;
+pub const LIMIT: usize = 15;
 pub const COMMAND_CHARS: usize = 160;
 const BETWEEN: Duration = Duration::from_millis(500);
 

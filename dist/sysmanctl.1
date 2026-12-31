@@ -89,6 +89,14 @@ Writes a skill about this computer for the AI agents you use, after showing the
 files and asking;
 .B remove
 takes it away again. Pages you changed are left alone.
+.TP
+\fBmcp\fR
+Gives these commands as tools to an AI agent, over the Model Context Protocol on
+standard input and output. The agent starts it, as command
+.B sysmanctl
+with the argument
+.BR mcp ,
+and it ends when its input does.
 .SH OPTIONS
 .TP
 \fB\-\-json\fR

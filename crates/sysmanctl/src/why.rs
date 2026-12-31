@@ -27,7 +27,7 @@ Example: sysmanctl why slow";
 const UNDERSTOOD: &str = "slow, hot, fan, battery, disk full, boot, changed, crashed, turned off, internet, sound, \
                           bluetooth, wifi, screen, printer, camera, computer, a program or service name";
 const PROGRAMS: usize = 5;
-const CAUSES: usize = 5;
+pub const CAUSES: usize = 5;
 const LOOKED: usize = 10;
 const WAIT: Duration = Duration::from_secs(10);
 const ENDINGS: [&str; 9] = [
@@ -372,7 +372,7 @@ fn text(data: &Data) -> String {
             let _ = writeln!(out, "  if ended: {ended}");
         }
         for see in &p.see {
-            let _ = writeln!(out, "  see: {see}");
+            let _ = writeln!(out, "  {}", common::see(see));
         }
     }
     for line in &data.about {
@@ -391,7 +391,7 @@ fn text(data: &Data) -> String {
             let _ = writeln!(out, "   so: {result}");
         }
         for see in &c.see {
-            let _ = writeln!(out, "   see: {}", see.command);
+            let _ = writeln!(out, "   {}", common::see(&see.command));
         }
         for can in &c.a_person_can {
             let _ = writeln!(out, "   a person can {can}");
@@ -444,8 +444,8 @@ fn answer(source: &dyn Source, options: &Options, tz: &TimeZone, data: &mut Data
         };
         if !source.is_mount(path) {
             return Err(format!(
-                "{path} is not a mount point; sysmanctl files {} says who uses it.",
-                word(path)
+                "{path} is not a mount point. Who uses it, {}",
+                common::see(&format!("sysmanctl files {}", word(path)))
             ));
         }
         return causes(source, &thing(Thing::Mount(path.to_owned())), options, tz, data);

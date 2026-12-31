@@ -13,6 +13,7 @@ _sysmanctl() {
         [moment]='--json --limit --help'
         [case]='--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
         [agent]='--for --replace --help'
+        [mcp]='--help'
     )
     local global='--json --limit --help --version'
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]} command='' word

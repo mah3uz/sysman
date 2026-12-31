@@ -20,7 +20,7 @@ A number is always a PID; for a file named 123 say ./123.
 What other users' programs have open is only known with the privileged helper.
 Example: sysmanctl files /mnt";
 
-const PROGRAMS: usize = 15;
+pub const PROGRAMS: usize = 15;
 const FILES: usize = 30;
 const EACH: usize = 5;
 const HOLDERS: usize = 5;
@@ -398,7 +398,7 @@ fn text(data: &Data) -> String {
             let more = plural(p.more_files as usize, "more file", "more files");
             match data.mode {
                 "path" => {
-                    let _ = writeln!(out, "  {more}; see: sysmanctl files {}", p.pid);
+                    let _ = writeln!(out, "  {more}; {}", common::see(&format!("sysmanctl files {}", p.pid)));
                 }
                 _ => {
                     let _ = writeln!(out, "  {more} than could be listed");
@@ -425,7 +425,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "{}", more.line());
     }
     if let Some(see) = &data.see {
-        let _ = writeln!(out, "see: {see}");
+        let _ = writeln!(out, "{}", common::see(see));
     }
     common::not_read_text(&mut out, &data.not_read);
     out

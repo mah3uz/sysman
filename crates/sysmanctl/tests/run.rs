@@ -52,6 +52,7 @@ fn what_is_not_known_ends_with_2_and_one_sentence() {
         &["now", "--fix"],
         &["changes", "--since", "soon"],
         &["logs", "untt:sshd"],
+        &["mcp", "--json"],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");

@@ -16,7 +16,7 @@ and what failed at start. --compare: beside earlier starts, what got slower and 
 before it. Needs systemd.
 Example: sysmanctl boot --compare";
 
-const LIMIT: usize = 5;
+pub const LIMIT: usize = 5;
 const CHANGES: usize = 10;
 
 #[derive(Debug, Serialize)]
@@ -360,7 +360,7 @@ fn text(data: &Data) -> String {
         let _ = writeln!(out, "{}", more.line());
     }
     for see in &data.see {
-        let _ = writeln!(out, "see: {see}");
+        let _ = writeln!(out, "{}", common::see(see));
     }
     common::not_read_text(&mut out, &data.not_read);
     out

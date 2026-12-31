@@ -20,7 +20,7 @@ What this computer is: system, hardware, disks, network, and which programs do w
 Your own notes in ~/.config/sysman/notes.md are added at the end.
 Example: sysmanctl about";
 
-const LIMIT: usize = 20;
+pub const LIMIT: usize = 20;
 const NOTES_BYTES: u64 = 64 * 1024;
 const MANAGERS: [(&str, &str); 10] = [
     ("pacman", "pacman"),

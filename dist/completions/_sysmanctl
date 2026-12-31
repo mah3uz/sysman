@@ -15,6 +15,7 @@ local -a table=(
     moment     'what went on at one time'     '--json --limit --help'
     case       'problems and what helped'     '--title --moment --unit --report --what --command --helped --cause --fix --by --json --limit --help'
     agent      'teach your AI agents this computer' '--for --replace --help'
+    mcp        'the same as tools for AI agents' '--help'
 )
 local -a global=(--json --limit --help --version)
 

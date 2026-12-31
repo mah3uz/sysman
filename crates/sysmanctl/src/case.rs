@@ -27,7 +27,7 @@ Problems, what was tried and what helped, kept on this computer. It writes only 
 --by NAME says that an assistant writes, on add, note, tried and close. --json for all of them.
 Example: sysmanctl case add --title \"no sound\" --moment 19:40 --unit pipewire";
 
-const LIMIT: usize = 20;
+pub const LIMIT: usize = 20;
 
 #[derive(Debug, Default)]
 struct Given {
@@ -507,7 +507,13 @@ fn add(options: &Options, given: Given, sources: &Sources) -> Result<Report, Str
             out.push_str("Seen before:\n");
         }
         for l in &data.looked_like {
-            let _ = writeln!(out, "  {} {} (sysmanctl case show {})", l.id, l.said, l.id);
+            let _ = writeln!(
+                out,
+                "  {} {} ({})",
+                l.id,
+                l.said,
+                common::see(&format!("sysmanctl case show {}", l.id))
+            );
         }
         let _ = writeln!(
             out,
