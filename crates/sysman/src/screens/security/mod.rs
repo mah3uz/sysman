@@ -976,7 +976,9 @@ impl Security {
     /// A zero would say "nobody" where the answer is "not known".
     fn blind(&self, cx: &App) -> bool {
         let list = self.list.read(cx);
-        self.own_only() && list.groups.iter().all(|g| g.part != list.part)
+        let none = list.groups.iter().all(|g| g.part != list.part);
+        // the blocked list's empty words say what is known, which counts of nothing would contradict
+        none && (self.own_only() || list.part == Part::Blocked)
     }
 
     fn banners(&self, cx: &App) -> Option<Div> {

@@ -271,7 +271,6 @@ fn guards(which: &str) -> Guards {
             ..Guards::default()
         },
         "nolog" => Guards {
-            selinux: Some(true),
             firewall: wall("firewalld", false),
             ..Guards::default()
         },

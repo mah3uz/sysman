@@ -19,8 +19,8 @@ use crate::ui::widgets::text::{caption, key_value};
 
 const LABEL: f32 = 76.;
 const SOURCES: usize = 10;
-const ALL_COLS: f32 = 700.;
-const BY_TOO: f32 = 520.;
+const ALL_COLS: f32 = 900.;
+const BY_TOO: f32 = 660.;
 
 pub fn cols(room: f32) -> Vec<Col> {
     let mut cols = vec![Col::What];
