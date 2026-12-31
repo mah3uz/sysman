@@ -23,9 +23,9 @@
       <stop offset="1" stop-color="#30D158" stop-opacity="0"/>
     </linearGradient>
     <radialGradient id="led" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#FFE2A8"/>
-      <stop offset="0.45" stop-color="#FF9F0A"/>
-      <stop offset="1" stop-color="#FF7A00"/>
+      <stop offset="0" stop-color="#FFC9C2"/>
+      <stop offset="0.45" stop-color="#FF453A"/>
+      <stop offset="1" stop-color="#E3160B"/>
     </radialGradient>
     <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
       <feGaussianBlur stdDeviation="5" result="b"/>
@@ -58,8 +58,8 @@
 
   <!-- antenna and live LED -->
   <line x1="256" y1="152" x2="256" y2="108" stroke="#9AA3B3" stroke-width="9" stroke-linecap="round"/>
-  <circle cx="256" cy="96" r="22" fill="#FF9F0A" fill-opacity="0.35" filter="url(#soft)"/>
-  <circle cx="256" cy="96" r="14" fill="url(#led)"/>
+  <circle cx="256" cy="96" r="34" fill="#FF3B30" fill-opacity="0.75" filter="url(#soft)"/>
+  <circle cx="256" cy="96" r="17" fill="url(#led)"/>
   <circle cx="251" cy="91" r="4" fill="#FFFFFF" fill-opacity="0.85"/>
 
   <!-- pins as arms -->
