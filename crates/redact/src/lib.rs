@@ -336,6 +336,8 @@ const LOGIN_TOOLS: &[&str] = &[
     "docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "oras", "crane", "oc", "az", "cf", "ibmcloud",
     "faas-cli",
 ];
+const RUN_WORDS: &[&str] = &["exec", "cmd", "command", "argv", "run"];
+const UNIT_MARKS: [char; 6] = ['@', '-', ':', '+', '!', '|'];
 const SHELL_WORDS: &[&str] = &["then", "do", "else", "elif", "if", "while", "until", "!", "{"];
 const SCHEMES: &[&str] = &[
     "bearer",
@@ -625,7 +627,7 @@ pub fn command(text: &str) -> String {
     let text = text.replace(char::is_control, " ");
     let text = text.trim();
     // systemd's marks before the program would hide its name
-    let program = text.trim_start_matches(['@', '-', ':', '+', '!', '|']);
+    let program = text.trim_start_matches(UNIT_MARKS);
     let marks = &text[..text.len() - program.len()];
     format!("{marks}{}", line(program))
 }
@@ -646,15 +648,55 @@ struct Command {
     program: Option<&'static Program>,
     after_option: bool,
     logs_in: bool,
+    in_text: bool,
 }
 
 impl Command {
+    /// Starts anew where a command can begin, if this is a program on the lists.
+    fn begin(&mut self, w: &str) -> bool {
+        let can_begin = match self.place {
+            Place::Start => !w.starts_with(char::is_alphanumeric),
+            _ => !w.starts_with('-'),
+        };
+        if !can_begin || !may_end_a_name(w) {
+            return false;
+        }
+        let name = base(w.trim_start_matches(|c: char| !c.is_alphanumeric() && !"/\\~._".contains(c)));
+        if !is_listed(name) || w.contains("://") {
+            return false;
+        }
+        let in_text = matches!(self.place, Place::Known | Place::Shell);
+        self.start(name);
+        self.in_text = in_text;
+        true
+    }
+
+    /// `ExecStart=` or `argv[]=` before a program, unlike `_COMM=` in a search of the log.
+    fn labelled(&mut self, label: &str, w: &str) -> bool {
+        if label.starts_with('-') || !may_end_a_name(w) {
+            return false;
+        }
+        let name = base(w.trim_start_matches(UNIT_MARKS));
+        if !is_listed(name) {
+            return false;
+        }
+        let label = label.to_ascii_lowercase();
+        RUN_WORDS.iter().any(|run| label.contains(run)) && self.start(name)
+    }
+
     fn see(&mut self, w: &str, raw: bool) -> bool {
-        let tail = if raw {
-            after_last(w, |b| matches!(b, b';' | b'|' | b'&' | b'(' | b'`'))
+        let mut tail = if raw {
+            after_last(w, |b| matches!(b, b';' | b'|' | b'&' | b'(' | b'`' | b'=' | b':'))
         } else {
             w
         };
+        let label = &w[..w.len() - tail.len()];
+        if let Some(b'=' | b':') = label.as_bytes().last() {
+            if self.labelled(label, tail) {
+                return true;
+            }
+            tail = w;
+        }
         let logged = w.strip_prefix('[').unwrap_or(w).strip_prefix("COMMAND=/");
         if let Some(path) = logged.filter(|_| raw) {
             return self.start(base(path));
@@ -663,15 +705,13 @@ impl Command {
             return false;
         }
         let name = base(tail);
-        let known = || {
-            let lists = [WRAPPERS, HOSTS, SHELLS, LOGIN_TOOLS];
-            may_be_listed(name) && (find(name).is_some() || lists.iter().any(|l| l.contains(&name)))
-        };
+        let known = || is_listed(name);
         let option = w.starts_with('-');
         if tail.len() < w.len() && known() {
             return self.start(name);
         }
         match self.place {
+            Place::Start if w == "-" => self.place = Place::Known,
             Place::Start if !option && !w.is_empty() && !w.contains('=') => return self.start(name),
             Place::Wrapper if option => self.after_option = true,
             Place::Wrapper if w.contains('=') => {}
@@ -713,6 +753,7 @@ impl Command {
             program: find(name),
             after_option: false,
             logs_in,
+            in_text: false,
         };
         true
     }
@@ -743,6 +784,7 @@ impl<'a> Found<'a> {
         let mut command = Command::default();
         let mut pending: Option<Form> = None;
         let mut before = "";
+        let mut begins = false;
         for word in words {
             let (range, quoted) = if raw {
                 unquote(text, word)
@@ -759,6 +801,7 @@ impl<'a> Found<'a> {
             {
                 command = Command::default();
             }
+            begins = raw && (begins && last.contains('=') || begins_command(last, command.program.is_some()));
             if raw && reads_input(w) {
                 self.piped(w, range.end);
             }
@@ -786,14 +829,16 @@ impl<'a> Found<'a> {
                     self.hide(range);
                     continue;
                 }
-                if command.see(w, raw) {
+                if begins && command.begin(w) || command.see(w, raw) {
                     let flags = command.program.map_or(&[][..], |p| p.flags);
                     pending = flags
                         .iter()
                         .find(|f| matches!(f, ("", Form::Skip(_) | Form::Entry(_))))
                         .map(|f| f.1);
                 } else if let Some(next) = self.flag(&command, range.clone(), limit) {
-                    pending = next;
+                    // a sentence about these programs goes on with a word, a token has digits
+                    let told = command.in_text && matches!(w, "login" | "authtoken" | "add-authtoken");
+                    pending = if told { Some(Form::Said) } else { next };
                     continue;
                 }
                 let named = (w.starts_with('-') && whole_name(w) && option_name(w.trim_start_matches('-')))
@@ -1669,9 +1714,9 @@ fn base(w: &str) -> &str {
     }
 }
 
-/// The lengths of the listed names by their first letter, so that most words need no look at the lists.
-static LENGTHS: [u32; 128] = {
-    let mut lengths = [0; 128];
+/// The lengths of the listed names by their first and their last letter, so that most words need no look at the lists.
+static LENGTHS: [[u32; 128]; 2] = {
+    let mut lengths = [[0; 128]; 2];
     let mut i = 0;
     while i < PROGRAMS.len() {
         lengths = with_lengths(lengths, PROGRAMS[i].names);
@@ -1681,22 +1726,51 @@ static LENGTHS: [u32; 128] = {
     with_lengths(with_lengths(lengths, SHELLS), LOGIN_TOOLS)
 };
 
-const fn with_lengths(mut lengths: [u32; 128], names: &[&str]) -> [u32; 128] {
+const fn with_lengths(mut lengths: [[u32; 128]; 2], names: &[&str]) -> [[u32; 128]; 2] {
     let mut i = 0;
     while i < names.len() {
-        lengths[names[i].as_bytes()[0] as usize] |= 1 << names[i].len();
+        let name = names[i].as_bytes();
+        lengths[0][name[0] as usize] |= 1 << name.len();
+        lengths[1][name[name.len() - 1] as usize] |= 1 << name.len();
         i += 1;
     }
     lengths
 }
 
+fn may_end_a_name(w: &str) -> bool {
+    let last = w.bytes().next_back();
+    last.is_some_and(|b| LENGTHS[1].get(usize::from(b)).is_some_and(|lengths| *lengths != 0))
+}
+
 fn may_be_listed(name: &str) -> bool {
-    let lengths = name.bytes().next().and_then(|first| LENGTHS.get(usize::from(first)));
-    lengths.is_some_and(|lengths| name.len() < 32 && lengths >> name.len() & 1 == 1)
+    let (Some(&first), Some(&last)) = (name.as_bytes().first(), name.as_bytes().last()) else {
+        return false;
+    };
+    let of = |side: usize, letter: u8| LENGTHS[side].get(usize::from(letter)).copied().unwrap_or(0);
+    name.len() < 32 && (of(0, first) & of(1, last)) >> name.len() & 1 == 1
 }
 
 fn find(name: &str) -> Option<&'static Program> {
     PROGRAMS.iter().find(|p| p.names.contains(&name))
+}
+
+fn is_listed(name: &str) -> bool {
+    let lists = [WRAPPERS, HOSTS, SHELLS, LOGIN_TOOLS];
+    may_be_listed(name) && (find(name).is_some() || lists.iter().any(|l| l.contains(&name)))
+}
+
+/// Whether a command can begin behind this word: a prompt, a mark of a list, a time or a label such as `Run:`.
+fn begins_command(last: &str, in_command: bool) -> bool {
+    match last.as_bytes() {
+        [.., b'a'..=b'z' | b'A'..=b'Z'] => false,
+        [.., b':' | b'$' | b'#' | b'%' | b'>'] => true,
+        [.., b':', b'*', b'*'] => true,
+        // a number can also be the value of an option, before the name of a database
+        bytes => {
+            let is_other = |b: &u8| !b.is_ascii_alphabetic() && !(in_command && b.is_ascii_digit());
+            bytes.iter().all(is_other) && (last.is_ascii() || !last.contains(char::is_alphabetic))
+        }
+    }
 }
 
 fn takes_bare_names(program: &Program) -> bool {
@@ -2934,6 +3008,107 @@ mod tests {
     }
 
     #[test]
+    fn a_command_inside_a_line_of_text_is_judged_like_one_that_begins_it() {
+        for (command, want) in [
+            ("mysql -phunter2", "mysql -p***"),
+            ("sshpass -p hunter2 ssh -p 22 h", "sshpass -p *** ssh -p 22 h"),
+            ("curl -u bob:hunter2 https://h/", "curl -u bob:*** https://h/"),
+            ("docker login -u bob -p hunter2 h", "docker login -u bob -p *** h"),
+            ("sudo -u root mysql -phunter2 shop", "sudo -u root mysql -p*** shop"),
+            ("LANG=C TZ=UTC mysql -phunter2", "LANG=C TZ=UTC mysql -p***"),
+            ("/usr/bin/redis-cli -a hunter2 ping", "/usr/bin/redis-cli -a *** ping"),
+            ("wpa_passphrase home hunter2", "wpa_passphrase home ***"),
+            ("cargo login hunter2", "cargo login ***"),
+            ("ls -p", "ls -p"),
+            ("mkdir -p dir", "mkdir -p dir"),
+            ("ssh -p 22 h", "ssh -p 22 h"),
+            ("ps -p 1234", "ps -p 1234"),
+            ("cp -p a b", "cp -p a b"),
+            ("grep -u x", "grep -u x"),
+            ("curl -u bob https://h/", "curl -u bob https://h/"),
+            ("mysql -u root -p shop", "mysql -u root -p shop"),
+            ("docker run -p 8080:80 mysql", "docker run -p 8080:80 mysql"),
+            ("journalctl -u mysql -p3", "journalctl -u mysql -p3"),
+        ] {
+            for before in [
+                "$ ",
+                "# ",
+                "% ",
+                "> ",
+                "\u{276f} ",
+                "bob@desk:~$ ",
+                "bob@desk:/srv/my files$ ",
+                "[root@desk ~]# ",
+                "bob@desk ~ % ",
+                "PS C:\\> ",
+                "- ",
+                "  * ",
+                "\u{2022} ",
+                "- [ ] ",
+                "1. ",
+                "2) ",
+                "Run: ",
+                "**Run:** ",
+                "Ex\u{e9}cuter : ",
+                "Then, on the server, run this: ",
+                "curl is missing, so: ",
+                "  501  ",
+                "2026-12-31 10:00:01 ",
+                "bob 811 0.0 0.1 9120 3212 pts/0 S+ 10:00 0:00 ",
+                "Dec 31 10:00:01 desk cron[811]: ",
+                "app: failed -> $ ",
+            ] {
+                assert_eq!(line(&format!("{before}{command}")), format!("{before}{want}"));
+            }
+        }
+        logged(&[
+            ("#mysql -phunter2", "#mysql -p***"),
+            ("-mysql -phunter2", "-mysql -p***"),
+            ("ExecStart=-/usr/bin/mysql -phunter2", "ExecStart=-/usr/bin/mysql -p***"),
+            ("argv[]=/usr/bin/mysql -phunter2 ;", "argv[]=/usr/bin/mysql -p*** ;"),
+            ("started cmd=mysql -phunter2", "started cmd=mysql -p***"),
+            ("started cmd=7z x -phunter2", "started cmd=7z x -p***"),
+            ("Run:mysql -phunter2", "Run:mysql -p***"),
+            (
+                "- mysql -pa1; Run: curl -u b:c2 h",
+                "- mysql -p*** Run: curl -u b:*** h",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn text_that_only_names_a_program_or_looks_like_a_mark_stays() {
+        shown(&[
+            "- cargo login is needed first",
+            "Note: vault login failed for bob",
+            "* ngrok authtoken missing",
+            "- the token bucket is full",
+            "- mysql -p asks for it",
+            "Dec 31 10:00:01 desk mysql[811]: started with -p3306",
+            "Dec 31 10:00:01 desk kernel: net eth0: link up, 1000 Mbps -Up",
+            "journalctl _COMM=mysql -p3",
+            "journalctl --unit=mysql -p3",
+            "docker run --name=db lib:mysql -p3",
+            "error: open /srv/mysql -p3: no such file",
+            "see: https://h.example/mysql -p3",
+            "at 95% of the disk: ls -p",
+        ]);
+    }
+
+    #[test]
+    fn a_number_or_a_label_inside_a_command_does_not_hide_which_program_it_is() {
+        logged(&[
+            ("mysqldump -P 3306 time -phunter2", "mysqldump -P 3306 time -p***"),
+            (
+                "podman build . --env A=1 --creds bob:hunter2",
+                "podman build . --env A=1 --creds bob:***",
+            ),
+            ("timeout 60 vault login swordfish", "timeout 60 vault login ***"),
+            ("DB=mysql sshpass -p hunter2 ssh h", "DB=mysql sshpass -p *** ssh h"),
+        ]);
+    }
+
+    #[test]
     fn options_of_any_program_that_hold_a_login_are_judged_by_the_value() {
         removed(&[
             ("app --pwd=hunter2 x", "app --pwd=*** x"),
@@ -3317,6 +3492,12 @@ mod tests {
             "contraseña",
             "\u{a0}",
             "abc1234567890abcdefghijk",
+            "$ ",
+            "- ",
+            "Run: ",
+            "1. ",
+            "cmd=",
+            "\u{276f} ",
         ];
         let mut seed = 1u64;
         for _ in 0..5_000 {
@@ -3412,6 +3593,12 @@ mod tests {
             "htpasswd -C ",
             "ya29.",
             " ",
+            "$ mysql ",
+            "- a=",
+            "1: A=b ",
+            "#$-",
+            "cmd=mysql:",
+            "\u{2022}\u{a0}",
         ] {
             let text = piece.repeat(300_000 / piece.len());
             let start = std::time::Instant::now();
