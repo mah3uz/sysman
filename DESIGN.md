@@ -1351,13 +1351,16 @@ a card.
   only the part that differs is kept then. No copy of the old text is made, so
   `can_take_back` is false.
 - **What the eye would miss** is a warning (`sight.rs`): characters that can't be
-  seen, which are also spelled out, long gaps and lines, letters of two alphabets
-  in one word, and marks that only look like a quote or a `#`. A word that is
+  seen, which are also spelled out, long gaps and lines, letters among Latin ones
+  that only look like them, some of them Latin letters too, and marks that only look like a quote or a `#`. A word that is
   written in one other alphabet as a whole is not warned of.
 - **What runs later** is a warning too (`later.rs`): start files of a shell,
-  autostart, user units, cron, `authorized_keys`, git hooks, desktop entries and
-  `~/.local/bin`, for a change to a file and for the words of a command that write
-  there. What a program or a script writes by itself is not seen.
+  autostart, user units, compositors, terminals, editors, cron, `authorized_keys`,
+  git hooks, desktop entries and the user's own folders of `PATH`. It is given for
+  a change to a file and for a command whose words name such a place and write.
+  Where the shell alone knows what is written, by a variable, a list or a pattern,
+  each value that stands in the command counts. A name that is put together from
+  pieces, and what a program or a script writes by itself, is not seen.
 - **Few questions at once.** Five can be open, together at most 8 MB, and not the
   same one twice; the agent gets a no to the others and the reason with the next
   message, as the protocol has no place for one. Cards are made on a thread of
@@ -1370,11 +1373,20 @@ a card.
   result goes to the agent in the next message. Only reading is left to the
   agent itself. What a command prints goes to whoever runs the model, without the
   passwords that `crates/redact` can tell by the name before them or by their
-  form; each such card says so.
+  form; each such card says so. The owner of an address gets what stands in it, so
+  a card for a look at one, and for `curl` and the like, names the host first
+  (`address.rs`), or says that it can't be told.
+- **Stop always wins.** Before the agent runs it takes the first message back, and
+  later each message that has not left (`Event::NotSent`). They go out of the list
+  and come back with `Assist::take_back`, with their files; what sysman itself had
+  to tell is told with the next message of the user. A message that has just left
+  is cancelled at the agent and stays in the list.
 - **A command** runs under a keeper of its own with no new rights, no input and a
   time limit. It starts in an empty folder unless the request names one, and
   the agent's own folders are not in its `PATH`. A stop, or the end of the talk,
-  counts from the yes on, also before it has started. The end of its output is
+  counts from the yes on, also before it has started. The last look at its files is
+  on a thread of its own and is given up after 20 seconds, so a disk that is gone
+  holds up no other card. The end of its output is
   kept and masked when it is over; from 64 MB on it is slowed to 32 MB a second.
 - **Its sockets are held by Landlock** from ABI 9, and nothing else is: it writes,
   moves and deletes files wherever the user may. It reaches the Unix sockets that
@@ -1399,14 +1411,23 @@ a card.
   what drops the closed address of the system bus is not run, and each card of a
   command says that sysman may not be able to stop what it asks for. A name that is
   not on the lists still reaches everything that the user reaches.
-- **Which file would run** is read from the words by `shell.rs` and `source.rs`,
-  when the card is made and again just before the start. A command that names a
-  file or folder of the agent, or what another process has open, is not run. Where
-  an interpreter or a program is named by a variable, a pattern, a pipe or a folder
-  that can't be told, the user gets it for a terminal. Any other pattern is run
-  with a warning. Words can't make this certain: a command can copy a file of the
-  agent under another name and run that, and code inside `python -c`, `git -c` or a
-  file that is run can open anything.
+- **Which file would run** is read from the words by `shell.rs`, `source.rs` and
+  `programs.rs`, when the card is made and again just before the start. A command
+  that names a file or folder of the agent, or what another process has open, is
+  not run. Where a shell or an interpreter of the lists, or the program itself, is
+  named by a variable, a pattern, a pipe or a folder that can't be told, the user
+  gets it for a terminal. Any other pattern is run with a warning.
+  - **A file that root does not own is said.** "This runs {file}. What is in it is
+    not shown here", and "it is made by this command" where the same command writes
+    or loads it. "Can run" stands where a program that sysman does not know, or a
+    text or a variable, is given it. `make`, `npm`, `pip`, `cargo` and the like get
+    "sysman can't tell what {program} runs". A program that is found by its name in
+    a folder of the user is only a fact on the card, unless it takes the place of
+    one of root or the command itself makes it or leads there.
+  - Words can't make this certain. Not seen: a file that code in `python -c` opens
+    under a name without the ending of a script, one that a program finds through
+    its own settings, and one that a program known as harmless is told to start in a
+    way that is not on the lists.
 - **A file** is swapped with the new one in one step and swapped back if what
   came out is not what the card showed. If another program writes it between the
   two swaps, both texts stay. A program that has the file open goes on with the
@@ -1414,7 +1435,9 @@ a card.
   there ends it. Several files are changed one after the other, and if one fails
   those before it stay changed.
 - **Root** is for the user in a terminal. `rights.rs` goes by the words of the
-  command. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
+  command. All other warnings count behind `sudo` as well, and where sysman also
+  can't tell what would run, the card says to leave it. The agent is asked for
+  plain commands there, and never for `sudo` in front of a script or a download. What it misses gets no rights from `sudo` on any kernel, and from ABI 9
   no socket to ask a service of root either.
 - **A file goes along as content** (`attach.rs`), never as a path or a link to
   read, and only one that the user picked or pasted. It is read once; what the

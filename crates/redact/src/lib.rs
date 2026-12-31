@@ -1555,7 +1555,7 @@ fn encoded_key(bytes: &[u8]) -> Option<usize> {
     let is_letter = |b: u8| b.is_ascii_alphanumeric() || b"+/".contains(&b);
     let near = run(&bytes[..bytes.len().min(LOOKED_AT)], is_letter);
     let mut start = Vec::with_capacity(LOOKED_AT);
-    for four in bytes[..near].chunks_exact(4) {
+    for four in bytes[..near].as_chunks::<4>().0 {
         let mut bits = 0u32;
         for &b in four {
             let value = match b {

