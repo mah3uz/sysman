@@ -464,7 +464,7 @@ impl Env {
             uid: unsafe { libc::getuid() },
             mounts: find_files::mounts(),
             programs: Programs::read(Path::new("/proc")),
-            now: SystemTime::now(),
+            now: hold::file_clock(),
             limit: TOOL_LIMIT,
             run: Box::new(changes::run_within),
             cancel,

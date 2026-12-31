@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use rustix::fs::{Access, access};
 
@@ -122,7 +121,7 @@ fn bin(env: &Env, out: &Out, (trash, top): At, id: String, name: String, seen: &
     }
     let listed = Id::at(&trash).map(|id| Seen {
         id,
-        at: SystemTime::now(),
+        at: hold::file_clock(),
         told: Default::default(),
         inside: hold::listed(&trash, top.as_deref()),
     });

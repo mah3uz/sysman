@@ -222,6 +222,17 @@ fn when_the_time_is_over_the_trash_is_not_called_empty() {
 }
 
 #[test]
+fn what_came_in_the_very_moment_after_the_look_counts_as_new() {
+    // file times lag behind the usual clock, and what looks older than the look is deleted for good
+    let f = fixture();
+    for i in 0..200 {
+        let looked = hold::file_clock();
+        let made = fs::File::open(f.write(&format!("home/new/{i}"), 1)).unwrap();
+        assert!(hold::changed_since(&rustix::fs::fstat(&made).unwrap(), looked), "{i}");
+    }
+}
+
+#[test]
 fn what_was_put_in_after_the_look_stays_and_is_told() {
     let f = fixture();
     throw_away(&f, "old", MB);
@@ -264,7 +275,8 @@ fn a_file_with_several_names_in_the_trash_goes_with_all_of_them() {
     fs::hard_link(&first, f.path(&format!("{TRASH}/files/a/2"))).unwrap();
     fs::hard_link(&first, f.path(&format!("{TRASH}/files/b"))).unwrap();
     let done = one(&f, &item(&f, "trash"));
-    assert_eq!((done.outcome, done.text.as_str()), (Outcome::Cleared, ""), "{done:?}");
+    assert_eq!((done.outcome, done.left.len()), (Outcome::Cleared, 0), "{done:?}");
+    assert!(names(&f.path(&format!("{TRASH}/files"))).is_empty());
 }
 
 #[test]
@@ -425,6 +437,7 @@ fn what_is_exchanged_with_it_all_the_time_is_never_removed() {
 fn another_thing_that_has_the_name_by_then_is_not_removed() {
     let f = fixture();
     photos(&f, 1, 2);
+    a_step_later();
     let trash = f.path(TRASH);
     let [files, above]: [OwnedFd; 2] = [trash.join("files"), trash.clone()].map(|p| fs::File::open(p).unwrap().into());
     let stat = rustix::fs::fstat(&files).unwrap();
@@ -437,7 +450,7 @@ fn another_thing_that_has_the_name_by_then_is_not_removed() {
     let mut remover = hold::Remover {
         uid: unsafe { libc::getuid() },
         dev: stat.st_dev,
-        since: SystemTime::now(),
+        since: hold::file_clock(),
         stop: &stop,
         gone: 0,
         linked: Default::default(),

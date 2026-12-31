@@ -7,7 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat, StatxFlags, fchmod, fstat, fsync,
@@ -475,10 +475,19 @@ fn came_from(info: &OwnedFd, name: &OsStr) -> Option<PathBuf> {
     (!out.is_empty()).then(|| OsString::from_vec(out).into())
 }
 
-/// Counts no time that is not later, so that a thing listed is not taken for one that came since.
-fn changed_since(stat: &Stat, at: SystemTime) -> bool {
+/// The clock that file times are taken from. The usual one is ahead of it, so a file made just after would seem older.
+pub(super) fn file_clock() -> SystemTime {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    match unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut now) } {
+        0 => UNIX_EPOCH + Duration::new(now.tv_sec as u64, now.tv_nsec as u32),
+        _ => SystemTime::now(),
+    }
+}
+
+/// The same moment counts as later: that clock moves in steps, and what may be new is kept.
+pub(super) fn changed_since(stat: &Stat, at: SystemTime) -> bool {
     let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    (stat.st_ctime as i128, stat.st_ctime_nsec as i128) > (at.as_secs().into(), at.subsec_nanos().into())
+    (stat.st_ctime as i128, stat.st_ctime_nsec as i128) >= (at.as_secs().into(), at.subsec_nanos().into())
 }
 
 fn note(name: &OsStr) -> OsString {

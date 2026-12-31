@@ -32,7 +32,13 @@ fn fixture() -> Fixture {
     f
 }
 
+/// What was made in the same step of the file clock as the look counts as new.
+fn a_step_later() {
+    std::thread::sleep(Duration::from_millis(20));
+}
+
 fn items(f: &Fixture) -> Vec<Item> {
+    a_step_later();
     look(&f.env(&[]), RULES)
 }
 
@@ -443,7 +449,7 @@ fn what_belongs_to_another_user_is_not_removed() {
         let mut remover = hold::Remover {
             uid,
             dev,
-            since: SystemTime::now(),
+            since: hold::file_clock(),
             stop,
             gone: 0,
             linked: Default::default(),

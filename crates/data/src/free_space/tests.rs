@@ -57,7 +57,7 @@ impl Fixture {
             uid: unsafe { libc::getuid() },
             mounts: Table::new(),
             programs: Programs::default(),
-            now: SystemTime::now(),
+            now: hold::file_clock(),
             limit: Duration::from_millis(200),
             run: Box::new(move |_, _, program, args| {
                 let line = format!("{program} {}", args.join(" "));
