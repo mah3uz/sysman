@@ -9,6 +9,7 @@ use gpui_kit_assets::IconName;
 use schema::connections::{Direction, Proto};
 
 use super::model::{Key, Named, Phase, Port, PortKey, Row, Sum, TRAIL_S, direction_label, endpoint, open_for};
+use super::table::asked_of;
 use super::table::{plural, program_icon, round_trip};
 use super::{Connections, Show};
 use crate::charts::format::{Unit, bytes, thousands};
@@ -17,6 +18,7 @@ use crate::data::connections::{Network, look_up, network, service};
 use crate::data::open_files::started_at;
 use crate::data::why::{self, unescape};
 use crate::screens::processes::unit_logs_query;
+use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate, refresh_interval};
@@ -478,7 +480,12 @@ impl Connections {
             action("connection-service", IconName::Layers, "Service")
                 .on_click(go(Tab::Services, Subject::Unit { name, user }))
         });
+        let stuck = match inspected {
+            Inspected::Talking { rows, gone: false, .. } => rows.iter().find(|r| r.phase == Phase::Connecting),
+            _ => None,
+        };
         actions()
+            .children(stuck.map(|r| ask::action("connection-ask", asked_of(r), None)))
             .children(process.map(|instance| {
                 let comm = inspected.name().to_owned();
                 let subject = Subject::Process {

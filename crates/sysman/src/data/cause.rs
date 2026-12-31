@@ -56,7 +56,10 @@ pub enum Thing {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
-    Thing { thing: Thing, at_us: Option<u64> },
+    Thing {
+        thing: Thing,
+        at_us: Option<u64>,
+    },
     Moment(u64),
     Words(String),
     /// The user's words about a moment.

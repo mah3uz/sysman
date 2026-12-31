@@ -1,12 +1,15 @@
 use std::cmp::Ordering;
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui_component::menu::PopupMenu;
 use gpui_kit_assets::IconName;
 
 use crate::charts::format::bytes;
 use crate::data::units::{self, Details, Id, State, Unit, Units};
 use crate::data::why::unescape;
 use crate::screens::processes::{cpu_time, started, wall_clock};
+use crate::ui::ask;
+use crate::ui::context::Subject;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::{Tone, badge, status};
 use crate::ui::widgets::table::{self, Col as _, absent, number, text};
@@ -342,6 +345,16 @@ pub fn enabled(state: &str) -> &str {
 }
 
 /// `.service` goes without saying, as it does for `systemctl`.
+/// What a question about it is about, and since when.
+pub fn asked_of(u: &Unit) -> (Subject, Option<u64>) {
+    let (name, user) = (u.name.clone(), u.user);
+    if u.active == "failed" {
+        (Subject::Failed { name, user }, u.since)
+    } else {
+        (Subject::Unit { name, user }, None)
+    }
+}
+
 pub fn display_name(u: &Unit) -> String {
     unescape(u.name.strip_suffix(".service").unwrap_or(&u.name))
 }
@@ -556,6 +569,16 @@ impl table::Rows for UnitRows {
                 Some(state) => text(enabled(state).to_owned(), t.text_secondary),
                 None => absent(),
             },
+        }
+    }
+
+    fn menu(&self, row: usize, menu: PopupMenu) -> PopupMenu {
+        match self.unit(row) {
+            Some(u) => {
+                let (subject, at_us) = asked_of(u);
+                menu.item(ask::menu_item(subject, at_us))
+            }
+            None => menu,
         }
     }
 

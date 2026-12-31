@@ -33,7 +33,11 @@ pub fn of_link(link: &Link, now_us: u64) -> Option<(String, Start)> {
             let pid = pid.map_or_else(String::new, |pid| format!("[{pid}]"));
             let from = [format!("{}{pid}", quoted(source.as_str())), spaced.trim().to_owned()];
             let from: Vec<String> = from.into_iter().filter(|s| !s.is_empty()).collect();
-            let said = format!("What does this mean: “{}” ({})", quoted(message.as_str()), from.join(", "));
+            let said = format!(
+                "What does this mean: “{}” ({})",
+                quoted(message.as_str()),
+                from.join(", ")
+            );
             let start = unit.as_ref().map_or_else(moment, |(name, user)| {
                 let (name, user) = (name.clone(), *user);
                 about(Thing::Unit { name, user })
