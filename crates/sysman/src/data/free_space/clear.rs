@@ -10,6 +10,8 @@ use super::handling::line;
 use super::hold::{self, Bin, Found, Held, Refused, STOPPED, Seen, Stop};
 use super::{Disk, Doubt, Env, Item, Level, Place, Removal, Space, caches, cargo, developer, find_files, own, trash};
 
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod made_up;
 #[cfg(test)]
 mod tests;
 

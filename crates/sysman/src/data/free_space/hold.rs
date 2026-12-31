@@ -34,7 +34,7 @@ const NOTE: u64 = 64 << 10;
 pub(super) const STOPPED: &str = "You stopped it before this was done.";
 const OTHER_PART: &str = "Part of it is on another disk, or on another part of this one.";
 const LATER: &str = "It came after sysman looked, so it was left.";
-const CHANGED: &str = "It changed after sysman looked, so it was left.";
+pub(super) const CHANGED: &str = "It changed after sysman looked, so it was left.";
 const TAKEN: &str = "It was moved meanwhile, so sysman stopped there. What was removed before that is gone.";
 
 /// The time of birth tells a folder from a later one that was given the same number.

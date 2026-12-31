@@ -134,6 +134,14 @@ gpui_kit_assets::icon_assets!(
         FileCode,
         ScrollText,
         MessageCircleQuestionMark,
+        RotateCcw,
+        Eye,
+        Map,
+        FolderOpen,
+        ExternalLink,
+        ArrowRight,
+        Check,
+        TriangleAlert,
     ]
 );
 

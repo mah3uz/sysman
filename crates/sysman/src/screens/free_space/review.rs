@@ -1,0 +1,586 @@
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle, Size, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, prelude::FluentBuilder, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
+use gpui_kit_assets::IconName;
+
+use super::store::{Store, store};
+use super::up_to;
+use crate::data::free_space::clear::{Ask, Does, Plan, Question, Step, Yes};
+use crate::ui::theme::{Theme, rem_px, theme};
+use crate::ui::widgets::button::{button, labelled, named};
+use crate::ui::widgets::hairline;
+use crate::ui::widgets::sheet::growing;
+use crate::ui::widgets::text::{body_said, caption_said, footnote_said, key_value, said};
+
+const WIDTH: f32 = 720.;
+/// What stands around the list, so that the dialog fits into the window.
+const AROUND: f32 = 190.;
+const LINE: f32 = 40.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Steps,
+    YourDecision,
+    ForGood,
+}
+
+/// Which parts of the list were on the screen. A yes counts only once that is all of it.
+#[derive(Default)]
+struct Sight {
+    of: Size<Pixels>,
+    parts: Vec<(Pixels, Pixels)>,
+}
+
+impl Sight {
+    fn see(&mut self, content: Size<Pixels>, from: Pixels, to: Pixels) {
+        if self.of != content {
+            // laid out anew, so what was where is no longer known
+            *self = Self {
+                of: content,
+                parts: vec![],
+            };
+        }
+        self.parts.push((from, to));
+        self.parts
+            .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut joined: Vec<(Pixels, Pixels)> = Vec::new();
+        for (from, to) in self.parts.drain(..) {
+            match joined.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => joined.push((from, to)),
+            }
+        }
+        self.parts = joined;
+    }
+
+    fn whole(&self) -> bool {
+        let all = |(from, to): &(Pixels, Pixels)| *from <= px(1.) && *to >= self.of.height - px(1.);
+        self.of.height > px(0.) && self.parts.first().is_some_and(all)
+    }
+}
+
+/// The plan, its questions, the clearing and its result, one after the other in one dialog.
+pub(super) struct Review {
+    pub(super) store: Entity<Store>,
+    plan: Option<Plan>,
+    stage: Stage,
+    said: Vec<(Stage, Yes)>,
+    refused: Option<&'static str>,
+    sight: Sight,
+    pub(super) scroll: ScrollHandle,
+    pub(super) keys: FocusHandle,
+}
+
+/// The review of what is ticked; what is already being cleared, or was, is shown instead.
+pub(super) fn open(window: &mut Window, cx: &mut App) -> Entity<Review> {
+    let store = store(cx);
+    let review = cx.new(|cx| {
+        let of = store.read(cx);
+        let plan = of.work.is_none().then(|| Plan::of(of.ticked()));
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        Review {
+            store: store.clone(),
+            plan,
+            stage: Stage::Steps,
+            said: vec![],
+            refused: None,
+            sight: Sight::default(),
+            scroll: ScrollHandle::new(),
+            keys: cx.focus_handle(),
+        }
+    });
+    let shown = review.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        growing(dialog, shown.clone(), WIDTH, window, cx)
+    });
+    let keys = review.read(cx).keys.clone();
+    // the dialog takes the keys as it opens; the list has them, so that no button does
+    window.defer(cx, move |window, cx| keys.focus(window, cx));
+    review
+}
+
+pub(super) struct Page {
+    pub title: String,
+    pub under: String,
+    pub body: Vec<AnyElement>,
+    pub foot: Div,
+}
+
+/// A framed list, with a line between its entries.
+pub(super) fn frame(rows: Vec<Div>, cx: &App) -> Div {
+    let t = theme(cx);
+    let rows = rows.into_iter().enumerate().map(|(i, row)| match i {
+        0 => row,
+        _ => row.border_t_1().border_color(t.hairline),
+    });
+    hairline(
+        div()
+            .flex()
+            .flex_col()
+            .rounded(t.card_radius)
+            .bg(t.card)
+            .border_color(t.hairline),
+        t.hairline_width,
+    )
+    .children(rows)
+}
+
+pub(super) fn entry(icon: AnyElement, name: String, lines: Vec<AnyElement>, amount: Div, cx: &App) -> Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(rem_px(12.))
+        .px(rem_px(14.))
+        .py(rem_px(11.))
+        .child(div().flex_shrink_0().pt(rem_px(2.)).child(icon))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(rem_px(3.))
+                .child(body_said(name, cx).font_weight(t.weight_medium))
+                .children(lines),
+        )
+        .child(
+            amount
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(rem_px(2.))
+                .font_features(t.numbers.clone()),
+        )
+}
+
+pub(super) fn icon(name: IconName, ink: Hsla) -> AnyElement {
+    Icon::new(name).size(rem_px(15.)).text_color(ink).into_any_element()
+}
+
+pub(super) fn mono(text: String, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    div()
+        .font_family(t.mono.clone())
+        .text_size(t.caption)
+        .child(said(text))
+        .into_any_element()
+}
+
+fn paths(of: &[std::path::PathBuf], cx: &App) -> Vec<AnyElement> {
+    of.iter().map(|p| mono(p.display().to_string(), cx)).collect()
+}
+
+fn does_icon(does: &Does, t: &Theme) -> AnyElement {
+    match does {
+        Does::Trash => icon(IconName::Trash, t.text_secondary),
+        Does::Tool { .. } => icon(IconName::SquareTerminal, t.text_secondary),
+        Does::Empty => icon(IconName::Trash, t.ink(t.orange)),
+        Does::Delete => icon(IconName::CircleX, t.ink(t.red)),
+    }
+}
+
+fn step_row(step: &Step, cx: &App) -> Div {
+    let t = theme(cx);
+    let text = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(rem_px(4.))
+        .child(
+            footnote_said(step.promise(), cx)
+                .when(!step.undo(), |d| d.text_color(t.text).font_weight(t.weight_semibold)),
+        )
+        .child(footnote_said(step.text(), cx).min_w_0());
+    let mut lines = vec![text.into_any_element()];
+    match step.command() {
+        Some(line) => lines.push(mono(line, cx)),
+        None => lines.extend(paths(&step.paths, cx)),
+    }
+    let amount = div().child(footnote_said(up_to(step.bytes), cx).text_color(t.text));
+    entry(does_icon(&step.does, t), step.name.clone(), lines, amount, cx)
+}
+
+fn ask_row(ask: &Ask, step: Option<&Step>, colour: Hsla, cx: &App) -> Div {
+    let t = theme(cx);
+    let mut lines: Vec<AnyElement> = ask
+        .warnings
+        .iter()
+        .map(|w| {
+            footnote_said(w.clone(), cx)
+                .text_color(t.ink(colour))
+                .into_any_element()
+        })
+        .collect();
+    lines.extend(step.map(|s| footnote_said(s.loses.clone(), cx).into_any_element()));
+    lines.extend(paths(&ask.paths, cx));
+    let amount = div().child(footnote_said(up_to(ask.bytes), cx).text_color(t.text));
+    entry(
+        icon(IconName::TriangleAlert, t.ink(colour)),
+        ask.name.clone(),
+        lines,
+        amount,
+        cx,
+    )
+}
+
+fn these(n: usize) -> String {
+    if n == 1 {
+        "this one".into()
+    } else {
+        format!("these {n}")
+    }
+}
+
+impl Review {
+    fn stages(plan: &Plan) -> Vec<Stage> {
+        let asked = [
+            (Stage::Steps, true),
+            (Stage::YourDecision, plan.your_decision().is_some()),
+            (Stage::ForGood, plan.for_good().is_some()),
+        ];
+        asked.into_iter().filter(|s| s.1).map(|s| s.0).collect()
+    }
+
+    fn question(&self) -> Option<Question> {
+        let plan = self.plan.as_ref()?;
+        match self.stage {
+            Stage::Steps => None,
+            Stage::YourDecision => plan.your_decision(),
+            Stage::ForGood => plan.for_good(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn stage(&self) -> Option<Stage> {
+        self.plan.as_ref().map(|_| self.stage)
+    }
+
+    fn turn_to(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = stage;
+        self.sight = Sight::default();
+        self.refused = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.keys.focus(window, cx);
+        cx.notify();
+    }
+
+    /// A new plan with new questions for what the Trash could not take.
+    pub(super) fn offer_for_good(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let items = store.work.as_ref().map(|w| w.for_good()).unwrap_or_default();
+        self.plan = Some(Plan::of(&items));
+        self.said.clear();
+        self.turn_to(Stage::Steps, window, cx);
+    }
+
+    /// The only place a question is answered with yes: by its own button, once all of its list was in sight.
+    fn agree(&mut self, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let by_enter = matches!(e, ClickEvent::Keyboard(k) if k.button == gpui::KeyboardButton::Enter);
+        // the second press of a double click would land on the button that has just come
+        if by_enter || e.click_count() > 1 || !self.sight.whole() {
+            return;
+        }
+        let Some(plan) = &self.plan else { return };
+        let stages = Self::stages(plan);
+        let next = stages.iter().skip_while(|s| **s != self.stage).nth(1).copied();
+        if let Some(question) = self.question() {
+            self.said.push((self.stage, question.yes()));
+        }
+        if let Some(next) = next {
+            return self.turn_to(next, window, cx);
+        }
+        let (Some(plan), said) = (self.plan.take(), std::mem::take(&mut self.said)) else {
+            return;
+        };
+        let said = said.into_iter().map(|s| s.1).collect();
+        let window_handle = window.window_handle();
+        let began = self.store.update(cx, |s, cx| s.begin(plan, said, window_handle, cx));
+        if let Err(not) = began {
+            self.plan = Some(not.plan);
+            self.turn_to(Stage::Steps, window, cx);
+            self.refused = Some(not.why);
+        }
+        self.keys.focus(window, cx);
+        cx.notify();
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = &self.plan else { return };
+        let stages = Self::stages(plan);
+        let before = stages.iter().take_while(|s| **s != self.stage).last().copied();
+        match before {
+            None => window.close_dialog(cx),
+            Some(before) => {
+                self.said.retain(|s| s.0 != self.stage && s.0 != before);
+                self.turn_to(before, window, cx);
+            }
+        }
+    }
+
+    fn page(&self, plan: &Plan, cx: &Context<Self>) -> Page {
+        let t = theme(cx);
+        let stages = Self::stages(plan);
+        let (at, last) = (
+            stages.iter().position(|s| *s == self.stage).unwrap_or(0),
+            stages.last() == Some(&self.stage),
+        );
+        let question = self.question();
+        let count = question.as_ref().map_or(plan.steps().len(), |q| q.asks().len());
+        let them = these(count);
+        let (title, under, yes) = match self.stage {
+            Stage::Steps if count == 0 => (
+                "Nothing to clear".into(),
+                "What was ticked can no longer be cleared.".into(),
+                String::new(),
+            ),
+            Stage::Steps => (
+                format!("Clear {them}?"),
+                "sysman does exactly this, in this order, and nothing else.".into(),
+                if last {
+                    format!("Clear {them}")
+                } else {
+                    "Go on…".into()
+                },
+            ),
+            Stage::YourDecision => (
+                format!("Your decision: may {them} go?"),
+                question.as_ref().map_or(String::new(), |q| q.text().into()),
+                format!("Yes, {them} may go"),
+            ),
+            Stage::ForGood => (
+                format!("Delete {them} for good?"),
+                question.as_ref().map_or(String::new(), |q| q.text().into()),
+                format!("Delete {them} for good"),
+            ),
+        };
+        let mut body = Vec::new();
+        if let Some(q) = &question {
+            let colour = if self.stage == Stage::ForGood { t.red } else { t.orange };
+            let step = |ask: &Ask| plan.steps().iter().find(|s| s.id == ask.id);
+            let rows = q.asks().iter().map(|a| ask_row(a, step(a), colour, cx)).collect();
+            body.push(frame(rows, cx).into_any_element());
+            let sum = format!("Together {}.", up_to(q.bytes()));
+            body.push(footnote_said(sum, cx).into_any_element());
+        } else {
+            body.extend(self.steps(plan, stages.len() - 1, cx));
+        }
+        let left = match (&self.refused, self.sight.whole()) {
+            (Some(why), _) => footnote_said(*why, cx).text_color(t.ink(t.red)),
+            (_, false) if count > 0 => {
+                footnote_said("Scroll to the end: the button works once you have seen all of it.", cx)
+            }
+            _ if at > 0 => footnote_said(format!("Question {at} of {}", stages.len() - 1), cx),
+            _ => div(),
+        };
+        let id = match self.stage {
+            Stage::Steps => "free-space-clear",
+            Stage::YourDecision => "free-space-yes",
+            Stage::ForGood => "free-space-for-good",
+        };
+        let go = Button::new(id).small().map(|b| match self.stage {
+            Stage::ForGood => b.danger(),
+            _ => b.primary(),
+        });
+        let go = labelled(go, yes, cx)
+            .flex_shrink_0()
+            .disabled(!self.sight.whole())
+            .on_click(cx.listener(|this, e, window, cx| this.agree(e, window, cx)));
+        let foot = div()
+            .child(left.flex_1().min_w_0())
+            .child(
+                button("free-space-back", "Go back", cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+            )
+            .when(count > 0, |d| d.child(go));
+        Page {
+            title,
+            under,
+            body,
+            foot,
+        }
+    }
+
+    fn steps(&self, plan: &Plan, questions: usize, cx: &App) -> Vec<AnyElement> {
+        let t = theme(cx);
+        let mut out = Vec::new();
+        if !plan.steps().is_empty() {
+            let rows = plan.steps().iter().map(|s| step_row(s, cx)).collect();
+            out.push(frame(rows, cx).into_any_element());
+            let sums = [
+                ("Comes free at once", plan.at_once()),
+                ("Comes free when you empty the Trash", plan.in_trash()),
+            ];
+            let sums = sums.into_iter().filter(|s| s.1 > 0);
+            let sums = sums.map(|(name, n)| key_value(name, up_to(n), t.text, cx));
+            let card = div().flex().flex_col().gap(rem_px(6.)).px(rem_px(14.)).py(rem_px(10.));
+            out.push(frame(vec![card.children(sums)], cx).into_any_element());
+        }
+        if !plan.left_out().is_empty() {
+            let rows = plan.left_out().iter().map(|(name, why)| {
+                let line = footnote_said(why.clone(), cx).into_any_element();
+                entry(
+                    icon(IconName::CircleSlash, t.text_secondary),
+                    name.clone(),
+                    vec![line],
+                    div(),
+                    cx,
+                )
+            });
+            out.push(
+                body_said("Left out", cx)
+                    .font_weight(t.weight_semibold)
+                    .into_any_element(),
+            );
+            out.push(frame(rows.collect(), cx).into_any_element());
+        }
+        let asks = match questions {
+            0 => None,
+            1 => Some("Not all of this is sure, so one question of its own follows. Nothing goes before it."),
+            _ => Some("Not all of this is sure, so two questions of their own follow. Nothing goes before them."),
+        };
+        let again = "sysman looks at each one again right before it goes. If something has changed, it is left alone.";
+        out.extend(
+            asks.into_iter()
+                .chain([again])
+                .map(|text| footnote_said(text, cx).into_any_element()),
+        );
+        out
+    }
+
+    fn scroll_by_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.scroll.bounds().size.height * 0.9;
+        let by = match e.keystroke.key.as_str() {
+            "up" => -rem_px(LINE).to_pixels(window.rem_size()),
+            "down" => rem_px(LINE).to_pixels(window.rem_size()),
+            "pageup" => -page,
+            "pagedown" => page,
+            "home" => -self.scroll.max_offset().y,
+            "end" => self.scroll.max_offset().y,
+            _ => return,
+        };
+        let y = (self.scroll.offset().y - by).clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(point(px(0.), y));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Notes what each frame really shows of the list.
+    fn watched(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (scroll, this, stage) = (self.scroll.clone(), cx.entity().downgrade(), self.stage);
+        canvas(
+            |_, _, _| {},
+            move |_, (), _, cx| {
+                let (view, from) = (scroll.bounds().size, -scroll.offset().y);
+                let content = Size {
+                    width: view.width,
+                    height: view.height + scroll.max_offset().y,
+                };
+                cx.defer(move |cx| {
+                    this.update(cx, |this, cx| {
+                        let before = this.sight.whole();
+                        if this.stage == stage && this.plan.is_some() {
+                            this.sight.see(content, from, from + view.height);
+                        }
+                        if this.sight.whole() != before {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+impl Render for Review {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match &self.plan {
+            Some(plan) => self.page(plan, cx),
+            None => self.work(cx),
+        };
+        let t = theme(cx);
+        let room = window.viewport_size().height - rem_px(AROUND).to_pixels(window.rem_size());
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(rem_px(12.))
+            .px(rem_px(20.))
+            .pt(rem_px(18.))
+            .pb(rem_px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(rem_px(2.))
+                    .child(
+                        div()
+                            .text_size(t.card_value)
+                            .font_weight(t.weight_semibold)
+                            .child(said(page.title)),
+                    )
+                    .when(!page.under.is_empty(), |d| d.child(footnote_said(page.under, cx))),
+            )
+            .child(
+                named(Button::new("free-space-close"), "Close (Esc)")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::X))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(head)
+            .child(
+                div()
+                    .relative()
+                    .track_focus(&self.keys)
+                    .on_key_down(cx.listener(Self::scroll_by_key))
+                    .child(
+                        div()
+                            .id("free-space-review-list")
+                            .max_h(room)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(rem_px(12.))
+                            .px(rem_px(20.))
+                            .pb(rem_px(14.))
+                            // a flex child would be squeezed instead of scrolled
+                            .children(page.body.into_iter().map(|b| div().flex_shrink_0().child(b))),
+                    )
+                    .child(self.watched(cx))
+                    .vertical_scrollbar(&self.scroll),
+            )
+            .child(
+                page.foot
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(rem_px(8.))
+                    .px(rem_px(20.))
+                    .py(rem_px(12.))
+                    .border_t_1()
+                    .border_color(t.hairline),
+            )
+    }
+}
+
+pub(super) fn small(text: impl Into<gpui::SharedString>, cx: &App) -> Div {
+    caption_said(text, cx)
+}

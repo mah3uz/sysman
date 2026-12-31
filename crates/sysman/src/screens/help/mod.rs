@@ -710,7 +710,7 @@ fn ending(why: &'static str) -> Confirm {
 }
 
 /// Closing the window ends the assistant, which can lose a command that runs.
-fn ask_before_closing(window: &mut Window, cx: &mut App) {
+pub(crate) fn ask_before_closing(window: &mut Window, cx: &mut App) {
     window.on_window_should_close(cx, |window, cx| {
         let assistant = assistant(cx);
         let Some(why) = assistant.read(cx).unfinished() else {

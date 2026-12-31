@@ -38,6 +38,7 @@ use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::{readout, top_list, whole_disk};
 use crate::screens::disk_map::DiskMap;
 use crate::screens::find::{self, Find};
+use crate::screens::free_space::FreeSpace;
 use crate::ui::ask;
 use crate::ui::context::{self, Link, Subject};
 use crate::ui::places::{self, Keep};
@@ -321,6 +322,7 @@ pub struct Disk {
     /// There only while it is shown, so that leaving it ends its search.
     pub(super) find: Option<Entity<Find>>,
     found: Option<find::Kept>,
+    free: Option<Entity<FreeSpace>>,
     /// A mount point another screen asked to show; its disk is selected once the disks are known.
     focus: Option<String>,
     /// The filesystem the user picked; without one the largest on the disk is shown.
@@ -416,6 +418,7 @@ impl Disk {
             map: None,
             find: None,
             found: kept.found,
+            free: None,
             focus: match &link.subject {
                 Some(Subject::Mount(mount)) => Some(mount.clone()),
                 _ => None,
@@ -433,6 +436,7 @@ impl Disk {
         match views::current(Tab::Disk, cx) {
             View::Find => self.finding(cx).update(cx, |find, cx| find.look_in(folder, cx)),
             View::DiskMap => self.mapped(cx).update(cx, |map, cx| map.show_folder(folder, cx)),
+            View::FreeSpace => self.clearing(cx).update(cx, |free, cx| free.show_folder(folder, cx)),
             _ => {}
         }
         cx.notify();
@@ -452,6 +456,10 @@ impl Disk {
             .find
             .get_or_insert_with(|| cx.new(|cx| Find::new(feed, kept.take(), cx)));
         find.clone()
+    }
+
+    fn clearing(&mut self, cx: &mut Context<Self>) -> Entity<FreeSpace> {
+        self.free.get_or_insert_with(|| cx.new(FreeSpace::new)).clone()
     }
 
     /// Every module the screen shows is in, and the history read for the current disk and range has returned.
@@ -1822,6 +1830,7 @@ impl Render for Disk {
         let body = match view {
             View::DiskMap => AnyView::from(self.mapped(cx)).cached(whole).into_any_element(),
             View::Find => AnyView::from(self.finding(cx)).cached(whole).into_any_element(),
+            View::FreeSpace => AnyView::from(self.clearing(cx)).cached(whole).into_any_element(),
             _ => self.overview(sample.as_deref(), window, cx).into_any_element(),
         };
         div().size_full().flex().flex_col().child(body)

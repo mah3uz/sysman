@@ -52,6 +52,16 @@ pub fn follow<S: 'static>(cx: &mut Context<S>) -> Entity<Watch> {
     watch
 }
 
+/// Reads anew now, where anything shows it, as something was just put right.
+pub fn again(cx: &mut App) {
+    if let Some(watch) = cx.try_global::<Shared>().map(|s| s.0.clone()) {
+        watch.update(cx, |watch, cx| {
+            watch.began = None;
+            watch.ask(SOON, cx);
+        });
+    }
+}
+
 fn shared(cx: &mut App) -> Entity<Watch> {
     if let Some(shared) = cx.try_global::<Shared>() {
         return shared.0.clone();

@@ -34,6 +34,23 @@ pub fn titled(
         .child(view)
 }
 
+/// A dialog that is one view from edge to edge, as high as the view is; the view keeps itself within the window.
+pub fn growing(dialog: Dialog, view: Entity<impl Render>, width: f32, window: &Window, cx: &gpui::App) -> Dialog {
+    let (t, rem) = (theme(cx), window.rem_size());
+    dialog
+        .w(rem_px(width).to_pixels(rem))
+        .margin_top(rem_px(40.).to_pixels(rem))
+        .close_button(false)
+        // the library takes Enter for a yes, wherever the focus is
+        .on_ok(|_, _, _| false)
+        .p_0()
+        .gap_0()
+        .bg(t.window)
+        .border_color(t.control_border)
+        .rounded(rem_px(12.))
+        .content(move |content, _, _| content.child(view.clone()))
+}
+
 /// A dialog that is one view from edge to edge, in the middle of the window and never taller than it.
 pub fn sheet(
     dialog: Dialog,

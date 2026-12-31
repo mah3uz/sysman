@@ -26,7 +26,7 @@ use crate::ui::shell::Tab;
 
 #[cfg(test)]
 pub use watch::fake;
-pub use watch::{Watch, follow};
+pub use watch::{Watch, again, follow};
 
 const DAY_S: f64 = 86400.;
 const JOURNAL_WINDOW_S: u64 = 86400;

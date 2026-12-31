@@ -176,6 +176,11 @@ pub fn on_the_map(folder: PathBuf) -> (Tab, View, Link) {
     (Tab::Disk, View::DiskMap, Subject::Folder(folder).into())
 }
 
+pub fn free_space(at: Option<PathBuf>) -> (Tab, View, Link) {
+    let link = at.map_or_else(Link::default, |at| Subject::Folder(at).into());
+    (Tab::Disk, View::FreeSpace, link)
+}
+
 pub fn app_connections(comm: &str, instance: (u32, u64)) -> (Tab, Link) {
     let comm = comm.to_owned();
     let instance = Some(instance);

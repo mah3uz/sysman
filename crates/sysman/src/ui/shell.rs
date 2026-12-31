@@ -184,6 +184,16 @@ pub fn step(direction: NavigationDirection, cx: &mut App) {
     with_shell(cx, move |shell, cx| shell.step(direction, cx));
 }
 
+/// After space came free. Other screens read it when they are opened.
+pub fn space_changed(cx: &mut App) {
+    crate::data::now::again(cx);
+    with_shell(cx, |shell, cx| {
+        if let Some(disk) = shell.screen::<Disk>() {
+            disk.update(cx, |disk, cx| disk.reread(cx));
+        }
+    });
+}
+
 /// Deferred: a click may be handled inside the screen being left, which cannot be read until that returns.
 fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static) {
     let Some(shell) = cx.try_global::<Navigator>().map(|n| n.0.clone()) else {
@@ -1061,7 +1071,7 @@ fn mount(
 ) -> Mounted {
     let (live, feed) = (live.clone(), feed.clone());
     match views::current(tab, cx) {
-        View::Main | View::DiskMap | View::Find => {}
+        View::Main | View::DiskMap | View::Find | View::FreeSpace => {}
         View::Groups => return Mounted::plain(cx.new(|cx| Groups::new(live, feed, cx))),
         View::Scheduled => return keeping(kept, cx, |kept, cx| Scheduled::new(kept, link, cx)),
         View::Startup => return keeping(kept, cx, Startup::new),
