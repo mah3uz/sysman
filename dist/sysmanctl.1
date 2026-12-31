@@ -32,6 +32,32 @@ Who talks to whom now, or with
 .B \-\-listening
 the open ports. Addresses are not looked up.
 .TP
+\fBfiles\fR \fIPATH\fR|\fIPID\fR|\fB\-\-deleted\fR
+Which programs use a file, folder or mount point now and how, or which files a
+process has open; a number is a PID, so a file of that name is written
+\fI./123\fR.
+.B \-\-deleted
+lists the deleted files that still take space. What other users' programs have
+open is only known with the privileged helper.
+.TP
+\fBboot\fR [\fB\-\-compare\fR]
+How long the last start took and its phases, the slowest services that held it
+up, and what failed.
+.B \-\-compare
+sets it beside earlier starts: what got slower and what changed before it.
+Needs systemd.
+.TP
+\fBwhy\fR \fITHING\fR|\fIWORDS\fR
+For a PID or the name of a running program, why it runs and what would start it
+again. For a unit, a mount point or words such as
+.I slow
+or
+.IR "disk full" ,
+the likely causes, each with its evidence and how sure it is. Repairs are only
+named;
+.B sysmanctl why \-\-help
+lists the words.
+.TP
 \fBchanges\fR [\fB\-\-since\fR \fIWHEN\fR]
 What changed, newest first; without a time, the last 24 hours.
 \fIWHEN\fR is such as 2h, 3d, yesterday, tue or 2026\-12\-01.
@@ -79,6 +105,16 @@ of your own sign-in.
 \fB\-\-listening\fR
 Open ports instead of
 .BR connections .
+.TP
+\fB\-\-deleted\fR
+For
+.BR files :
+the deleted files that are still open.
+.TP
+\fB\-\-compare\fR
+For
+.BR boot :
+beside earlier starts.
 .TP
 \fB\-\-similar\fR
 For

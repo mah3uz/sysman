@@ -165,7 +165,7 @@ fn entry(item: &Item, failed: &Failure, tz: &TimeZone) -> Entry {
                 _ => None,
             }
         }
-        Target::Mount(mount) => Some(format!("df -h {}", word(&outside(mount)))),
+        Target::Mount(mount) => Some(format!("sysmanctl why {}", word(&outside(mount)))),
         Target::None => match item.kind {
             Kind::MemoryPressure => Some("cat /proc/pressure/memory".into()),
             Kind::Restart => Some("uname -r".into()),

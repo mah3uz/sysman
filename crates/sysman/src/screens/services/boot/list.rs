@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 use gpui_kit_assets::IconName;
 
 use super::super::list::Kind;
+pub use super::said::display_name;
 use super::said::time;
 use crate::data::boot::{Activation, Boot, Link};
 use crate::data::desktop::Who;
@@ -15,10 +16,6 @@ use crate::ui::widgets::app_icon::{RowLooks, card};
 use crate::ui::widgets::mark::badge;
 use crate::ui::widgets::table::{self, absent_because, number};
 use crate::ui::widgets::timeline::{Span, spans};
-
-pub fn display_name(name: &str) -> String {
-    unescape(name.strip_suffix(".service").unwrap_or(name))
-}
 
 pub fn kind(name: &str) -> Kind {
     Kind::of(name.rsplit_once('.').map_or("", |(_, k)| k))

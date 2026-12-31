@@ -16,10 +16,10 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use self::said::{alike, change, date, device, failed, headline, unit};
-use super::said::{is_last, parts, phase, time, usual_ones};
+use super::said::{parts, phase, time};
 use super::{Boot, colours, lane, phase_colour, second_ticks};
 use crate::data::boot::Recorded;
-use crate::data::boot::compare::{Comparison, How, Reading, Said, Start, UnitTime, Which, With};
+use crate::data::boot::compare::{self, Comparison, How, Reading, Said, Start, UnitTime, Which, With};
 use crate::data::changes::{Change, Kind as Changed};
 use crate::data::desktop::Who;
 use crate::screens::processes::Icons;
@@ -98,19 +98,15 @@ impl Boot {
     /// The starts there are to compare this one with.
     pub(super) fn before<'a>(&self, boots: &'a [Recorded]) -> &'a [Recorded] {
         let boot = self.boot.as_ref().and_then(|b| b.as_ref().ok());
-        match boots.split_last() {
-            Some((last, before)) if last.id == self.this_boot || boot.is_some_and(|b| is_last(boots, b)) => before,
-            _ => boots,
-        }
+        compare::before(boots, boot, &self.this_boot)
     }
 
     pub(super) fn compare_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         let boots = self.trend.as_ref()?.as_deref().unwrap_or_default();
-        let before = self.before(boots);
-        let (label, with) = match (usual_ones(before), before.last()) {
-            (ids, _) if !ids.is_empty() => ("Compare with a usual start", With::Usual(ids)),
-            (_, Some(last)) => ("Compare with the start before", With::Start(last.id.clone())),
-            (_, None) => ("Compare with the start before", With::Before),
+        let with = compare::with(self.before(boots));
+        let label = match with {
+            With::Usual(_) => "Compare with a usual start",
+            _ => "Compare with the start before",
         };
         Some(
             Button::new("boot-compare")

@@ -11,13 +11,13 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
-use schema::open_files::{Entry, Kind, Missed, Use};
+use schema::open_files::{Kind, Missed, Use};
 
 use crate::charts::format::{bytes, plural, thousands};
 use crate::data::connections::command_line;
 use crate::data::desktop::IconIndex;
 use crate::data::logs::user_name;
-use crate::data::open_files::{Cancel, Target, deleted_held, started_at, users_of};
+use crate::data::open_files::{Cancel, Target, deleted_held, elsewhere, headline, started_at, users_of};
 use crate::data::process::ProcessFeed;
 use crate::data::startup::clean;
 use crate::data::why::{self, Cause};
@@ -224,12 +224,6 @@ fn plain(error: String) -> String {
     }
 }
 
-fn elsewhere(entries: &[Entry], mount: Option<u32>, inside: &[PathBuf]) -> bool {
-    let through_another =
-        |e: &Entry| e.mount.is_some() && e.mount != mount && !inside.iter().any(|m| e.path.starts_with(m));
-    mount.is_some() && !entries.is_empty() && entries.iter().all(through_another)
-}
-
 /// What best says why the program is in the way, and how much more there is.
 fn does(files: &[Opened], uncounted: usize) -> String {
     let of = |pick: fn(&Opened) -> bool| files.iter().filter(|f| pick(f)).collect::<Vec<_>>();
@@ -257,20 +251,6 @@ fn does(files: &[Opened], uncounted: usize) -> String {
     match files.len() - found.len() + uncounted {
         0 => first,
         more => format!("{first}, and {} more", thousands(more as i64)),
-    }
-}
-
-fn headline(count: usize, drive: bool, whole: bool) -> String {
-    let it = if drive { "this drive" } else { "it" };
-    match (count, whole) {
-        (0, true) => format!("No program uses {it}"),
-        (0, false) => format!("None of the programs that could be read uses {it}"),
-        (1, true) => format!("1 program uses {it}"),
-        (n, true) => format!("{} use {it}", plural(n, "program", "programs")),
-        (n, false) => {
-            let some = plural(n, "program uses", "programs use");
-            format!("At least {some} {it}")
-        }
     }
 }
 
@@ -766,6 +746,7 @@ impl Render for AskPath {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use schema::open_files::Entry;
     use serde_json::json;
 
     use super::*;
