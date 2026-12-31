@@ -90,13 +90,13 @@
   <!-- eyes -->
   <g>
     <circle cx="210" cy="234" r="31" fill="#FFFFFF"/>
-    
-    <circle cx="213" cy="228" r="16" fill="#15171C"/>
-    
-    <circle cx="207" cy="221" r="6" fill="#FFFFFF"/>
-    
-    <circle cx="219" cy="235" r="2.5" fill="#FFFFFF" fill-opacity="0.8"/>
-    
+    <circle cx="302" cy="234" r="31" fill="#FFFFFF"/>
+    <circle cx="220" cy="237" r="16" fill="#15171C"/>
+    <circle cx="312" cy="237" r="16" fill="#15171C"/>
+    <circle cx="214" cy="230" r="6" fill="#FFFFFF"/>
+    <circle cx="306" cy="230" r="6" fill="#FFFFFF"/>
+    <circle cx="226" cy="244" r="2.5" fill="#FFFFFF" fill-opacity="0.8"/>
+    <circle cx="318" cy="244" r="2.5" fill="#FFFFFF" fill-opacity="0.8"/>
   </g>
 
   <!-- cheeks -->
@@ -112,7 +112,7 @@
         fill="none" stroke="#30D158" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
   <circle cx="320" cy="300" r="5.5" fill="#B8FFC9"/>
   <rect x="178.5" y="286.5" width="155" height="61" rx="17.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.14"/>
-<g><path d="M348.9 284.2 L424 372" stroke="#000" stroke-opacity=".35" stroke-width="40" stroke-linecap="round" filter="url(#soft)"/>
-<path d="M348.9 284.2 L363.2 300.9" stroke="#A9B4C6" stroke-width="22"/><path d="M363.2 300.9 L424 372" stroke="url(#grip)" stroke-width="36" stroke-linecap="round"/>
-<circle cx="306" cy="234" r="62" fill="url(#glass)"/><circle cx="306" cy="234" r="33" fill="#15171C"/><circle cx="292" cy="220" r="12" fill="#fff"/><circle cx="319" cy="248" r="5" fill="#fff" fill-opacity=".8"/><circle cx="306" cy="234" r="62" fill="none" stroke="url(#rim)" stroke-width="17"/>
-<path d="M267.6 216.6 A42.2 42.2 0 0 1 299.8 192.5" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-opacity=".9"/></g></svg>
+<g><path d="M409.8 407.2 L446 446" stroke="#000" stroke-opacity=".35" stroke-width="40" stroke-linecap="round" filter="url(#soft)"/>
+<path d="M409.8 407.2 L424.8 423.3" stroke="#A9B4C6" stroke-width="22"/><path d="M424.8 423.3 L446 446" stroke="url(#grip)" stroke-width="36" stroke-linecap="round"/>
+<circle cx="362" cy="356" r="66" fill="url(#glass)"/><path d="M322 358 H342 L352 334 L368 384 L380 350 L386 358 H400" fill="none" stroke="#0A63E8" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/><circle cx="362" cy="356" r="66" fill="none" stroke="url(#rim)" stroke-width="17"/>
+<path d="M321.1 337.5 A44.9 44.9 0 0 1 355.4 311.8" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-opacity=".9"/></g></svg>
