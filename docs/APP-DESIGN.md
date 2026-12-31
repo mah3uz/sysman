@@ -227,7 +227,8 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
-| Asking before something is run or changed | `permission::permission`: what it does in one sentence, the exact command or file difference, and whether it can be taken back. The caller gives the answers. `change` shows the command or difference alone |
+| Asking before something is run or changed | `permission::permission`: a tinted card with a title, then `words` for what the asker says, `exact` for what will be done, `note`s, `warning`s and the `answers`. `notice` is the same frame for something that went wrong, with what can be done |
+| A command or the change of a file, line by line | `lines::lines` of `numbered` or `change`: long lines wrap, a line of one is not numbered, unchanged parts are counted instead of shown |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
 | A line to type in | `toolbar::field`, which `search_field` is made of |
 | Sentences to read | `text::body`; `footnote` for what explains them |
@@ -680,7 +681,7 @@ Two views: Ask, and Findings, which looks after memory, processor and graphics
 over time.
 
 **Ask** answers "what is wrong?" from what this computer shows; nothing leaves
-it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
+it unless the user sends it to an assistant. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
 
 - *Before a question*: the field; what sysman noticed (the Dashboard's items
   and the two gravest findings, four of them and a fold for the rest), else
@@ -707,6 +708,27 @@ it. `data/cause.rs` finds the answer, off the UI thread; the view only words it.
 - *A link* from another screen fills in the question: a service, process,
   program, disk, network card, mount, the whole computer (`Subject::Computer`),
   the user's words (`Subject::Question`), or only a moment.
+
+Below sysman's own answer, never before it, the user can go on with an assistant
+that is installed here ("Continue with …"). It is called "assistant", by its
+name. None found is a calm sentence, not a fault.
+
+- *Before sending* says who gets it, what is sent and what the assistant can do,
+  with the whole first message to read and change. Nothing starts before "Send
+  to …", also not when it is started again.
+- *The talk* is one list of rows, `help/page.rs`: who says it and when, steps as
+  quiet lines that open, the answer as plain text whose links and marks are not
+  followed. It scrolls along only while the user is at its end. What a stop
+  brings back unsent stands in the field again.
+- *A card* asks one thing, others wait behind it. "No" always works. "Allow
+  once" works only when the card said what it says now, and stood still in
+  sight, for a second (`help/guard.rs`), and its end was on the screen. It never
+  has the keys by itself. All of a command is shown, wrapped; the card scrolls
+  inside and its buttons stay. A warning is never folded away.
+- *An end* says why, what may still run and what can be done now. A new question
+  or closing the window asks first while a card waits or a command runs. Another
+  tab does not end the talk: `help/assistant.rs` holds it, and the screen depends
+  on nothing around it.
 
 **Findings**: "What's happening" lists the same items as the Dashboard's line, and says
 under them what was checked and what could not be. Then callouts from rules over recent history: swap climbing,
