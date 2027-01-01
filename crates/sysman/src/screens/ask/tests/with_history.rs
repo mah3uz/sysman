@@ -107,7 +107,7 @@ fn a_conversation_is_still_there_after_new_question_and_a_new_start(cx: &mut Tes
     );
     assert!(kept[0].asks[0].title.as_ref().unwrap().contains("PipeWire"));
 
-    help(&shell, cx).update(cx, |help, cx| help.start_over(cx));
+    ask_screen(&shell, cx).update(cx, |screen, cx| screen.start_over(cx));
     wait(cx);
     assert_eq!(shown(cx), None);
     show(&id, cx);
@@ -125,7 +125,7 @@ fn a_conversation_is_still_there_after_new_question_and_a_new_start(cx: &mut Tes
         !labels.iter().any(|l| l == "Restart"),
         "an old answer restarts a service: {labels:?}"
     );
-    assert!(cx.debug_bounds("help-try-0").is_none());
+    assert!(cx.debug_bounds("ask-try-0").is_none());
 }
 
 #[gpui::test]
@@ -138,7 +138,7 @@ fn what_is_asked_in_an_earlier_conversation_is_added_and_changes_nothing_in_it(c
     let before = on_disk().remove(0);
     forget(cx);
     show(&id, cx);
-    click("help-ask-again", cx);
+    click("ask-again", cx);
     let now = on_disk();
     assert_eq!(now.len(), 1, "it is another conversation");
     assert_eq!(now[0].id(), id);
@@ -200,14 +200,14 @@ fn no_output_no_content_and_nothing_sent_along_is_kept(cx: &mut TestAppContext) 
 fn the_rules_and_the_log_of_a_first_message_are_not_kept(cx: &mut TestAppContext) {
     let dir = history();
     let mut scene = Scene::new("steps", cx);
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     let also = scene.assistant.update(scene.cx, |a, _| {
         let offer = a.offer.as_mut().unwrap();
         offer.also += "\n| only in the log that went along";
         offer.also.clone()
     });
     assert!(also.contains("Never ask for a password"));
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.until(|a| {
         matches!(
             a.talking.as_ref().unwrap().assist.state(),
@@ -340,9 +340,9 @@ fn a_question_in_another_conversation_ends_the_assistant_only_after_a_yes(cx: &m
     let scene = Scene::command(COMMAND, cx);
     let id = shown(scene.cx).unwrap();
     show_new(scene.cx);
-    let help = help(&scene.shell, scene.cx);
+    let screen = ask_screen(&scene.shell, scene.cx);
     let next = Question::Cause(Start::Words("the screen flickers".into()));
-    help.update(scene.cx, |help, cx| help.ask("the screen flickers", next, None, cx));
+    screen.update(scene.cx, |screen, cx| screen.ask("the screen flickers", next, None, cx));
     draw(scene.cx);
     assert!(scene.assistant.read_with(scene.cx, |a, _| a.at_work().is_some()));
     agree(scene.cx);
@@ -460,7 +460,7 @@ fn a_question_without_its_answer_is_kept_when_the_app_ends(cx: &mut TestAppConte
     let _dir = history();
     ask_about(&[SOUND]);
     let (_, cx) = test_window(cx);
-    cx.update(|_, cx| navigate(Tab::Help, View::Main, question("there is no sound"), cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Main, question("there is no sound"), cx));
     let over = the(cx).update(cx, |a, cx| a.quit(cx));
     let over = cx.background_executor.spawn(over);
     cx.run_until_parked();
@@ -501,7 +501,7 @@ fn an_assistant_that_goes_on_is_told_what_was_said_as_text(cx: &mut TestAppConte
     scene.assistant.update(scene.cx, |a, _| {
         a.start = Box::new(move |_, first, files, about| Ok(fake(TELLS, first, files, about, &state)));
     });
-    click("help-continue", scene.cx);
+    click("ask-continue", scene.cx);
     let also = scene.assistant.read_with(scene.cx, |a, _| {
         assert!(a.talking.is_none(), "it started before the user agreed");
         a.offer.as_ref().unwrap().also.clone()
@@ -512,7 +512,7 @@ fn an_assistant_that_goes_on_is_told_what_was_said_as_text(cx: &mut TestAppConte
     let labels = labels(scene.cx).join("\n");
     assert!(labels.contains("the conversation so far"), "{labels}");
 
-    click("help-send-first", scene.cx);
+    click("ask-send-first", scene.cx);
     scene.until(|a| matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
     scene.pass(EVERY);
     let kept = asks::read(&id).unwrap();
@@ -623,8 +623,8 @@ fn a_second_assistant_starts_only_after_a_yes_to_the_end_of_the_first(cx: &mut T
     show_new(scene.cx);
     ask_in_words("the screen flickers", scene.cx);
     let second = shown(scene.cx).unwrap();
-    click("help-continue", scene.cx);
-    click("help-send-first", scene.cx);
+    click("ask-continue", scene.cx);
+    click("ask-send-first", scene.cx);
     let at_work = |scene: &mut Scene| {
         let it = scene.assistant.clone();
         it.read_with(scene.cx, |a, _| a.at_work().map(|(id, _)| id.to_owned()))

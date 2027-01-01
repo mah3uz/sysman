@@ -251,7 +251,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Side panes | `sidebar::Sidebar`, which keeps the width and the open state; `closed_at_first` for one that is only in the way until it was asked for |
 | What gives way in a narrow window | `layout`: `place` for side panes, `railed` for a page with a side column, `cards` for a row of cards, `short` for a low window. No screen has a rule of its own |
 | Groups with counts in a left pane | `sidebar_list`: `group` titles over `item`s, each with an `item_count`; `item_note` where a count alone would mislead. `fold` is a title that folds what is under it, `value_item` a value below it that can be selected or struck out, `more` the line that shows the rest, `remove` the button that takes an item of the user's own out, seen under the pointer. `pane` is the ground where not all of it scrolls, `naming` the field in place of an item while its name is typed |
-| A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/help/history.rs`) |
+| A long list in a left pane | `sidebar_list::listed` entries (a card, a title on up to two lines, a line below) as high as `listed_size` says, under `group` titles, in the library's `v_virtual_list`: one stop of Tab, with the arrow keys inside it (`screens/ask/history.rs`) |
 | A filter in a search field | `chip::chip` with its remove button; an excluded one is struck through in grey, never red. `search_field` holds the chips before the text and wraps them. `chip::words` is its text when it is a name and a value |
 | A long list of one-line rows (logs, events) | `rows::rows`, `row` and `cell`: fixed columns and one that flexes and gives way. Only the rows on screen are built |
 | A table with sortable columns (processes, services) | `table::Rows` and `table::Col` for the data, then `table::state`, `fit` and `table`; `fitting` picks the columns there is room for. `place` is where a column stands, for a bar above the table that lines up with it. A column with a `share` gives way when narrow. `absent` is the dash of no value, `not_permitted` the dash of one that may not be read, `absent_because` a dash with any other reason. `disclosure` starts the first cell of a tree. `Rows::age` tints a new row and dims one that has ended. `Held` keeps the rows of a screen that has not been drawn yet, and changes them after |
@@ -294,7 +294,7 @@ not carry is listed in `ui/mod.rs`, or it draws as an empty space.
 | Things that depend on each other | `chain::chain` of `Part`s in order, each with its state as a word; the one at fault is tinted, and one with a screen of its own opens it |
 | The answer to a question | `answer`: `headline` says what was found, `part` is a labelled piece of it, with `bullet`s for reasons and `step`s for what to do; `log_lines` of `log_line` show what a program wrote |
 | A file or folder that is selected, and what can be done with it | `screens/disk/item.rs`: `strip` below the list with `told` for its name, facts and `place`, and `Actions` for the buttons; `ask_trash` before `trash`, which moves and never deletes; `who_panel` for the programs that use it |
-| Connecting an assistant | `assistants::press` is the button, `assistants::steps` what it opens, and `Connecting` what one place shows of it and how long it is looked for. In Ask, `help/connect.rs` puts them under one sentence |
+| Connecting an assistant | `assistants::press` is the button, `assistants::steps` what it opens, and `Connecting` what one place shows of it and how long it is looked for. In Ask, `ask/connect.rs` puts them under one sentence |
 | Asking before something is run or changed | `permission::permission`: a tinted card with a title, then `words` for what the asker says, `exact` for what will be done, `note`s, `warning`s and the `answers`. `notice` is the same frame for something that went wrong, with what can be done |
 | A command or the change of a file, line by line | `lines::lines` of `numbered` or `change`: long lines wrap, a line of one is not numbered, unchanged parts are counted instead of shown |
 | A button inside a panel | `button::button`; the library's plain one has almost the panel's own colour. `labelled` gives a library button a label in the size of the text beside it |
@@ -849,7 +849,7 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   with keys or passwords. For Codex and Gemini it says instead that they can read
   such files without asking. With it stands the whole first message to read and change. Nothing starts before "Send
   to …", also not when it is started again.
-- *The talk* is one list of rows, `help/page.rs`. What the user writes stands in a
+- *The talk* is one list of rows, `ask/page.rs`. What the user writes stands in a
   bubble on the right. What answers it has the full width and no bubble, below the
   mark, the name and the time of who says it. Steps, answered cards and sysman's own
   notes are quiet lines that share one card while they follow each other, closed
@@ -863,7 +863,7 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   sysman's own answers, can be selected as one text, also over several turns, as far as
   they are drawn; a click that only ends a selection opens nothing. "Copy conversation" in
   its menu takes the whole of it from what is kept, as Markdown with names and times.
-- *While it is written* text comes in at a steady pace, `help/flow.rs`, at most half a
+- *While it is written* text comes in at a steady pace, `ask/flow.rs`, at most half a
   second behind; with less motion, at a stop and at the end all of it is there at once.
   What is begun, such as bold text or a block of code, is drawn as what it will be. A
   paragraph with a selection in it waits where more would take the selection away. The
@@ -874,7 +874,7 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   continues with an assistant. With none ready, the first click on the clip says
   that only an assistant looks at files. The history keeps their names. They come from the desktop's own windows, a
   paste or a drop, are read once off the UI thread, and wait as tiles in
-  `help/tray.rs`; nothing is sent by adding. A tile opens the same bytes that are
+  `ask/tray.rs`; nothing is sent by adding. A tile opens the same bytes that are
   sent: the picture, or the text with its passwords taken out. What sysman can't
   do is said once for each kind. A picture for an assistant that can't look at it
   is marked and stays until the user takes it out. What is refused says why.
@@ -892,10 +892,10 @@ needs a sign-in, the command for that is there to copy, with "Try again".
   asks for the password.
 - *An end* says why, what may still run and what can be done now. A new question
   or closing the window asks first while a card waits or a command runs. Another
-  tab does not end the talk: `help/assistant.rs` holds it, and the screen depends
+  tab does not end the talk: `ask/assistant.rs` holds it, and the screen depends
   on nothing around it.
 
-*Earlier conversations* are in a sidebar on the left, `help/history.rs`, in the
+*Earlier conversations* are in a sidebar on the left, `ask/history.rs`, in the
 tab and in the small window, where it starts closed and lies over the talk until
 one is chosen. From the top: a "New question" button (the toolbar has it only while
 the sidebar is closed), a search in titles and all texts, then the conversations under

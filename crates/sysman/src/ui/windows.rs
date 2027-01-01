@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::notification::Notification;
 use gpui_component::{Root, WindowExt};
 
-use crate::screens::help::{self, Help};
+use crate::screens::ask::{self, AskScreen};
 use crate::ui::ask_window::{self, AskWindow};
 use crate::ui::closing::{self, Loss};
 use crate::ui::context::Link;
@@ -55,7 +55,7 @@ impl Which {
 #[derive(Default)]
 struct Windows {
     main: Option<AnyWindowHandle>,
-    ask: Option<(AnyWindowHandle, WeakEntity<Help>)>,
+    ask: Option<(AnyWindowHandle, WeakEntity<AskScreen>)>,
 }
 
 impl Global for Windows {}
@@ -65,8 +65,8 @@ pub fn main_opened(window: &Window, cx: &mut App) {
     ask_before_closing(Which::Main, window, cx);
 }
 
-pub fn ask_opened(help: &Entity<Help>, window: &Window, cx: &mut App) {
-    cx.default_global::<Windows>().ask = Some((window.window_handle(), help.downgrade()));
+pub fn ask_opened(screen: &Entity<AskScreen>, window: &Window, cx: &mut App) {
+    cx.default_global::<Windows>().ask = Some((window.window_handle(), screen.downgrade()));
     ask_before_closing(Which::Ask, window, cx);
 }
 
@@ -83,10 +83,10 @@ pub fn is(which: Which, window: AnyWindowHandle, cx: &App) -> bool {
     handle(which, cx) == Some(window)
 }
 
-pub fn help(which: Which, cx: &App) -> Option<Entity<Help>> {
+pub fn screen(which: Which, cx: &App) -> Option<Entity<AskScreen>> {
     handle(which, cx)?;
     match which {
-        Which::Main => shell::current(cx)?.read(cx).screen::<Help>(),
+        Which::Main => shell::current(cx)?.read(cx).screen::<AskScreen>(),
         Which::Ask => cx.try_global::<Windows>()?.ask.as_ref()?.1.upgrade(),
     }
 }
@@ -106,8 +106,8 @@ pub fn show_main(place: Option<(Tab, View, Link)>, token: Option<&str>, cx: &mut
 }
 
 pub fn show_ask(link: &Link, token: Option<&str>, cx: &mut App) {
-    if let Some(help) = help(Which::Ask, cx) {
-        help.update(cx, |help, cx| help.ask_link(link, cx));
+    if let Some(screen) = screen(Which::Ask, cx) {
+        screen.update(cx, |screen, cx| screen.ask_link(link, cx));
         return raise(Which::Ask, token, cx);
     }
     let options = options(Which::Ask, ask_window::remembered(), ask_window::LEAST, cx);
@@ -192,14 +192,14 @@ pub fn pop_out(cx: &mut App) {
 }
 
 pub fn type_a_question(which: Which, cx: &mut App) {
-    let (Some(help), Some(handle)) = (help(which, cx), handle(which, cx)) else {
+    let (Some(screen), Some(handle)) = (screen(which, cx), handle(which, cx)) else {
         return;
     };
     handle
         .update(cx, |_, window, cx| {
             window.defer(cx, move |window, cx| {
                 if !window.has_active_dialog(cx) {
-                    help.update(cx, |help, cx| help.focus_field(window, cx));
+                    screen.update(cx, |screen, cx| screen.focus_field(window, cx));
                 }
             });
         })
@@ -243,13 +243,13 @@ fn remove_after(over: Vec<fn(&App) -> bool>, window: &mut Window, cx: &mut App) 
 /// What runs ends with the last window; nobody could see or stop it any more.
 fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
     let last = move |cx: &App| handle(which.other(), cx).is_none();
-    let shown = help(which.other(), cx).is_some();
-    let work = help::at_work(cx).filter(|_| !shown);
+    let shown = screen(which.other(), cx).is_some();
+    let work = ask::at_work(cx).filter(|_| !shown);
     let (question, ends): (_, Vec<End>) = if last(cx) {
         let mut losses = closing::losses(cx);
         losses.extend(work.map(|work| Loss {
-            question: help::ending(work.why),
-            end: help::end_talk,
+            question: ask::ending(work.why),
+            end: ask::end_talk,
             over: |_| true,
             in_dialog: false,
         }));
@@ -269,7 +269,7 @@ fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
     };
     let Some(question) = question else {
         if last(cx) {
-            help::end_talk(cx);
+            ask::end_talk(cx);
         }
         return true;
     };
@@ -282,7 +282,7 @@ fn may_close(which: Which, window: &mut Window, cx: &mut App) -> bool {
                 return window.remove_window();
             }
             ends.iter().for_each(|(end, _)| end(cx));
-            help::end_talk(cx);
+            ask::end_talk(cx);
             remove_after(ends.iter().map(|(_, over)| *over).collect(), window, cx);
         },
         window,

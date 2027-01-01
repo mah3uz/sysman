@@ -201,6 +201,7 @@ fn a_few_letters_put_what_was_meant_first(cx: &mut TestAppContext) {
         let found = search(&palette, typed, cx);
         assert_eq!(found.first().map(String::as_str), Some(wanted), "{typed}: {found:?}");
     }
+    assert_eq!(search(&palette, "help", cx)[0], "Ask", "its old name still finds it");
     let found = search(&palette, "sett", cx);
     assert_eq!(found[0], "Settings");
     assert!(

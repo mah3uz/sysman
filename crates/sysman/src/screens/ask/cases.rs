@@ -477,7 +477,7 @@ impl Render for Cases {
             }))
             .child(
                 toolbar(cx)
-                    .children(views::switch(Tab::Help, cx))
+                    .children(views::switch(Tab::Ask, cx))
                     .child(div().flex_1())
                     .child(toggle),
             )

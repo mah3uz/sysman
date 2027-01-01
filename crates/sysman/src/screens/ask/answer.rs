@@ -7,7 +7,7 @@ use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::question::{self, Said, Sign, compare, screen, split, when};
-use super::{Asked, Before, Fold, Help, Keeping, Reply, Tried};
+use super::{AskScreen, Asked, Before, Fold, Keeping, Reply, Tried};
 use crate::data::cause::{Action, Answer, Beside, Cause, Outcome, Source, Thing, Try};
 use crate::data::logs::now_us;
 use crate::data::units::Verb;
@@ -107,7 +107,7 @@ fn further(cause: &Cause) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-impl Help {
+impl AskScreen {
     pub(super) fn fold(
         &self,
         i: usize,
@@ -117,7 +117,7 @@ impl Help {
     ) -> (bool, Div) {
         let this = cx.entity().downgrade();
         let open = self.is_open(i, &fold_, cx);
-        let id = format!("help-fold-{fold_:?}");
+        let id = format!("ask-fold-{fold_:?}");
         let line = fold(SharedString::from(id), label, open, move |_, cx| {
             this.update(cx, |this, cx| {
                 this.assistant.update(cx, |a, cx| a.toggle(i, fold_.clone(), cx));
@@ -129,7 +129,7 @@ impl Help {
 
     fn is_open(&self, i: usize, fold: &Fold, cx: &App) -> bool {
         #[cfg(debug_assertions)]
-        if std::env::var_os("SYSMAN_DEV_HELP_OPEN").is_some() {
+        if std::env::var_os("SYSMAN_DEV_ASK_OPEN").is_some() {
             return true;
         }
         self.assistant.read(cx).talk.asked[i].open.contains(fold)
@@ -270,7 +270,7 @@ impl Help {
             .children(from_log(c, cx).filter(|_| !c.why.is_empty()))
             .child(self.tries(i, c, cx))
             .child(details);
-        div().id(("help-cause", n)).child(card).into_any_element()
+        div().id(("ask-cause", n)).child(card).into_any_element()
     }
 
     fn tries(&self, i: usize, c: &Cause, cx: &mut Context<Self>) -> Div {
@@ -307,7 +307,7 @@ impl Help {
                 };
                 let (tab, link) = screen(&thing, &c.label);
                 return row.child(
-                    button(("help-end", n), "Show in Processes", cx)
+                    button(("ask-end", n), "Show in Processes", cx)
                         .on_click(move |_, _, cx| navigate(tab, View::Main, link.clone(), cx)),
                 );
             }
@@ -321,7 +321,7 @@ impl Help {
             let line = outcome(came_of(&t.id, t.verb, t.result.as_ref()), cx);
             line.when(t.result == Some(Ok(())), |d| {
                 d.child(
-                    action("help-tried-again", IconName::RefreshCw, "Check again")
+                    action("ask-tried-again", IconName::RefreshCw, "Check again")
                         .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx))),
                 )
             })
@@ -330,8 +330,8 @@ impl Help {
         let explain = SharedString::from(says.to_owned());
         let this = cx.entity().downgrade();
         let thing = c.thing.clone();
-        let go = button(("help-try", n), verb_label(verb), cx)
-            .debug_selector(move || format!("help-try-{n}"))
+        let go = button(("ask-try", n), verb_label(verb), cx)
+            .debug_selector(move || format!("ask-try-{n}"))
             .on_click(move |_, window, cx| {
                 if running {
                     return;
@@ -385,7 +385,7 @@ impl Help {
                     facts_card(cx).children(answer.looked_at.iter().enumerate().map(|(n, l)| {
                         let (tab, link) = screen(&l.thing, &l.label);
                         fact_to_select(l.label.clone(), l.state.clone(), FACT_LABEL * 2., cx)
-                            .id(("help-looked", n))
+                            .id(("ask-looked", n))
                             .role(Role::Button)
                             .aria_label(format!("{}: {}", l.label, l.state))
                             .cursor_pointer()
@@ -416,8 +416,8 @@ impl Help {
         } else {
             ("Is it still wrong?", "Some faults leave a sign only while they last.")
         };
-        let again = button("help-again", "Check again", cx)
-            .debug_selector(|| "help-again".into())
+        let again = button("ask-check-again", "Check again", cx)
+            .debug_selector(|| "ask-check-again".into())
             .icon(Icon::new(IconName::RefreshCw))
             .on_click(cx.listener(move |this, _, _, cx| this.check_again(i, cx)));
         next(title, note, again, cx)
@@ -425,7 +425,7 @@ impl Help {
 
     fn keep(&self, i: usize, asked: &Asked, cx: &mut Context<Self>) -> Div {
         if let Some(id) = asked.case() {
-            let show = show_case("help-kept", &id, cx);
+            let show = show_case("ask-kept", &id, cx);
             return next(
                 format!("Kept as case {id}"),
                 "Note there what you try and what helped.",
@@ -440,8 +440,8 @@ impl Help {
                 "If it comes back, sysman shows what helped.",
             ),
         };
-        let keep = button("help-keep", "Keep as a case", cx)
-            .debug_selector(|| "help-keep".into())
+        let keep = button("ask-keep", "Keep as a case", cx)
+            .debug_selector(|| "ask-keep".into())
             .icon(Icon::new(IconName::Archive))
             .loading(asked.keeping == Some(Keeping::Saving))
             .on_click(cx.listener(move |this, _, _, cx| this.assistant.update(cx, |a, cx| a.keep(i, cx))));
@@ -475,7 +475,7 @@ pub(super) fn next(
 
 fn show_case(id: impl Into<ElementId>, case: &str, cx: &App) -> Button {
     let link = Link::from(Subject::Case(case.to_owned()));
-    button(id, "Show case", cx).on_click(move |_, _, cx| navigate(Tab::Help, View::Cases, link.clone(), cx))
+    button(id, "Show case", cx).on_click(move |_, _, cx| navigate(Tab::Ask, View::Cases, link.clone(), cx))
 }
 
 pub(super) fn seen_before(asked: &Asked) -> Option<&str> {
@@ -486,7 +486,7 @@ pub(super) fn seen_before(asked: &Asked) -> Option<&str> {
 fn before(asked: &Asked, cx: &App) -> Option<Div> {
     let first = asked.like.first()?;
     let tint = Tone::Notice.colour(theme(cx));
-    let show = show_case("help-like", &first.id, cx).debug_selector(|| "help-like".into());
+    let show = show_case("ask-like", &first.id, cx).debug_selector(|| "ask-like".into());
     Some(
         callout(IconName::Archive, tint, "Seen before", first.said.clone(), cx)
             .items_center()
@@ -545,7 +545,7 @@ fn around(lines: &[Beside], cx: &App) -> Option<Div> {
         let link = logs(&Thing::Computer, Some(l.at_us));
         let name = format!("{at} {}: {}", l.by, l.text);
         opens_log(
-            ("help-around", n),
+            ("ask-around", n),
             name,
             log_line(Tone::Quiet, at, l.by.clone(), l.text.clone(), cx),
             link,
@@ -583,7 +583,7 @@ fn from_log(c: &Cause, cx: &App) -> Option<Div> {
         let at = e.at_us.map_or_else(String::new, |us| when(us, now));
         let name = format!("{at} {}: {}", c.label, e.text);
         let line = log_line(Tone::Quiet, at, c.label.clone(), e.text.clone(), cx);
-        opens_log(("help-log", n), name, line, logs(&c.thing, e.at_us), cx)
+        opens_log(("ask-log", n), name, line, logs(&c.thing, e.at_us), cx)
     });
     Some(part(FROM_LOG, cx).child(log_lines(rows)))
 }
@@ -623,7 +623,7 @@ fn details(c: &Cause, cx: &App) -> Div {
                     let value = format!("{}{at}", e.text);
                     let name = format!("{}: {value}", e.source.title());
                     fact_to_select(e.source.title(), value, FACT_LABEL, cx)
-                        .id(("help-read", n))
+                        .id(("ask-read", n))
                         .role(Role::Label)
                         .aria_value(name)
                 }))),
@@ -640,10 +640,14 @@ fn details(c: &Cause, cx: &App) -> Div {
         })
         .child(
             actions()
-                .child(opens("help-open", question::icon(&c.thing), screen(&c.thing, &c.label)))
+                .child(opens(
+                    "ask-open-thing",
+                    question::icon(&c.thing),
+                    screen(&c.thing, &c.label),
+                ))
                 .when(has_log, |d| {
                     d.child(opens(
-                        "help-open-log",
+                        "ask-open-log",
                         IconName::FileText,
                         (Tab::Logs, logs(&c.thing, latest)),
                     ))

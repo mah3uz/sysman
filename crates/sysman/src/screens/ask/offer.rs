@@ -8,7 +8,7 @@ use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
-use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
+use super::{Agreed, AskScreen, Asked, Open, Pending, Reply, so_far};
 use crate::data::agent::local::NAME as LOCAL;
 use crate::data::assist::{Choice, none_found, report};
 use crate::data::logs::names::Names;
@@ -42,7 +42,7 @@ pub struct Boxes {
     pub also: Entity<TextareaState>,
 }
 
-impl Help {
+impl AskScreen {
     /// The fields of the offer are there as long as the offer is.
     pub(super) fn ensure_boxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let assistant = self.assistant.read(cx);
@@ -105,7 +105,7 @@ impl Help {
     fn set_one_up(&self, cx: &Context<Self>) -> Option<Div> {
         let shown = !self.lacks_reader(cx);
         shown
-            .then(|| self.way_to_one("help-answer-assistant", true, None, cx))
+            .then(|| self.way_to_one("ask-answer-assistant", true, None, cx))
             .flatten()
     }
 
@@ -118,11 +118,11 @@ impl Help {
             (_, Some([])) => self.no_assistant(cx),
             (Some(choice), _) => {
                 let button = button(
-                    "help-continue",
+                    "ask-continue",
                     format!("Continue with {}", self.in_full(choice, cx)),
                     cx,
                 )
-                .debug_selector(|| "help-continue".into())
+                .debug_selector(|| "ask-continue".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.assistant.update(cx, |a, cx| {
                         if let Some(asked) = a.talk.asked.last().cloned() {
@@ -136,8 +136,8 @@ impl Help {
                     .into_any_element()
             }
             (None, Some(_)) if self.can_connect(cx) => {
-                let copy = button("help-report", "Copy report", cx)
-                    .debug_selector(|| "help-report".into())
+                let copy = button("ask-report", "Copy report", cx)
+                    .debug_selector(|| "ask-report".into())
                     .icon(Icon::new(IconName::Copy))
                     .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
                 let ask = "A report with what sysman found, for a friend or a forum.";
@@ -149,8 +149,8 @@ impl Help {
             (None, Some(all)) => {
                 let problem = all.iter().find_map(Choice::problem);
                 let said = problem.map(|p| {
-                    let copy = button("help-report", "Copy report", cx)
-                        .debug_selector(|| "help-report".into())
+                    let copy = button("ask-report", "Copy report", cx)
+                        .debug_selector(|| "ask-report".into())
                         .icon(Icon::new(IconName::Copy))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
                     step(true, p.title.clone(), p.text.clone(), cx).flex_wrap().child(copy)
@@ -168,7 +168,7 @@ impl Help {
     fn no_assistant(&self, cx: &Context<Self>) -> AnyElement {
         let report = "A report with what sysman found, for a friend, a forum or the maker. It leaves out your name and \
                       addresses.";
-        let copy = labelled(Button::new("help-report").small().primary(), "Copy report", cx)
+        let copy = labelled(Button::new("ask-report").small().primary(), "Copy report", cx)
             .icon(Icon::new(IconName::Copy))
             .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
         let which = self.opener(Open::Which, "Which assistants work with sysman", cx);
@@ -236,7 +236,7 @@ impl Help {
         let pick = (names.len() > 1).then(|| {
             if narrow && names.len() > BESIDE {
                 return one_of(
-                    "help-who",
+                    "ask-who",
                     "Assistant",
                     name,
                     all.iter().map(|c| c.name).collect(),
@@ -244,7 +244,7 @@ impl Help {
                 )
                 .into_any_element();
             }
-            segmented("help-who", names, &name, move |name, _, cx| choose(name, cx), cx)
+            segmented("ask-who", names, &name, move |name, _, cx| choose(name, cx), cx)
                 .flex_shrink_0()
                 .into_any_element()
         });
@@ -258,8 +258,8 @@ impl Help {
                 cx,
             )
             .when(name == LOCAL, |d| {
-                let other = button("help-model", "Open Settings", cx)
-                    .debug_selector(|| "help-model".into())
+                let other = button("ask-model", "Open Settings", cx)
+                    .debug_selector(|| "ask-model".into())
                     .on_click(|_, _, cx| settings::open_assistants(cx));
                 d.flex_wrap().child(other.my_auto())
             })
@@ -335,7 +335,7 @@ impl Help {
         let title = format!("What you share with {}", self.in_full(&offer.choice, cx));
         let title = headline_of(mark(name, TITLE, cx), title, cx);
         frame(cx)
-            .id("help-offer")
+            .id("ask-offer")
             .child(title.when(narrow, |d| d.flex_wrap()).children(pick))
             .children(problem)
             .child(facts)
@@ -355,23 +355,23 @@ impl Help {
             && !assistant.waits_for_model(cx)
             && files.is_some_and(|files| files.is_ok());
         let send: SharedString = format!("Send to {}", offer.choice.name).into();
-        let not_now = button("help-not-now", "Not now", cx)
-            .debug_selector(|| "help-not-now".into())
+        let not_now = button("ask-not-now", "Not now", cx)
+            .debug_selector(|| "ask-not-now".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.assistant.update(cx, |a, cx| a.not_now(cx));
             }));
-        let send = labelled(Button::new("help-send-first").small().primary(), send, cx)
-            .debug_selector(|| "help-send-first".into())
+        let send = labelled(Button::new("ask-send-first").small().primary(), send, cx)
+            .debug_selector(|| "ask-send-first".into())
             .disabled(!ready)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.leave_talk(Pending::Send, cx);
             }));
         let copy = labelled(
-            Button::new("help-copy-first").small().primary(),
+            Button::new("ask-copy-first").small().primary(),
             "Copy first message",
             cx,
         )
-        .debug_selector(|| "help-copy-first".into())
+        .debug_selector(|| "ask-copy-first".into())
         .icon(Icon::new(IconName::Copy))
         .disabled(offer.whole().is_empty())
         .on_click(cx.listener(|this, _, _, cx| {

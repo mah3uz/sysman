@@ -7,7 +7,7 @@ use sysman::data::history::db_path;
 use sysman::data::marks;
 use sysman::request::{self, About, EventKey, EventKind, Request, Screen, Text, Token, UnitName};
 use sysman::running::{self, Inbox, Message, Start};
-use sysman::screens::help;
+use sysman::screens::ask;
 use sysman::ui;
 #[cfg(debug_assertions)]
 use sysman::ui::shell::Shell;
@@ -153,7 +153,7 @@ fn main() {
             }
             open(message, inbox, notice, cx);
             ui::now::watch_cases(cx);
-            help::tidy_every_day(cx);
+            ask::tidy_every_day(cx);
             #[cfg(debug_assertions)]
             if let Ok(page) = std::env::var("SYSMAN_DEV_SETTINGS") {
                 cx.spawn(async move |cx| {
@@ -167,7 +167,7 @@ fn main() {
                 .detach();
             }
         });
-    help::write_the_rest();
+    ask::write_the_rest();
 }
 
 /// Development aid: a locked Hyprland session draws only a window's first frame, so open once that frame has data.

@@ -45,18 +45,18 @@ fn wait(cx: &mut VisualTestContext) {
 }
 
 fn open(link: Link, cx: &mut VisualTestContext) {
-    cx.update(|_, cx| navigate(Tab::Help, View::Main, link, cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Main, link, cx));
     wait(cx);
 }
 
-fn help(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Help> {
+fn ask_screen(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<AskScreen> {
     shell
-        .read_with(cx, |shell, _| shell.screen::<Help>())
+        .read_with(cx, |shell, _| shell.screen::<AskScreen>())
         .expect("the tab is open")
 }
 
 fn asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Asked> {
-    help(shell, cx).read_with(cx, |help, cx| help.assistant.read(cx).talk.asked.clone())
+    ask_screen(shell, cx).read_with(cx, |screen, cx| screen.assistant.read(cx).talk.asked.clone())
 }
 
 fn question(text: &str) -> Link {
@@ -106,7 +106,7 @@ fn check_again_says_the_sign_is_gone_once_it_is(cx: &mut TestAppContext) {
     assert!(first[0].done);
     assert_eq!(first[0].causes()[0].thing, unit("pipewire.service"));
 
-    click("help-again", cx);
+    click("ask-check-again", cx);
     let second = asked(&shell, cx);
     let before = second[1].before.as_ref().expect("it knows what was wrong before");
     assert_eq!(second[1].question, second[0].question, "the same is asked");
@@ -115,7 +115,7 @@ fn check_again_says_the_sign_is_gone_once_it_is(cx: &mut TestAppContext) {
     };
     assert_eq!(compare(&before.causes[0], before.at_us, answer), Sign::Still);
 
-    click("help-again", cx);
+    click("ask-check-again", cx);
     let third = asked(&shell, cx);
     let before = third[2].before.as_ref().unwrap();
     let Some(Reply::Cause(answer)) = third[2].reply.as_deref() else {
@@ -129,7 +129,7 @@ fn nothing_is_restarted_before_the_user_agrees(cx: &mut TestAppContext) {
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
     open(question("there is no sound"), cx);
-    click("help-try-0", cx);
+    click("ask-try-0", cx);
     assert_eq!(asked(&shell, cx)[0].tried, None);
     assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
 }
@@ -150,7 +150,7 @@ fn an_answer_is_still_there_after_a_look_at_another_screen(cx: &mut TestAppConte
 fn a_question_left_before_its_answer_is_asked_again_on_return(cx: &mut TestAppContext) {
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
-    cx.update(|_, cx| navigate(Tab::Help, View::Main, question("there is no sound"), cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Main, question("there is no sound"), cx));
     assert!(!asked(&shell, cx)[0].done);
     cx.update(|_, cx| navigate(Tab::Services, View::Main, Link::default(), cx));
     settle(cx);
@@ -164,7 +164,7 @@ fn asking_what_changed_in_words_shows_the_list_of_changes(cx: &mut TestAppContex
     ask_about(&[CHANGED]);
     let (shell, cx) = test_window(cx);
     open(Link::default(), cx);
-    help(&shell, cx).update(cx, |help, cx| help.ask_words("What changed since yesterday?", cx));
+    ask_screen(&shell, cx).update(cx, |screen, cx| screen.ask_words("What changed since yesterday?", cx));
     wait(cx);
     let asked = asked(&shell, cx);
     let Some(Reply::Changes(c)) = asked[0].reply.as_deref() else {
@@ -475,8 +475,10 @@ fn a_question_that_was_asked_leaves_the_field_empty_for_the_next_and_back_return
     };
     assert_eq!((line.text.as_str(), line.at_us), ("no sound", Some(AT)));
     let field = |cx: &mut VisualTestContext| {
-        let help = help(&shell, cx);
-        help.read_with(cx, |help, cx| help.input.as_ref().unwrap().read(cx).value().to_string())
+        let screen = ask_screen(&shell, cx);
+        screen.read_with(cx, |screen, cx| {
+            screen.input.as_ref().unwrap().read(cx).value().to_string()
+        })
     };
     assert_eq!(field(cx), "", "it stands in the talk above");
 
@@ -516,7 +518,7 @@ fn what_sysman_noticed_leads_to_an_answer_or_to_the_screen_that_has_it() {
         checked: vec![],
     };
     let to: Vec<Tab> = noticed(Some(&now), &[]).iter().map(|n| n.to.0).collect();
-    assert_eq!(to, [Tab::Help, Tab::Logs, Tab::Help]);
+    assert_eq!(to, [Tab::Ask, Tab::Logs, Tab::Ask]);
 }
 
 #[test]
@@ -595,7 +597,7 @@ fn the_tab_that_is_open_says_so(cx: &mut TestAppContext) {
 fn a_finished_answer_is_told_once_with_how_sure_it_is(cx: &mut TestAppContext) {
     ask_about(&[SOUND]);
     let (shell, cx) = test_window(cx);
-    cx.update(|_, cx| navigate(Tab::Help, View::Main, question("there is no sound"), cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Main, question("there is no sound"), cx));
     assert_eq!(announced(&met(cx)), ["Looking at this computer…"]);
     wait(cx);
     let cause = asked(&shell, cx)[0].causes()[0].clone();

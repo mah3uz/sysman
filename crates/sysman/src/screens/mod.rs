@@ -1,3 +1,4 @@
+pub mod ask;
 pub mod connections;
 pub mod dashboard;
 pub mod disk;
@@ -9,7 +10,6 @@ pub mod free_space;
 pub mod gpu;
 pub mod groups;
 pub mod hardware;
-pub mod help;
 pub mod insights;
 pub mod logs;
 pub mod measure;

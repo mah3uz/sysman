@@ -8,7 +8,7 @@ use super::*;
 use crate::data::asks::{Ask, INSTEAD, Part, Talk};
 use crate::request::{About, Request};
 use crate::running::Message;
-use crate::screens::help::Help;
+use crate::screens::ask::AskScreen;
 use crate::ui::context::Link;
 use crate::ui::requests::carry_out;
 use crate::ui::shell::{Tab, navigate, settle, test_window};
@@ -56,12 +56,12 @@ fn titles() -> Vec<String> {
     asks::list().unwrap().talks.into_iter().map(|t| t.title).collect()
 }
 
-fn ask(cx: &mut TestAppContext) -> (Entity<Help>, &mut VisualTestContext) {
+fn ask(cx: &mut TestAppContext) -> (Entity<AskScreen>, &mut VisualTestContext) {
     let (shell, cx) = test_window(cx);
-    cx.update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+    cx.update(|_, cx| navigate(Tab::Ask, View::Main, Link::default(), cx));
     settle(cx);
-    let help = shell.read_with(cx, |shell, _| shell.screen::<Help>()).unwrap();
-    (help, cx)
+    let screen = shell.read_with(cx, |shell, _| shell.screen::<AskScreen>()).unwrap();
+    (screen, cx)
 }
 
 /// The titles, without how they stand and when.
@@ -106,9 +106,9 @@ fn right_click(name: &str, cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn keys_on_the_list(help: &Entity<Help>, cx: &mut VisualTestContext) {
-    help.update_in(cx, |help, window, cx| {
-        let keys = help.history.read(cx).keys.clone();
+fn keys_on_the_list(screen: &Entity<AskScreen>, cx: &mut VisualTestContext) {
+    screen.update_in(cx, |screen, window, cx| {
+        let keys = screen.history.read(cx).keys.clone();
         keys.focus(window, cx);
     });
     settle(cx);
@@ -119,13 +119,13 @@ fn hit(key: &str, cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn shown(help: &Entity<Help>, cx: &mut VisualTestContext) -> Option<String> {
-    help.read_with(cx, |help, cx| help.assistant.read(cx).shown().map(str::to_owned))
+fn shown(screen: &Entity<AskScreen>, cx: &mut VisualTestContext) -> Option<String> {
+    screen.read_with(cx, |screen, cx| screen.assistant.read(cx).shown().map(str::to_owned))
 }
 
-fn search(help: &Entity<Help>, words: &str, cx: &mut VisualTestContext) {
-    help.update_in(cx, |help, window, cx| {
-        let input = help.history.read(cx).input.clone().unwrap();
+fn search(screen: &Entity<AskScreen>, words: &str, cx: &mut VisualTestContext) {
+    screen.update_in(cx, |screen, window, cx| {
+        let input = screen.history.read(cx).input.clone().unwrap();
         input.update(cx, |s, cx| s.focus(window, cx));
     });
     cx.simulate_input(words);
@@ -204,27 +204,27 @@ fn a_time_says_the_day_that_its_group_does_not_say() {
 fn a_pinned_conversation_stays_above_newer_ones_also_after_a_new_start(cx: &mut TestAppContext) {
     let _folder = folder();
     let [_, _, disk] = three();
-    let (help, cx) = ask(cx);
-    keys_on_the_list(&help, cx);
+    let (screen, cx) = ask(cx);
+    keys_on_the_list(&screen, cx);
     let pin = ["shift-f10", "down", "down", "enter"];
     hit("end", cx);
     pin.into_iter().for_each(|key| hit(key, cx));
     assert_eq!(listed_now(cx), [DISK, FAN, SOUND]);
     let pinned = |id: &str| asks::list().unwrap().talks.iter().any(|t| t.id == id && t.pinned);
     assert!(pinned(&disk));
-    assert!(help.read_with(cx, |help, cx| help.history.read(cx).lines[0] == Line::Group(PINNED)));
+    assert!(screen.read_with(cx, |screen, cx| screen.history.read(cx).lines[0] == Line::Group(PINNED)));
 
     let again = cx.update(|_, cx| cx.new(|cx| History::new(false, cx)));
     settle(cx);
     let first = again.read_with(cx, |history, _| history.talk(1).map(|t| t.title.clone()));
     assert_eq!(first.as_deref(), Some(DISK));
 
-    search(&help, "disk", cx);
+    search(&screen, "disk", cx);
     settle(cx);
     assert_eq!(listed_now(cx), [DISK]);
     hit("escape", cx);
 
-    keys_on_the_list(&help, cx);
+    keys_on_the_list(&screen, cx);
     hit("home", cx);
     pin.into_iter().for_each(|key| hit(key, cx));
     assert!(!pinned(&disk));
@@ -251,8 +251,8 @@ fn a_long_title_has_room_for_two_lines_and_a_short_one_takes_one(cx: &mut TestAp
 #[gpui::test]
 fn an_empty_list_says_what_to_ask(cx: &mut TestAppContext) {
     let _folder = folder();
-    let (help, cx) = ask(cx);
-    let told = help.read_with(cx, |help, cx| help.history.read(cx).instead());
+    let (screen, cx) = ask(cx);
+    let told = screen.read_with(cx, |screen, cx| screen.history.read(cx).instead());
     assert!(told.unwrap().contains("why is it slow"));
 }
 
@@ -260,16 +260,16 @@ fn an_empty_list_says_what_to_ask(cx: &mut TestAppContext) {
 fn a_title_opens_its_conversation_and_the_next_words_go_to_the_question(cx: &mut TestAppContext) {
     let _folder = folder();
     let [_, sound, _] = three();
-    let (help, cx) = ask(cx);
+    let (screen, cx) = ask(cx);
     assert_eq!(listed_now(cx), [FAN, SOUND, DISK]);
     click(SOUND, cx);
-    assert_eq!(shown(&help, cx), Some(sound));
+    assert_eq!(shown(&screen, cx), Some(sound));
     cx.simulate_input("still");
     settle(cx);
-    let typed = help.read_with(cx, |help, cx| help.assistant.read(cx).talk.question.clone());
+    let typed = screen.read_with(cx, |screen, cx| screen.assistant.read(cx).talk.question.clone());
     assert_eq!(typed, "still");
     click("New question", cx);
-    assert_eq!(shown(&help, cx), None);
+    assert_eq!(shown(&screen, cx), None);
     let lines = met(cx);
     assert_eq!(nameless(&lines), Vec::<String>::new());
 }
@@ -278,13 +278,13 @@ fn a_title_opens_its_conversation_and_the_next_words_go_to_the_question(cx: &mut
 fn the_keys_alone_reach_open_rename_and_menu(cx: &mut TestAppContext) {
     let _folder = folder();
     let [_, sound, _] = three();
-    let (help, cx) = ask(cx);
-    keys_on_the_list(&help, cx);
+    let (screen, cx) = ask(cx);
+    keys_on_the_list(&screen, cx);
     hit("down", cx);
     hit("enter", cx);
-    assert_eq!(shown(&help, cx), Some(sound));
+    assert_eq!(shown(&screen, cx), Some(sound));
 
-    keys_on_the_list(&help, cx);
+    keys_on_the_list(&screen, cx);
     hit("f2", cx);
     cx.simulate_input("The headset");
     hit("enter", cx);
@@ -335,44 +335,44 @@ fn the_button_under_the_pointer_opens_the_same_menu_as_a_right_click(cx: &mut Te
 fn a_conversation_is_copied_whole_from_what_is_kept_also_one_that_is_not_shown(cx: &mut TestAppContext) {
     let _folder = folder();
     three();
-    let (help, cx) = ask(cx);
-    assert_eq!(shown(&help, cx), None);
+    let (screen, cx) = ask(cx);
+    assert_eq!(shown(&screen, cx), None);
     right_click(DISK, cx);
     click("Copy conversation", cx);
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.starts_with("# ") && copied.contains("\n**You**, "), "{copied}");
     assert!(copied.contains(DISK), "{copied}");
-    assert_eq!(shown(&help, cx), None, "it need not be opened for it");
+    assert_eq!(shown(&screen, cx), None, "it need not be opened for it");
 }
 
 #[gpui::test]
 fn nothing_is_deleted_before_the_user_agrees(cx: &mut TestAppContext) {
     let _folder = folder();
     let [fan, ..] = three();
-    let (help, cx) = ask(cx);
+    let (screen, cx) = ask(cx);
     click(FAN, cx);
-    keys_on_the_list(&help, cx);
+    keys_on_the_list(&screen, cx);
     hit("delete", cx);
     assert!(cx.update(WindowExt::has_active_dialog));
     assert_eq!(titles().len(), 3);
     hit("escape", cx);
     assert!(!cx.update(WindowExt::has_active_dialog));
-    assert_eq!((titles().len(), shown(&help, cx)), (3, Some(fan)));
+    assert_eq!((titles().len(), shown(&screen, cx)), (3, Some(fan)));
 
-    keys_on_the_list(&help, cx);
+    keys_on_the_list(&screen, cx);
     hit("delete", cx);
     click("Delete", cx);
     assert_eq!(titles(), [SOUND, DISK]);
     assert_eq!(listed_now(cx), [SOUND, DISK]);
-    assert_eq!(shown(&help, cx), None);
+    assert_eq!(shown(&screen, cx), None);
 }
 
 #[gpui::test]
 fn a_search_looks_in_the_answers_too_and_escape_brings_all_back(cx: &mut TestAppContext) {
     let _folder = folder();
     three();
-    let (help, cx) = ask(cx);
-    search(&help, "PIPEWIRE", cx);
+    let (screen, cx) = ask(cx);
+    search(&screen, "PIPEWIRE", cx);
     assert_eq!(listed_now(cx).len(), 3, "not with every letter");
     settle(cx);
     assert_eq!(listed_now(cx), [SOUND]);
@@ -388,11 +388,11 @@ fn a_search_looks_in_the_answers_too_and_escape_brings_all_back(cx: &mut TestApp
 fn more_letters_stop_the_search_before(cx: &mut TestAppContext) {
     let _folder = folder();
     three();
-    let (help, cx) = ask(cx);
-    search(&help, "disk", cx);
+    let (screen, cx) = ask(cx);
+    search(&screen, "disk", cx);
     cx.run_until_parked();
-    let first = help.read_with(cx, |help, cx| {
-        let search = help.history.read(cx).search.as_ref().map(|s| s.cancel.clone());
+    let first = screen.read_with(cx, |screen, cx| {
+        let search = screen.history.read(cx).search.as_ref().map(|s| s.cancel.clone());
         search.expect("it waits for more letters")
     });
     assert!(!first.load(Ordering::Relaxed));
@@ -406,9 +406,9 @@ fn a_file_that_cannot_be_read_is_told_and_the_others_are_listed(cx: &mut TestApp
     let folder = folder();
     let [fan, ..] = three();
     fs::write(folder.path().join(format!("asks/{fan}.json")), "{").unwrap();
-    let (help, cx) = ask(cx);
+    let (screen, cx) = ask(cx);
     assert_eq!(listed_now(cx), [SOUND, DISK]);
-    let told = help.read_with(cx, |help, cx| help.history.read(cx).unread());
+    let told = screen.read_with(cx, |screen, cx| screen.history.read(cx).unread());
     assert_eq!(
         told.as_deref(),
         Some("One conversation can't be read. It is left as it is.")
@@ -422,10 +422,10 @@ fn of_hundreds_only_what_is_in_sight_is_laid_out(cx: &mut TestAppContext) {
     for i in 0..300 {
         kept(&format!("Question {i}"), "", now - i * 1_000_000);
     }
-    let (help, cx) = ask(cx);
+    let (screen, cx) = ask(cx);
     let seen = listed_now(cx).len();
     assert!((5..60).contains(&seen), "{seen}");
-    keys_on_the_list(&help, cx);
+    keys_on_the_list(&screen, cx);
     hit("end", cx);
     assert!(listed_now(cx).contains(&"Question 299".to_owned()));
 }
@@ -434,22 +434,24 @@ fn of_hundreds_only_what_is_in_sight_is_laid_out(cx: &mut TestAppContext) {
 fn the_small_window_opens_its_own_over_the_talk_and_a_choice_takes_it_away(cx: &mut TestAppContext) {
     let _folder = folder();
     let [_, sound, _] = three();
-    let (help, cx) = ask(cx);
-    let open = |help: &Entity<Help>, cx: &VisualTestContext| help.read_with(cx, |h, cx| h.sidebar(cx).read(cx).open());
+    let (screen, cx) = ask(cx);
+    let open = |screen: &Entity<AskScreen>, cx: &VisualTestContext| {
+        screen.read_with(cx, |h, cx| h.sidebar(cx).read(cx).open())
+    };
     let request = Request::Ask(About::Nothing);
     let which = cx.cx.update(|cx| carry_out(Message { request, token: None }, cx));
     assert_eq!(which, Which::Ask);
     settle(cx);
-    let (of_small, handle) = cx.read(|cx| (windows::help(which, cx).unwrap(), windows::handle(which, cx).unwrap()));
+    let (of_small, handle) = cx.read(|cx| (windows::screen(which, cx).unwrap(), windows::handle(which, cx).unwrap()));
     let mut small = VisualTestContext::from_window(handle, cx);
     assert!(!open(&of_small, &small));
     click("Show sidebar", &mut small);
-    assert!(open(&of_small, &small) && open(&help, cx));
+    assert!(open(&of_small, &small) && open(&screen, cx));
     std::thread::sleep(Duration::from_millis(160));
     click(SOUND, &mut small);
     assert!(!open(&of_small, &small), "it would hide what was opened");
-    assert!(open(&help, cx));
-    assert_eq!(shown(&help, cx), Some(sound.clone()), "both show the same");
+    assert!(open(&screen, cx));
+    assert_eq!(shown(&screen, cx), Some(sound.clone()), "both show the same");
 
     small.update(|_, cx| {
         of_small
@@ -468,7 +470,7 @@ fn what_was_deleted_in_the_settings_leaves_the_open_list(cx: &mut TestAppContext
     three();
     let (_, cx) = ask(cx);
     assert_eq!(listed_now(cx).len(), 3);
-    drop(cx.update(|_, cx| crate::screens::help::remove_conversations(cx)));
+    drop(cx.update(|_, cx| crate::screens::ask::remove_conversations(cx)));
     settle(cx);
     assert_eq!(listed_now(cx), [""; 0]);
 }

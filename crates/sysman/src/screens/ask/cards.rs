@@ -13,7 +13,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement;
 use gpui_kit_assets::IconName;
 
-use super::{Help, Open};
+use super::{AskScreen, Open};
 use crate::data::assist::{self, Assist, Card, CardState, What};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, labelled};
@@ -156,7 +156,7 @@ pub fn more_after(open: usize) -> Option<String> {
     }
 }
 
-impl Help {
+impl AskScreen {
     /// Before the drawing, since a large change takes a while to be compared.
     pub(super) fn prepare(&mut self, cx: &mut Context<Self>) {
         let card = self.assistant.read(cx).open_card();
@@ -448,7 +448,7 @@ impl Help {
 
     pub(super) fn opener(&self, open: Open, label: impl Into<SharedString>, cx: &Context<Self>) -> Div {
         let this = cx.entity().downgrade();
-        let id = SharedString::from(format!("help-open-{open:?}"));
+        let id = SharedString::from(format!("ask-open-{open:?}"));
         fold(id, label, self.is_opened(open), move |_, cx| {
             this.update(cx, |this, cx| this.turn(open, cx)).ok();
         })

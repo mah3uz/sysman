@@ -26,6 +26,10 @@ use crate::data::live::{self, Conn, Event, Live};
 use crate::data::prefs::prefs;
 use crate::data::process::{self, Interval, ProcessFeed};
 use crate::data::systemd;
+use crate::screens::ask::AskScreen;
+use crate::screens::ask::cases::Cases;
+#[cfg(debug_assertions)]
+use crate::screens::ask::picture;
 use crate::screens::connections::Connections;
 use crate::screens::dashboard::Dashboard;
 use crate::screens::disk::Disk;
@@ -34,10 +38,6 @@ use crate::screens::explorer::Explorer;
 use crate::screens::gpu::Gpu;
 use crate::screens::groups::Groups;
 use crate::screens::hardware::Hardware;
-use crate::screens::help::Help;
-use crate::screens::help::cases::Cases;
-#[cfg(debug_assertions)]
-use crate::screens::help::picture;
 use crate::screens::insights::Insights;
 use crate::screens::logs::Logs;
 use crate::screens::measure::Measure;
@@ -79,7 +79,7 @@ pub enum Tab {
     Network,
     Disk,
     Explorer,
-    Help,
+    Ask,
     Gpu,
     Energy,
     Hardware,
@@ -94,7 +94,7 @@ impl Tab {
         Self::Network,
         Self::Disk,
         Self::Explorer,
-        Self::Help,
+        Self::Ask,
         Self::Gpu,
         Self::Energy,
         Self::Hardware,
@@ -109,7 +109,7 @@ impl Tab {
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Explorer => "Explorer",
-            Self::Help => "Ask",
+            Self::Ask => "Ask",
             Self::Gpu => "GPU",
             Self::Energy => "Energy",
             Self::Hardware => "Hardware",
@@ -125,7 +125,7 @@ impl Tab {
             Self::Network => IconName::Network,
             Self::Disk => IconName::HardDrive,
             Self::Explorer => IconName::Activity,
-            Self::Help => IconName::LifeBuoy,
+            Self::Ask => IconName::LifeBuoy,
             Self::Gpu => IconName::Monitor,
             Self::Energy => IconName::Zap,
             Self::Hardware => IconName::Cpu,
@@ -563,8 +563,8 @@ impl Shell {
     fn sync_feed(&self, cx: &App) {
         let ms = match self.tab {
             _ if self.paused => 0,
-            Tab::Help if views::current(self.tab, cx) == View::Main => 0,
-            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Help => self.refresh.0.as_millis() as u64,
+            Tab::Ask if views::current(self.tab, cx) == View::Main => 0,
+            Tab::Dashboard | Tab::Processes | Tab::Disk | Tab::Ask => self.refresh.0.as_millis() as u64,
             Tab::Network if self.helper_running => self.refresh.0.as_millis() as u64,
             _ => 0,
         };
@@ -870,7 +870,7 @@ impl Shell {
         }
         let here = self.place(cx);
         // an answer already given is no chart, and would be lost
-        if (here.tab, here.view) != (Tab::Help, View::Main) {
+        if (here.tab, here.view) != (Tab::Ask, View::Main) {
             self.open(here, &Link::default(), cx);
         }
     }
@@ -1176,7 +1176,7 @@ fn mount(
         Tab::Services => keeping(kept, cx, |kept, cx| Services::new(kept, link, cx)),
         Tab::Explorer => keeping(kept, cx, |kept, cx| Explorer::new(live, kept, link, cx)),
         Tab::Hardware => Mounted::plain(cx.new(|cx| Hardware::new(live, cx))),
-        Tab::Help => Mounted::plain(cx.new(|cx| Help::new(live, link, cx))),
+        Tab::Ask => Mounted::plain(cx.new(|cx| AskScreen::new(live, link, cx))),
         Tab::Logs => keeping(kept, cx, |kept, cx| Logs::new(kept, link, cx)),
     }
 }

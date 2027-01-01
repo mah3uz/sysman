@@ -21,9 +21,9 @@ const out = here('../public/shots/')
 const TREE = { SYSMAN_DEV_TAB: 'Disk Map', SYSMAN_DEV_DISKMAP_ROOT: '/home', SYSMAN_DEV_DISKMAP_TREE: '/home/alex/home.tsv' }
 const ASK = { SYSMAN_DEV_ASK: 'no sound since the update', SYSMAN_DEV_CAUSE: 'no_sound_because_the_sound_service_stopped_with_an_error' }
 const shots = {
-  ask: { env: { ...ASK, SYSMAN_DEV_HELP: 'answer' } },
-  assistant: { env: { ...ASK, SYSMAN_DEV_HELP: 'before' } },
-  popup: { env: { ...ASK, SYSMAN_DEV_HELP: 'answer' }, args: ['ask'], size: [560, 600] },
+  ask: { env: { ...ASK, SYSMAN_DEV_ASK_SCENE: 'answer' } },
+  assistant: { env: { ...ASK, SYSMAN_DEV_ASK_SCENE: 'before' } },
+  popup: { env: { ...ASK, SYSMAN_DEV_ASK_SCENE: 'answer' }, args: ['ask'], size: [560, 600] },
   access: { env: { SYSMAN_DEV_TAB: 'Dashboard', SYSMAN_DEV_SETTINGS: 'Access', SYSMAN_DEV_SEES: 'all' }, crop: [284, 17, 714, 604] },
   dashboard: { env: { SYSMAN_DEV_TAB: 'Dashboard' } },
   services: { env: { SYSMAN_DEV_TAB: 'Services', SYSMAN_DEV_SERVICE: 'backup.service' } },

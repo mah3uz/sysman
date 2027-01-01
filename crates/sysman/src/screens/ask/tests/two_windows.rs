@@ -5,7 +5,7 @@ use gpui_component::WindowExt;
 
 use super::with_assistant::{COMMAND, LONGEST, Scene, draw, tap};
 use super::*;
-use crate::screens::help;
+use crate::screens::ask;
 use crate::ui::ask_window::LEAST;
 
 fn small(cx: &mut VisualTestContext) -> VisualTestContext {
@@ -27,10 +27,10 @@ fn leave(small: &mut VisualTestContext) {
 
 fn typed(which: Which, cx: &VisualTestContext) -> String {
     cx.read(|cx| {
-        let help = windows::help(which, cx).expect("it shows the talk");
-        let help = help.read(cx);
-        let writing = help.writing.as_ref().map(|w| w.read(cx).value());
-        let input = help.input.as_ref().map(|i| i.read(cx).value());
+        let screen = windows::screen(which, cx).expect("it shows the talk");
+        let screen = screen.read(cx);
+        let writing = screen.writing.as_ref().map(|w| w.read(cx).value());
+        let input = screen.input.as_ref().map(|i| i.read(cx).value());
         writing.or(input).unwrap_or_default().to_string()
     })
 }
@@ -71,7 +71,7 @@ fn a_text_size_chosen_while_both_are_open_is_drawn_in_both_at_once(cx: &mut Test
     let (_, cx) = test_window(cx);
     open(Link::default(), cx);
     let mut small = small(cx);
-    let tall = |cx: &mut VisualTestContext| cx.debug_bounds("help-add-file").unwrap().size.height;
+    let tall = |cx: &mut VisualTestContext| cx.debug_bounds("ask-add-file").unwrap().size.height;
     let before = [tall(cx), tall(&mut small)];
     cx.update(|_, cx| install(Appearance::Dark, TextSize::Bigger, cx));
     draw(cx);
@@ -107,8 +107,8 @@ fn both_windows_show_the_same_question_answer_and_draft(cx: &mut TestAppContext)
         );
         let answered = met(cx).iter().any(|e| e.label() == Some("Check again"));
         assert!(answered, "{which:?} shows no answer");
-        let help = cx.read(|cx| windows::help(which, cx).unwrap());
-        let told = help.read_with(cx, |help, cx| help.spoken(cx));
+        let screen = cx.read(|cx| windows::screen(which, cx).unwrap());
+        let told = screen.read_with(cx, |screen, cx| screen.spoken(cx));
         assert!(
             told.as_ref().is_some_and(|t| t.contains("PipeWire")),
             "{which:?} tells {told:?}"
@@ -130,7 +130,7 @@ fn what_is_written_to_the_assistant_is_one_text_and_is_sent_once(cx: &mut TestAp
         "Look at the cable too",
         "the cursor was not at its end"
     );
-    press("help-say", &mut small);
+    press("ask-say", &mut small);
     draw(scene.cx);
     assert_eq!(scene.written(), "", "it could be sent a second time");
 }
@@ -260,7 +260,7 @@ fn a_card_that_would_wait_out_of_sight_is_told_of_before_the_window_closes(cx: &
 fn a_request_does_not_take_the_keys_from_an_open_question(cx: &mut TestAppContext) {
     let scene = Scene::command(COMMAND, cx);
     let mut small = small(scene.cx);
-    small.update(|window, cx| help::ending("why").ask(|_, _| {}, window, cx));
+    small.update(|window, cx| ask::ending("why").ask(|_, _| {}, window, cx));
     draw(&mut small);
     arrives(Request::Ask(About::Nothing), scene.cx);
     assert!(has_dialog(&mut small) && !typing(&mut small));
@@ -312,15 +312,15 @@ fn pop_out_and_open_in_sysman_lead_from_one_to_the_other(cx: &mut TestAppContext
     ask_about(&[SOUND]);
     let (_, cx) = test_window(cx);
     open(question("there is no sound"), cx);
-    click("help-pop-out", cx);
+    click("ask-pop-out", cx);
     let mut small = window(Which::Ask, cx).expect("it popped out");
     assert!(close(cx));
     draw(&mut small);
     click("ask-open", &mut small);
     assert!(window(Which::Ask, cx).is_none(), "the talk is in sysman now");
-    let help = cx.read(|cx| windows::help(Which::Main, cx)).expect("at the talk");
-    help.read_with(cx, |help, cx| {
-        assert_eq!(help.assistant.read(cx).talk.asked.len(), 1);
+    let screen = cx.read(|cx| windows::screen(Which::Main, cx)).expect("at the talk");
+    screen.read_with(cx, |screen, cx| {
+        assert_eq!(screen.assistant.read(cx).talk.asked.len(), 1);
     });
 }
 
@@ -332,7 +332,7 @@ fn open_in_sysman_ends_no_talk_and_asks_nothing(cx: &mut TestAppContext) {
     draw(&mut small);
     click("ask-open", &mut small);
     assert!(window(Which::Ask, scene.cx).is_none());
-    assert!(scene.cx.cx.update(help::at_work).is_some(), "the assistant goes on");
+    assert!(scene.cx.cx.update(ask::at_work).is_some(), "the assistant goes on");
 }
 
 #[gpui::test]

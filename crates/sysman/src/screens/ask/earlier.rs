@@ -8,7 +8,7 @@ use super::page::{Text, bubble};
 use super::question::{self, full_day, split};
 use super::talk::{SENT_FIRST, drawn};
 use super::written::{MORE, PROMPT};
-use super::{CHECK_AGAIN, Help, Open};
+use super::{AskScreen, CHECK_AGAIN, Open};
 use crate::data::asks::{About, Ask, By, Line, Part};
 use crate::data::cause::Sure;
 use crate::screens::processes::Icons;
@@ -23,22 +23,22 @@ use crate::ui::widgets::permission::note;
 use crate::ui::widgets::state::to_copy;
 use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
 
-impl Help {
+impl AskScreen {
     /// An answer of which only the text is left. Nothing in it does anything but copy.
     pub(super) fn earlier(&self, i: usize, cx: &Context<Self>) -> Div {
         let Some(ask) = self.assistant.read(cx).talk.text(i) else {
             return div();
         };
         let title = ask.title.as_deref().unwrap_or("It was not answered");
-        let again = button(("help-ask-again", i), "Ask again", cx)
-            .debug_selector(|| "help-ask-again".into())
+        let again = button(("ask-again", i), "Ask again", cx)
+            .debug_selector(|| "ask-again".into())
             .icon(Icon::new(IconName::RefreshCw))
             .on_click(cx.listener(move |this, _, _, cx| this.ask_again(i, cx)));
         let again = next("Is it still so?", "sysman looks again and answers below.", again, cx);
         let parts = ask.parts.iter().enumerate();
         let answer = frame(cx)
             .child(head(ask, title, cx))
-            .children(parts.map(|(n, part)| of_part(part, cx).id(("help-part", n))));
+            .children(parts.map(|(n, part)| of_part(part, cx).id(("ask-part", n))));
         div().flex().flex_col().gap(rem_px(12.)).child(answer).child(again)
     }
 
@@ -205,7 +205,7 @@ fn of_part(kept: &Part, cx: &App) -> Div {
                 let (title, detail) = split(&says);
                 let row = step(n == 0, title.to_owned(), detail.to_owned(), cx);
                 let command = command.map(|text| to_copy(text, cx).py(rem_px(6.)));
-                div().id(("help-try", n)).child(row).children(command)
+                div().id(("ask-try", n)).child(row).children(command)
             }))
         }
         FROM_LOG | AROUND => part.gap(rem_px(4.)).children(lines.map(|(n, line)| {
@@ -214,10 +214,10 @@ fn of_part(kept: &Part, cx: &App) -> Div {
                 .font_family(t.mono.clone())
                 .text_size(t.caption)
                 .child(to_select(line.clone()));
-            div().id(("help-log", n)).child(line)
+            div().id(("ask-log", n)).child(line)
         })),
         "" | LOOKED_AT => {
-            part.children(lines.map(|(n, line)| div().id(("help-line", n)).child(body_to_select(line.clone(), cx))))
+            part.children(lines.map(|(n, line)| div().id(("ask-line", n)).child(body_to_select(line.clone(), cx))))
         }
         _ => part.children(lines.map(|(n, line)| bullet(line.clone(), cx).id(("bullet", n)))),
     }

@@ -185,7 +185,7 @@ impl Asked {
     }
 }
 
-pub struct Help {
+pub struct AskScreen {
     live: Entity<Live>,
     watch: Entity<Watch>,
     returned: Entity<Returned>,
@@ -241,7 +241,7 @@ struct Agreed {
     also: SharedString,
 }
 
-impl Help {
+impl AskScreen {
     pub fn new(live: Entity<Live>, link: &Link, cx: &mut Context<Self>) -> Self {
         Self::of(live, link, false, cx)
     }
@@ -544,7 +544,7 @@ impl Help {
 
     fn is_opened(&self, open: Open) -> bool {
         #[cfg(debug_assertions)]
-        if std::env::var_os("SYSMAN_DEV_HELP_OPEN").is_some() {
+        if std::env::var_os("SYSMAN_DEV_ASK_OPEN").is_some() {
             return true;
         }
         self.open.contains(&open)
@@ -635,7 +635,7 @@ impl Help {
         // the input's own button to empty it has no name
         let filled = self.input.as_ref().is_some_and(|i| !i.read(cx).value().is_empty());
         let clear = filled.then(|| {
-            named(Button::new("help-clear"), "Clear the question")
+            named(Button::new("ask-clear"), "Clear the question")
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::X))
@@ -651,7 +651,7 @@ impl Help {
             .pr(rem_px(6.))
             .children(self.adding(false, cx))
             .child(
-                labelled(Button::new("help-ask").small().primary(), "Ask", cx).on_click(cx.listener(
+                labelled(Button::new("ask-submit").small().primary(), "Ask", cx).on_click(cx.listener(
                     |this, _, _, cx| {
                         let text = this.input.as_ref().map(|i| i.read(cx).value());
                         this.ask_words(&text.unwrap_or_default(), cx);
@@ -703,7 +703,7 @@ impl Help {
             .when(last, |d| d.pb(rem_px(8.)))
             .child(speaker(Own::Sysman(MARK as u8), "sysman".into(), at_us, cx))
             .child(reply);
-        div().id(("help-entry", i)).child(you).child(sysman).into_any_element()
+        div().id(("ask-entry", i)).child(you).child(sysman).into_any_element()
     }
 }
 
@@ -745,17 +745,17 @@ pub fn end_talk(cx: &mut App) {
 }
 
 fn pop_out(cx: &App) -> Button {
-    labelled(Button::new("help-pop-out").ghost().small(), "Pop out", cx)
-        .debug_selector(|| "help-pop-out".into())
+    labelled(Button::new("ask-pop-out").ghost().small(), "Pop out", cx)
+        .debug_selector(|| "ask-pop-out".into())
         .icon(Icon::new(IconName::PictureInPicture2))
         .on_click(|_, _, cx| windows::pop_out(cx))
 }
 
-impl Help {
+impl AskScreen {
     fn newest(&self, cx: &Context<Self>) -> Div {
-        let go = button("help-newest", "Newest", cx)
+        let go = button("ask-newest", "Newest", cx)
             .accessibility_label("Go to the newest")
-            .debug_selector(|| "help-newest".into())
+            .debug_selector(|| "ask-newest".into())
             .icon(Icon::new(IconName::ArrowDown))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.page.to_newest();
@@ -774,7 +774,7 @@ impl Help {
     }
 }
 
-impl Render for Help {
+impl Render for AskScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_widgets(window, cx);
         self.prepare(cx);
@@ -789,15 +789,15 @@ impl Render for Help {
         let narrow = stacked(window);
         let mut running = self.running(cx);
         let bar = toolbar(cx)
-            .children(views::switch(Tab::Help, cx))
+            .children(views::switch(Tab::Ask, cx))
             .child(sidebar_button(&left, cx))
             .child(div().flex_1())
             .children(running.take_if(|_| !narrow && !self.alone))
             .child(pop_out(cx))
             .when(started && !left.read(cx).open(), |d| {
                 d.child(
-                    button("help-new", "New question", cx)
-                        .debug_selector(|| "help-new".into())
+                    button("ask-new-question", "New question", cx)
+                        .debug_selector(|| "ask-new-question".into())
                         .icon(Icon::new(IconName::Plus))
                         .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
                 )
@@ -845,7 +845,7 @@ impl Render for Help {
             .child(foot);
         let history = sidebar::showing(&left, cx).then(|| self.history.clone().into_any_element());
         div()
-            .id("help")
+            .id("ask")
             .relative()
             .size_full()
             .flex()
@@ -856,13 +856,13 @@ impl Render for Help {
                 this.focus_field(window, cx);
             }))
             .when(!self.alone, |d| d.child(bar))
-            .children(self.spoken(cx).map(|said| announced("help-announce", said)))
+            .children(self.spoken(cx).map(|said| announced("ask-announce", said)))
             .children(
                 self.connecting
                     .came()
-                    .map(|name| announced("help-announce-assistant", format!("{name} is connected."))),
+                    .map(|name| announced("ask-announce-assistant", format!("{name} is connected."))),
             )
-            .children(self.spoken_files(cx).map(|said| announced("help-announce-files", said)))
+            .children(self.spoken_files(cx).map(|said| announced("ask-announce-files", said)))
             .child(
                 div()
                     .flex_1()

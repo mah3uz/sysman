@@ -49,8 +49,8 @@ impl Bare<'_> {
     }
 
     fn waiting(&mut self) -> Vec<String> {
-        help(&self.shell, self.cx).read_with(self.cx, |help, cx| {
-            let tray = &help.assistant.read(cx).tray;
+        ask_screen(&self.shell, self.cx).read_with(self.cx, |screen, cx| {
+            let tray = &screen.assistant.read(cx).tray;
             tray.entries.iter().map(|e| e.name.clone()).collect()
         })
     }
@@ -139,11 +139,11 @@ fn the_first_page_shows_the_command_and_says_by_itself_when_it_is_connected(cx: 
     assert_eq!(bare.copied(), command());
     bare.set_up();
     assert!(!bare.sees("assistant-steps"));
-    assert!(bare.sees("help-assistant") && bare.said().contains("Claude is connected."));
+    assert!(bare.sees("ask-assistant") && bare.said().contains("Claude is connected."));
     assert!(bare.fake.is_quiet(bare.cx));
     open(question("there is no sound"), bare.cx);
-    assert!(!bare.sees("help-assistant") && !bare.sees("help-answer-assistant"));
-    assert!(bare.sees("help-continue"), "Ask did not look again who is there");
+    assert!(!bare.sees("ask-assistant") && !bare.sees("ask-answer-assistant"));
+    assert!(bare.sees("ask-continue"), "Ask did not look again who is there");
 }
 
 #[gpui::test]
@@ -161,22 +161,22 @@ fn coming_back_to_the_window_looks_once_more_while_the_command_is_shown(cx: &mut
 #[gpui::test]
 fn the_line_that_was_sent_away_stays_away(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
-    assert!(bare.sees("help-assistant"));
-    click("help-assistant-close", bare.cx);
-    assert!(!bare.sees("help-assistant"));
-    let help = help(&bare.shell, bare.cx);
-    help.update(bare.cx, |help, cx| help.start_over(cx));
+    assert!(bare.sees("ask-assistant"));
+    click("ask-assistant-close", bare.cx);
+    assert!(!bare.sees("ask-assistant"));
+    let screen = ask_screen(&bare.shell, bare.cx);
+    screen.update(bare.cx, |screen, cx| screen.start_over(cx));
     wait(bare.cx);
-    assert!(!bare.sees("help-assistant"), "it is back with a new question");
+    assert!(!bare.sees("ask-assistant"), "it is back with a new question");
     open(question("there is no sound"), bare.cx);
-    assert!(bare.sees("help-answer-assistant"), "after an answer it is the way on");
+    assert!(bare.sees("ask-answer-assistant"), "after an answer it is the way on");
 }
 
 #[gpui::test]
 fn who_has_one_ready_sees_no_line(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
     bare.set_up();
-    assert!(!bare.sees("help-assistant"));
+    assert!(!bare.sees("ask-assistant"));
 }
 
 #[gpui::test]
@@ -188,7 +188,7 @@ fn below_an_answer_it_can_be_connected_and_then_continued_with(cx: &mut TestAppC
     bare.connect();
     assert_eq!(bare.copied(), command());
     bare.set_up();
-    assert!(!bare.sees("help-answer-assistant") && bare.sees("help-continue"));
+    assert!(!bare.sees("ask-answer-assistant") && bare.sees("ask-continue"));
 }
 
 #[gpui::test]
@@ -196,7 +196,7 @@ fn what_is_shown_no_more_is_waited_for_no_more(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
     bare.connect();
     assert!(!bare.fake.is_quiet(bare.cx));
-    click("help-assistant-close", bare.cx);
+    click("ask-assistant-close", bare.cx);
     assert!(bare.fake.is_quiet(bare.cx));
     bare.cx.simulate_resize(size(px(1280.), px(1400.)));
     open(question("there is no sound"), bare.cx);
@@ -223,7 +223,7 @@ fn files_wait_for_an_assistant_and_go_with_the_first_message_but_not_into_the_hi
         out.into_inner()
     });
     bare.cx.write_to_clipboard(ClipboardItem::new_image(&image));
-    let field = help(&bare.shell, bare.cx).read_with(bare.cx, |h, _| h.input.clone().unwrap());
+    let field = ask_screen(&bare.shell, bare.cx).read_with(bare.cx, |h, _| h.input.clone().unwrap());
     bare.cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
     bare.cx.simulate_keystrokes("ctrl-v");
     wait(bare.cx);
@@ -239,14 +239,14 @@ fn files_wait_for_an_assistant_and_go_with_the_first_message_but_not_into_the_hi
     bare.set_up();
     assert!(bare.said().contains("waits until you continue with Marlo"));
 
-    let help = help(&bare.shell, bare.cx);
-    help.update(bare.cx, |help, cx| help.ask_words("there is no sound", cx));
+    let screen = ask_screen(&bare.shell, bare.cx);
+    screen.update(bare.cx, |screen, cx| screen.ask_words("there is no sound", cx));
     wait(bare.cx);
     assert_eq!(bare.waiting(), both, "lost with the question");
-    click("help-continue", bare.cx);
+    click("ask-continue", bare.cx);
     assert_eq!(bare.waiting(), both, "they are not shown before they are sent");
     assert_eq!(fs::read_dir(bare.folder.path().join("state")).unwrap().count(), 0);
-    click("help-send-first", bare.cx);
+    click("ask-send-first", bare.cx);
     bare.until_idle();
     let heard = bare.heard();
     assert!(
@@ -271,14 +271,14 @@ fn files_wait_for_an_assistant_and_go_with_the_first_message_but_not_into_the_hi
 #[gpui::test]
 fn the_clip_first_says_who_can_look_at_files(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
-    click("help-add-file", bare.cx);
+    click("ask-add-file", bare.cx);
     assert!(
         !bare.cx.did_prompt_for_paths(),
         "a file is picked that nobody can look at"
     );
     assert!(bare.said().contains("Only an assistant can look at files"));
     assert!(bare.sees("assistant-Claude"));
-    click("help-add-file", bare.cx);
+    click("ask-add-file", bare.cx);
     assert!(bare.cx.did_prompt_for_paths());
 }
 
@@ -286,7 +286,7 @@ fn the_clip_first_says_who_can_look_at_files(cx: &mut TestAppContext) {
 fn the_clip_picks_at_once_where_one_is_ready(cx: &mut TestAppContext) {
     let mut bare = bare(cx);
     bare.set_up();
-    click("help-add-file", bare.cx);
+    click("ask-add-file", bare.cx);
     assert!(bare.cx.did_prompt_for_paths());
 }
 
@@ -300,7 +300,7 @@ fn files_of_a_new_page_follow_to_the_conversation_that_is_opened(cx: &mut TestAp
         .cx
         .update(|_, cx| assistant(cx).read(cx).shown().unwrap().to_owned());
     bare.drop_file("old.log");
-    help(&bare.shell, bare.cx).update(bare.cx, |help, cx| help.start_over(cx));
+    ask_screen(&bare.shell, bare.cx).update(bare.cx, |screen, cx| screen.start_over(cx));
     wait(bare.cx);
     assert!(bare.waiting().is_empty(), "they belong to the other conversation");
     bare.drop_file("new.log");
@@ -347,7 +347,7 @@ fn all_of_it_has_a_name_and_fits_a_small_window(cx: &mut TestAppContext) {
     assert_eq!(nameless(&met(&mut small)), Vec::<String>::new());
     click("assistant-Claude", &mut small);
     draw(&mut small);
-    for selector in ["help-add-file", "assistant-Claude", "assistant-steps"] {
+    for selector in ["ask-add-file", "assistant-Claude", "assistant-steps"] {
         let at = small.debug_bounds(selector).expect(selector);
         assert!(at.right() <= px(380.), "{selector} is cut off: {at:?}");
     }

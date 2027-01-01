@@ -11,7 +11,7 @@ use gpui_kit_assets::IconName;
 
 use crate::data::live::{self, Live};
 use crate::data::prefs::prefs;
-use crate::screens::help::Help;
+use crate::screens::ask::AskScreen;
 use crate::ui::context::Link;
 use crate::ui::shell::{
     self, CONTROL_HEIGHT, Idle, PauseAfter, TITLE_BAR_HEIGHT, Tab, TitlebarDrag, drag_area, navigate, pill,
@@ -42,7 +42,7 @@ fn fits(stored: Option<(f32, f32)>) -> Size<Pixels> {
 }
 
 pub struct AskWindow {
-    help: Entity<Help>,
+    screen: Entity<AskScreen>,
     body: FocusHandle,
     size: Option<Size<Pixels>>,
     idle: Idle,
@@ -56,12 +56,12 @@ impl AskWindow {
         let live = cx.new(|_| Live::default());
         cx.observe(&live, |_, _, cx| cx.notify()).detach();
         read_once(&live, cx);
-        let help = cx.new(|cx| Help::in_own_window(live, link, cx));
-        windows::ask_opened(&help, window, cx);
+        let screen = cx.new(|cx| AskScreen::in_own_window(live, link, cx));
+        windows::ask_opened(&screen, window, cx);
         theme::window_appearance(window.appearance(), cx);
         cx.set_global(shell::AskUnused(false));
         Self {
-            help,
+            screen,
             body: cx.focus_handle(),
             size: None,
             idle: Idle::new(PauseAfter::load().time()),
@@ -99,7 +99,7 @@ impl AskWindow {
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         // the page may have nothing to type in, and the keys still have to arrive
         self.body.focus(window, cx);
-        self.help.update(cx, |help, cx| help.focus_field(window, cx));
+        self.screen.update(cx, |screen, cx| screen.focus_field(window, cx));
     }
 
     fn watch_use(&mut self, cx: &mut Context<Self>) {
@@ -118,8 +118,8 @@ impl AskWindow {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self
-            .help
-            .update(cx, |help, cx| help.lower_history(cx) || help.clear_typed(cx))
+            .screen
+            .update(cx, |screen, cx| screen.lower_history(cx) || screen.clear_typed(cx))
         {
             windows::close(Which::Ask, window, cx);
         }
@@ -127,8 +127,8 @@ impl AskWindow {
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let started = self.help.read(cx).started(cx);
-        let left = self.help.read(cx).sidebar(cx);
+        let started = self.screen.read(cx).started(cx);
+        let left = self.screen.read(cx).sidebar(cx);
         let roomy = window.viewport_size().width >= rem_px(ROOMY).to_pixels(window.rem_size());
         let round = |id: &'static str, icon, name: &'static str| {
             named(pill(Button::new(id).ghost().icon(Icon::new(icon)), t), name)
@@ -144,13 +144,13 @@ impl AskWindow {
             };
             button
                 .debug_selector(|| "ask-new".into())
-                .on_click(cx.listener(|this, _, _, cx| this.help.update(cx, |help, cx| help.start_over(cx))))
+                .on_click(cx.listener(|this, _, _, cx| this.screen.update(cx, |screen, cx| screen.start_over(cx))))
         });
         let controls = title_controls("ask-controls")
             .children(new)
             .child(
                 round("ask-open", IconName::ExternalLink, "Open in sysman").on_click(|_, window, cx| {
-                    navigate(Tab::Help, View::Main, Link::default(), cx);
+                    navigate(Tab::Ask, View::Main, Link::default(), cx);
                     // once sysman shows the talk, this window can go without ending it
                     window.defer(cx, |window, cx| windows::close(Which::Ask, window, cx));
                 }),
@@ -225,7 +225,7 @@ impl Render for AskWindow {
                 }
             }))
             .child(bar)
-            .child(div().flex_1().min_h_0().child(self.help.clone()))
+            .child(div().flex_1().min_h_0().child(self.screen.clone()))
     }
 }
 
