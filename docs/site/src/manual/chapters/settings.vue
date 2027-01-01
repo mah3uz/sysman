@@ -64,6 +64,8 @@ const modules = [
   ['fs', '30 s', 'Free space', 'exclude_fstypes = ["squashfs", "iso9660"]'],
   ['netinfo', '60 s', 'Addresses, routes and name servers', 'exclude = ["lo", "veth"]'],
   ['storage', '60 s', 'Which drives there are, and their state', 'exclude = ["loop", "zram"]'],
+  ['display', '10 s', 'How bright the screen is'],
+  ['platform', '10 s', 'What the whole computer draws, where it can be known'],
   ['power', '60 s', 'Batteries, also of mice and headsets'],
 ]
 

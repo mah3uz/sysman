@@ -552,11 +552,19 @@ means" and "How it is calculated". Panels without a chart have no arrow.
 ### 6.4 Energy
 - With a system battery: cards charge, runtime estimate from `energy_wh / power_w`,
   draw, battery temperature when reported, health from
-  `energy_full / energy_full_design` and cycles; a flow
-  diagram charger → battery → system → top consumers; charge over time.
+  `energy_full / energy_full_design`, cycles and the processor's time asleep
+  (`deep_idle_pct`, with `package_c10_pct` as the second line "Whole processor"); a flow
+  diagram charger → battery → system → top consumers; charge over time. The screen's
+  brightness is a row of Electrical, under Power, so the two small lines read together.
 - Without one: cards CPU POWER (from RAPL; else why not), GPU POWER per
   device and TOTAL MEASURED; the flow diagram from "AC" to CPU/GPU to top consumers (consumer
   share = CPU share, labelled as such); power by component and total over time.
+  Time asleep and brightness are left to Explorer there.
+- Whole computer, last on both pages and only where `/platform/power_w` has a reading or
+  history in the range: watts now with their source in words ("Measured by the computer",
+  "From the battery, while unplugged", "As the firmware reports it") and over time. It is never
+  summed with the parts. Plugged in with only the battery as source, the history stays and
+  "Measured only on battery" stands where the value was.
 - Rail: Accessories (`scope == Device` supplies: mice, headsets); health and
   electrical readings.
 

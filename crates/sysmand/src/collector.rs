@@ -49,6 +49,13 @@ pub const MODULES: &[Spec] = &[
         build: |o, sys| Ok(Box::new(collectors::disk::Disk::new(options(o)?, sys)?)),
     },
     Spec {
+        name: "display",
+        default_interval: 10,
+        snapshot: false,
+        unlogged: &[],
+        build: |o, sys| Ok(Box::new(collectors::display::Display::new(options(o)?, sys))),
+    },
+    Spec {
         name: "fs",
         default_interval: 30,
         snapshot: false,
@@ -96,6 +103,13 @@ pub const MODULES: &[Spec] = &[
         snapshot: true,
         unlogged: &[],
         build: |o, sys| Ok(Box::new(collectors::netinfo::Netinfo::new(options(o)?, sys)?)),
+    },
+    Spec {
+        name: "platform",
+        default_interval: 10,
+        snapshot: false,
+        unlogged: &[],
+        build: |o, sys| Ok(Box::new(collectors::platform::Platform::new(options(o)?, sys))),
     },
     Spec {
         name: "power",
