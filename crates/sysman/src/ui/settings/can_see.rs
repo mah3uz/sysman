@@ -9,11 +9,11 @@ use gpui_base::TestSupportExt as _;
 use super::{POLL, Settings, Tab, Target, group, group_title, revealed};
 use crate::data::live::Conn;
 use crate::ui::theme::{rem_px, theme};
-use crate::ui::widgets::answer::bullet;
+use crate::ui::widgets::answer::bullet_of;
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::mark::status;
 use crate::ui::widgets::state;
-use crate::ui::widgets::text::{caption, caption_said};
+use crate::ui::widgets::text::{body_to_select, caption, caption_said};
 
 mod facts;
 #[cfg(any(test, debug_assertions))]
@@ -123,7 +123,7 @@ impl Settings {
         };
         let mut not = padded(cx).gap(rem_px(4.));
         for text in NOT_KEPT {
-            not = not.child(bullet(text, cx));
+            not = not.child(bullet_of(body_to_select(text, cx), cx));
         }
         vec![
             group_title("What sysman can see", cx).into_any_element(),

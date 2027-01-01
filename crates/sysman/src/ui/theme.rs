@@ -19,6 +19,7 @@ pub mod sizes {
     pub const CARD_VALUE: f32 = 17.;
     pub const PANEL_TITLE: f32 = 15.;
     pub const TABLE: f32 = 14.;
+    pub const READING: f32 = 14.;
     pub const BODY: f32 = 13.;
     pub const CAPTION: f32 = 12.;
     pub const SMALL_CAPTION: f32 = 11.;
@@ -198,7 +199,9 @@ pub struct Theme {
     pub panel_title: Pixels,
     /// Rows of tables and of lists that look like one.
     pub table: Pixels,
-    /// Rows of facts, sidebar items, legends and sentences to be read.
+    /// Conversations and answers, read as whole paragraphs. Code in them is `body`.
+    pub reading: Pixels,
+    /// Rows of facts, sidebar items, legends and short sentences.
     pub body: Pixels,
     /// Explanations, notes and the second line under a name.
     pub caption: Pixels,
@@ -374,6 +377,7 @@ impl Theme {
             card_value: sz(sizes::CARD_VALUE),
             panel_title: sz(sizes::PANEL_TITLE),
             table: sz(sizes::TABLE),
+            reading: sz(sizes::READING),
             body: sz(sizes::BODY),
             caption: sz(sizes::CAPTION),
             small_caption: sz(sizes::SMALL_CAPTION),
@@ -621,6 +625,7 @@ mod tests {
             t.card_label,
             t.small_caption,
             t.page_title,
+            t.reading,
         ]
     }
 

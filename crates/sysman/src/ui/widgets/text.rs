@@ -97,6 +97,12 @@ pub fn body_to_select(text: impl Into<SharedString>, cx: &App) -> Div {
     sentence(cx).child(to_select(text))
 }
 
+/// A paragraph of an answer, in the size of a conversation.
+#[track_caller]
+pub fn reading_to_select(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().text_size(theme(cx).reading).child(to_select(text))
+}
+
 /// [`footnote`] that can be selected.
 #[track_caller]
 pub fn footnote_to_select(text: impl Into<SharedString>, cx: &App) -> Div {

@@ -231,6 +231,7 @@ What is painted has no rems and takes `Theme::scaled`.
 | Card value | `card_value` | 17 semibold |
 | Panel title | `panel_title` | 15 semibold |
 | Table row | `table` | 14 |
+| Conversation in Ask and its answers, whose code is `body` | `reading` | 14 |
 | Row of facts, sidebar item, side panel value, legend | `body` | 13 |
 | Explanation, note, second line under a name | `caption` | 12, secondary |
 | Count, badge | `small_caption` | 11, secondary |
