@@ -11,6 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
@@ -19,7 +20,7 @@ use self::said::{alike, change, date, device, failed, headline, unit};
 use super::said::{parts, phase, time};
 use super::{Boot, colours, lane, phase_colour, second_ticks};
 use crate::data::boot::Recorded;
-use crate::data::boot::compare::{self, Comparison, How, Reading, Said, Start, UnitTime, Which, With};
+use crate::data::boot::compare::{self, Comparison, How, Reading, Said, Start, Unfinished, UnitTime, Which, With};
 use crate::data::changes::{Change, Kind as Changed};
 use crate::data::desktop::Who;
 use crate::screens::processes::Icons;
@@ -43,6 +44,7 @@ use crate::ui::widgets::toolbar::toolbar;
 const FIRST: usize = 6;
 const MOST: usize = 100;
 const LABEL: f32 = 190.;
+const UNFINISHED: usize = 10;
 
 pub(super) type Found = Result<Comparison, String>;
 
@@ -115,6 +117,36 @@ impl Boot {
                 .icon(Icon::new(IconName::ArrowLeftRight))
                 .label(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.compare(with.clone(), window, cx))),
+        )
+    }
+
+    /// Those have no times, so no column of the chart stands for them.
+    pub(super) fn unfinished_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.unfinished.is_empty() {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let starts: Vec<(String, String)> = self
+            .unfinished
+            .iter()
+            .take(UNFINISHED)
+            .map(|u| (u.id.clone(), unfinished_label(u)))
+            .collect();
+        Some(
+            Button::new("boot-compare-unfinished")
+                .small()
+                .flex_shrink_0()
+                .label("Compare with an unfinished start")
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, label) in &starts {
+                        let (with, this) = (With::Start(id.clone()), this.clone());
+                        menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.compare(with.clone(), window, cx)).ok();
+                        }));
+                    }
+                    menu
+                }),
         )
     }
 
@@ -446,6 +478,10 @@ impl Boot {
                 .child(self.listed("compare-devices", lines, FIRST, |n| format!("{n} more"), cx))
         })
     }
+}
+
+fn unfinished_label(u: &Unfinished) -> String {
+    format!("{} · did not finish", said::moment(u.began_us))
 }
 
 fn at(query: String, us: u64) -> Link {

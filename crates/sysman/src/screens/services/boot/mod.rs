@@ -22,7 +22,7 @@ use self::said::{changed, compared, headline, missing, parts, phase, slowest, ti
 use super::frame::{Frame, Framed};
 use super::list::Kind;
 use crate::charts::trend::{clock, nice_ticks};
-use crate::data::boot::compare::With;
+use crate::data::boot::compare::{Unfinished, With};
 use crate::data::boot::{self, PhaseKind, Recorded};
 use crate::data::logs::current_boot_id;
 use crate::ui::context::{Link, Subject};
@@ -92,6 +92,7 @@ type ReadTrend = Result<Vec<Recorded>, String>;
 #[cfg(test)]
 thread_local! {
     static MACHINE: std::cell::RefCell<Option<(ReadBoot, ReadTrend)>> = const { std::cell::RefCell::new(None) };
+    static UNFINISHED: std::cell::RefCell<Vec<Unfinished>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn read_boot() -> ReadBoot {
@@ -114,10 +115,22 @@ fn read_trend() -> ReadTrend {
     boot::read_trend()
 }
 
+fn read_unfinished(finished: &ReadTrend) -> Vec<Unfinished> {
+    let Ok(finished) = finished else { return Vec::new() };
+    #[cfg(test)]
+    return UNFINISHED.with_borrow(|u| {
+        let done = |id: &str| finished.iter().any(|r| r.id == id);
+        u.iter().filter(|u| !done(&u.id)).cloned().collect()
+    });
+    #[cfg(not(test))]
+    boot::compare::read_unfinished(finished)
+}
+
 pub struct Boot {
     frame: Frame<UnitRows>,
     boot: Option<ReadBoot>,
     trend: Option<ReadTrend>,
+    unfinished: Vec<Unfinished>,
     whole: bool,
     /// Unset until it is opened or closed by hand: the height of the window decides.
     trend_open: Option<bool>,
@@ -157,6 +170,7 @@ impl Boot {
             frame: Frame::new(UnitRows::new(kept.filter, kept.selected), cx),
             boot: None,
             trend: None,
+            unfinished: Vec::new(),
             whole: kept.whole,
             trend_open: kept.trend_open,
             this_boot: current_boot_id(),
@@ -187,11 +201,15 @@ impl Boot {
             this.update(cx, |this, cx| this.show(boot, cx)).ok();
         })
         .detach();
-        let trend = cx.background_executor().spawn(async { read_trend() });
+        let trend = cx.background_executor().spawn(async {
+            let trend = read_trend();
+            let unfinished = read_unfinished(&trend);
+            (trend, unfinished)
+        });
         cx.spawn(async move |this, cx| {
-            let trend = trend.await;
+            let (trend, unfinished) = trend.await;
             this.update(cx, |this, cx| {
-                this.trend = Some(trend);
+                (this.trend, this.unfinished) = (Some(trend), unfinished);
                 cx.notify();
             })
             .ok();
@@ -404,6 +422,7 @@ impl Boot {
         let this = cx.entity().downgrade();
         let boots = self.trend.as_ref().and_then(|t| t.as_deref().ok()).unwrap_or_default();
         let compare = self.compare_button(cx);
+        let unfinished = self.unfinished_button(cx);
         let chart = (open && boots.len() > 1).then(|| self.starts(boots, room, cx));
         let said = trend(self.trend.as_ref());
         hairline_top(
@@ -435,6 +454,7 @@ impl Boot {
                             true => d.min_w(rem_px(180.)),
                             false => d.min_w_0().truncate(),
                         }))
+                        .children(unfinished)
                         .children(compare),
                 )
                 .children(chart),

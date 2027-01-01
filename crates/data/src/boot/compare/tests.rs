@@ -336,3 +336,24 @@ fn a_kernel_warning_is_one_message_without_its_registers() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said.iter().any(|s| s.starts_with("WARNING")) && said.contains(&"nvme0: controller is down"));
 }
+
+#[test]
+fn a_start_that_never_finished_can_be_picked() {
+    let start = |id: &str, first_us| journal::reader::Boot {
+        id: id.into(),
+        first_us,
+        last_us: first_us + SECOND,
+    };
+    let starts = [start("cleared", 1), start("done", 2), start("cut", 3), start("now", 4)];
+    let mut done = Made::usual(THEN, LINUX).side().timed.unwrap();
+    done.id = "done".into();
+    let found = unfinished(&starts, &[done], "now");
+    assert_eq!(
+        found,
+        [Unfinished {
+            id: "cut".into(),
+            began_us: 3
+        }],
+        "not the running one, a finished one, or the oldest, whose lines may be gone"
+    );
+}

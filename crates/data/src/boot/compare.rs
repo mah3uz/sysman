@@ -21,7 +21,7 @@ use crate::changes::{Change, Changes, Kind, Role, Thing, When};
 use crate::startup::clean;
 use crate::units::log::{START_FAILED, STARTED, STARTING, why};
 
-pub use read::{Reading, With, before, failed_at_start, with};
+pub use read::{Reading, Unfinished, With, before, failed_at_start, read_unfinished, unfinished, with};
 
 const SECOND: u64 = 1_000_000;
 pub const WITHIN_US: u64 = 10 * 60 * SECOND;
