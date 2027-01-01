@@ -49,6 +49,13 @@ pub const MODULES: &[Spec] = &[
         build: |o, sys| Ok(Box::new(collectors::disk::Disk::new(options(o)?, sys)?)),
     },
     Spec {
+        name: "display",
+        default_interval: 10,
+        snapshot: false,
+        unlogged: &[],
+        build: |o, sys| Ok(Box::new(collectors::display::Display::new(options(o)?, sys))),
+    },
+    Spec {
         name: "fs",
         default_interval: 30,
         snapshot: false,

@@ -1,6 +1,7 @@
 pub mod cgroups;
 pub mod cpu;
 pub mod disk;
+pub mod display;
 pub mod fs;
 pub mod gpu;
 pub mod helper;

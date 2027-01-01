@@ -64,7 +64,20 @@ impl Rapl {
     }
 }
 
+#[derive(Default)]
+struct Residency(Option<(u64, Instant)>);
+
+impl Residency {
+    fn step(&mut self, us: Option<u64>, now: Instant) -> Option<f64> {
+        let (old, t) = std::mem::replace(&mut self.0, us.map(|v| (v, now)))?;
+        let elapsed = now.duration_since(t).as_secs_f64();
+        let pct = 100.0 * us?.checked_sub(old)? as f64 / (elapsed * 1e6);
+        (0.0..=100.0).contains(&pct).then_some(pct)
+    }
+}
+
 pub struct Cpu {
+    residency: Residency,
     sys: Sys,
     per_core: bool,
     frequency: bool,
@@ -90,6 +103,7 @@ impl Cpu {
             temp_signature,
             rapl,
             helper_rapl: None,
+            residency: Residency::default(),
         })
     }
 
@@ -212,6 +226,10 @@ impl Collector for Cpu {
     }
 
     fn sample(&mut self) -> Result<Option<Value>> {
+        let idle = self
+            .sys
+            .read_opt("/sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us");
+        let package_c10_pct = self.residency.step(idle.and_then(|s| s.parse().ok()), Instant::now());
         let power_w = match self.rapl.as_mut() {
             Some(r) => r.watts(&self.sys, Instant::now()),
             None => self.helper_watts(),
@@ -274,6 +292,7 @@ impl Collector for Cpu {
             temp_c,
             temps_c,
             power_w,
+            package_c10_pct,
         };
         Ok(Some(serde_json::to_value(out)?))
     }
@@ -852,6 +871,27 @@ mod tests {
     fn unknown_option_is_rejected() {
         let t: toml::Table = "per_cpu = true".parse().unwrap();
         assert!(crate::collector::options::<Options>(t).is_err());
+    }
+
+    #[test]
+    fn cpuidle_file_feeds_the_cpu_sample() {
+        let f = Fixture::new().file("sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us", "1000");
+        let (_, v) = sample_twice(&f, &stat(IDLE_THEN_BUSY.0, &[]), &stat(IDLE_THEN_BUSY.1, &[]));
+        assert_eq!(v["package_c10_pct"], 0.0);
+    }
+
+    #[test]
+    fn residency_uses_elapsed_time_and_restarts_after_gaps_or_resets() {
+        let mut r = Residency::default();
+        let start = Instant::now();
+        let at = |s| start + std::time::Duration::from_secs(s);
+        assert_eq!(r.step(Some(100), start), None);
+        assert_eq!(r.step(Some(500100), at(2)), Some(25.0));
+        assert_eq!(r.step(Some(0), at(3)), None);
+        assert_eq!(r.step(Some(2000000), at(4)), None);
+        assert_eq!(r.step(None, at(5)), None);
+        assert_eq!(r.step(Some(3000000), at(6)), None);
+        assert_eq!(r.step(Some(3000000), at(7)), Some(0.0));
     }
 
     #[test]

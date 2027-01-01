@@ -2440,7 +2440,7 @@ impl Hardware {
         else {
             return Page::default();
         };
-        let now = sample.and_then(|x| x.power.as_ref()?.get(name));
+        let now = sample.and_then(|x| x.power.as_ref()?.supplies.get(name));
         let charge = now
             .and_then(|n| n.capacity)
             .map(|c| c as f64)

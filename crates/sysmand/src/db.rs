@@ -768,6 +768,33 @@ mod tests {
     }
 
     #[test]
+    fn laptop_metrics_are_independent_history_series() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = open(&dir);
+        let mut record = sample(120, 40.0);
+        record["cpu"] = json!({"package_c10_pct": 25.0});
+        record["power"] = json!({"BAT1": {"power_w": 10.5}, "platform_w": 11.0});
+        record["display"] = json!({"brightness_pct": 35.0});
+        db.write(&record).unwrap();
+        for (path, expected) in [
+            ("/cpu/package_c10_pct", 25.0),
+            ("/power/BAT1/power_w", 10.5),
+            ("/power/platform_w", 11.0),
+            ("/display/brightness_pct", 35.0),
+        ] {
+            let value: f64 = db
+                .conn
+                .query_row(
+                    "SELECT value FROM points JOIN series ON series.id = points.series_id WHERE path = ?1",
+                    [path],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(value, expected);
+        }
+    }
+
+    #[test]
     fn minute_rollup_is_written_when_the_minute_closes() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = open(&dir);
