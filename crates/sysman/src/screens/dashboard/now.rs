@@ -165,6 +165,8 @@ mod tests {
             severity: Severity::Warning,
             text: format!("/mnt/a-disk-with-a-rather-long-name-{i}: full in about 9 days at this rate"),
             target: Target::Mount("/".into()),
+            keys: Vec::new(),
+            state: None,
         };
         Now {
             items: (0..n).map(item).collect(),
@@ -172,6 +174,7 @@ mod tests {
                 subject: Subject::Disks,
                 unread: None,
             }],
+            ..Default::default()
         }
     }
 

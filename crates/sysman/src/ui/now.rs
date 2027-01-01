@@ -101,6 +101,8 @@ mod tests {
             severity: Severity::Warning,
             text: String::new(),
             target,
+            keys: Vec::new(),
+            state: None,
         };
         let times = Target::Times {
             from_us: 1,

@@ -15,12 +15,13 @@ use schema::series::escape;
 
 use super::changes::run_within;
 use super::desktop::{Behind, Program, Who};
+use super::dismissed::{Dismissed, Until, failed_unit_key, finding_key};
 use super::events::{self, Event, Kind as EventKind};
 use super::history::{Bucket, History, bucket_width, db_path};
 use super::insights::{self, Severity};
 use super::logs;
 use super::pressure::Band;
-use super::units::{self, Listed};
+use super::units::{self, Id, Listed};
 
 const DAY_S: f64 = 86400.;
 const JOURNAL_WINDOW_S: u64 = 86400;
@@ -95,9 +96,48 @@ pub struct Item {
     pub severity: Severity,
     pub text: String,
     pub target: Target,
+    /// What dismissing it has to cover.
+    pub keys: Vec<String>,
+    /// Of what lasts, how it is now; `None` for what happened.
+    pub state: Option<String>,
 }
 
 impl Item {
+    fn new(kind: Kind, severity: Severity, text: String, target: Target, keys: Vec<String>) -> Self {
+        Self {
+            kind,
+            severity,
+            text,
+            target,
+            keys,
+            state: None,
+        }
+    }
+
+    fn lasting(self, state: &str) -> Self {
+        Self {
+            state: Some(state.into()),
+            ..self
+        }
+    }
+
+    pub fn dismiss(&self, read_us: u64, forever: bool, dismissed: &mut Dismissed) {
+        for key in &self.keys {
+            let until = match &self.state {
+                _ if forever => Until::Never,
+                Some(state) => Until::Changed(state.clone()),
+                None => Until::After(read_us),
+            };
+            dismissed.set(key.clone(), until);
+        }
+    }
+
+    pub fn restore(&self, dismissed: &mut Dismissed) {
+        for key in &self.keys {
+            dismissed.restore(key);
+        }
+    }
+
     /// Whose card stands beside its words.
     pub fn who(&self) -> Option<Who<'_>> {
         match &self.target {
@@ -180,7 +220,12 @@ pub struct Check {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Now {
     pub items: Vec<Item>,
+    /// What would be among the items had the user not dismissed it.
+    pub dismissed: Vec<Item>,
     pub checked: Vec<Check>,
+    pub read_us: u64,
+    /// Dismissals of what was seen to be over.
+    pub over: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,45 +272,63 @@ pub struct Inputs {
     pub disks: Result<Disks, String>,
     pub restart: Result<Option<Vec<String>>, String>,
     pub clock: Result<Clock, String>,
+    /// When each failed unit failed, where that could be read.
+    pub failed_at: BTreeMap<Id, u64>,
+    pub dismissed: Dismissed,
 }
 
 pub fn assess(inputs: Inputs) -> Now {
-    let mut out = Now::default();
-    units_items(&mut out, Subject::SystemUnits, inputs.system_units);
-    units_items(&mut out, Subject::UserUnits, inputs.user_units);
-    alert_items(&mut out, inputs.alerts);
-    pressure_items(&mut out, inputs.pressure, inputs.now);
-    journal_items(&mut out, inputs.journal);
-    disk_items(&mut out, inputs.disks, inputs.now);
+    let mut out = Now {
+        read_us: (inputs.now * 1e6) as u64,
+        ..Now::default()
+    };
+    let dismissed = &inputs.dismissed;
+    for (subject, units) in [
+        (Subject::SystemUnits, inputs.system_units),
+        (Subject::UserUnits, inputs.user_units),
+    ] {
+        units_items(&mut out, subject, units, &inputs.failed_at, dismissed);
+    }
+    alert_items(&mut out, inputs.alerts, dismissed);
+    pressure_items(&mut out, inputs.pressure, inputs.now, dismissed);
+    journal_items(&mut out, inputs.journal, dismissed);
+    disk_items(&mut out, inputs.disks, inputs.now, dismissed);
     let restart = inputs.restart.map(|needed| {
-        if let Some(packages) = needed {
-            let what = if packages.is_empty() {
-                "an update".into()
-            } else {
-                format!("updating {}", listed(&packages))
-            };
-            let text = format!("A restart is needed to finish {what}");
-            out.item(Kind::Restart, Severity::Advisory, text, Target::None);
-        }
+        let key = "restart/";
+        let Some(mut packages) = needed else {
+            return out.over(key, dismissed);
+        };
+        packages.sort();
+        let what = if packages.is_empty() {
+            "an update".into()
+        } else {
+            format!("updating {}", listed(&packages))
+        };
+        let text = format!("A restart is needed to finish {what}");
+        let state = packages.join(", ");
+        let item = Item::new(Kind::Restart, Severity::Advisory, text, Target::None, vec![key.into()]);
+        out.put(dismissed.hides_state(key, &state), item.lasting(&state));
     });
     out.check(Subject::Restart, restart.err());
     let clock = inputs.clock.and_then(|c| {
-        if !c.synced {
+        let key = "clock/";
+        if c.synced {
+            out.over(key, dismissed);
+        } else {
             // timedated knows only the services listed for it, so this is not proof that none runs
             if !c.ntp {
                 return Err("timedatectl reports no time service turned on".into());
             }
-            out.item(
-                Kind::Clock,
-                Severity::Warning,
-                "The clock is not synchronised".into(),
-                Target::None,
-            );
+            let text = "The clock is not synchronised".into();
+            let state = "unsynchronised";
+            let item = Item::new(Kind::Clock, Severity::Warning, text, Target::None, vec![key.into()]);
+            out.put(dismissed.hides_state(key, state), item.lasting(state));
         }
         Ok(())
     });
     out.check(Subject::Clock, clock.err());
     out.items.sort_by_key(|i| i.severity);
+    out.dismissed.sort_by_key(|i| i.severity);
     out
 }
 
@@ -293,13 +356,19 @@ impl Now {
         self.checked.iter().filter_map(line).collect()
     }
 
-    fn item(&mut self, kind: Kind, severity: Severity, text: String, target: Target) {
-        self.items.push(Item {
-            kind,
-            severity,
-            text,
-            target,
-        });
+    fn put(&mut self, dismissed: bool, item: Item) {
+        let list = if dismissed {
+            &mut self.dismissed
+        } else {
+            &mut self.items
+        };
+        list.push(item);
+    }
+
+    fn over(&mut self, key: &str, dismissed: &Dismissed) {
+        if dismissed.is_over(key) {
+            self.over.push(key.into());
+        }
     }
 
     fn check(&mut self, subject: Subject, unread: Option<String>) {
@@ -338,26 +407,43 @@ fn listed(names: &[String]) -> String {
     format!("{}{more}", shown.join(", "))
 }
 
-fn units_items(out: &mut Now, subject: Subject, units: Result<Vec<Listed>, String>) {
+fn keys(findings: &[&Finding]) -> Vec<String> {
+    let mut keys: Vec<String> = findings.iter().map(|f| finding_key(f)).collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn units_items(
+    out: &mut Now,
+    subject: Subject,
+    units: Result<Vec<Listed>, String>,
+    failed_at: &BTreeMap<Id, u64>,
+    dismissed: &Dismissed,
+) {
     let user = subject == Subject::UserUnits;
     let read = units.map(|units| {
         for u in units.iter().filter(|u| u.active == "failed") {
             let of = if user { " (user)" } else { "" };
-            out.item(
-                Kind::FailedUnit,
-                Severity::Warning,
-                format!("{}{of} has failed", clean(&u.name)),
-                Target::Unit {
-                    name: u.name.clone(),
-                    user,
-                },
+            let id = Id {
+                name: u.name.clone(),
+                user,
+            };
+            let key = failed_unit_key(&u.name);
+            // without its time only a dismissal for good can be meant
+            let hidden = dismissed.hides_event(&key, failed_at.get(&id).copied().unwrap_or(u64::MAX));
+            let text = format!("{}{of} has failed", clean(&u.name));
+            let target = Target::Unit { name: id.name, user };
+            out.put(
+                hidden,
+                Item::new(Kind::FailedUnit, Severity::Warning, text, target, vec![key]),
             );
         }
     });
     out.check(subject, read.err());
 }
 
-fn alert_items(out: &mut Now, alerts: Result<Alerts, String>) {
+fn alert_items(out: &mut Now, alerts: Result<Alerts, String>, dismissed: &Dismissed) {
     let unread = match alerts {
         Ok(alerts) => {
             for e in alerts.active {
@@ -366,7 +452,17 @@ fn alert_items(out: &mut Now, alerts: Result<Alerts, String>) {
                 } else {
                     Severity::Warning
                 };
-                out.item(Kind::Alert, severity, clean(&e.summary), Target::Alert(e));
+                let of = e
+                    .alert
+                    .as_ref()
+                    .map_or_else(String::new, |a| format!("{}/{}", a.rule, a.entity));
+                let key = format!("alert/{of}");
+                let hidden = dismissed.hides_event(&key, e.t_us());
+                let text = clean(&e.summary);
+                out.put(
+                    hidden,
+                    Item::new(Kind::Alert, severity, text, Target::Alert(e), vec![key]),
+                );
             }
             (!alerts.recording).then(|| "sysmand has recorded nothing for 5 minutes; alerts may be out of date".into())
         }
@@ -375,14 +471,17 @@ fn alert_items(out: &mut Now, alerts: Result<Alerts, String>) {
     out.check(Subject::Alerts, unread);
 }
 
-fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64) {
+fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64, dismissed: &Dismissed) {
     let unread = pressure.and_then(|buckets| {
         let width = bucket_width(now as i64 - PRESSURE_RECENT_S, now as i64 + 1, PRESSURE_BUCKETS) as f64;
-        let spells: Vec<_> = insights::pressure_events(&buckets, width)
+        let key = "memory-pressure/";
+        let (old, new): (Vec<_>, Vec<_>) = insights::pressure_events(&buckets, width)
             .into_iter()
             .filter(|e| e.end >= now - PRESSURE_RECENT_S as f64)
             .filter(|e| e.band == Band::Critical || e.end - e.start >= PRESSURE_LASTS_S)
-            .collect();
+            .partition(|e| dismissed.hides_event(key, ((e.end - width) * 1e6) as u64));
+        let hidden = new.is_empty();
+        let spells = if hidden { old } else { new };
         if let Some(latest) = spells.last() {
             let (severity, band) = if spells.iter().any(|e| e.band == Band::Critical) {
                 (Severity::Critical, Band::Critical)
@@ -397,7 +496,8 @@ fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64
             };
             let band = insights::band_label(band);
             let text = format!("Memory pressure reached {band} {when}");
-            out.item(Kind::MemoryPressure, severity, text, Target::None);
+            let item = Item::new(Kind::MemoryPressure, severity, text, Target::None, vec![key.into()]);
+            out.put(hidden, item);
         }
         let recent = buckets
             .last()
@@ -409,7 +509,7 @@ fn pressure_items(out: &mut Now, pressure: Result<Vec<Bucket>, String>, now: f64
     out.check(Subject::Pressure, unread.err());
 }
 
-fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
+fn journal_items(out: &mut Now, journal: Result<JournalRead, String>, dismissed: &Dismissed) {
     let read = match journal {
         Ok(read) => read,
         Err(e) => {
@@ -420,79 +520,88 @@ fn journal_items(out: &mut Now, journal: Result<JournalRead, String>) {
         }
     };
     let at_least = if read.cut { "At least " } else { "" };
+    let sign_ins = format!("{}/", FindingKind::FailedSignIns.key());
     let mut detector = Detector::new();
-    let (mut wrong, mut first, mut last) = (0u64, u64::MAX, 0);
+    // the shown and the dismissed: how many, the first, the last
+    let mut wrong = [(0u64, u64::MAX, 0); 2];
     for (i, e) in read.entries.iter().enumerate() {
         detector.push(i, e);
         if let Some(a) = auth_event(e).filter(|a| a.trusted && a.wrong_password()) {
-            wrong += u64::from(a.count);
-            (first, last) = (first.min(e.t_us), last.max(e.t_us));
+            let (count, first, last) = &mut wrong[usize::from(dismissed.hides_event(&sign_ins, e.t_us))];
+            *count += u64::from(a.count);
+            (*first, *last) = ((*first).min(e.t_us), (*last).max(e.t_us));
         }
     }
     let findings = detector.finish(None);
+    let split = |kind: FindingKind| {
+        let (old, new): (Vec<&Finding>, Vec<&Finding>) = findings
+            .iter()
+            .filter(|f| f.kind == kind)
+            .partition(|f| dismissed.hides_event(&finding_key(f), f.last_us));
+        [(false, new), (true, old)]
+    };
     // The detector has already folded the kernel's, systemd's and systemd-oomd's reports of one kill into one.
-    let kills: Vec<_> = findings.iter().filter(|f| f.kind == FindingKind::OomKill).collect();
-    if let (Some(from), Some(to)) = (kills.first(), kills.iter().map(|f| f.last_us).max()) {
-        let names = names(kills.iter().map(|f| {
-            let name = f.data.get("comm").or_else(|| f.data.get("unit"));
-            name.map_or("a process", String::as_str)
-        }));
-        let count = match kills.len() {
-            1 if !read.cut => "A program was".into(),
-            1 => "At least 1 program was".into(),
-            n => format!("{at_least}{n} programs were"),
-        };
-        out.item(
-            Kind::MemoryKills,
-            Severity::Warning,
-            format!(
+    for (hidden, kills) in split(FindingKind::OomKill) {
+        if let (Some(from), Some(to)) = (kills.first(), kills.iter().map(|f| f.last_us).max()) {
+            let names = names(kills.iter().map(|f| {
+                let name = f.data.get("comm").or_else(|| f.data.get("unit"));
+                name.map_or("a process", String::as_str)
+            }));
+            let count = match kills.len() {
+                1 if !read.cut => "A program was".into(),
+                1 => "At least 1 program was".into(),
+                n => format!("{at_least}{n} programs were"),
+            };
+            let text = format!(
                 "{count} killed for lack of memory in the last 24 hours: {}",
                 listed(&names)
-            ),
-            Target::Times {
+            );
+            let target = Target::Times {
                 from_us: from.first_us,
                 to_us: to,
                 behind: behind(&kills),
-            },
-        );
+            };
+            let item = Item::new(Kind::MemoryKills, Severity::Warning, text, target, keys(&kills));
+            out.put(hidden, item);
+        }
     }
-    let crashes: Vec<_> = findings.iter().filter(|f| f.kind == FindingKind::Crash).collect();
-    if let (Some(from), Some(to)) = (crashes.first(), crashes.iter().map(|f| f.last_us).max()) {
-        let names = names(
-            crashes
-                .iter()
-                .map(|f| f.data.get("comm").map_or("a process", String::as_str)),
-        );
-        let count = match crashes.len() {
-            1 => format!("{at_least}1 crash"),
-            n => format!("{at_least}{n} crashes"),
-        };
-        out.item(
-            Kind::Crashes,
-            Severity::Warning,
-            format!("{count} in the last 24 hours: {}", listed(&names)),
-            Target::Times {
+    for (hidden, crashes) in split(FindingKind::Crash) {
+        if let (Some(from), Some(to)) = (crashes.first(), crashes.iter().map(|f| f.last_us).max()) {
+            let names = names(
+                crashes
+                    .iter()
+                    .map(|f| f.data.get("comm").map_or("a process", String::as_str)),
+            );
+            let count = match crashes.len() {
+                1 => format!("{at_least}1 crash"),
+                n => format!("{at_least}{n} crashes"),
+            };
+            let text = format!("{count} in the last 24 hours: {}", listed(&names));
+            let target = Target::Times {
                 from_us: from.first_us,
                 to_us: to,
                 behind: behind(&crashes),
-            },
-        );
+            };
+            let item = Item::new(Kind::Crashes, Severity::Warning, text, target, keys(&crashes));
+            out.put(hidden, item);
+        }
     }
-    if wrong > 0 {
-        let count = match wrong {
-            1 => format!("{at_least}1 failed sign-in"),
-            n => format!("{at_least}{n} failed sign-ins"),
-        };
-        out.item(
-            Kind::FailedSignIns,
-            Severity::Advisory,
-            format!("{count} with a wrong password in the last 24 hours"),
-            Target::Times {
+    for (hidden, (wrong, first, last)) in [false, true].into_iter().zip(wrong) {
+        if wrong > 0 {
+            let count = match wrong {
+                1 => format!("{at_least}1 failed sign-in"),
+                n => format!("{at_least}{n} failed sign-ins"),
+            };
+            let text = format!("{count} with a wrong password in the last 24 hours");
+            let target = Target::Times {
                 from_us: first,
                 to_us: last,
                 behind: None,
-            },
-        );
+            };
+            let keys = vec![sign_ins.clone()];
+            let item = Item::new(Kind::FailedSignIns, Severity::Advisory, text, target, keys);
+            out.put(hidden, item);
+        }
     }
     let partial = if read.own_only {
         Some("Only your own journal can be read")
@@ -562,7 +671,7 @@ pub fn full_in(days: f64) -> String {
     }
 }
 
-fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
+fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64, dismissed: &Dismissed) {
     let unread = match disks {
         Ok(disks) => {
             let mut unknown = Vec::new();
@@ -572,20 +681,21 @@ fn disk_items(out: &mut Now, disks: Result<Disks, String>, now: f64) {
                 unknown.push("No writable fixed disk to watch".to_string());
             }
             for v in &disks.volumes {
+                let key = format!("disk/{}", v.mount);
                 match days_until_full(v, now) {
                     Ok(Some(days)) => {
-                        out.item(
-                            Kind::DiskFilling,
-                            if days <= 2. {
-                                Severity::Critical
-                            } else {
-                                Severity::Warning
-                            },
-                            format!("{}: full in {} at this rate", clean(&v.mount), full_in(days)),
-                            Target::Mount(v.mount.clone()),
-                        );
+                        let (severity, state) = if days <= 2. {
+                            (Severity::Critical, "critical")
+                        } else {
+                            (Severity::Warning, "warning")
+                        };
+                        let text = format!("{}: full in {} at this rate", clean(&v.mount), full_in(days));
+                        let target = Target::Mount(v.mount.clone());
+                        let hidden = dismissed.hides_state(&key, state);
+                        let item = Item::new(Kind::DiskFilling, severity, text, target, vec![key]);
+                        out.put(hidden, item.lasting(state));
                     }
-                    Ok(None) => {}
+                    Ok(None) => out.over(&key, dismissed),
                     Err(why) => unknown.push(format!("{}: {why}", clean(&v.mount))),
                 }
             }
@@ -801,11 +911,16 @@ pub fn load() -> Now {
     };
     let failed = |e: anyhow::Error| format!("History unavailable: {e}");
     let system_units = units::connect(false).and_then(|m| m.list_units());
-    assess(Inputs {
+    let user_units = units::connect(true).and_then(|m| m.list_units());
+    let mut failed_at = failed_times(false, &system_units);
+    failed_at.extend(failed_times(true, &user_units));
+    let read = assess(Inputs {
         now,
         clock: load_clock(&system_units),
         system_units,
-        user_units: units::connect(true).and_then(|m| m.list_units()),
+        user_units,
+        failed_at,
+        dismissed: Dismissed::load(),
         alerts: history
             .as_ref()
             .map_err(Clone::clone)
@@ -820,7 +935,38 @@ pub fn load() -> Now {
             .map_err(Clone::clone)
             .and_then(|h| load_disks(h, now as i64)),
         restart: restart_needed(Path::new("/")),
-    })
+    });
+    if !read.over.is_empty() {
+        Dismissed::change(read.read_us, |dismissed| {
+            // another window may have said never in the meantime
+            for key in &read.over {
+                if dismissed.is_over(key) {
+                    dismissed.restore(key);
+                }
+            }
+        });
+    }
+    read
+}
+
+fn failed_times(user: bool, units: &Result<Vec<Listed>, String>) -> BTreeMap<Id, u64> {
+    let failed: Vec<&Listed> = units.iter().flatten().filter(|u| u.active == "failed").collect();
+    if failed.is_empty() {
+        return BTreeMap::new();
+    }
+    let Ok(manager) = units::connect(user) else {
+        return BTreeMap::new();
+    };
+    let at = |u: &Listed| {
+        let props = manager.properties(&u.name).ok()?;
+        let us = units::get::<u64>(&props, "InactiveEnterTimestamp").filter(|us| *us > 0)?;
+        let id = Id {
+            name: u.name.clone(),
+            user,
+        };
+        Some((id, us))
+    };
+    failed.into_iter().filter_map(at).collect()
 }
 
 fn points(h: &History, path: &str, from: i64, to: i64, buckets: u32) -> anyhow::Result<Vec<(f64, f64)>> {

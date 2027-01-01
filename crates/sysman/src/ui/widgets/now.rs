@@ -143,6 +143,8 @@ mod tests {
                     name: name.to_owned(),
                     user: false,
                 },
+                keys: Vec::new(),
+                state: None,
             })
         };
         let (view, cx) = cx.add_window_view(|_, _| of("docker.service"));
