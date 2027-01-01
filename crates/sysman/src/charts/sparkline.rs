@@ -7,11 +7,12 @@ use gpui::{
 
 use crate::charts::trend::{dot, monotone, runs};
 use crate::data::history::Bucket;
+use crate::ui::theme::sizes::{SMALL_CAPTION, line};
 use crate::ui::theme::theme;
 
-pub const HEIGHT: Pixels = px(60.);
+const HEIGHT: f32 = TOP + 40.;
 /// Room above the line for the caption.
-const TOP: Pixels = px(20.);
+const TOP: f32 = line(SMALL_CAPTION) + 6.;
 
 /// Everything the built strokes depend on besides the data, which is compared by identity.
 type Key = ((f64, f64), f64, f64, Option<f64>, bool, Option<f64>, Bounds<Pixels>);
@@ -37,7 +38,7 @@ pub struct Sparkline {
     fit: bool,
     dot_at: Option<f64>,
     /// Height, and the room above the line for the caption.
-    size: (Pixels, Pixels),
+    compact: Option<Pixels>,
 }
 
 impl Sparkline {
@@ -61,7 +62,7 @@ impl Sparkline {
             caption: None,
             fit: false,
             dot_at: None,
-            size: (HEIGHT, TOP),
+            compact: None,
         }
     }
 
@@ -78,7 +79,7 @@ impl Sparkline {
 
     /// A strip `height` tall with no caption room, for a table row.
     pub fn compact(mut self, height: Pixels) -> Self {
-        self.size = (height, px(0.));
+        self.compact = Some(height);
         self
     }
 
@@ -113,12 +114,13 @@ impl Sparkline {
 
     fn paint(&self, bounds: Bounds<Pixels>, cache: &Entity<Option<Built>>, window: &mut Window, cx: &mut App) {
         let key = self.key(bounds);
+        let above = self.compact.map_or(theme(cx).scaled(TOP), |_| px(0.));
         cache.update(cx, |built, _| {
             if built
                 .as_ref()
                 .is_none_or(|b| b.key != key || !Rc::ptr_eq(&b.data, &self.data))
             {
-                *built = Some(self.build(bounds));
+                *built = Some(self.build(bounds, above));
             }
             let built = built.as_ref().expect("built above");
             for path in &built.paths {
@@ -130,7 +132,7 @@ impl Sparkline {
         });
     }
 
-    fn build(&self, bounds: Bounds<Pixels>) -> Built {
+    fn build(&self, bounds: Bounds<Pixels>, above: Pixels) -> Built {
         let (from, to) = self.span;
         let visible: Vec<&Bucket> = self
             .data
@@ -151,7 +153,7 @@ impl Sparkline {
         let (left, width) = (f32::from(bounds.left()), f32::from(bounds.size.width) - 4.);
         let (bottom, height) = (
             f32::from(bounds.bottom()) - 3.,
-            f32::from(bounds.size.height - self.size.1) - 4.,
+            f32::from(bounds.size.height - above) - 4.,
         );
         let at = |b: &Bucket| {
             let t = (b.t as f64 + self.width_s / 2.).min(to);
@@ -217,18 +219,18 @@ impl RenderOnce for Sparkline {
             .caption
             .clone()
             .or_else(|| self.fixed.as_ref().map(|(_, label)| format!("Axis max {label}").into()));
-        let (size, color, numbers) = (t.small_caption, t.text_tertiary, t.numbers.clone());
+        let (color, numbers) = (t.text_tertiary, t.numbers.clone());
         div()
             .relative()
             .w_full()
-            .h(self.size.0)
+            .h(self.compact.unwrap_or(t.scaled(HEIGHT)))
             .when_some(caption, |d, caption| {
                 d.child(
                     div()
                         .absolute()
                         .top_0()
                         .right_0()
-                        .text_size(size)
+                        .text_size(t.small_caption)
                         .text_color(color)
                         .font_features(numbers)
                         .child(caption),

@@ -14,6 +14,7 @@ use crate::data::checks::{self as data, Check, How, Ignored, Kind, State};
 use crate::data::logs::now_us;
 use crate::ui::context::Link;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::chip::{chip, words};
@@ -28,8 +29,8 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::text::{body, caption, footnote};
 use crate::ui::widgets::toolbar::status_bar;
 
-const LABELS: (f32, f32) = (70., 132.);
-const LETTER: f32 = 8.;
+const LABELS: (f32, f32) = (5.5 * BODY, 10.25 * BODY);
+const LETTER: f32 = 0.6 * BODY;
 const EVIDENCE: usize = 16;
 
 /// How a row is told: an ignored one keeps its state but is no longer counted with it.

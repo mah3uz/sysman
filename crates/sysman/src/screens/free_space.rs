@@ -31,6 +31,7 @@ use crate::screens::disk_map::{modified_text, now_s};
 use crate::screens::processes::Icons;
 use crate::ui::looks::Looks as _;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::{self, BODY, CAPTION};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::{card, no_app_icon, room};
@@ -48,7 +49,7 @@ use crate::ui::widgets::{hairline_bottom, inspector, layout};
 const DETAILS: Widths = Widths::new(384., 320., 600.);
 const MINUTE: Duration = Duration::from_secs(60);
 const OVERDRAW: f32 = 400.;
-const ROW: f32 = 40.;
+const ROW: f32 = sizes::line(BODY) + sizes::line(CAPTION) + 7.;
 const TICK: f32 = 16.;
 const HOW: f32 = 222.;
 const HOW_NARROW: f32 = 200.;
@@ -713,7 +714,7 @@ impl FreeSpace {
                         .text_size(t.caption)
                         .text_color(t.text_secondary)
                         .font_features(t.numbers.clone())
-                        .line_height(rem_px(15.))
+                        .line_height(rem_px(sizes::line(CAPTION)))
                         .truncate()
                         .children(age),
                 )
@@ -734,11 +735,17 @@ impl FreeSpace {
             .flex()
             .flex_col()
             .gap(rem_px(1.))
-            .child(div().text_size(t.body).line_height(rem_px(17.)).truncate().child(name))
+            .child(
+                div()
+                    .text_size(t.body)
+                    .line_height(rem_px(sizes::line(BODY)))
+                    .truncate()
+                    .child(name),
+            )
             .child(
                 div()
                     .text_size(t.caption)
-                    .line_height(rem_px(15.))
+                    .line_height(rem_px(sizes::line(CAPTION)))
                     .text_color(t.text_secondary)
                     .truncate()
                     .child(says),
@@ -827,7 +834,7 @@ impl FreeSpace {
                     .gap(rem_px(5.))
                     .pt(rem_px(1.))
                     .text_size(t.caption)
-                    .line_height(rem_px(16.))
+                    .line_height(rem_px(sizes::line(CAPTION)))
                     .text_color(ink)
                     .child(Icon::new(icon).size(rem_px(12.)).mt(rem_px(2.)).flex_shrink_0())
                     .child(div().min_w_0().child(text))

@@ -12,9 +12,10 @@ use super::store::Store;
 use crate::data::find_files::shown;
 use crate::data::free_space::Thrown;
 use crate::data::free_space::clear::Ask;
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 
-const ROW: f32 = 22.;
+const ROW: f32 = line(BODY) + 5.;
 /// Where the words of an entry begin.
 const INSET: f32 = 41.;
 

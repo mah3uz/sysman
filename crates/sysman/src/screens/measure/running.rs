@@ -13,6 +13,7 @@ use super::desk::{Going, Stopping};
 use super::model::{Line, NOT_MEASURED, cores_words, printed_text, why_words};
 use crate::charts::format::{bytes, span};
 use crate::data::find_files::shown;
+use crate::ui::theme::sizes::{CAPTION, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::panel::{caption_label, frame};
@@ -20,7 +21,7 @@ use crate::ui::widgets::state::spinner;
 use crate::ui::widgets::text::{caption, caption_said, footnote_said, mono, pair};
 
 const OUTPUT: f32 = 170.;
-const LINE: f32 = 17.;
+const LINE: f32 = line(CAPTION) + 1.;
 const EDGE: f32 = 8.;
 const COMMAND: f32 = 66.;
 /// Keeps the place of a line that comes with the first reading.

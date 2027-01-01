@@ -12,6 +12,7 @@ use crate::data::free_space::{Item, Way};
 use crate::screens::processes::Icons;
 use crate::ui::context::on_the_map;
 use crate::ui::shell::navigate;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::{self, known_icon};
 use crate::ui::widgets::button::named;
@@ -19,7 +20,7 @@ use crate::ui::widgets::callout::callout;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section, sections, title};
 use crate::ui::widgets::text::{footnote_said, said};
 
-const LABEL: f32 = 94.;
+const LABEL: f32 = 7.25 * BODY;
 
 /// A command or a path to take along.
 fn to_copy(id: String, text: String, name: &'static str, cx: &App) -> Div {

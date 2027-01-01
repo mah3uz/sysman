@@ -35,6 +35,7 @@ use crate::data::process::ProcessFeed;
 use crate::data::source::top_up;
 use crate::screens::processes::Icons;
 use crate::ui::shell::Tab;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::app_icon::app_icon;
@@ -1681,21 +1682,21 @@ impl Editor {
                             )
                             .child(
                                 div()
-                                    .w(rem_px(86.))
+                                    .w(rem_px(6.75 * BODY))
                                     .flex()
                                     .justify_end()
                                     .child(bytes(p.rss_bytes as f64)),
                             )
                             .child(
                                 div()
-                                    .w(rem_px(64.))
+                                    .w(rem_px(5. * BODY))
                                     .flex()
                                     .justify_end()
                                     .child(format!("{:.1}%", p.cpu_pct)),
                             )
                             .child(
                                 div()
-                                    .w(rem_px(64.))
+                                    .w(rem_px(5. * BODY))
                                     .flex()
                                     .justify_end()
                                     .text_color(t.text_secondary)

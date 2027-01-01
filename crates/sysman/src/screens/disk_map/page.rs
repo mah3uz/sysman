@@ -31,10 +31,11 @@ use crate::ui::widgets::ring::ring;
 use crate::ui::widgets::rows::{self, ListKey};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::state::{self, State};
+use crate::ui::widgets::table;
 use crate::ui::widgets::text::{caption, footnote};
 use crate::ui::widgets::{hairline_bottom, hairline_right};
 
-const ROW: f32 = 30.;
+const ROW: f32 = table::ROW;
 const CRUMBS: usize = 5;
 
 pub(super) struct Row {

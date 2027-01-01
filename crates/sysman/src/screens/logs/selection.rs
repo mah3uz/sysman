@@ -9,6 +9,7 @@ use super::list::{priority_label, priority_tone};
 use super::model::{self, Item, thousands};
 use super::{Chosen, Logs, only};
 use crate::data::logs::time::elapsed;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::inspector::{fact, facts_card, inspector, section, sections, title};
@@ -313,7 +314,7 @@ impl Logs {
     }
 }
 
-const LABEL: f32 = 72.;
+const LABEL: f32 = 5.5 * BODY;
 
 #[cfg(test)]
 mod tests {

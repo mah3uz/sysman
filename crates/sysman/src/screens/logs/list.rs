@@ -17,6 +17,7 @@ use super::model::{self, Item};
 use super::{Logs, line_key, scan_failed};
 use crate::data::logs::{BootEnd, BootSummary};
 use crate::ui::shell::paused;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::{Tone, count, row_mark};
 use crate::ui::widgets::rows::{ROW, cell, row, rows};
@@ -27,10 +28,10 @@ use crate::ui::widgets::text::mono;
 pub(super) const STALE: f32 = 0.6;
 const FADE: Duration = Duration::from_millis(160);
 
-pub(super) const TIME_WIDTH: f32 = 58.;
-pub(super) const DATED_TIME_WIDTH: f32 = 112.;
-pub(super) const SOURCE_WIDTH: f32 = 134.;
-const GAP_WIDTH: f32 = 96.;
+pub(super) const TIME_WIDTH: f32 = 4.5 * BODY;
+pub(super) const DATED_TIME_WIDTH: f32 = 8.75 * BODY;
+pub(super) const SOURCE_WIDTH: f32 = 10.5 * BODY;
+const GAP_WIDTH: f32 = 7.5 * BODY;
 
 /// Info and debug stay unmarked so the eye goes to what matters.
 pub(super) fn priority_tone(p: u8) -> Tone {

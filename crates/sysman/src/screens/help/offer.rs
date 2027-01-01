@@ -15,6 +15,7 @@ use crate::data::logs::names::Names;
 use crate::ui::assistants::local::{called, lacks};
 use crate::ui::assistants::one_of;
 use crate::ui::settings;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
 use crate::ui::widgets::button::{button, labelled};
@@ -30,7 +31,7 @@ use crate::ui::widgets::ring::{field_ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
-const LABEL: f32 = 146.;
+const LABEL: f32 = 11.25 * BODY;
 /// More names than this have no room beside each other in a narrow window.
 const BESIDE: usize = 3;
 

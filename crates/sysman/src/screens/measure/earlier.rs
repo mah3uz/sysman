@@ -14,6 +14,7 @@ use crate::charts::format::{plural, span};
 use crate::data::find_files::shown;
 use crate::data::measure::Ended;
 use crate::data::measure::history::{Kept, compare};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::{button, named};
 use crate::ui::widgets::confirm::Confirm;
@@ -259,8 +260,8 @@ impl Measure {
                 ))
         };
         let row = || div().flex().flex_row().items_start().gap(rem_px(14.)).text_size(t.body);
-        let label = || div().w(rem_px(132.)).flex_shrink_0();
-        let change = || div().w(rem_px(152.)).flex_shrink_0();
+        let label = || div().w(rem_px(10.25 * BODY)).flex_shrink_0();
+        let change = || div().w(rem_px(11.75 * BODY)).flex_shrink_0();
         let rows = beside(before, after, &found.differences).into_iter().map(|line| {
             let Beside {
                 what,

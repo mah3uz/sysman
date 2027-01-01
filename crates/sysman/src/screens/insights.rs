@@ -1083,7 +1083,6 @@ impl Render for Insights {
         }
         let page_padding = t.page_padding;
         let error = self.error.clone();
-        let caption = t.caption;
         let secondary = t.text_secondary;
         let happening = self.happening(cx).into_any_element();
         let pressure = self.pressure_section(cx).into_any_element();
@@ -1103,7 +1102,7 @@ impl Render for Insights {
                             .flex_row()
                             .items_center()
                             .gap(rem_px(6.))
-                            .text_size(caption)
+                            .text_size(theme(cx).caption)
                             .text_color(secondary)
                             .child(Icon::new(IconName::Database).xsmall())
                             .child(format!("{error}. Showing live data only where possible.")),

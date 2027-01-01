@@ -30,6 +30,7 @@ use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::Groups;
+use crate::ui::theme::sizes::{AXIS, BODY};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hairline;
 use crate::ui::widgets::layout;
@@ -47,7 +48,7 @@ const CHART_BUCKETS: u32 = 120;
 const SEED_EVERY_S: f64 = 30.;
 const SENSOR_CHART_HEIGHT: f32 = 96.;
 const SENSOR_COLUMNS: usize = 4;
-const LABEL_WIDTH: f32 = 200.;
+const LABEL_WIDTH: f32 = 15.5 * BODY;
 const SENSOR_NOTE: &str = "Each chart is the hottest sensor of its domain over the last five minutes, live at the \
                            refresh cycle. Click a chart to watch every sensor behind it; Details lists each chip.";
 
@@ -1747,12 +1748,14 @@ impl Hardware {
                     chart
                         .unit(Unit::Count)
                         .y(YScale::Fixed(0., hardware::fan_axis_top(peak)))
-                        .compact_axis(rem_px(38.), |v| format!("{v:.0}"))
+                        .compact_axis(rem_px(3.5 * AXIS), |v| format!("{v:.0}"))
                 } else {
                     chart
                         .unit(Unit::Celsius)
                         .y(YScale::Fixed(0., hardware::temp_axis_top(peak)))
-                        .compact_axis(rem_px(36.), |v| format!("{:.0}°", TempUnit::current().convert(v)))
+                        .compact_axis(rem_px(3.25 * AXIS), |v| {
+                            format!("{:.0}°", TempUnit::current().convert(v))
+                        })
                 };
                 let name = format!("{} sensors: {value}", domain.title());
                 stop(

@@ -25,6 +25,7 @@ use crate::data::logs::files::{self as data, FileRead, Files, LogFilesPref, REAC
 use crate::data::logs::{JOURNAL, Moment, Part, Query, time, tokens};
 use crate::data::prefs::prefs;
 use crate::ui::theme::rem_px;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::widgets::inspector::{action, actions, copyable, fact, section};
 use crate::ui::widgets::sidebar_list::{fold, item, item_count, item_note, more, remove, value_item};
 use crate::ui::widgets::state::{State, banner, command, state};
@@ -35,7 +36,7 @@ const PROGRAMS: usize = 12;
 const FILES: usize = 10;
 const NOTES: usize = 3;
 const DAY_US: u64 = 86_400_000_000;
-const LABEL_WIDTH: f32 = 86.;
+const LABEL_WIDTH: f32 = 6.75 * BODY;
 const INDENT: f32 = 24.;
 const RIGHTS: &str = "Needs administrator rights";
 

@@ -41,6 +41,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::settings;
 use crate::ui::shell::{Tab, paused, refresh_interval};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::hint::helper_hint;
@@ -59,7 +60,7 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 use crate::ui::widgets::{hairline_bottom, inspector as panel};
 
-const SIDEBAR: Widths = Widths::new(200., 176., 360.);
+const SIDEBAR: Widths = Widths::new(15.5 * BODY, 176., 360.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 /// A list with less width, in rems, spares the room the names under its chart would take.
 const NARROW: f32 = 28.;

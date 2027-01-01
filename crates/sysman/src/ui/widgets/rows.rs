@@ -11,9 +11,10 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 
-pub const ROW: f32 = 22.;
+pub const ROW: f32 = line(BODY) + 5.;
 
 pub fn rows(
     id: &'static str,

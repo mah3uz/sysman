@@ -13,6 +13,7 @@ use super::runs::unit_shown;
 use super::{Inspected, Logs, model, with_fetcher};
 use crate::data::logs::time::{Offset, Stamp};
 use crate::data::logs::{Around, End, Index, NEAR_MAX, Reach, Row, Side, Stop, entry_hash};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::inspector::section;
 use crate::ui::widgets::mark::row_mark;
@@ -27,9 +28,9 @@ pub(super) const REACHES: [(Reach, &str); 4] = [
     (Reach::Within(10 * SECOND), "±10 s"),
     (Reach::Within(60 * SECOND), "±1 min"),
 ];
-const OFFSET_WIDTH: f32 = 68.;
-const CLOCK_OFFSET_WIDTH: f32 = 98.;
-const SOURCE_WIDTH: f32 = 92.;
+const OFFSET_WIDTH: f32 = 5.25 * BODY;
+const CLOCK_OFFSET_WIDTH: f32 = 7.5 * BODY;
+const SOURCE_WIDTH: f32 = 7.25 * BODY;
 const TIP_CHARS: usize = 1000;
 
 /// One entry near the selected one, measured from it.

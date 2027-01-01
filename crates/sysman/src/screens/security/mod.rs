@@ -40,6 +40,7 @@ use crate::ui::actions::{CopyRow, ToggleDetails};
 use crate::ui::context::{Link, Subject};
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{Tab, left, paused};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views;
 use crate::ui::widgets::chip::{chip, remove_button, words};
@@ -60,7 +61,7 @@ use crate::ui::widgets::tally::{tallies, tally};
 use crate::ui::widgets::timeline::{self, Brush, Brushed, brushable};
 use crate::ui::widgets::toolbar::{inspector_button, search_field, sidebar_button, status_bar, toolbar};
 
-const SIDEBAR: Widths = Widths::new(228., 190., 340.);
+const SIDEBAR: Widths = Widths::new(17.5 * BODY, 190., 340.);
 const INSPECTOR: Widths = Widths::new(336., 280., 560.);
 const SESSIONS_EVERY: Duration = Duration::from_secs(15);
 const PAUSED_POLL: Duration = Duration::from_secs(1);

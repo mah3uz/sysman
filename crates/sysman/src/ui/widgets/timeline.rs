@@ -12,6 +12,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable};
 use gpui_kit_assets::IconName;
 
+use crate::ui::theme::sizes::{AXIS, BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::mark::{Tone, dot, row_mark};
 use crate::ui::widgets::ring::ring;
@@ -22,7 +23,7 @@ const COLUMNS_HEIGHT: f32 = 76.;
 const COLUMN_MARK: f32 = 8.;
 const DOT: f32 = 4.;
 pub const COLUMN_MAX: f32 = 28.;
-pub const LANE: f32 = 18.;
+pub const LANE: f32 = line(BODY) + 1.;
 /// The nearest mark within this many pixels of the pointer is the hovered one.
 const REACH: f32 = 6.;
 const MARK_MIN: f32 = 3.;
@@ -445,8 +446,8 @@ pub fn ticks(at: impl IntoIterator<Item = (f32, String)>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .relative()
-        .h(rem_px(14.))
-        .line_height(rem_px(14.))
+        .h(rem_px(line(AXIS)))
+        .line_height(rem_px(line(AXIS)))
         .children(at.into_iter().map(|(f, label)| {
             div()
                 .absolute()

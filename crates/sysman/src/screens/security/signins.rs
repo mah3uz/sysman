@@ -12,6 +12,7 @@ use crate::data::connections::Network;
 use crate::data::logs::{Part as Word, now_us, written};
 use crate::data::security::sessions::Session;
 use crate::data::security::{Field, Group, Outcome, Text};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 use crate::ui::widgets::mark::ToneColour as _;
@@ -22,8 +23,8 @@ use crate::ui::widgets::sidebar_list::more;
 use crate::ui::widgets::text::footnote;
 
 const FIRST_TOO: f32 = 740.;
-const SCREEN_TOO: f32 = 680.;
-const IDLE_TOO: f32 = 520.;
+const SCREEN_TOO: f32 = 52.5 * BODY;
+const IDLE_TOO: f32 = 40. * BODY;
 const SHORT: f32 = 600.;
 const SHOWN: usize = 3;
 const MOST: usize = 8;
@@ -208,17 +209,19 @@ impl Security {
             .flex_shrink_0()
             .child(dot(used.colour(t), 6.))
             .child(
-                cell(s.user.clone(), 106., cx)
+                cell(s.user.clone(), 8.25 * BODY, cx)
                     .truncate()
                     .text_color(t.text)
                     .font_weight(t.weight_medium),
             )
             .child(div().flex_1().min_w_0().truncate().child(place(s)))
-            .when(room >= SCREEN_TOO, |d| d.child(cell(screen(s), 166., cx).truncate()))
-            .when(room >= IDLE_TOO, |d| {
-                d.child(cell(format!("since {}", when(s.since_us)), 146., cx).truncate())
+            .when(room >= SCREEN_TOO, |d| {
+                d.child(cell(screen(s), 12.75 * BODY, cx).truncate())
             })
-            .when(room >= IDLE_TOO, |d| d.child(cell(idle(s), 106., cx).truncate()))
+            .when(room >= IDLE_TOO, |d| {
+                d.child(cell(format!("since {}", when(s.since_us)), 11.25 * BODY, cx).truncate())
+            })
+            .when(room >= IDLE_TOO, |d| d.child(cell(idle(s), 8.25 * BODY, cx).truncate()))
             .when(!selected, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     this.select(Some(key.clone()), cx);

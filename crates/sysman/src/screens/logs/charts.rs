@@ -25,6 +25,7 @@ use crate::charts::bars::{Bar, bar};
 use crate::charts::heatmap::{self, heatmap, shades};
 use crate::data::logs::{Bucket, Field, Top};
 use crate::data::prefs::prefs;
+use crate::ui::theme::sizes::{CAPTION, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::hairline_bottom;
 pub(super) use crate::ui::widgets::layout::short;
@@ -48,7 +49,7 @@ const TOP: usize = 10;
 /// One height for every chart, so changing between them moves nothing.
 const BODY: f32 = 128.;
 /// One line: what does not fit wraps out of sight whole.
-pub(super) const NOTE: f32 = 18.;
+pub(super) const NOTE: f32 = line(CAPTION) + 2.;
 const COLUMN: f32 = 340.;
 const DAY_US: u64 = 86_400 * 1_000_000;
 const DAYS: u64 = 3;

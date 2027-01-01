@@ -1,11 +1,12 @@
 use gpui::{App, Hsla, InteractiveElement, ParentElement, SharedString, Stateful, Styled, div, prelude::FluentBuilder};
 use gpui::{ElementId, px, relative};
 
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::rows::ROW;
 
-const LABEL: f32 = 196.;
-const COUNT: f32 = 60.;
+const LABEL: f32 = 15.25 * BODY;
+const COUNT: f32 = 4.75 * BODY;
 const THICK: f32 = 9.;
 
 pub struct Bar<const N: usize> {

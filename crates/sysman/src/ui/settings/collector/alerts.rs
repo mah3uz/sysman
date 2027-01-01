@@ -25,6 +25,7 @@ use crate::data::hardware::module;
 use crate::data::helper;
 use crate::data::live::{self, Conn, Live};
 use crate::data::test_alert::{TIMEOUT, test_alert};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hint::helper_hint;
@@ -651,7 +652,13 @@ impl CollectorForm {
         };
         let form = cx.entity().downgrade();
         let t = theme(cx);
-        let label = |text: &'static str| div().w(rem_px(70.)).flex_shrink_0().text_size(t.body).child(text);
+        let label = |text: &'static str| {
+            div()
+                .w(rem_px(5.5 * BODY))
+                .flex_shrink_0()
+                .text_size(t.body)
+                .child(text)
+        };
         let line = || {
             div()
                 .px(rem_px(12.))

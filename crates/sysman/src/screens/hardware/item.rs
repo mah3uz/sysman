@@ -25,6 +25,7 @@ use crate::data::hardware::item::{
 use crate::data::hardware::{Category, Item, Node, gib, temp_axis_top, threads_per_core};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::source::{Combine, Source};
+use crate::ui::theme::sizes::{AXIS, BODY};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::hint::helper_hint;
 use crate::ui::widgets::panel::{frame, heading};
@@ -34,7 +35,7 @@ use crate::ui::widgets::text::caption;
 const BUCKETS: u32 = 120;
 const RELOAD_S: f64 = 60.;
 const CHART_HEIGHT: f32 = 130.;
-const STRIP_ROW: f32 = 12.;
+const STRIP_ROW: f32 = AXIS + 1.;
 
 /// History and live rings of the series behind the selected item's page.
 #[derive(Default)]
@@ -197,7 +198,7 @@ fn kv(rows: Vec<(&str, Option<String>)>, t: &Theme) -> Div {
                     .gap(rem_px(12.))
                     .child(
                         div()
-                            .w(rem_px(150.))
+                            .w(rem_px(11.5 * BODY))
                             .flex_shrink_0()
                             .text_color(t.text_secondary)
                             .child(label.to_owned()),
@@ -393,7 +394,9 @@ impl Hardware {
             .y(spec.y)
             .height(px(spec.height));
         if spec.unit == Unit::Celsius {
-            chart = chart.compact_axis(rem_px(46.), |v| format!("{:.0}°", TempUnit::current().convert(v)));
+            chart = chart.compact_axis(rem_px(4.25 * AXIS), |v| {
+                format!("{:.0}°", TempUnit::current().convert(v))
+            });
         }
         for (data, colour, label) in lines {
             chart = chart.line(data, colour, label);
@@ -667,7 +670,7 @@ impl Hardware {
                         .h(rem_px(STRIP_ROW))
                         .child(
                             div()
-                                .w(rem_px(30.))
+                                .w(rem_px(2.75 * AXIS))
                                 .text_size(t.axis)
                                 .line_height(rem_px(STRIP_ROW))
                                 .text_color(t.text_tertiary)
@@ -711,7 +714,7 @@ impl Hardware {
                         )
                         .child(
                             div()
-                                .w(rem_px(34.))
+                                .w(rem_px(3.25 * AXIS))
                                 .flex()
                                 .justify_end()
                                 .text_size(t.axis)

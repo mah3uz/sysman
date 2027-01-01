@@ -27,6 +27,7 @@ use crate::screens::processes::Icons;
 use crate::screens::processes::unit_logs_query;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::known_icon;
@@ -43,7 +44,7 @@ use crate::ui::widgets::toolbar::toolbar;
 
 const FIRST: usize = 6;
 const MOST: usize = 100;
-const LABEL: f32 = 220.;
+const LABEL: f32 = 17. * BODY;
 const UNFINISHED: usize = 10;
 
 pub(super) type Found = Result<Comparison, String>;

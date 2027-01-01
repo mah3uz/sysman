@@ -41,6 +41,7 @@ use crate::ui::ask;
 use crate::ui::context::Link;
 use crate::ui::context::{self, Subject};
 use crate::ui::shell::{Paused, Tab, navigate, paused};
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets::app_icon::app_icon;
@@ -615,7 +616,7 @@ impl Network {
             let icons = Icons::index(cx);
             let rate_cell = |arrow: IconName, color: Hsla, bps: Option<u64>| {
                 div()
-                    .w(rem_px(104.))
+                    .w(rem_px(8. * BODY))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -629,7 +630,7 @@ impl Network {
                             .child(rate(bps)),
                     )
             };
-            let row = || div().h(rem_px(20.)).flex_shrink_0();
+            let row = || div().h(rem_px(line(BODY) + 3.)).flex_shrink_0();
             // Every slot is drawn even when empty, so the panels below stay put as apps come and go.
             let empty = TOP_APPS.saturating_sub(top.len().max(1));
             let first = top.is_empty().then(|| {
@@ -741,7 +742,7 @@ impl Network {
                 .text_size(t.body)
                 .child(
                     div()
-                        .w(rem_px(40.))
+                        .w(rem_px(3.25 * BODY))
                         .flex_shrink_0()
                         .text_color(t.text_tertiary)
                         .child(label),

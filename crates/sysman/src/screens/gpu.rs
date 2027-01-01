@@ -23,6 +23,7 @@ use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
 use crate::screens::dashboard::cpu_colour;
 use crate::screens::processes::Icons;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::app_icon::app_icon;
 use crate::ui::widgets::card::{card, value_row};
@@ -1024,7 +1025,7 @@ impl Gpu {
                                     .child(div().flex_1().child(proportion(share, t.blue, cx)))
                                     .child(
                                         div()
-                                            .w(rem_px(40.))
+                                            .w(rem_px(3.25 * BODY))
                                             .flex()
                                             .justify_end()
                                             .text_color(t.text_secondary)

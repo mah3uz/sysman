@@ -20,14 +20,14 @@ use crate::data::history::Bucket;
 use crate::ui::context::Link;
 use crate::ui::events::EventLook as _;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::{AXIS, CAPTION, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::range::{self, Period, Scope};
 
-pub const GUTTER: Rems = rem_px(66.);
-const AXIS_HEIGHT: Pixels = px(18.);
+pub const GUTTER: Rems = rem_px(6. * AXIS);
+const AXIS_HEIGHT: Rems = rem_px(line(AXIS) + 4.);
 const TOP_PAD: Pixels = px(6.);
-const LABEL_LINE: Pixels = px(14.);
 /// Events closer than this share one marker.
 const CLUSTER_PX: f32 = 20.;
 /// How near the pointer must come to a marker's rule to pick it.
@@ -475,7 +475,7 @@ impl TrendChart {
     fn build(&self, bounds: Bounds<Pixels>, rem: Pixels) -> Built {
         let plot = Bounds::from_corners(
             point(bounds.left() + self.gutter.to_pixels(rem), bounds.top() + TOP_PAD),
-            point(bounds.right() - px(1.), bounds.bottom() - AXIS_HEIGHT),
+            point(bounds.right() - px(1.), bounds.bottom() - AXIS_HEIGHT.to_pixels(rem)),
         );
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for line in &self.lines {
@@ -671,6 +671,7 @@ struct Ink {
     tooltip: Hsla,
     axis: Pixels,
     caption: Pixels,
+    line: Pixels,
 }
 
 impl Ink {
@@ -686,6 +687,7 @@ impl Ink {
             tooltip: t.tooltip,
             axis: t.axis,
             caption: t.caption,
+            line: t.scaled(line(AXIS)),
         }
     }
 }
@@ -708,8 +710,9 @@ pub(crate) fn shape(
     window.text_system().shape_line(text, size, &[run], None)
 }
 
-fn paint_text(window: &mut Window, cx: &mut App, line: &gpui::ShapedLine, origin: Point<Pixels>) {
-    line.paint(origin, LABEL_LINE, TextAlign::Left, None, window, cx).ok();
+fn paint_text(window: &mut Window, cx: &mut App, text: &gpui::ShapedLine, origin: Point<Pixels>) {
+    text.paint(origin, theme(cx).scaled(line(AXIS)), TextAlign::Left, None, window, cx)
+        .ok();
 }
 
 impl TrendChart {
@@ -800,13 +803,13 @@ impl TrendChart {
                 window,
                 cx,
                 &line,
-                point(centre.x - line.width / 2., centre.y - LABEL_LINE / 2.),
+                point(centre.x - line.width / 2., centre.y - ink.line / 2.),
             );
         }
 
         for (y, label) in built.y_ticks.iter().filter(|_| empty.is_none()) {
             let line = shape(window, &ink.font, label.clone(), ink.axis, ink.secondary);
-            let origin = point(plot.left() - px(6.) - line.width, *y - LABEL_LINE / 2.);
+            let origin = point(plot.left() - px(6.) - line.width, *y - ink.line / 2.);
             paint_text(window, cx, &line, origin);
         }
         for (x, label) in &built.x_ticks {
@@ -817,7 +820,7 @@ impl TrendChart {
         }
         for (y, label, color) in &built.rule_labels {
             let line = shape(window, &ink.font, label.clone(), ink.axis, theme(cx).ink(*color));
-            paint_text(window, cx, &line, point(plot.left() + px(4.), *y - LABEL_LINE / 2.));
+            paint_text(window, cx, &line, point(plot.left() + px(4.), *y - ink.line / 2.));
         }
     }
 
@@ -1053,7 +1056,7 @@ fn paint_tip(
         .iter()
         .map(|(_, text, color)| shape(window, &ink.font, text.clone(), ink.caption, *color))
         .collect();
-    let row_h = px(17.);
+    let row_h = theme(cx).scaled(line(CAPTION) + 1.);
     let pad = px(8.);
     let text_w = shaped.iter().map(|l| l.width).fold(px(0.), |a, b| a.max(b));
     let box_size = size(text_w + pad * 2. + px(12.), row_h * shaped.len() as f32 + pad * 2.);

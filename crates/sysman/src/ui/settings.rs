@@ -22,6 +22,7 @@ use crate::data::live::{self, Conn, Live};
 use crate::data::prefs::prefs;
 use crate::data::systemd::{self, COLLECTOR, HELPER, Runner, Service, Unit};
 use crate::ui::shell::{PauseAfter, Refresh, Shell, TitlebarDrag};
+use crate::ui::theme::sizes::{CAPTION, line};
 use crate::ui::theme::{self, Appearance, TextSize, rem_px, theme};
 use crate::ui::widgets::button::named;
 use crate::ui::widgets::hairline;
@@ -526,7 +527,7 @@ impl Settings {
                     .aria_selected(selected)
                     .tab_index(0)
                     .focus_visible(|d| d.bg(t_focus))
-                    .w(rem_px(72.))
+                    .w(rem_px(6. * CAPTION))
                     .py(rem_px(5.))
                     .flex()
                     .flex_col()
@@ -1013,7 +1014,7 @@ fn footnote(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .px(rem_px(4.))
         .text_size(t.caption)
-        .line_height(rem_px(16.))
+        .line_height(rem_px(line(CAPTION)))
         .text_color(t.text_secondary)
         .child(text.into())
 }

@@ -60,6 +60,7 @@ use crate::ui::actions::{
 };
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::paused;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::theme;
 use crate::ui::widgets::layout;
 use crate::ui::widgets::range::{Period, Ranges, Scope, picked};
@@ -81,7 +82,7 @@ use similar::Similar;
 use strip::Strip;
 use suggest::Suggest;
 
-const SIDEBAR: Widths = Widths::new(244., 200., 360.);
+const SIDEBAR: Widths = Widths::new(18.75 * BODY, 200., 360.);
 const INSPECTOR: Widths = Widths::new(352., 280., 600.);
 const BUCKETS: usize = 120;
 const LANE_BUCKETS: usize = 240;

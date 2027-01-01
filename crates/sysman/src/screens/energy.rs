@@ -28,6 +28,7 @@ use crate::data::hardware::{Domain, domain_of};
 use crate::data::history::{Bucket, History, bucket_width, db_path};
 use crate::data::live::Live;
 use crate::data::source::{Combine, Source};
+use crate::ui::theme::sizes::{BODY, line};
 use crate::ui::theme::{Theme, rem_px, theme};
 use crate::ui::widgets::card::card;
 use crate::ui::widgets::hairline;
@@ -1052,7 +1053,7 @@ fn reading_row(
         .flex_row()
         .items_center()
         .gap(rem_px(8.))
-        .h(rem_px(20.))
+        .h(rem_px(line(BODY) + 3.))
         .text_size(t.body)
         .child(
             div()
@@ -1065,7 +1066,7 @@ fn reading_row(
         .child(div().w(rem_px(56.)).flex_shrink_0().children(spark))
         .child(
             div()
-                .w(rem_px(78.))
+                .w(rem_px(6. * BODY))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()

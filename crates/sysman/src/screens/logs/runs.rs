@@ -18,6 +18,7 @@ use crate::data::units::{self, Id, ReadError, Unit};
 use crate::data::why::unescape;
 use crate::ui::context::{Link, Subject};
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::inspector::{action, actions, fact, facts_card, section};
@@ -27,7 +28,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
-const FACT_LABEL: f32 = 98.;
+const FACT_LABEL: f32 = 7.5 * BODY;
 const RUNS: usize = 12;
 const RUN_LINES: usize = 5;
 const CARDS: usize = 12;

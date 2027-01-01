@@ -14,6 +14,7 @@ use crate::data::logs::{Part as Word, now_us, written};
 use crate::data::security::sessions::Session;
 use crate::data::security::{Field, Outcome, Part, Time, between};
 use crate::ui::did;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::button::button;
 use crate::ui::widgets::inspector::{
@@ -23,7 +24,7 @@ use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::text::{caption, key_value};
 
-const LABEL: f32 = 90.;
+const LABEL: f32 = 7. * BODY;
 const TIMES: usize = 20;
 const SOURCES: usize = 10;
 const SECOND: u64 = 1_000_000;

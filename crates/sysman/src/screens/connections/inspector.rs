@@ -22,6 +22,7 @@ use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::settings;
 use crate::ui::shell::{Tab, navigate, refresh_interval};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::app_icon;
@@ -32,7 +33,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
 use crate::ui::widgets::text::caption;
 
-pub(super) const LABEL: f32 = 90.;
+pub(super) const LABEL: f32 = 7. * BODY;
 const CHART_HEIGHT: f32 = 110.;
 const LISTED: usize = 40;
 

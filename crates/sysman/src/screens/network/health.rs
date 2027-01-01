@@ -22,6 +22,7 @@ use crate::data::net::{Delay, Delays, Kind, amount, gained, median, retransmits_
 use crate::data::router::{self, Ping, Pinger, Refusal, Reply, Route, Router, Way};
 use crate::data::source::matching;
 use crate::ui::shell::paused;
+use crate::ui::theme::sizes::AXIS;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, status};
@@ -46,7 +47,7 @@ const ENOUGH_PINGS: usize = 20;
 /// Below this one or two lost segments make a percent.
 const ENOUGH_SEGMENTS: f64 = 1000.;
 const CHART: Pixels = px(88.);
-const GUTTER: Rems = rem_px(48.);
+const GUTTER: Rems = rem_px(4.5 * AXIS);
 const CELL: f32 = 216.;
 
 struct Journal {

@@ -63,6 +63,7 @@ use crate::ui::context::{Link, Subject};
 use crate::ui::did;
 use crate::ui::places::{self, Keep};
 use crate::ui::shell::{CONTROL_HEIGHT, Tab, navigate, pill};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::{self, View};
 use crate::ui::widgets;
@@ -2825,7 +2826,9 @@ impl Processes {
                         }),
                 )
                 .when(open, |d| {
-                    d.child(facts_card(cx).children(why.evidence.iter().map(|(k, v)| fact(k, v.clone(), 98., cx))))
+                    d.child(
+                        facts_card(cx).children(why.evidence.iter().map(|(k, v)| fact(k, v.clone(), 7.5 * BODY, cx))),
+                    )
                 })
         });
         Some(
@@ -2889,7 +2892,7 @@ impl Processes {
         } else {
             None
         };
-        let kv = |label: &'static str, value: String| fact(label, value, 76., cx);
+        let kv = |label: &'static str, value: String| fact(label, value, 6. * BODY, cx);
         let why = self.why_section(running, this.clone(), cx);
         let what = self
             .what

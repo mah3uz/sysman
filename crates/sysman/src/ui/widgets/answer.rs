@@ -4,6 +4,7 @@ use gpui::{
 };
 use gpui_kit_assets::IconName;
 
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::hairline_top;
@@ -98,8 +99,8 @@ pub fn log_line(
         .text_size(t.caption)
         .font_features(t.numbers.clone())
         .child(row_mark(tone, t))
-        .child(cell(at, 60., cx))
-        .child(cell(from, 90., cx).truncate())
+        .child(cell(at, 4.75 * BODY, cx))
+        .child(cell(from, 7. * BODY, cx).truncate())
         .child(mono(text, cx).flex_1().min_w_0().truncate())
 }
 

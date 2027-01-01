@@ -66,7 +66,6 @@ const STRIP_INSET: Rems = rem_px(3.);
 const TAB_PADDING_X: Rems = rem_px(18.);
 const TAB_MIN_WIDTH: Rems = rem_px(64.);
 pub(crate) const CONTROL_HEIGHT: Rems = rem_px(32.);
-const TAB_FONT: Rems = rem_px(13.);
 /// Room each side of the centred strip: the refresh and settings controls and their margin.
 const SIDE_WIDTH: Rems = rem_px(150.);
 const DRAIN_EVERY: Duration = Duration::from_millis(250);
@@ -976,7 +975,7 @@ impl Shell {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .text_size(TAB_FONT)
+                        .text_size(t.body)
                         .font_weight(t.weight_medium)
                         .map(|d| ring(d, t.blue))
                         .when(selected, |d| d.bg(t.strip_active).text_color(t.text))
@@ -1198,11 +1197,7 @@ fn strip_width(window: &mut Window, t: &Theme) -> Pixels {
     style.font_family = t.font.clone();
     style.font_weight = t.weight_medium;
     let rem = window.rem_size();
-    let (font, padding, min) = (
-        TAB_FONT.to_pixels(rem),
-        TAB_PADDING_X.to_pixels(rem),
-        TAB_MIN_WIDTH.to_pixels(rem),
-    );
+    let (font, padding, min) = (t.body, TAB_PADDING_X.to_pixels(rem), TAB_MIN_WIDTH.to_pixels(rem));
     Tab::ALL
         .iter()
         .fold(STRIP_INSET.to_pixels(rem) * 2. + px(1.), |total, tab| {

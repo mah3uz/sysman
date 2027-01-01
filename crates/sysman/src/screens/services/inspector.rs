@@ -23,6 +23,7 @@ use crate::ui::ask;
 use crate::ui::context::{Link, Subject};
 use crate::ui::did;
 use crate::ui::shell::{Tab, navigate};
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::views::View;
 use crate::ui::widgets::about::what_is_it;
@@ -39,7 +40,7 @@ use crate::ui::widgets::text::{caption, caption_said, footnote, mono};
 use crate::ui::widgets::text_sheet::{self, Head};
 use crate::ui::widgets::timeline::{Span, ends, span_line, spans};
 
-pub(super) const FACT_LABEL: f32 = 98.;
+pub(super) const FACT_LABEL: f32 = 7.5 * BODY;
 pub(super) const RUNS: usize = 12;
 const RUN_LINES: usize = 4;
 const NAMES: usize = 6;

@@ -13,6 +13,7 @@ use crate::charts::format::plural;
 use crate::data::activity::{self as data, Subject as Whose, Suggestion};
 use crate::data::logs::{Stop, now_us, user_id};
 use crate::screens::processes::Icons;
+use crate::ui::theme::sizes::BODY;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::app_icon::{room, who_icon};
 use crate::ui::widgets::chip::{chip, words as said};
@@ -20,7 +21,7 @@ use crate::ui::widgets::popover::{dropdown, option};
 use crate::ui::widgets::text::caption;
 use crate::ui::widgets::toolbar::search_field;
 
-const KIND: f32 = 74.;
+const KIND: f32 = 5.75 * BODY;
 const ICON: f32 = 16.;
 const IN_CHIP: f32 = 14.;
 /// Typing goes on; asking for every letter would read the history as often.
