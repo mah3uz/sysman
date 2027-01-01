@@ -480,7 +480,7 @@ checks; release builds ignore them:
 | --- | --- |
 | `SYSMAN_DEV_TAB=<name>` | open on that tab or view, such as `Logs` or `Disk Map` |
 | `SYSMAN_DEV_SETTINGS=<page>` | open Settings on that page, such as `Storage` or `Assistants` |
-| `SYSMAN_DEV_ASSISTANTS=<scene>` | show made-up assistants in Settings and Ask: `none`, `connect`, `waiting`, `node`, `done`, `ready`, `all` or `old` |
+| `SYSMAN_DEV_ASSISTANTS=<scene>` | show made-up assistants in Settings and Ask: `none`, `connect`, `waiting`, `node`, `done`, `ready`, `all`, `old`, `local`, `local-none` or `local-gone` |
 | `SYSMAN_DEV_ASK=<words>` | ask this in the Ask tab at the start |
 | `SYSMAN_DEV_OPEN_AFTER_DATA=1` | open the window only once its data has loaded |
 | `SYSMAN_DEV_SELECT=<comm>` | select that process in Processes |
