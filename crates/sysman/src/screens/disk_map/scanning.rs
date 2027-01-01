@@ -9,14 +9,14 @@ use gpui::{App, Context, Div, IntoElement, ParentElement, Styled, Window, div, p
 
 use super::kinds::{file_icon, tint};
 use super::level::rest;
-use super::page::{Row, bar as path_line, bubbles_side, list_side, row};
+use super::page::{Row, bubbles_side, list_side, path_head, row};
 use super::space::{bar, filesystem_of};
 use super::{DiskMap, compact};
 use crate::charts::bubbles::{Bubble, Bubbles, Show, bubbles, own};
 use crate::charts::format::bytes;
 use crate::data::diskmap::{Scan, Top};
 use crate::screens::disk::item;
-use crate::ui::theme::{rem_px, theme};
+use crate::ui::theme::theme;
 use crate::ui::widgets::meter::Part;
 use crate::ui::widgets::rows;
 use crate::ui::widgets::state;
@@ -108,23 +108,28 @@ impl DiskMap {
         };
         let done = growth.tops.iter().filter(|top| top.done).count();
         let finished = format!("{done} of {} counted", compact(growth.tops.len() as u64));
-        let head = path_line(cx)
-            .pl(rem_px(14.))
+        let head = path_head(cx)
+            .child(div().flex_1())
             .child(
                 div()
                     .font_weight(t.weight_semibold)
                     .text_color(t.text)
                     .child(path.clone()),
             )
-            .child(div().flex_1())
-            .child(footnote(finished, cx).font_features(t.numbers.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(footnote(finished, cx).font_features(t.numbers.clone())),
+            );
         let page = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(bar(parts, whole, div(), cx))
-            .child(head);
+            .child(bar(parts, whole, div(), cx));
         let reading = progress.current().display().to_string();
         let foot = item::strip(cx).child(state::spinner(cx)).child(item::told(
             "Reading".into(),
@@ -137,7 +142,10 @@ impl DiskMap {
             cx,
         ));
         if growth.items.is_empty() {
-            return page.child(state::reading(format!("Listing {path}…"), cx)).child(foot);
+            return page
+                .child(head)
+                .child(state::reading(format!("Listing {path}…"), cx))
+                .child(foot);
         }
         let show = Show {
             folder: (growth.path.clone(), 0),
@@ -158,7 +166,15 @@ impl DiskMap {
                 .when(!narrow, |d| {
                     d.child(list_side(false, cx).child(self.found(growth.tops.clone(), cx)))
                 })
-                .child(bubbles_side(chart, Vec::new(), cx)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(head)
+                        .child(bubbles_side(chart, Vec::new(), None, cx).min_h_0()),
+                ),
         )
         .child(foot)
     }

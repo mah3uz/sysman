@@ -748,8 +748,12 @@ that is turned off, and a past range reads those records in the same list.
   from where it is when turned round midway; nothing moves when the desktop asks
   for reduced motion. Bubbles are placed once per folder and size, and nothing
   is drawn while nothing changes.
-- Keys: arrows move in the list, Enter or Right opens, Escape, Backspace or Left
-  goes up, Ctrl+C copies the path. Back and Forward stand before the path.
+- The path stands large over the middle of the bubbles, and of the blocks, with
+  Back and Forward before it; below 960 px it is a line over the whole page.
+- Ways up: a folder in the path, a press beside the bubbles, Escape, Backspace or
+  Left. The mouse's side buttons, Alt+Left and Alt+Right walk the folders opened
+  in Map and Blocks, and leave the page only from the first or last of them.
+- Other keys: arrows move in the list, Enter or Right opens, Ctrl+C copies the path.
 - A strip below has the selected item, else the open folder: size, share, items,
   kind, age, path, and Open, Show in file manager, Find in this folder, Who uses
   this…, Move to Trash (freedesktop trash spec). Below 960 px it has icons only, and the list and
