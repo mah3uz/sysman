@@ -38,7 +38,10 @@ pub fn finding_key(finding: &Finding) -> String {
     let of = |key: &str| finding.data.get(key).map_or("", String::as_str);
     let about = match finding.kind {
         FindingKind::BootWithoutShutdown => finding.boot_id.as_str(),
-        FindingKind::HardwareError => of("error"),
+        FindingKind::HardwareError => match of("device") {
+            "" => of("error"),
+            device => device,
+        },
         FindingKind::FailedSignIns | FindingKind::SignInAfterFailures => of("service"),
         _ => match of("comm") {
             "" => of("unit"),
