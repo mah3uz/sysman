@@ -742,8 +742,8 @@ every 10 s. An older app does not ask, and sees history up to a minute late.
 Some data needs root or a capability: SMART (raw drive commands), CPU package
 power (RAPL `energy_uj` is root-only since the PLATYPUS side channel,
 CVE-2020-8694), other users' `/proc/<pid>/io`, `/proc/<pid>/fd` and what else
-their processes have open, per-process network traffic (Linux keeps no such counter; eBPF does), and what
-starts by itself for other users.
+their processes have open, per-process network traffic (Linux keeps no such counter; eBPF does), what
+starts by itself for other users, and zypper's history where only root may read it.
 `sysmand` stays unprivileged; a separate, optional `sysman-helper` reads only
 these and nothing else.
 
@@ -779,8 +779,8 @@ these and nothing else.
   second (later requests wait), at most 8 connections are served at once, and
   a request line is at most 32 KiB, which the longest folder name needs.
 - **Protocol.** Line-delimited JSON, one request per line:
-  `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`
-  and, while flows are counted, `flows` → works) and `errors` (feature
+  `{"cmd":"status"}` → version, `features` (`rapl`, `proc_io`, `smart`, `net`,
+  while flows are counted `flows`, and where `/var/log/zypp` exists `zypper` → works) and `errors` (feature
   → why it is off or partial);
   `{"cmd":"read"}` → RAPL energy counters (µJ, per powercap zone, with
   `max_energy_range_uj`), per-process cumulative counters for every pid
@@ -834,9 +834,11 @@ these and nothing else.
   `{"cmd":"users","of":{…}}` and `{"cmd":"deleted"}` → what `lsof` and `fuser`
   tell, see "Open files" below;
   `{"cmd":"startup"}` → what starts by itself for every account and the SSH
-  keys that sign in to it, see "What starts for others" below. The types are
+  keys that sign in to it, see "What starts for others" below;
+  `{"cmd":"zypper","since":"2026-12-31 08:50:27"}` → what zypper installed and
+  removed, see "Zypper's history" below. The types are
   `schema::helper::{Request, Status, Reading, Sockets, Flows}`,
-  `schema::open_files` and `schema::startup`. Rates are
+  `schema::open_files`, `schema::startup` and `schema::zypper`. Rates are
   computed in
   `sysmand` with its usual `Deltas`; RAPL power reuses the collector's own
   wrap-aware step.
@@ -911,6 +913,22 @@ these and nothing else.
     with `XDG_CONFIG_HOME`, keys that `sshd_config` keeps elsewhere, units linked from another
     folder (listed without their command), `CRON_TZ`, and units turned on for every user.
   - Not served at all: `sudoers`, `shadow`, the audit log, shell start files and any other file.
+- **Zypper's history.** openSUSE keeps `/var/log/zypp` closed to all but root (0750). `zypper` takes at most a time,
+  `since`, in the history's own form (local time without a zone); anything else there is an error.
+  - It opens only regular files of root named `history`, `history-*` and `history.*` in that folder, plain, gzip or xz,
+    found and opened as those of other accounts are: no link is followed and no mount entered.
+  - The answer has `entries`, oldest first: the time, and a package installed (with the version before, from earlier
+    entries) or removed, or the command that did it, e.g.
+    `{"at":"2027-01-01 08:50:27","what":"install","name":"cron","version":"4.2-100.4"}` or
+    `{"at":"2027-01-01 08:50:27","what":"command","line":"zypper -n install cron"}`. Passwords are removed from
+    commands. Who ran it, repositories and their addresses, checksums and what scripts and rpm printed are never sent.
+    `first` is the time from which on the history was read, `unread` names the files left out and why.
+  - At most 50 files, 32 MB each while packed, 64 MB of text and 200,000 entries in all, and about 4 MB in the answer; the
+    newest are kept. At most 5 seconds.
+  - It is asked only where the user may not open the history. The app asks when Logs, Boot Time or "What changed" is read. The
+    collector cannot see the file's time, so it looks each minute at the times and sizes of the rpm database's files, which
+    everyone may see, and asks once after they changed and the zypper in `/run/zypp.pid` has ended, as it writes its
+    last entries after the database. Without an answer, as from an older helper, it asks again after an hour or the next change.
 - **Sources.** Each is optional: one that fails is `false` in `features` and
   never stops the others.
   - RAPL from `/sys/class/powercap`, read on each request.
@@ -1034,7 +1052,7 @@ Shared by the app's Logs screen and the daemon's event recorder.
   `/var/log/apt/history.log*`; dnf's history databases
   (`/usr/lib/sysimage/libdnf5/transaction_history.sqlite` and
   `/var/lib/dnf/history.sqlite`) and `/var/log/zypp/history*`, where the user may
-  read them and the system is not updated as a whole image; rotated `.gz` and
+  read them (zypper's also through the privileged helper) and the system is not updated as a whole image; rotated `.gz` and
   `.xz` files included. Each package change becomes an entry in the Packages
   category. The collector reads them again only when a time or size changed.
 - **Log files** (`files`), read in place, never copied, indexed on disk or

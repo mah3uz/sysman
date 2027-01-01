@@ -204,7 +204,8 @@ fn helper(f: &Facts) -> Row {
     let about = "Reads what only an administrator may read, and changes nothing. It is optional.";
     let row = Row::new("Helper", "sysman-helper", about);
     let none = "Not known without it: the health of drives, the power the processor takes, the network traffic of each \
-                program, and the disk use, open files, connections and startup programs of other users.";
+                program, the disk use, open files, connections and startup programs of other users, and on openSUSE the \
+                package history.";
     let module = f.helped.as_ref();
     match module.map(|m| m.state.as_str()) {
         Some("running") => {

@@ -17,6 +17,8 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 const FRESH: Duration = Duration::from_millis(400);
 /// `sockets` and `connections` are asked on demand while the app waits up to 5 s, and walk every fd on the machine.
 const SOCKETS_TIMEOUT: Duration = Duration::from_secs(3);
+/// The helper may first finish another request, then unpacks up to 5 s; only the events thread waits for it.
+const ZYPPER_TIMEOUT: Duration = Duration::from_secs(12);
 /// Any number of clients asking for listeners, or for connections, within this share one helper walk.
 const SOCKETS_FRESH: Duration = Duration::from_secs(1);
 
@@ -75,6 +77,11 @@ impl HelperClient {
 
     pub fn connections(&self) -> SocketsAnswer {
         self.walk(&self.connections, Request::Connections, "connections")
+    }
+
+    /// Zypper's history; `None` also for an older helper and for a user who may not ask.
+    pub fn zypper(&self, request: Request) -> Option<schema::zypper::Answer> {
+        self.request(request, ZYPPER_TIMEOUT).ok()
     }
 
     fn walk(&self, latest: &Mutex<Option<(Instant, SocketsAnswer)>>, request: Request, name: &str) -> SocketsAnswer {

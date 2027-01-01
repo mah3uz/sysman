@@ -18,6 +18,8 @@ use journal::findings::{
 };
 use journal::packages::{self, Transaction};
 use journal::reader::{self, Access, Boot, Change, Fields, Filter, Journal, Seek};
+use schema::helper::{Request, SOCKET};
+use schema::zypper::Answer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -25,6 +27,7 @@ use crate::accounts::{self, Watch};
 use crate::crashes::{self, App, Crashes};
 use crate::daemon::{unix_now, until_tick};
 use crate::db::Forget;
+use crate::helper::HelperClient;
 use crate::notify::{Handle, POWER_LOSS};
 use crate::ports;
 use crate::sys::Sys;
@@ -53,6 +56,19 @@ const PACKAGE_LOGS: [&str; 8] = [
     "var/lib/dnf/history.sqlite",
     "var/lib/dnf/history.sqlite-wal",
 ];
+/// What tells of a change to packages where zypper's history is closed. The folder's own time stays the same.
+const RPM_DATABASES: [&str; 8] = [
+    "usr/lib/sysimage/rpm/Packages.db",
+    "usr/lib/sysimage/rpm/rpmdb.sqlite",
+    "usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+    "usr/lib/sysimage/rpm/Packages",
+    "var/lib/rpm/Packages.db",
+    "var/lib/rpm/rpmdb.sqlite",
+    "var/lib/rpm/rpmdb.sqlite-wal",
+    "var/lib/rpm/Packages",
+];
+const ZYPPER_PID: &str = "run/zypp.pid";
+const ZYPPER_AGAIN: Duration = Duration::from_secs(3600);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 const DAY_US: u64 = 86_400_000_000;
 const JOURNAL_DIRS: [&str; 2] = ["/var/log/journal", "/run/log/journal"];
@@ -625,9 +641,53 @@ fn boot_end_event(boot: &Boot, facts: &BootEndFacts) -> Option<Event> {
     })
 }
 
+type Stamps = Vec<Option<(SystemTime, u64)>>;
+
+fn stamps(root: &Path, files: &[&str]) -> Stamps {
+    let stamp = |f: &&str| {
+        let meta = std::fs::metadata(root.join(f)).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    files.iter().map(stamp).collect()
+}
+
+struct ClosedZypper {
+    helper: HelperClient,
+    asked: Option<Stamps>,
+    again: Option<Instant>,
+}
+
+impl ClosedZypper {
+    /// The state of the rpm database to ask about, if that was not done and zypper has written all it will.
+    fn due(&self, root: &Path) -> Option<Stamps> {
+        if !packages::zypp_denied(root) || !self.helper.present() {
+            return None;
+        }
+        let now = stamps(root, &RPM_DATABASES);
+        let new = self.asked.as_ref() != Some(&now) || self.again.is_some_and(|t| Instant::now() >= t);
+        (new && !zypper_runs(root)).then_some(now)
+    }
+
+    fn ask(&mut self, request: Request, about: Stamps) -> Option<Answer> {
+        let answer = self.helper.zypper(request);
+        self.asked = Some(about);
+        self.again = answer.is_none().then(|| Instant::now() + ZYPPER_AGAIN);
+        answer
+    }
+}
+
+/// Zypper empties its file at the end, and leaves it as it was when it is killed.
+fn zypper_runs(root: &Path) -> bool {
+    let pid = std::fs::read_to_string(root.join(ZYPPER_PID)).unwrap_or_default();
+    pid.trim()
+        .parse::<u32>()
+        .is_ok_and(|pid| root.join(format!("proc/{pid}")).exists())
+}
+
 struct Packages {
     root: PathBuf,
-    seen: Option<Vec<Option<(SystemTime, u64)>>>,
+    seen: Option<Stamps>,
+    zypper: ClosedZypper,
 }
 
 impl Packages {
@@ -635,25 +695,26 @@ impl Packages {
         Packages {
             root: root.to_path_buf(),
             seen: None,
+            zypper: ClosedZypper {
+                helper: HelperClient::new(root.join(SOCKET.trim_start_matches('/'))),
+                asked: None,
+                again: None,
+            },
         }
     }
 
     /// One event per transaction since the newest recorded, read only when a log's mtime or size changed. The newest is
     /// read again, as it may still have been running.
     fn poll(&mut self, state: &mut State, from_us: u64) -> Vec<Event> {
-        let stamp: Vec<_> = PACKAGE_LOGS
-            .iter()
-            .map(|f| {
-                let meta = std::fs::metadata(self.root.join(f)).ok()?;
-                Some((meta.modified().ok()?, meta.len()))
-            })
-            .collect();
-        if self.seen.as_ref() == Some(&stamp) {
+        let stamp = stamps(&self.root, &PACKAGE_LOGS);
+        let due = self.zypper.due(&self.root);
+        if due.is_none() && self.seen.as_ref() == Some(&stamp) {
             return Vec::new();
         }
         self.seen = Some(stamp);
         let since = state.packages_us.unwrap_or(from_us);
-        let txs = packages::read_history_under(&self.root, since, &TimeZone::system());
+        let ask = |request| self.zypper.ask(request, due?);
+        let txs = packages::read_history_under(&self.root, since, &TimeZone::system(), ask);
         if let Some(newest) = txs.iter().map(|t| t.start_us).max() {
             state.packages_us = Some(newest.max(since));
         }
@@ -985,10 +1046,14 @@ fn follow(out: &mut Out, events_days: u32, root: &Path) -> Result<Infallible> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashSet};
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::config::Retention;
     use crate::db::Db;
+    use crate::testutil::Fixture;
 
     const BOOT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const S: u64 = 1_000_000;
@@ -1885,6 +1950,113 @@ mod tests {
         std::fs::create_dir_all(&dnf).unwrap();
         std::fs::write(dnf.join("transaction_history.sqlite-wal"), "x").unwrap();
         assert_eq!(poll(), 2);
+    }
+
+    struct Closed(Fixture);
+
+    impl std::ops::Deref for Closed {
+        type Target = Fixture;
+
+        fn deref(&self) -> &Fixture {
+            &self.0
+        }
+    }
+
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            let folder = self.0.path().join("var/log/zypp");
+            let _ = std::fs::set_permissions(folder, Permissions::from_mode(0o755));
+        }
+    }
+
+    /// `None` for root, to whom the folder is open all the same.
+    fn closed_zypper() -> Option<Closed> {
+        let f = Fixture::new()
+            .file(
+                "var/log/zypp/history",
+                "2026-03-01 10:00:00|install|unseen|1-1|x86_64|\n",
+            )
+            .file("usr/lib/sysimage/rpm/Packages.db", "1");
+        let folder = f.path().join("var/log/zypp");
+        std::fs::set_permissions(&folder, Permissions::from_mode(0o000)).unwrap();
+        let f = Closed(f);
+        packages::zypp_denied(f.path()).then_some(f)
+    }
+
+    fn counted(f: &Fixture, answer: impl Fn(usize) -> Value + Send + 'static) -> Arc<Mutex<Vec<String>>> {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        f.fake_helper(move |line| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(line.trim().to_owned());
+            answer(seen.len())
+        });
+        asked
+    }
+
+    #[test]
+    fn a_closed_zypper_history_is_asked_for_once_per_change_and_only_when_zypper_is_done() {
+        let Some(f) = closed_zypper() else { return };
+        let mut packages = Packages::new(f.path());
+        let mut state = State::default();
+        assert!(packages.poll(&mut state, 0).is_empty(), "no helper yet");
+        let entry = |t: &str, name: &str| json!({"at": t, "what": "install", "name": name, "version": "1-1"});
+        let asked = counted(&f, move |n| {
+            let all = [entry("2026-03-01 10:00:00", "foo"), entry("2026-03-05 10:00:00", "bar")];
+            json!({"entries": all[..n.min(2)]})
+        });
+        let mut poll = || {
+            let events = packages.poll(&mut state, 0);
+            let name = |e: &Event| e.data["changes"][0]["name"].as_str().unwrap().to_owned();
+            (events.iter().map(name).collect::<Vec<_>>(), asked.lock().unwrap().len())
+        };
+        assert_eq!(poll(), (vec!["foo".into()], 1));
+        assert_eq!(poll(), (vec![], 1), "nothing changed");
+
+        let put = |path: &str, text: &str| {
+            let path = f.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        put("proc/77/stat", "");
+        put("run/zypp.pid", "77\n");
+        put("usr/lib/sysimage/rpm/Packages.db", "12");
+        assert_eq!(poll(), (vec![], 1), "zypper has more to write");
+        put("run/zypp.pid", "");
+        assert_eq!(poll(), (vec!["foo".into(), "bar".into()], 2));
+        assert_eq!(poll(), (vec![], 2));
+        put("usr/lib/sysimage/rpm/Packages.db", "123");
+        put("run/zypp.pid", "78\n");
+        packages.poll(&mut state, 0);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3, "a zypper that was killed is waited for no longer");
+        let since = |line: &str| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["since"].as_str().unwrap().to_owned()
+        };
+        assert!(since(&asked[2]).starts_with("2026-03-04 10:00:00"), "{asked:?}");
+    }
+
+    #[test]
+    fn a_helper_that_does_not_know_zypper_is_not_asked_on_every_tick() {
+        let Some(f) = closed_zypper() else { return };
+        let asked = counted(&f, |_| json!({"error": "expected {\"cmd\":\"status\"}"}));
+        let mut packages = Packages::new(f.path());
+        let mut state = State::default();
+        for _ in 0..3 {
+            assert!(packages.poll(&mut state, 0).is_empty());
+        }
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert!(packages.zypper.again.is_some_and(|t| t > Instant::now()));
+        packages.zypper.again = Some(Instant::now());
+        packages.poll(&mut state, 0);
+        packages.poll(&mut state, 0);
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            2,
+            "it may have been busy, or is a newer one by now"
+        );
+        assert_eq!(state.packages_us, None);
     }
 
     #[test]

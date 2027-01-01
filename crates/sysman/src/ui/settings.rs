@@ -52,7 +52,8 @@ const ROW_LABEL: f32 = 13.;
 const PRIVILEGED_NOTE: &str = "Drive health needs raw drive commands, CPU package power is readable only by root, \
                                other users' disk I/O and open files need root, and per-app traffic needs an eBPF \
                                program in the kernel. What starts by itself for other users is in their home \
-                               folders and crontabs. The optional sysman-helper reads only these and changes \
+                               folders and crontabs. On openSUSE only root may read zypper's package history. \
+                               The optional sysman-helper reads only these and changes \
                                nothing. It runs as a confined system service, is off by default, and only \
                                administrators can read its data. Turning it on or off asks for authentication.";
 

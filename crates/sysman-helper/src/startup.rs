@@ -1,4 +1,4 @@
-mod files;
+pub mod files;
 mod parse;
 #[cfg(test)]
 mod tests;

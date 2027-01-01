@@ -16,12 +16,17 @@ pub mod similar;
 pub mod time;
 mod walk;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use journal::packages::{self, dnf};
 use journal::reader::{self, Access, Backend, Journal};
+use schema::helper::{self, Request, SOCKET};
+use schema::zypper::Answer;
+
+use crate::open_files::ask;
 
 pub use accounts::{People, group_name, is_user, user_id, user_name};
 pub use fetch::{Around, End, Fetcher, NEAR_MAX, Reach, Side, Stop};
@@ -138,12 +143,28 @@ pub const ZYPPER_CLOSED: &str =
     "zypper's history can only be read by an administrator, or by the privileged helper when it is on.";
 
 pub fn zypper_closed() -> Option<&'static str> {
-    packages::zypp_denied(Path::new("/")).then_some(ZYPPER_CLOSED)
+    closed_zypper(Path::new("/"))
+}
+
+fn closed_zypper(root: &Path) -> Option<&'static str> {
+    let helps = || {
+        let status = ask(&socket(root), &Request::Status, &AtomicBool::new(false));
+        status.is_ok_and(|s: helper::Status| s.features.get("zypper") == Some(&true))
+    };
+    (packages::zypp_denied(root) && !helps()).then_some(ZYPPER_CLOSED)
+}
+
+pub(crate) fn ask_zypper(request: Request, cancel: &AtomicBool) -> Option<Answer> {
+    ask(Path::new(SOCKET), &request, cancel).ok()
+}
+
+fn socket(root: &Path) -> PathBuf {
+    root.join(SOCKET.trim_start_matches('/'))
 }
 
 fn unread_packages(root: &Path) -> Option<&'static str> {
     if packages::zypp_denied(root) {
-        return Some(ZYPPER_CLOSED);
+        return closed_zypper(root);
     }
     let read = ["var/log/pacman.log", "var/log/dpkg.log", "var/log/apt/history.log"];
     let rpm = dnf::HISTORIES.map(|(path, _)| root.join(path));
@@ -224,7 +245,9 @@ mod real;
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
 
     use super::*;
 
@@ -241,5 +264,36 @@ mod tests {
         let said = unread_packages(dir.path());
         fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(said, closed.then_some(ZYPPER_CLOSED));
+    }
+
+    #[test]
+    fn a_closed_zypper_history_is_not_said_to_be_closed_when_the_helper_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let zypp = dir.path().join("var/log/zypp");
+        fs::create_dir_all(&zypp).unwrap();
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = packages::zypp_denied(dir.path());
+        let socket = socket(dir.path());
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let replies = [
+            r#"{"version": "1", "features": {"zypper": true}}"#,
+            r#"{"version": "1", "features": {"zypper": false}}"#,
+            r#"{"version": "0.3.0", "features": {"rapl": true}}"#,
+        ];
+        std::thread::spawn(move || {
+            for (reply, stream) in replies.iter().zip(listener.incoming().flatten()) {
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(line, "{\"cmd\":\"status\"}\n");
+                writeln!(&stream, "{reply}").unwrap();
+            }
+        });
+        let said = [(); 3].map(|()| unread_packages(dir.path()));
+        fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+        // root may open it all the same
+        if closed {
+            assert_eq!(said, [None, Some(ZYPPER_CLOSED), Some(ZYPPER_CLOSED)]);
+        }
     }
 }

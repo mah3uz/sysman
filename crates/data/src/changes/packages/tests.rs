@@ -60,7 +60,7 @@ fn written_at(path: &Path, when: &str) {
 }
 
 fn read_in(root: &Path, runner: &dyn Runner, range: Range) -> (Vec<Change>, Vec<String>) {
-    read(root, runner, range, &Offset::UTC.to_time_zone(), &|| false)
+    read(root, runner, &|_| None, range, &Offset::UTC.to_time_zone(), &|| false)
 }
 
 type Short<'a> = (PackageChange, &'a str, Option<&'a str>, Option<&'a str>);
@@ -337,6 +337,52 @@ fn a_zypper_log_only_root_may_read_leaves_the_rpm_database_and_says_what_that_la
     assert_eq!(unread.len(), 2, "{unread:?}");
     assert!(unread[0].starts_with("/var/log/zypp could not be read"), "{unread:?}");
     assert!(unread[1].contains("no removed packages"), "{unread:?}");
+}
+
+#[test]
+fn a_closed_zypper_log_is_asked_of_the_helper_and_then_nothing_is_lacking() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "usr/lib/sysimage/rpm/rpmdb.sqlite", "db");
+    put(dir.path(), "var/log/zypp/history", "");
+    let zypp = dir.path().join("var/log/zypp");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let helper = |request| {
+        asked.borrow_mut().push(request);
+        let mut answer = Answer::of(ZYPP.lines());
+        answer.unread.push("/var/log/zypp/history-1.xz: damaged".into());
+        Some(answer)
+    };
+    let read_it = || {
+        let range = march("02T00:00", "04T00:00");
+        read(
+            dir.path(),
+            &Fake(none),
+            &helper,
+            range,
+            &Offset::UTC.to_time_zone(),
+            &|| false,
+        )
+    };
+    read_it();
+    assert_eq!(*asked.borrow(), [], "its own user may read it");
+    fs::set_permissions(&zypp, fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = logs::zypp_denied(dir.path());
+    let (found, unread) = read_it();
+    fs::set_permissions(&zypp, fs::Permissions::from_mode(0o755)).unwrap();
+    // root may open it all the same
+    if !closed {
+        return;
+    }
+    let since = Some("2026-03-01 00:00:00".into());
+    assert_eq!(*asked.borrow(), [Request::Zypper { since }], "a day earlier");
+    assert_eq!(
+        short(&found)[..2],
+        [
+            (Upgraded, "Mesa", Some("24.1-1.1"), Some("24.2-1.1")),
+            (Downgraded, "bluez", Some("5.71-1.1"), Some("5.70-1.1")),
+        ]
+    );
+    assert_eq!(unread, ["/var/log/zypp/history-1.xz: damaged"]);
 }
 
 #[test]

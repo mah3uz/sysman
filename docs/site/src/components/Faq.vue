@@ -57,7 +57,7 @@ const paths = [
               No. The collector runs as a systemd user service and the app runs as you. A few readings are
               root-only in Linux: SMART health, CPU package power on most systems, other users’ disk I/O and
               open files, which of their programs holds a port or a connection, the network traffic of each
-              program, and what starts by itself for other users. The app shows them as “not permitted” until you
+              program, what starts by itself for other users, and on openSUSE the package history. The app shows them as “not permitted” until you
               turn on the optional helper.
             </p>
             <p class="mt-3">
@@ -181,7 +181,8 @@ const paths = [
             <p class="mt-3">
               Crash reports come from systemd-coredump, which Debian and Ubuntu do not install by default;
               without it, crashes still show up from the kernel’s segfault lines. Package history in Logs is read
-              from pacman, apt/dpkg, dnf and zypper, where your user may read it.
+              from pacman, apt/dpkg, dnf and zypper. On openSUSE only root may read zypper’s, so there it needs the
+              optional helper.
             </p>
           </div>
         </details>

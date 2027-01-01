@@ -3,6 +3,7 @@ pub mod said;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use journal::Entry;
@@ -11,6 +12,7 @@ use journal::reader::{self, Access, Fields, Filter, Journal, Seek};
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedObjectPath;
 
+use super::logs::ask_zypper;
 use super::why::{Props, bus_within, call, get_all};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -324,7 +326,8 @@ pub fn read_trend() -> Result<Vec<Recorded>, String> {
     let entries = startup_entries().map_err(|e| format!("The journal could not be read ({e})."))?;
     let mut boots = recorded(&entries);
     if let Some(first) = boots.first() {
-        let history = packages::read_history(first.started_us()).map_err(|e| e.to_string())?;
+        let history = packages::read_history(first.started_us(), |r| ask_zypper(r, &AtomicBool::new(false)))
+            .map_err(|e| e.to_string())?;
         add_changes(&mut boots, &history);
     }
     Ok(boots)

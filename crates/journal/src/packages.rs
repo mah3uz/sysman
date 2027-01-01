@@ -11,9 +11,11 @@ use std::path::Path;
 use anyhow::Result;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
+use schema::helper::Request;
+use schema::zypper::Answer;
 
 pub use version::order;
-pub use zypp::{Zypp, zypp_lines};
+pub use zypp::{Zypp, zypp_entries, zypp_request};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Manager {
@@ -321,13 +323,25 @@ fn apt_change(action: Action, entry: &str) -> Option<Change> {
 
 /// Reads whichever of pacman, dpkg, apt, dnf and zypper history exist on this machine; transactions
 /// that ended before `since_us` are dropped.
-pub fn read_history(since_us: u64) -> Result<Vec<Transaction>> {
-    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system()))
+pub fn read_history(since_us: u64, ask: impl FnOnce(Request) -> Option<Answer>) -> Result<Vec<Transaction>> {
+    Ok(read_history_under(Path::new("/"), since_us, &TimeZone::system(), ask))
 }
 
 /// [`read_history`] on the system under `root`.
-pub fn read_history_under(root: &Path, since_us: u64, tz: &TimeZone) -> Vec<Transaction> {
+pub fn read_history_under(
+    root: &Path,
+    since_us: u64,
+    tz: &TimeZone,
+    ask: impl FnOnce(Request) -> Option<Answer>,
+) -> Vec<Transaction> {
     let mut all = read_history_in(&root.join("var/log"), since_us, tz);
+    if zypp_denied(root)
+        && let Some(answer) = ask(zypp_request(since_us, tz))
+    {
+        all.extend(zypp::transactions(zypp_entries(answer, tz).0));
+        all.retain(|t| t.end_us >= since_us);
+        all.sort_by_key(|t| t.start_us);
+    }
     // an image's databases tell how the image was built, not what changed on this computer
     if root.join("run/ostree-booted").exists() {
         return all;
