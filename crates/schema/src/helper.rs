@@ -15,7 +15,7 @@ pub struct Helper {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// `rapl`, `proc_io`, `smart`, `net` → whether that source works on this machine.
+    /// `rapl`, `proc_io`, `smart`, `net`, and where zypper keeps a history `zypper` → whether that source works on this machine.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,9 +32,19 @@ pub enum Request {
     Connections,
     Flows,
     Startup,
-    Open { pid: u32, start_ticks: u64 },
-    Users { of: Query },
+    Open {
+        pid: u32,
+        start_ticks: u64,
+    },
+    Users {
+        of: Query,
+    },
     Deleted,
+    /// Entries of zypper's history, from `since` on, which is written as the history writes its times.
+    Zypper {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+    },
 }
 
 /// The helper's answer to `status`.

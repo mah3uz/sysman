@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use jiff::tz::TimeZone;
 use journal::packages::{Action, Manager};
 use zbus::zvariant::{OwnedValue, Value};
@@ -312,7 +314,7 @@ fn fedora_and_opensuse_history_is_read_and_listed_with_the_boot_that_followed_it
     .unwrap();
 
     let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_microsecond() as u64;
-    let history = packages::read_history_under(dir.path(), at("2026-03-02T00:00:00Z"), &TimeZone::UTC);
+    let history = packages::read_history_under(dir.path(), at("2026-03-02T00:00:00Z"), &TimeZone::UTC, |_| None);
     let managers: Vec<_> = history.iter().map(|t| t.manager).collect();
     assert_eq!(managers, [Manager::Dnf, Manager::Dnf, Manager::Dnf, Manager::Zypp]);
     assert_eq!(history[3].command.as_deref(), Some("zypper dup"));
@@ -329,9 +331,40 @@ fn fedora_and_opensuse_history_is_read_and_listed_with_the_boot_that_followed_it
     std::fs::create_dir_all(dir.path().join("run")).unwrap();
     std::fs::write(dir.path().join("run/ostree-booted"), "").unwrap();
     assert!(
-        packages::read_history_under(dir.path(), 0, &TimeZone::UTC)
+        packages::read_history_under(dir.path(), 0, &TimeZone::UTC, |_| None)
             .iter()
             .all(|t| t.manager != Manager::Dnf),
         "an image's databases tell how it was built"
     );
+}
+
+#[test]
+fn a_zypper_history_that_only_the_helper_may_read_is_listed_as_an_open_one_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let zypp = dir.path().join("var/log/zypp");
+    std::fs::create_dir_all(&zypp).unwrap();
+    let text = "2026-03-01 09:00:00|install|Mesa|24.1-1|x86_64||repo|aa|\n\
+                2026-03-03 10:00:00|command|root@host|'zypper' 'dup'|\n\
+                2026-03-03 10:00:01|install|Mesa|24.2-1|x86_64||repo|aa|\n";
+    std::fs::write(zypp.join("history"), text).unwrap();
+    let since = "2026-03-03T10:00:01Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_microsecond() as u64;
+    let history = |helper: Option<schema::zypper::Answer>| {
+        packages::read_history_under(dir.path(), since, &TimeZone::UTC, |_| helper)
+    };
+    let open = history(None);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].changes[0].action, Action::Upgraded);
+    std::fs::set_permissions(&zypp, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let closed = packages::zypp_denied(dir.path());
+    let without = history(None);
+    let with = history(Some(schema::zypper::Answer::of(text.lines())));
+    std::fs::set_permissions(&zypp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // root may open it all the same
+    if closed {
+        assert_eq!(without, []);
+        assert_eq!(with, open);
+    }
 }

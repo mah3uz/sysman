@@ -184,7 +184,7 @@ pub fn current_boot_id() -> String {
         .unwrap_or_default()
 }
 
-fn package_history(from_us: u64) -> Result<Vec<Transaction>> {
+fn package_history(from_us: u64, cancel: &AtomicBool) -> Result<Vec<Transaction>> {
     #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(demo) = super::demo::get() {
         return Ok(packages::read_history_in(
@@ -193,7 +193,7 @@ fn package_history(from_us: u64) -> Result<Vec<Transaction>> {
             &jiff::tz::TimeZone::system(),
         ));
     }
-    packages::read_history(from_us)
+    packages::read_history(from_us, |r| super::ask_zypper(r, cancel))
 }
 
 /// Hash of the source and the first KiB of the message: what makes two entries "the same message".
@@ -727,7 +727,7 @@ impl Scan {
         *self.files.lock().unwrap() = reads;
         let mut held = held.into_iter().peekable();
         let mut packages = if self.scope.narrow.is_empty() && journal {
-            let mut t = package_history(pkg_from).unwrap_or_default();
+            let mut t = package_history(pkg_from, &self.cancel).unwrap_or_default();
             t.retain(|t| t.start_us >= pkg_from && t.start_us <= pkg_to);
             t
         } else {

@@ -7223,9 +7223,11 @@ name = "sysman-helper"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "libbpf-cargo",
  "libbpf-rs",
  "libc",
+ "lzma-rust2",
  "rustix",
  "serde",
  "serde_json",
@@ -7247,6 +7249,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "sysman-redact",
+ "sysman-schema",
  "tempfile",
  "zstd",
 ]
@@ -7263,6 +7266,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sysman-redact",
  "tempfile",
 ]
 

@@ -6,6 +6,7 @@ mod rapl;
 mod server;
 mod smart;
 mod startup;
+mod zypper;
 
 use std::ffi::CString;
 use std::os::unix::fs::PermissionsExt;
@@ -70,6 +71,7 @@ fn run() -> Result<()> {
         smart: Arc::default(),
         open_files: Default::default(),
         startup: Default::default(),
+        zypper: Default::default(),
         root: root.clone(),
     };
     smart::spawn(root, sources.smart.clone()).context("starting the SMART thread")?;

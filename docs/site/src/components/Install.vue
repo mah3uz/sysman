@@ -118,7 +118,7 @@ const helper = `sudo systemctl enable --now sysman-helper`
           <p v-reveal="120" class="mt-4 leading-relaxed text-muted">
             Without root, Linux hides SMART drive health, CPU package power on most systems, other users’
             disk I/O and open files, which of their programs holds a port or a connection, the network traffic
-            of each program, and what starts by itself for other users.
+            of each program, what starts by itself for other users, and zypper’s package history on openSUSE.
             <span class="font-mono text-[0.92em] text-ink">sysman-helper</span> reads exactly these and nothing
             else: never what was sent over a connection, and of keys only their fingerprints. It runs as a
             confined system service with no network, answers only on a socket that administrators can open, and

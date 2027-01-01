@@ -29,6 +29,7 @@ pub mod series;
 pub mod startup;
 pub mod storage;
 pub mod system;
+pub mod zypper;
 
 pub const SCHEMA: u32 = 3;
 
