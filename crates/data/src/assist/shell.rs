@@ -547,7 +547,6 @@ impl Part {
 }
 
 impl Word {
-    /// From the name of a variable.
     fn fill(&mut self, name: &str) {
         self.open = true;
         self.made |= name.starts_with(|c: char| c.is_ascii_digit());
