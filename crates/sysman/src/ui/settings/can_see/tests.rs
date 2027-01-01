@@ -353,7 +353,7 @@ fn an_assistant_is_ready_only_when_nothing_is_left_to_find_out() {
     let of = |agents| row(&with(|f| read(f).assistants = agents), "Assistant in Ask").state;
     assert_eq!(of(vec![]), State::NotInstalled);
     assert_eq!(of(vec![agent("OpenCode", Err(Missing::Unasked))]), State::Unknown);
-    assert_eq!(of(vec![agent("Codex", Err(Missing::Hold))]), State::NotPossible);
+    assert_eq!(of(vec![agent("Codex", Err(Missing::Newer("2")))]), State::NotPossible);
 }
 
 #[test]

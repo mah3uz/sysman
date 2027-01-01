@@ -5,7 +5,7 @@ use super::changed::{self, SHOWN};
 use super::question::{self, dated};
 use super::{Asked, Question, Reply, Tried, cards, talk};
 use crate::data::asks::{About, Ask, By, Part, hide_settings};
-use crate::data::assist::{Attached, Body, Card, CardState, End, Ending, Item, Outcome, StepItem, What, answered};
+use crate::data::assist::{Attached, Body, Card, CardState, Ending, Item, StepItem, What, answered};
 use crate::data::cause::{Answer, Cause, SinceYesterday, Source, Start, Told, Try, asked_line, only_changes, told};
 use crate::data::changes::Change;
 use crate::screens::services::came_of;
@@ -244,20 +244,11 @@ fn of_card(card: &Card, name: &str, is_over: bool) -> String {
             all.collect::<Vec<_>>().join("\n")
         }
     };
-    let state = match &card.state {
-        CardState::Open if is_over => CardState::Closed,
-        CardState::Taking | CardState::Running(_) if is_over => CardState::Done(Outcome {
-            end: End::Stopped,
-            output: String::new(),
-            cut: false,
-            gone: true,
-            blind: false,
-        }),
-        state => state.clone(),
-    };
     let mut card = card.clone();
-    card.state = state;
-    let ended = answered(&card);
+    if is_over && card.state == CardState::Open {
+        card.state = CardState::Closed;
+    }
+    let ended = answered(&card).map(str::to_owned);
     let all = [cards::title(&card, name).1, what].into_iter().chain(ended);
     all.collect::<Vec<_>>().join("\n")
 }

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_base::TestSupportExt as _;
@@ -10,12 +10,12 @@ use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::{Disableable, Icon, Sizable};
 use gpui_kit_assets::IconName;
 
-use super::cards::{Part, detail, more_after, title};
+use super::cards::{self, Part, detail, more_after};
 use super::written::looked_again;
 use super::{Help, Open};
 use crate::charts::format;
 use crate::data::agent::State as Went;
-use crate::data::assist::{Body, How, Item, Matter, Notice, OwnFiles, State, StepItem, Written};
+use crate::data::assist::{Body, CardState, Item, Matter, Notice, State, StepItem};
 use crate::data::desktop::{Program, Who};
 use crate::screens::processes::Icons;
 use crate::ui::theme::{rem_px, theme};
@@ -35,6 +35,10 @@ pub(super) const YOU_ENDED: &str = "You ended the talk";
 
 pub(super) fn first_sent(name: &str) -> String {
     format!("Sent the first message to {name}")
+}
+
+fn one_line(text: &str, cx: &App) -> Div {
+    body(text.to_owned(), cx).min_w_0().truncate()
 }
 
 impl Help {
@@ -57,7 +61,10 @@ impl Help {
         match &item.body {
             Body::Card(card) => {
                 let card = card.clone();
-                self.card(&card, &name, window, cx)
+                match card.state {
+                    CardState::Open => self.asking(&card, &name, window, cx),
+                    _ => self.answered(key, &card, window, cx),
+                }
             }
             Body::Step(step) => {
                 let step = step.clone();
@@ -94,7 +101,7 @@ impl Help {
         let said =
             (!first && !own.is_empty()).then(|| body_said(own, cx).font_weight(t.weight_semibold).into_any_element());
         let row = (!all.is_empty()).then(|| {
-            let row = self.quiet(key, Some(IconName::Share), label, true, cx);
+            let row = self.quiet(key, Some(IconName::Share), one_line(&label, cx), label, true, cx);
             div().flex().flex_col().gap(rem_px(6.)).child(row).when(open, |d| {
                 d.child(detail(Part::text(format!("As {name} got it"), &all), cx))
             })
@@ -109,7 +116,15 @@ impl Help {
     }
 
     /// One quiet line of the talk, which opens where there is more to it.
-    fn quiet(&self, key: u64, icon: Option<IconName>, text: String, opens: bool, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn quiet(
+        &self,
+        key: u64,
+        icon: Option<IconName>,
+        label: Div,
+        spoken: String,
+        opens: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let open = self.is_opened(Open::Item(key));
         let line = div()
@@ -122,7 +137,7 @@ impl Help {
                 Some(icon) => Icon::new(icon).small().flex_shrink_0().into_any_element(),
                 None => spinner(cx),
             })
-            .child(body(text.clone(), cx).min_w_0().truncate());
+            .child(label);
         if !opens {
             return line.into_any_element();
         }
@@ -135,7 +150,7 @@ impl Help {
             .child(Icon::new(chevron).xsmall().flex_shrink_0())
             .id(("help-line", key))
             .role(Role::Button)
-            .aria_label(text)
+            .aria_label(spoken)
             .aria_expanded(open)
             .rounded(t.sub_radius)
             .cursor_pointer()
@@ -159,12 +174,12 @@ impl Help {
             || !step.files.is_empty()
             || !step.changes.is_empty()
             || !step.output.trim().is_empty();
-        let line = self.quiet(key, icon, step.text.clone(), more, cx);
+        let line = self.quiet(key, icon, one_line(&step.text, cx), step.text.clone(), more, cx);
         if !more || !self.is_opened(Open::Item(key)) {
             return line;
         }
         let part = |title: &'static str, text: &str| Part::text(title, text);
-        let command = step.command.as_deref().map(|text| part("What it ran by itself", text));
+        let command = step.command.as_deref().map(|text| part("The command", text));
         let input = step
             .input
             .as_deref()
@@ -190,7 +205,7 @@ impl Help {
             .into_any_element()
     }
 
-    fn ending_known(&self, cx: &gpui::App) -> bool {
+    fn ending_known(&self, cx: &App) -> bool {
         self.assistant
             .read(cx)
             .talking
@@ -300,7 +315,6 @@ impl Help {
                 .as_ref()
                 .and_then(|n| self.last_words(n, &name, Open::Said, cx)),
         );
-        more.extend(self.own_files(&ending.own, &name, cx));
         let mut buttons = vec![];
         if assistant.offer.is_none() {
             let main = matter.is_some();
@@ -336,43 +350,6 @@ impl Help {
             };
         }
         notice(icon, tint, title, text, more, buttons, cx).into_any_element()
-    }
-
-    fn own_files(&self, own: &OwnFiles, name: &str, cx: &Context<Self>) -> Option<AnyElement> {
-        let n = own.written.len();
-        if n == 0 && !own.more {
-            return None;
-        }
-        let label = match (n, own.more) {
-            (0, _) => format!("{name} may have written files in its own folders. There are too many to compare."),
-            (1, false) => format!("1 file that {name} wrote in its own folders"),
-            (_, false) => format!("{n} files that {name} wrote in its own folders"),
-            (_, true) => format!("{n} files and more that {name} wrote in its own folders"),
-        };
-        if n == 0 {
-            return Some(note(IconName::Info, None, label, cx).into_any_element());
-        }
-        let runs = own.written.iter().filter(|w| w.runs).count();
-        let line = self.opener(Open::Own, label, cx);
-        let list = self.is_opened(Open::Own).then(|| {
-            let of = |w: &Written| {
-                let how = match w.how {
-                    How::New => "new",
-                    How::Changed => "changed",
-                    How::Deleted => "deleted",
-                };
-                let runs = if w.runs { ", a program" } else { "" };
-                format!("{} ({how}{runs})", w.path.display())
-            };
-            let all = own.written.iter().map(of).collect::<Vec<_>>().join("\n");
-            detail(Part::text("As they are now, against before the talk", &all), cx)
-        });
-        let warns = (runs > 0).then(|| {
-            let text = format!("Some of them are programs. They can run later, when you use {name} yourself.");
-            note(IconName::TriangleAlert, Some(theme(cx).orange), text, cx)
-        });
-        let all = div().flex().flex_col().gap(rem_px(8.));
-        Some(all.child(line).children(list).children(warns).into_any_element())
     }
 
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {
@@ -573,14 +550,15 @@ impl Help {
     }
 
     /// What a screen reader is told about the talk: what waits for the user first of all.
-    pub(super) fn spoken_talk(&self, cx: &gpui::App) -> Option<String> {
+    pub(super) fn spoken_talk(&self, cx: &App) -> Option<String> {
         let assistant = self.assistant.read(cx);
         let talking = assistant.talking.as_ref()?;
         let name = &talking.assist.name;
         if let Some(card) = assistant.open_card() {
-            let said = [title(card, name).1].into_iter().chain(card.warnings.iter().cloned());
             // the same title twice would not be read again without how many are left
-            let said = said.chain(more_after(assistant.open_cards()));
+            let more = more_after(assistant.open_cards());
+            let told = cards::told(card, name).trim_end_matches('.').to_owned();
+            let said = [told].into_iter().chain(more);
             return Some(said.collect::<Vec<_>>().join(". "));
         }
         Some(match talking.assist.state() {

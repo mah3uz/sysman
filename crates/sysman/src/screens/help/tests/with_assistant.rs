@@ -7,7 +7,6 @@ use gpui::{Focusable, px, size};
 use serde_json::json;
 
 use super::super::assistant::{Assistant, assistant};
-use super::super::guard::REST;
 use super::*;
 use crate::data::assist::{Body, CardState, Choice, State, made_up, tests::fake};
 
@@ -58,7 +57,6 @@ impl<'a> Scene<'a> {
             let offer = a.offer.as_mut().unwrap();
             (offer.message, offer.also) = (first, String::new());
         });
-        // a card may come at once, and no time may pass for it before it is looked at
         scene.press("help-send-first");
         scene
     }
@@ -104,7 +102,7 @@ impl<'a> Scene<'a> {
         self.assistant.read_with(self.cx, |a, _| {
             let items = a.talking.iter().flat_map(|t| t.assist.items());
             let card = |item: &crate::data::assist::Item| match &item.body {
-                Body::Card(card) => Some(card.state.clone()),
+                Body::Card(card) => Some(card.state),
                 _ => None,
             };
             items.filter_map(card).collect()
@@ -115,8 +113,29 @@ impl<'a> Scene<'a> {
         self.cards().contains(&CardState::Open)
     }
 
-    pub fn ran(&self) -> String {
-        fs::read_to_string(self.folder.join("ran")).unwrap_or_default()
+    /// Whether the assistant did what the card was about.
+    pub fn did(&self) -> bool {
+        self.folder.join("state/the agent did it").exists()
+    }
+
+    pub fn has(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+
+    pub fn idle(&mut self) {
+        self.until(|a| matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
+    }
+
+    /// Every message as it came to the fake assistant, which says it back. Passwords in it are masked once more.
+    pub fn heard(&mut self) -> Vec<String> {
+        self.assistant.read_with(self.cx, |a, _| {
+            let items = a.talking.iter().flat_map(|t| t.assist.items());
+            let words = items.filter_map(|item| match &item.body {
+                Body::Words(words) => Some(words.text.clone()),
+                _ => None,
+            });
+            words.collect()
+        })
     }
 
     pub fn written(&mut self) -> String {
@@ -238,57 +257,55 @@ fn not_now_sends_nothing(cx: &mut TestAppContext) {
     );
 }
 
+// Nobody waits for a button, and none of a long command has to be scrolled through first.
 #[gpui::test]
-fn a_yes_in_the_first_second_is_not_meant_for_the_card(cx: &mut TestAppContext) {
-    let mut scene = Scene::command(COMMAND, cx);
+fn a_yes_counts_at_once_and_leaves_one_line(cx: &mut TestAppContext) {
+    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(80));
+    let mut scene = Scene::command(&long, cx);
+    assert!(!scene.did(), "it was done before the yes");
     scene.press("card-allow");
-    scene.pass(REST - Duration::from_millis(200));
-    scene.press("card-allow");
-    assert!(
-        scene.waits() && scene.ran().is_empty(),
-        "a click for something else said yes"
-    );
-    scene.pass(REST);
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "it ran\n");
+    scene.idle();
+    assert!(scene.did());
+    assert_eq!(scene.cards(), [CardState::Allowed]);
+    assert!(!scene.has("card") && scene.has("card-answered"));
+    let lines = names(&met(scene.cx), Role::Button);
+    let line = lines.iter().find(|l| l.starts_with("You allowed this once."));
+    assert!(line.is_some_and(|l| l.contains("does nothing")), "{lines:?}");
 }
 
 #[gpui::test]
-fn a_card_that_moves_begins_its_second_anew(cx: &mut TestAppContext) {
+fn no_works_at_once_and_nothing_is_done(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
-    scene.pass(REST * 2);
-    scene.cx.simulate_resize(size(px(900.), px(560.)));
-    draw(scene.cx);
-    scene.press("card-allow");
-    assert!(scene.waits(), "the button came under a pointer that was there before");
-    scene.pass(REST);
-    scene.press("card-allow");
+    scene.press("card-no");
     assert!(!scene.waits());
+    scene.idle();
+    assert!(!scene.did());
 }
 
 #[gpui::test]
-fn no_key_that_is_pressed_for_something_else_says_yes(cx: &mut TestAppContext) {
+fn no_key_that_is_pressed_for_something_else_answers(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
     for keys in ["enter", "space", "escape", "ctrl-enter"] {
         tap(keys, scene.cx);
-        scene.pass(REST * 2);
+        scene.pass(POLL);
         assert!(scene.waits(), "{keys} answered the card");
     }
+    scene.write("go on then");
     let field = help(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
     scene.cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
     tap("enter", scene.cx);
-    scene.pass(REST * 2);
-    assert!(
-        scene.waits() && scene.ran().is_empty(),
-        "Enter in the field answered the card"
-    );
+    scene.pass(POLL);
+    let sent = scene.assistant.read_with(scene.cx, |a, _| {
+        let mut items = a.talking.as_ref().unwrap().assist.items();
+        items.any(|i| matches!(&i.body, Body::Sent { text, .. } if text.contains("go on then")))
+    });
+    assert!(sent, "Enter sends what was written");
+    assert!(scene.waits() && !scene.did(), "Enter in the field answered the card");
 }
 
 #[gpui::test]
-fn whoever_uses_the_keyboard_can_answer_after_the_second(cx: &mut TestAppContext) {
+fn whoever_uses_the_keyboard_can_answer(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
-    scene.pass(REST * 2);
     for _ in 0..80 {
         scene.cx.simulate_keystrokes("tab");
         draw(scene.cx);
@@ -297,8 +314,8 @@ fn whoever_uses_the_keyboard_can_answer_after_the_second(cx: &mut TestAppContext
             .any(|e| e.label() == Some("Allow once") && e.focused() == Some(true));
         if on_allow {
             tap("enter", scene.cx);
-            scene.until(|a| a.unfinished().is_none());
-            assert_eq!(scene.ran(), "it ran\n");
+            scene.idle();
+            assert!(scene.did());
             let field = help(&scene.shell, scene.cx).read_with(scene.cx, |h, _| h.writing.clone().unwrap());
             let writes = scene.cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
             assert!(writes, "the keys go nowhere once the button is gone");
@@ -308,62 +325,24 @@ fn whoever_uses_the_keyboard_can_answer_after_the_second(cx: &mut TestAppContext
     panic!("Tab never comes to the button");
 }
 
-#[gpui::test]
-fn a_long_command_is_read_to_its_end_before_a_yes(cx: &mut TestAppContext) {
-    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(80));
-    let mut scene = Scene::command(&long, cx);
-    scene.pass(REST * 3);
-    scene.press("card-allow");
-    assert!(scene.waits(), "the last line was never on the screen");
-    let holds = scene.cx.debug_bounds("card-holds").unwrap();
-    scene.cx.simulate_event(gpui::ScrollWheelEvent {
-        position: holds.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-9000.))),
-        ..Default::default()
+/// The second half of a double click says so, wherever it lands.
+fn click_again(selector: &'static str, cx: &mut VisualTestContext) {
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    let (button, modifiers, click_count) = (gpui::MouseButton::Left, Modifiers::default(), 2);
+    cx.simulate_event(gpui::MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+        first_mouse: false,
     });
-    draw(scene.cx);
-    scene.pass(REST * 2);
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "it ran\n");
-}
-
-#[gpui::test]
-fn a_change_to_a_file_can_still_be_taken_back_when_the_talk_is_over(cx: &mut TestAppContext) {
-    let edit = |folder: &Path| {
-        let file = folder.join("a");
-        fs::write(&file, "old").unwrap();
-        json!({ "toolCallId": "t", "kind": "edit", "rawInput": { "file_path": file, "content": "new" } })
-    };
-    let mut scene = Scene::asks(TELLS, edit, cx);
-    scene.until(|a| a.open_card().is_some());
-    let file = scene.folder.join("a");
-    let back = |scene: &mut Scene| scene.cx.debug_bounds("card-back").is_some();
-    scene.pass(REST * 2);
-    assert!(!back(&mut scene), "nothing was changed yet");
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "new");
-    scene
-        .assistant
-        .update(scene.cx, |a, cx| a.change(|assist| assist.close(), cx));
-    scene.until(|a| a.talking.as_ref().unwrap().assist.over());
-    scene.pass(LONGEST);
-    scene.press("card-back");
-    scene.until(|a| a.talking.as_ref().unwrap().assist.over());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "old");
-    assert!(matches!(&scene.cards()[..], [CardState::TakenBack(_, None)]));
-    assert!(!back(&mut scene), "it was taken back once");
-}
-
-#[gpui::test]
-fn no_works_at_once_and_nothing_runs(cx: &mut TestAppContext) {
-    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(80));
-    let mut scene = Scene::command(&long, cx);
-    scene.press("card-no");
-    assert!(!scene.waits());
-    scene.until(|a| matches!(a.talking.as_ref().unwrap().assist.state(), State::Idle));
-    assert_eq!(scene.ran(), "");
+    cx.simulate_event(gpui::MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count,
+    });
+    draw(cx);
 }
 
 #[gpui::test]
@@ -377,35 +356,139 @@ fn a_double_click_answers_one_card_and_not_the_next(cx: &mut TestAppContext) {
     scene.until(|a| a.open_cards() == 2);
     let status = announced(&met(scene.cx)).join(" ");
     assert!(status.contains("1 more question comes after this one"), "{status}");
-    scene.pass(REST * 2);
     scene.press("card-allow");
+    click_again("card-allow", scene.cx);
+    assert_eq!(scene.cards(), [CardState::Allowed, CardState::Open]);
     scene.press("card-allow");
-    scene.until(|a| a.open_cards() == 1 && !a.unfinished().is_some_and(|why| why.contains("running")));
-    scene.press("card-allow");
-    assert!(scene.waits());
-    assert_eq!(scene.ran(), "0\n", "the second one was not read yet");
-    scene.pass(REST * 2);
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "0\n1\n");
+    assert_eq!(scene.cards(), [CardState::Allowed; 2]);
 }
 
 #[gpui::test]
-fn a_card_that_is_withdrawn_under_the_pointer_takes_no_click(cx: &mut TestAppContext) {
-    let mut scene = Scene::command(COMMAND, cx);
-    scene.pass(REST * 2);
+fn a_card_that_the_assistant_takes_back_can_not_be_answered_any_more(cx: &mut TestAppContext) {
+    let mut scene = Scene::asks("takes back its question", |to| runs(COMMAND, to), cx);
+    scene.until(|a| a.open_card().is_some());
     let allow = scene.cx.debug_bounds("card-allow").unwrap().center();
     let id = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().id);
-    // no drawing in between: the button is still where the pointer is
+    scene.idle();
+    assert_eq!(scene.cards(), [CardState::Closed]);
+    assert!(!scene.has("card-allow"));
+    scene.cx.simulate_click(allow, Modifiers::default());
     scene
         .assistant
-        .update(scene.cx, |a, _| a.talking.as_mut().unwrap().assist.stop());
-    let help = help(&scene.shell, scene.cx);
-    help.update(scene.cx, |help, cx| help.allow(id, cx));
-    scene.cx.simulate_click(allow, Modifiers::default());
-    scene.pass(REST);
-    assert!(!scene.waits());
-    assert_eq!(scene.ran(), "");
+        .update(scene.cx, |a, cx| a.change(|assist| assist.allow(id), cx));
+    draw(scene.cx);
+    assert_eq!(scene.cards(), [CardState::Closed]);
+    let heard = scene.heard().join(" ");
+    assert!(heard.contains("cancelled"), "{heard}");
+}
+
+#[gpui::test]
+fn each_of_the_wider_ways_is_passed_on_as_the_one_it_is(cx: &mut TestAppContext) {
+    let mut scene = Scene::command(COMMAND, cx);
+    assert!(names(&met(scene.cx), Role::Button).contains(&"Always".to_owned()));
+    scene.press("card-always");
+    scene.idle();
+    assert_eq!(scene.cards(), [CardState::AllowedAlways]);
+    let heard = scene.heard().join(" ");
+    assert!(heard.contains("\"always\""), "{heard}");
+}
+
+#[gpui::test]
+fn several_wider_ways_wait_in_a_menu(cx: &mut TestAppContext) {
+    let mut scene = Scene::asks("has wider ways", |to| runs(COMMAND, to), cx);
+    scene.until(|a| a.open_card().is_some());
+    assert!(names(&met(scene.cx), Role::Button).contains(&"Always allow…".to_owned()));
+    scene.press("card-always");
+    assert!(scene.waits(), "to open the menu is no answer");
+    let all = met(scene.cx);
+    let way = all
+        .iter()
+        .find(|e| e.label() == Some("All like it"))
+        .expect("the second way");
+    scene.cx.simulate_click(way.bounds().center(), Modifiers::default());
+    scene.until(|a| a.open_card().is_none());
+    assert_eq!(scene.cards(), [CardState::AllowedAlways]);
+    let heard = |scene: &mut Scene| scene.heard().join(" ");
+    let start = Instant::now();
+    while !heard(&mut scene).contains("similar") {
+        assert!(start.elapsed() < LONGEST, "{}", heard(&mut scene));
+        scene.pass(POLL);
+        sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn without_a_yes_for_this_once_none_is_offered(cx: &mut TestAppContext) {
+    let mut scene = Scene::asks("only always", |to| runs(COMMAND, to), cx);
+    scene.until(|a| a.open_card().is_some());
+    assert!(!scene.has("card-allow"));
+    assert!(scene.has("card-always") && scene.has("card-no"));
+}
+
+// The fake assistant offers “Always” for each step.
+#[gpui::test]
+fn a_critical_card_has_no_lasting_yes(cx: &mut TestAppContext) {
+    let mut scene = Scene::command("rm -r RAN", cx);
+    assert!(!scene.has("card-always"));
+    let id = scene.assistant.read_with(scene.cx, |a, _| a.open_card().unwrap().id);
+    scene
+        .assistant
+        .update(scene.cx, |a, cx| a.change(|assist| assist.allow_always(id, 0), cx));
+    assert!(scene.waits());
+    scene.press("card-allow");
+    scene.idle();
+    assert!(scene.did(), "it can be allowed once");
+}
+
+#[gpui::test]
+fn each_card_says_what_it_is_about_also_to_a_screen_reader(cx: &mut TestAppContext) {
+    let scene = Scene::picture("before", cx);
+    let first = asked(&scene.shell, scene.cx)[0].clone();
+    for (picture, says) in [
+        ("talk", "Marlo asks to run a command"),
+        ("file", "Marlo asks to change a file"),
+        ("told", "Marlo asks to use a tool"),
+        (
+            "secret",
+            "Marlo asks to read a file with keys or passwords. This reads ~/.config/marlo/.env, which can hold \
+             passwords or keys.",
+        ),
+        (
+            "critical",
+            "Marlo asks to run a command. This restarts or turns off the computer. What is not saved is lost.",
+        ),
+    ] {
+        scene.assistant.update(scene.cx, |a, cx| {
+            a.clear(cx);
+            a.made_up(picture, &first, cx);
+        });
+        draw(scene.cx);
+        let all = met(scene.cx);
+        assert!(names(&all, Role::Group).iter().any(|n| n == says), "{picture}");
+        let status = announced(&all).join(" ");
+        assert!(
+            status.contains(says.trim_end_matches('.')),
+            "{picture} is not read out: {status}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
+    let mut scene = Scene::command(COMMAND, cx);
+    scene
+        .cx
+        .update(|_, cx| navigate(Tab::Logs, View::Main, Link::default(), cx));
+    wait(scene.cx);
+    scene
+        .cx
+        .update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
+    draw(scene.cx);
+    assert!(scene.waits());
+    assert_eq!(asked(&scene.shell, scene.cx).len(), 1, "the question it is about");
+    scene.press("card-allow");
+    scene.idle();
+    assert!(scene.did());
 }
 
 #[gpui::test]
@@ -449,46 +532,6 @@ fn what_would_lose_an_open_question_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_talk_goes_on_while_another_screen_is_looked_at(cx: &mut TestAppContext) {
-    let mut scene = Scene::command(COMMAND, cx);
-    scene.pass(REST * 2);
-    scene
-        .cx
-        .update(|_, cx| navigate(Tab::Logs, View::Main, Link::default(), cx));
-    wait(scene.cx);
-    scene
-        .cx
-        .update(|_, cx| navigate(Tab::Help, View::Main, Link::default(), cx));
-    draw(scene.cx);
-    assert!(scene.waits());
-    assert_eq!(asked(&scene.shell, scene.cx).len(), 1, "the question it is about");
-    scene.press("card-allow");
-    assert!(scene.waits(), "it only just appeared again");
-    scene.pass(REST * 2);
-    scene.press("card-allow");
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "it ran\n");
-}
-
-#[gpui::test]
-fn a_new_card_is_told_with_its_warnings(cx: &mut TestAppContext) {
-    let scene = Scene::picture("warnings", cx);
-    let warnings = scene
-        .assistant
-        .read_with(scene.cx, |a, _| a.open_card().unwrap().warnings.clone());
-    assert!(!warnings.is_empty());
-    let all = met(scene.cx);
-    let card = names(&all, Role::Group)
-        .into_iter()
-        .find(|n| n.starts_with("Marlo asks to run a command"));
-    let status = announced(&all).join(" ");
-    for warning in &warnings {
-        assert!(status.contains(warning), "{warning:?} is not read out: {status}");
-        assert!(card.as_ref().is_some_and(|c| c.contains(warning)), "{card:?}");
-    }
-}
-
-#[gpui::test]
 fn every_state_has_names_for_all_that_can_be_pressed(cx: &mut TestAppContext) {
     let scene = Scene::picture("before", cx);
     let first = asked(&scene.shell, scene.cx)[0].clone();
@@ -510,7 +553,7 @@ fn only_in_a_terminal() -> Choice {
         name: "Goose",
         program: "/nonexistent".into(),
         version: None,
-        hosting: Err(crate::data::agent::Missing::Hold),
+        hosting: Err(crate::data::agent::Missing::Newer("2")),
     })
 }
 

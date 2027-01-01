@@ -21,12 +21,12 @@ pub fn scene() -> Option<&'static str> {
 }
 
 pub fn found(scene: &str) -> Vec<Assistant> {
-    use State::{Absent, CannotBeHeld, Connected, NotConnected, TooOld};
+    use State::{Absent, Connected, NotConnected, TooOld};
     let [claude, codex, opencode, goose] = match scene {
         "none" => [Absent; 4],
         "ready" => [Connected, Connected, Absent, Absent],
         "done" => [Connected, Absent, Absent, Absent],
-        "all" | "old" => [NotConnected, CannotBeHeld, TooOld("2.5"), Connected],
+        "all" | "old" => [NotConnected, NotConnected, TooOld("2.5"), Connected],
         _ => [NotConnected, Absent, Absent, Absent],
     };
     let node = scene != "node";

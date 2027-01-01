@@ -376,6 +376,6 @@ fn what_was_deleted_in_the_settings_leaves_the_open_list(cx: &mut TestAppContext
 fn who_deletes_a_conversation_is_told_what_of_it_stays() {
     for works in [true, false] {
         let explain = delete_question("no sound", works).explain;
-        assert!(explain.contains("cases and the old texts of files"), "{explain}");
+        assert!(explain.contains("Your cases stay"), "{explain}");
     }
 }

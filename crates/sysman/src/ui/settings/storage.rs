@@ -8,7 +8,6 @@ use sysman_config::{Connections, Retention};
 use super::{ROW_LABEL, footnote, group, group_title, row};
 use crate::charts::format::{bytes, plural};
 use crate::data::asks::count_and_size;
-use crate::data::assist::kept_texts;
 use crate::data::deletion::Problem;
 use crate::data::history::db_path;
 use crate::data::kept_files::{JournalUse, crash_log_bytes, journal_use};
@@ -20,7 +19,6 @@ use crate::ui::widgets::state;
 use crate::ui::widgets::text::{caption_said, said};
 
 mod asks;
-mod before;
 mod cases;
 mod eraser;
 mod question;
@@ -128,8 +126,6 @@ pub struct Storage {
     eraser: Entity<Eraser>,
     files: Option<Files>,
     reading: bool,
-    /// Why the old texts are still there after a yes.
-    not_forgotten: Option<String>,
     /// Why a conversation is still there after a yes.
     not_removed: Option<String>,
     /// Why the choice to keep them or not holds only for now.
@@ -140,8 +136,6 @@ struct Files {
     crash_log: Option<u64>,
     journal: Option<JournalUse>,
     cases: cases::Use,
-    /// How many changes, and the bytes of their old texts.
-    before: (usize, u64),
     /// How many conversations, and their bytes.
     asks: (usize, u64),
 }
@@ -161,7 +155,6 @@ impl Storage {
             eraser,
             files: None,
             reading: false,
-            not_forgotten: None,
             not_removed: None,
             not_chosen: None,
         }
@@ -176,7 +169,6 @@ impl Storage {
                 crash_log: crash_log_bytes(&db_path()),
                 journal: journal_use(),
                 cases: cases::Use::read(),
-                before: kept_texts(),
                 asks: count_and_size(),
             }
         });
@@ -262,7 +254,6 @@ impl Storage {
         out.extend(keeping);
         out.extend(self.cases(cx));
         out.extend(self.asks(cx));
-        out.extend(self.before(cx));
         out.extend(self.journal(now, cx));
         out
     }

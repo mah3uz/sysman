@@ -9,8 +9,7 @@ use gpui_kit_assets::IconName;
 
 use super::assistant::Offer;
 use super::{Agreed, Asked, Help, Open, Pending, Reply, so_far};
-use crate::data::agent::held;
-use crate::data::assist::{Choice, limits, none_found, report};
+use crate::data::assist::{Choice, none_found, report};
 use crate::data::logs::names::Names;
 use crate::ui::theme::{rem_px, theme};
 use crate::ui::widgets::answer::{headline, part, step};
@@ -22,14 +21,12 @@ use crate::ui::widgets::layout::stacked_in;
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
-use crate::ui::widgets::permission::{answers, note};
+use crate::ui::widgets::permission::answers;
 use crate::ui::widgets::ring::{field_ring, tab_leaves};
 use crate::ui::widgets::segmented::segmented;
 use crate::ui::widgets::text::{body_said, footnote_said};
 
 const LABEL: f32 = 124.;
-/// Of what the assistant can do, before the rest is asked for.
-const FIRST: usize = 3;
 
 /// The two parts of the first message, to be changed.
 pub struct Boxes {
@@ -233,25 +230,23 @@ impl Help {
                 cx,
             )
         });
+        let narrow = stacked_in(self.across, window);
         let row = |title: &'static str, value: AnyElement| {
             div()
                 .flex()
-                .flex_row()
-                .gap(rem_px(8.))
+                .map(|d| if narrow { d.flex_col() } else { d.gap(rem_px(8.)) })
                 .child(
                     body_said(title, cx)
                         .w(rem_px(LABEL))
                         .flex_shrink_0()
                         .text_color(t.text_secondary),
                 )
-                .child(div().flex_1().min_w_0().child(value))
+                .child(div().min_w_0().when(!narrow, |d| d.flex_1()).child(value))
         };
         let shared = offer.choice.shared().into_iter();
         let shared = shared.map(|s| row(s.title, body_said(s.text, cx).into_any_element()));
         let shared: Vec<Div> = shared.collect();
-        let facts = facts_card(cx)
-            .children(shared)
-            .child(row("What it can do", self.can_do(name, cx).into_any_element()));
+        let facts = facts_card(cx).children(shared);
         let also = self.is_opened(Open::Also);
         let log = match offer.log_lines {
             0 => String::new(),
@@ -266,7 +261,6 @@ impl Help {
             format!("Also sent: {so_far}{found}{log}and sysman's rules for {name}")
         };
         // the label of a button takes one line
-        let narrow = stacked_in(self.across, window);
         let (label, below) = match label.split_once(": ").filter(|_| narrow) {
             Some((label, below)) => (label.to_owned(), Some(footnote_said(below.to_owned(), cx))),
             None => (label, None),
@@ -310,36 +304,6 @@ impl Help {
                 cx,
             )))
             .into_any_element()
-    }
-
-    /// What weighs most comes first: its hold on the files, and then what nothing here stops.
-    fn can_do(&self, name: &str, cx: &Context<Self>) -> Div {
-        let t = theme(cx);
-        let mut all = limits(&held(), name);
-        if let Some((_, rest)) = all.split_first_mut() {
-            rest.sort_by_key(|l| l.stopped);
-        }
-        let open = self.is_opened(Open::Limits);
-        let more = all.len().saturating_sub(FIRST);
-        let shown = if open { all.len() } else { FIRST };
-        let label = if open {
-            "Show less".to_owned()
-        } else {
-            format!("{more} more")
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(rem_px(3.))
-            .children(all.into_iter().take(shown).map(|limit| {
-                let (icon, tint) = if limit.stopped {
-                    (IconName::Lock, t.green)
-                } else {
-                    (IconName::Info, t.orange)
-                };
-                note(icon, Some(tint), limit.text, cx)
-            }))
-            .when(more > 0, |d| d.child(self.opener(Open::Limits, label, cx)))
     }
 
     pub(super) fn offer_foot(&self, cx: &Context<Self>) -> Div {

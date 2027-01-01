@@ -35,9 +35,11 @@ pub struct Line {
     pub text: SharedString,
 }
 
-/// Every character that is there can be seen: a tab looks like spaces otherwise.
+/// A tab looks like spaces otherwise.
+const TAB: &str = "→   ";
+
 fn push(out: &mut Vec<Line>, kind: Kind, text: &str) {
-    let text = text.replace('\t', "→   ");
+    let text = text.replace('\t', TAB);
     let (mut rest, mut goes_on) = (text.as_str(), false);
     loop {
         let (row, more) = rest.split_at(rest.floor_char_boundary(ROW_BYTES));
@@ -71,6 +73,26 @@ pub fn numbered(text: &str) -> Vec<Line> {
             Kind::Number(n + 1)
         };
         push(&mut out, kind, line);
+    }
+    out
+}
+
+/// To be copied, with the signs of what goes and what comes.
+pub fn plain(lines: &[Line]) -> String {
+    let mut out = String::new();
+    for (n, line) in lines.iter().enumerate() {
+        if n > 0 && !line.goes_on {
+            out.push('\n');
+        }
+        match line.kind {
+            Kind::Skipped(_) => out.push('…'),
+            _ if line.goes_on => {}
+            Kind::Same => out.push(' '),
+            Kind::Out => out.push('-'),
+            Kind::Put => out.push('+'),
+            Kind::Alone | Kind::Number(_) => {}
+        }
+        out.push_str(&line.text.replace(TAB, "\t"));
     }
     out
 }
@@ -322,5 +344,14 @@ mod tests {
         assert_eq!(all.iter().map(|l| l.text.as_ref()).collect::<String>(), long);
         assert_ne!(numbered("a\tb"), numbered("a    b"));
         assert_eq!(numbered("a\n\nb\n").len(), 3, "an empty line is one too");
+    }
+
+    // Pasted somewhere else, the colours are gone and only the signs say what goes and what comes.
+    #[test]
+    fn what_is_copied_is_the_text_with_its_signs_and_tabs() {
+        let text = format!("a\tb\n\n{}", "x".repeat(ROW_BYTES * 2 + 5));
+        assert_eq!(plain(&numbered(&text)), text);
+        let change = change(Some("same\n\told\n"), "same\n\tnew\n");
+        assert_eq!(plain(&change.lines), " same\n-\told\n+\tnew");
     }
 }

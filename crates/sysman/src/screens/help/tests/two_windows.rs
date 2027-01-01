@@ -3,7 +3,6 @@ use std::fs;
 use gpui::{Modifiers, px, size};
 use gpui_component::WindowExt;
 
-use super::super::guard::REST;
 use super::with_assistant::{COMMAND, LONGEST, Scene, draw, tap};
 use super::*;
 use crate::screens::help;
@@ -34,16 +33,6 @@ fn typed(which: Which, cx: &VisualTestContext) -> String {
         let input = help.input.as_ref().map(|i| i.read(cx).value());
         writing.or(input).unwrap_or_default().to_string()
     })
-}
-
-fn wheel(selector: &'static str, cx: &mut VisualTestContext) {
-    let position = cx.debug_bounds(selector).expect(selector).center();
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-9000.))),
-        ..Default::default()
-    });
-    draw(cx);
 }
 
 /// As the desktop does it: whether the window went.
@@ -130,81 +119,17 @@ fn what_is_written_to_the_assistant_is_one_text_and_is_sent_once(cx: &mut TestAp
     assert_eq!(scene.written(), "", "it could be sent a second time");
 }
 
-// A yes means what the user read. What was read in one window was not read by whoever looks at the other.
-#[gpui::test]
-fn only_the_window_that_showed_the_whole_card_can_allow_it(cx: &mut TestAppContext) {
-    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(80));
-    let mut scene = Scene::command(&long, cx);
-    let mut small = small(scene.cx);
-    wheel("card-holds", scene.cx);
-    scene.pass(REST * 2);
-    draw(&mut small);
-    press("card-allow", &mut small);
-    assert!(scene.waits(), "the small window never showed its end");
-    wheel("card-holds", &mut small);
-    press("card-allow", &mut small);
-    scene.pass(REST * 2);
-    draw(&mut small);
-    press("card-allow", &mut small);
-    scene.until(|a| a.unfinished().is_none());
-    assert_eq!(scene.ran(), "it ran\n");
-}
-
-#[gpui::test]
-fn a_card_that_is_cut_off_by_a_smaller_window_is_read_again_before_a_yes(cx: &mut TestAppContext) {
-    let long = format!("{}{COMMAND}", ": a line that does nothing\n".repeat(8));
-    let mut scene = Scene::command(&long, cx);
-    let mut small = small(scene.cx);
-    small.simulate_resize(size(px(460.), px(900.)));
-    draw(&mut small);
-    scene.pass(REST * 2);
-    small.simulate_resize(LEAST);
-    draw(&mut small);
-    draw(&mut small);
-    scene.pass(REST * 2);
-    draw(&mut small);
-    press("card-allow", &mut small);
-    assert!(
-        scene.waits(),
-        "its last line was not on the screen when the user said yes"
-    );
-}
-
 #[gpui::test]
 fn a_card_that_was_answered_in_one_window_takes_no_answer_in_the_other(cx: &mut TestAppContext) {
     let mut scene = Scene::command(COMMAND, cx);
     let mut small = small(scene.cx);
-    scene.pass(REST * 2);
-    draw(&mut small);
     let there = small.debug_bounds("card-allow").expect("it can be allowed").center();
     scene.press("card-allow");
     small.simulate_click(there, Modifiers::default());
-    scene.until(|a| a.unfinished().is_none());
+    scene.idle();
     draw(&mut small);
     assert!(small.debug_bounds("card-allow").is_none(), "it still asks");
-    assert_eq!(scene.ran(), "it ran\n");
-}
-
-#[gpui::test]
-fn a_window_that_comes_up_by_itself_takes_no_yes_at_once(cx: &mut TestAppContext) {
-    let mut scene = Scene::command(COMMAND, cx);
-    let mut small = small(scene.cx);
-    scene.pass(REST * 2);
-    draw(&mut small);
-    arrives_now(Request::Ask(About::Nothing), scene.cx);
-    draw(&mut small);
-    press("card-allow", &mut small);
-    assert!(scene.waits(), "the click was on its way to another window");
-    scene.pass(REST * 2);
-    draw(&mut small);
-    press("card-allow", &mut small);
-    assert!(!scene.waits());
-}
-
-fn arrives_now(request: Request, cx: &mut VisualTestContext) {
-    let message = Message { request, token: None };
-    cx.cx.update(|cx| carry_out(message, cx));
-    cx.run_until_parked();
+    assert!(scene.did());
 }
 
 // A notification or a launcher that opens the wrong window hides what was asked for behind it.
@@ -351,7 +276,7 @@ fn the_last_window_asks_once_and_leaves_no_assistant_behind(cx: &mut TestAppCont
         assert!(start.elapsed() < LONGEST, "the assistant still runs");
         std::thread::sleep(POLL);
     }
-    assert_eq!(scene.ran(), "");
+    assert!(!scene.did());
 }
 
 #[gpui::test]
