@@ -49,8 +49,8 @@ fn style(t: &Theme) -> TextViewStyle {
     let headings = [
         heading.clone().text_size(t.card_value),
         heading.clone().text_size(t.panel_title),
-        heading.clone().text_size(t.table),
-        heading.text_size(t.body),
+        heading.clone().text_size(t.reading),
+        heading.text_size(t.reading),
     ];
     let mut table = StyleRefinement::default()
         .rounded(t.sub_radius)
@@ -59,7 +59,7 @@ fn style(t: &Theme) -> TextViewStyle {
     let code = StyleRefinement::default()
         .my(rem_px(5.))
         .rounded(t.sub_radius)
-        .text_size(t.caption)
+        .text_size(t.body)
         .font_family(t.mono.clone());
     TextViewStyle::default()
         .with_foreground(t.text)
@@ -197,7 +197,7 @@ fn sentence(cx: &App) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .text_size(theme(cx).body)
+        .text_size(theme(cx).reading)
         .line_height(gpui::relative(1.55))
 }
 
@@ -274,7 +274,7 @@ fn alerted(alert: Alert, open: bool, text: &str, window: &mut Window, cx: &mut A
     };
     let ink = t.ink(tint);
     let title = div()
-        .text_size(t.body)
+        .text_size(t.reading)
         .font_weight(t.weight_semibold)
         .text_color(ink)
         .child(said(title));
@@ -317,10 +317,10 @@ fn bare(lang: &str, text: &str, window: &mut Window, cx: &mut App) -> TextView {
     let view = held.read(cx).view.clone();
     let t = theme(cx);
     let block = match lang {
-        WORDS => StyleRefinement::default().text_size(t.body).font_family(t.font.clone()),
-        _ => StyleRefinement::default()
-            .text_size(t.caption)
-            .font_family(t.mono.clone()),
+        WORDS => StyleRefinement::default()
+            .text_size(t.reading)
+            .font_family(t.font.clone()),
+        _ => StyleRefinement::default().text_size(t.body).font_family(t.mono.clone()),
     };
     TextView::new(&view)
         .selectable(true)

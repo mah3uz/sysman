@@ -15,7 +15,7 @@ use crate::ui::widgets::link_line::{glyph, link_line_with};
 use crate::ui::widgets::mark::Tone;
 use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::panel::frame;
-use crate::ui::widgets::text::{body_to_select, footnote_to_select, is_selecting, to_select};
+use crate::ui::widgets::text::{footnote_to_select, is_selecting, reading_to_select, to_select};
 use gpui::StatefulInteractiveElement;
 
 pub(super) const SHOWN: usize = 100;
@@ -163,7 +163,7 @@ impl AskScreen {
         let note = "A fault that began after one of these may come from it. That alone does not prove it.";
         frame(cx)
             .child(headline(IconName::Calendar, Tone::Notice.colour(t), title(c), cx))
-            .when(!c.changes.changes.is_empty(), |d| d.child(body_to_select(note, cx)))
+            .when(!c.changes.changes.is_empty(), |d| d.child(reading_to_select(note, cx)))
             .children(first_lines)
             .children(rest)
             .children(settings)

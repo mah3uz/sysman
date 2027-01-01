@@ -21,7 +21,7 @@ use crate::ui::widgets::mark::{Tone, ToneColour as _, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::permission::note;
 use crate::ui::widgets::state::to_copy;
-use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
+use crate::ui::widgets::text::{body_to_select, footnote_to_select, reading_to_select, to_select};
 
 impl AskScreen {
     /// An answer of which only the text is left. Nothing in it does anything but copy.
@@ -217,7 +217,7 @@ fn of_part(kept: &Part, cx: &App) -> Div {
             div().id(("ask-log", n)).child(line)
         })),
         "" | LOOKED_AT => {
-            part.children(lines.map(|(n, line)| div().id(("ask-line", n)).child(body_to_select(line.clone(), cx))))
+            part.children(lines.map(|(n, line)| div().id(("ask-line", n)).child(reading_to_select(line.clone(), cx))))
         }
         _ => part.children(lines.map(|(n, line)| bullet(line.clone(), cx).id(("bullet", n)))),
     }

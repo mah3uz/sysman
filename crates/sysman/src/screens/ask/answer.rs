@@ -33,7 +33,7 @@ use crate::ui::widgets::mark::ToneColour as _;
 use crate::ui::widgets::mark::{Tone, badge};
 use crate::ui::widgets::panel::frame;
 use crate::ui::widgets::state::{command, spinner};
-use crate::ui::widgets::text::{body_to_select, caption_said, footnote_to_select, is_selecting};
+use crate::ui::widgets::text::{body_to_select, caption_said, footnote_to_select, is_selecting, reading_to_select};
 
 const FACT_LABEL: f32 = 11.75 * BODY;
 pub(super) const WHY: &str = "Why sysman thinks so";
@@ -203,7 +203,7 @@ impl AskScreen {
                     .flex_wrap()
                     .items_center()
                     .gap_x(rem_px(8.))
-                    .child(body_to_select(text, cx).min_w_0())
+                    .child(reading_to_select(text, cx).min_w_0())
                     .children(sure.map(|sure| caption_said(sure, cx).flex_shrink_0()))
                     .child(self.fold(i, "Show", Fold::Whole, cx).1.flex_shrink_0().ml_0()),
             )
@@ -371,7 +371,7 @@ impl AskScreen {
             detail,
         } = question::said(answer);
         let done = answer.reading.is_empty();
-        let looked = looked(answer).map(|text| part(LOOKED_AT, cx).child(body_to_select(text, cx)));
+        let looked = looked(answer).map(|text| part(LOOKED_AT, cx).child(reading_to_select(text, cx)));
         let unknown = matches!(answer.outcome, Outcome::NotKnown(_));
         let tries = match &answer.outcome {
             _ if !done => None,
@@ -397,7 +397,7 @@ impl AskScreen {
         });
         frame(cx)
             .child(headline(icon, tone.colour(theme(cx)), title, cx))
-            .when(!detail.is_empty(), |d| d.child(body_to_select(detail, cx)))
+            .when(!detail.is_empty(), |d| d.child(reading_to_select(detail, cx)))
             .children(bullets(SEES, &answer.about, cx))
             .children(around(&answer.beside, cx))
             .children(looked.filter(|_| done && !unknown))

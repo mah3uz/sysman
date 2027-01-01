@@ -10,7 +10,7 @@ use crate::ui::widgets::callout::tile;
 use crate::ui::widgets::hairline_top;
 use crate::ui::widgets::mark::{Tone, dot, row_mark_said};
 use crate::ui::widgets::panel::caption_label;
-use crate::ui::widgets::text::{body_to_select, footnote_to_select, to_select};
+use crate::ui::widgets::text::{footnote_to_select, reading_to_select, to_select};
 
 /// What was found, in one sentence; callers add how sure that is.
 pub fn headline(icon: IconName, tint: Hsla, text: impl Into<SharedString>, cx: &App) -> Div {
@@ -50,13 +50,18 @@ pub fn part_title(label: &str, cx: &App) -> Stateful<Div> {
 }
 
 pub fn bullet(text: impl Into<SharedString>, cx: &App) -> Div {
+    bullet_of(reading_to_select(text, cx), cx)
+}
+
+/// [`bullet`] before a text of another size.
+pub fn bullet_of(text: Div, cx: &App) -> Div {
     div()
         .flex()
         .flex_row()
         .items_start()
         .gap(rem_px(9.))
-        .child(dot(theme(cx).faint, 4.).mt(rem_px(8.)))
-        .child(body_to_select(text, cx).min_w_0())
+        .child(dot(theme(cx).faint, 4.).mt(rem_px(9.)))
+        .child(text.min_w_0())
 }
 
 /// A thing to do or that was done and what it means; its button goes in at the end.
@@ -77,7 +82,7 @@ pub fn step(first: bool, title: impl Into<SharedString>, detail: impl Into<Share
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(body_to_select(title, cx).font_weight(t.weight_medium))
+                .child(reading_to_select(title, cx).font_weight(t.weight_medium))
                 .when(!detail.is_empty(), |d| d.child(footnote_to_select(detail, cx))),
         )
 }
