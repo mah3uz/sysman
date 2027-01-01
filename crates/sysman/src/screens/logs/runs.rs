@@ -307,8 +307,7 @@ impl Logs {
     pub(super) fn read_failing(&mut self, cx: &mut Context<Self>) {
         let index = self.scan.index();
         let wanted: Vec<((String, u64), u32)> = self
-            .view
-            .cards
+            .listed()
             .iter()
             .filter_map(|c| Some((c.failing()?, c)))
             .filter(|(key, _)| {

@@ -30,7 +30,7 @@ mod suggest;
 pub(crate) mod testing;
 pub(crate) mod toolbar;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,7 @@ use journal::findings::{FindingKind, Severity};
 use journal::packages::{Manager, Transaction};
 
 use self::menu::Verb;
+use crate::data::dismissed::{Dismissed, Until, finding_key, seen_until};
 use crate::data::logs::files::LogFilesPref;
 use crate::data::logs::time::Stamp;
 use crate::data::logs::{
@@ -107,6 +108,8 @@ struct Card {
     /// The process it is about, for a crash or OOM kill on its own.
     pid: Option<u32>,
     unit: Option<String>,
+    /// What its members are about, each with up to when it has been seen once the card is dismissed.
+    subjects: BTreeMap<String, Until>,
 }
 
 impl Card {
@@ -127,6 +130,7 @@ struct Key {
     settled: bool,
     lanes: bool,
     split: Option<Field>,
+    dismissals: u64,
 }
 
 /// The query's results over the index, computed on the background executor whenever the query changes or the
@@ -147,6 +151,8 @@ struct View {
     boots: Vec<BootSummary>,
     /// The findings with an entry the query shows.
     cards: Vec<Card>,
+    /// Those of the findings the query shows that the user dismissed.
+    dismissed: Vec<Card>,
     /// How many more cards there are without the query.
     outside: usize,
     /// The card the query is narrowed to, whatever the rest of it says.
@@ -224,6 +230,11 @@ pub struct Logs {
     first: bool,
     /// The replaced scan's cards, kept until the scan on screen has its own.
     held: Option<Vec<Card>>,
+    dismissed: Dismissed,
+    /// How often it changed.
+    dismissals: u64,
+    /// The dismissed cards are on screen in place of the others.
+    aside: bool,
     /// The latest scan started, which [`Logs::next`] holds until it is on screen.
     scan_gen: u64,
     query_gen: u64,
@@ -387,6 +398,9 @@ impl Logs {
             next: None,
             first: true,
             held: None,
+            dismissed: Dismissed::load(),
+            dismissals: 0,
+            aside: false,
             scan_gen: 0,
             query_gen: 0,
             span,
@@ -829,12 +843,21 @@ impl Logs {
         }
     }
 
+    /// The cards "Worth a look" has on screen.
+    fn listed(&self) -> &[Card] {
+        match self.aside {
+            true => &self.view.dismissed,
+            false => &self.view.cards,
+        }
+    }
+
     /// The card the list is narrowed to: a folded one, or a single finding picked from the inspector.
     fn shown_card(&self) -> Option<&Card> {
         let shown = self.controls.finding.as_ref()?;
         self.view
             .cards
             .iter()
+            .chain(&self.view.dismissed)
             .chain(&self.view.chosen)
             .find(|c| &c.members == shown)
             .or(match shown[..] {
@@ -858,8 +881,7 @@ impl Logs {
 
     fn read_readings(&mut self, cx: &mut Context<Self>) {
         let cuts: Vec<u64> = self
-            .view
-            .cards
+            .listed()
             .iter()
             .filter(|c| c.kind == FindingKind::BootWithoutShutdown && !self.readings.contains_key(&c.last_us))
             .map(|c| c.last_us)
@@ -1085,7 +1107,11 @@ impl Logs {
             }
             _ => {}
         }
-        self.held = (!view.scanned).then(|| std::mem::take(&mut self.view.cards));
+        let listed = match self.aside {
+            true => &mut self.view.dismissed,
+            false => &mut self.view.cards,
+        };
+        self.held = (!view.scanned).then(|| std::mem::take(listed));
         self.scan = next.scan;
         self.search = next.search;
         self.fetcher = Arc::default();
@@ -1156,6 +1182,7 @@ impl Logs {
             settled: !scan.state().is_running() && !searching,
             lanes: self.lanes_open(),
             split: self.strip.split.filter(|_| !self.lanes_open()),
+            dismissals: self.dismissals,
         }
     }
 
@@ -1181,10 +1208,10 @@ impl Logs {
             self.span.clone(),
             self.from_us,
         );
-        let people = self.people.clone();
+        let (people, dismissed) = (self.people.clone(), self.dismissed.clone());
         let task = cx
             .background_executor()
-            .spawn(async move { compute(&scan, search.as_deref(), &query, &span, from, key, &people) });
+            .spawn(async move { compute(&scan, search.as_deref(), &query, &span, from, key, &people, &dismissed) });
         cx.spawn(async move |this, cx| {
             let view = task.await;
             this.update(cx, |this, cx| {
@@ -1194,7 +1221,7 @@ impl Logs {
                     return;
                 }
                 let now = this.key();
-                let asked = |k: &Key| (k.query, k.lanes, k.split);
+                let asked = |k: &Key| (k.query, k.lanes, k.split, k.dismissals);
                 let requery = asked(&view.key) != asked(&now);
                 if this.stale() {
                     this.offer(view, cx);
@@ -1219,6 +1246,7 @@ impl Logs {
         self.first &= !self.view.key.settled;
         if self.view.scanned {
             self.held = None;
+            self.aside &= !self.view.dismissed.is_empty();
             if self.controls.finding.is_some() && self.shown_card().is_none() {
                 self.set_finding(None, cx);
             }
@@ -1457,7 +1485,7 @@ impl Logs {
 
     fn step_finding(&mut self, by: isize, cx: &mut Context<Self>) {
         let shown = self.controls.finding.as_ref();
-        let cards = &self.view.cards;
+        let cards = self.listed();
         let at = shown.and_then(|shown| cards.iter().position(|c| &c.members == shown));
         let to = match at {
             Some(i) => i.saturating_add_signed(by),
@@ -1588,6 +1616,7 @@ fn dev_events(events: String, window: &mut Window, cx: &mut Context<Logs>) {
 
 /// The query's results over the index. Hits are copied out first: holding the search's lock while waiting on
 /// the index's could deadlock with the search thread, which takes them the other way round.
+#[allow(clippy::too_many_arguments)]
 fn compute(
     scan: &Scan,
     search: Option<&Search>,
@@ -1596,6 +1625,7 @@ fn compute(
     from_us: u64,
     key: Key,
     people: &People,
+    dismissed: &Dismissed,
 ) -> View {
     let now = now_us();
     let scanned = !scan.state().is_running();
@@ -1645,14 +1675,21 @@ fn compute(
     let mut any = q.clone();
     any.findings = None;
     let inside = index.findings_shown(&any, hits);
-    let mut groups = model::grouped(findings);
-    let all = groups.len();
-    for members in &mut groups {
-        members.retain(|&i| inside[i]);
-    }
-    groups.retain(|members| !members.is_empty());
-    let outside = all - groups.len();
-    let cards = groups.into_iter().map(|members| card(findings, members)).collect();
+    let seen = |&i: &usize| dismissed.hides_event(&finding_key(&findings[i]), findings[i].last_us);
+    let (old, new): (Vec<_>, Vec<_>) = model::grouped(findings)
+        .into_iter()
+        .map(|members| members.into_iter().partition::<Vec<_>, _>(seen))
+        .unzip();
+    let within = |groups: Vec<Vec<usize>>| {
+        let groups = groups
+            .into_iter()
+            .map(|m| m.into_iter().filter(|&i| inside[i]).collect());
+        let groups = groups.filter(|m: &Vec<usize>| !m.is_empty());
+        groups.map(|members| card(findings, members)).collect::<Vec<_>>()
+    };
+    let all = new.iter().filter(|m| !m.is_empty()).count();
+    let cards = within(new);
+    let outside = all - cards.len();
     let known = |m: &&Vec<usize>| !m.is_empty() && m.iter().all(|&i| i < findings.len());
     let chosen = q.findings.as_ref().filter(known).map(|m| card(findings, m.clone()));
     let singles = (0..findings.len()).map(|i| card(findings, vec![i])).collect();
@@ -1677,6 +1714,7 @@ fn compute(
         tallies: model::tallies(findings),
         boots,
         cards,
+        dismissed: within(old),
         outside,
         chosen,
         singles,
@@ -1720,6 +1758,12 @@ fn card(findings: &[journal::findings::Finding], members: Vec<usize>) -> Card {
         last_us: f.last_us,
         pid: if folded { None } else { victim(f) },
         unit: f.data.get("unit").cloned(),
+        // oldest first, so that the newest of each says up to when
+        subjects: members
+            .iter()
+            .rev()
+            .map(|&i| (finding_key(&findings[i]), seen_until(&findings[i])))
+            .collect(),
         members,
     }
 }
@@ -1925,7 +1969,7 @@ impl Render for Logs {
             .when(self.span.reaches_now() && !self.follow_capped(), |d| {
                 d.on_action(cx.listener(|this, _: &FollowLog, _, cx| this.set_follow(!this.follow, cx)))
             })
-            .when(lines && !self.view.cards.is_empty(), |d| {
+            .when(lines && !self.listed().is_empty(), |d| {
                 d.on_action(cx.listener(|this, _: &NextFinding, _, cx| this.step_finding(1, cx)))
                     .on_action(cx.listener(|this, _: &PreviousFinding, _, cx| this.step_finding(-1, cx)))
             })

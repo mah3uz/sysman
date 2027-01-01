@@ -62,6 +62,25 @@ pub fn words(key: impl Into<SharedString>, value: impl Into<SharedString>, cx: &
 }
 
 pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    icon_button(id, IconName::X, tooltip, cx)
+}
+
+/// Seen over `group`, which the item has to be, or when reached by keyboard. `on_click` has to stop the event there.
+pub fn button_on_hover(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    name: impl Into<SharedString>,
+    group: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let blue = theme(cx).blue;
+    icon_button(id, icon, name, cx)
+        .opacity(0.)
+        .group_hover(group, |d| d.opacity(1.))
+        .focus_visible(move |d| d.opacity(1.).border_color(blue))
+}
+
+fn icon_button(id: impl Into<ElementId>, icon: IconName, tooltip: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     let tooltip = tooltip.into();
     ring(div().id(id), t.blue)
@@ -75,6 +94,6 @@ pub fn remove_button(id: impl Into<ElementId>, tooltip: impl Into<SharedString>,
         .text_color(t.text_secondary)
         .hover(|d| d.bg(t.card_hover).text_color(t.text))
         .cursor_pointer()
-        .child(Icon::new(IconName::X).xsmall())
+        .child(Icon::new(icon).xsmall())
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }

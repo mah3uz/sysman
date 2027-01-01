@@ -414,7 +414,12 @@ impl Logs {
 
     /// All its entries, whatever the filter hides of them.
     pub(super) fn report_finding(&self, members: &[usize], window: &mut Window, cx: &mut Context<Self>) {
-        let cards = self.view.cards.iter().chain(&self.view.singles);
+        let cards = self
+            .view
+            .cards
+            .iter()
+            .chain(&self.view.dismissed)
+            .chain(&self.view.singles);
         let Some(card) = cards.into_iter().find(|c| c.members == members) else {
             return;
         };
