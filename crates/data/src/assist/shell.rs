@@ -895,6 +895,8 @@ impl Reader {
             part.fed = Some(self.word());
             return;
         }
+        // `<>` makes the file and can write to it.
+        let reads = reads && self.peek() != Some('>');
         if self.eat('&') {
             same = true;
         } else if !self.eat('>') {
