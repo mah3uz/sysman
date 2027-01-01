@@ -7,7 +7,6 @@ GPUI app (`sysman`) that shows them live and as history.
 
 | Topic | Decision |
 | --- | --- |
-| Order | Collector first, then the app. |
 | History | SQLite, plus a small crash log whose last samples are forced to disk. |
 | Live data | The daemon serves it over a Unix socket. |
 | Paths | XDG directories. |
@@ -19,8 +18,8 @@ GPUI app (`sysman`) that shows them live and as history.
 | Hardware | Vendor-neutral records. GPUs: NVIDIA, AMD, Intel (i915 and xe), generic DRM fallback. CPUs: x86 (AMD, Intel). |
 | Verification | This machine for AMD CPU, NVIDIA and amdgpu. Fixtures built from kernel docs for the rest, marked unverified on hardware. |
 | Sensors | Super I/O chips (nct67xx) read every 10 s, everything else every 2 s. |
-| App design | `docs/APP-DESIGN.md`. v1 has every screen, Disk Map included. |
-| Alerts | Evaluated in `sysmand` (so they fire with the app closed), freedesktop notifications; after the app's core screens. |
+| App design | `docs/APP-DESIGN.md`. |
+| Alerts | Evaluated in `sysmand` (so they fire with the app closed), freedesktop notifications. |
 
 ## Non-negotiables
 
@@ -46,10 +45,12 @@ crates/data                what the app reads of the system and the history; kno
 crates/sysman              GPUI app
 crates/sysmanctl           the same questions answered in a terminal; reads only
 dist/sysmand.service       systemd user unit
-dist/completions/          shell completion for sysmanctl
+dist/completions/          shell completion for sysmand, sysman and sysmanctl
 dist/sysmanctl.1           manual page
+dist/*.desktop             the app's menu entries
 dist/sysman-helper.service systemd system unit for the helper (not enabled)
 dist/arch, dist/deb        Arch and Debian packaging; dist/install.sh for other distributions
+flake.nix, dist/nix        Nix flake: package and NixOS module, with their tests in virtual machines
 ```
 
 | What | Path |
@@ -101,6 +102,10 @@ malformed process, a vanished device) is skipped, never a module failure.
   discarded. Panics are caught and recorded as errors.
 - At startup every collector is sampled once and the result discarded, to prime
   rate counters.
+- On battery, when for 30 s no client has subscribed and there was no danger and
+  no alert waiting, samples are `general.battery_interval` (5 s) apart. A module
+  then keeps its interval rounded up to a multiple of that, which the meta record
+  gives as `battery_interval_s`.
 
 ### GPU isolation
 
@@ -143,6 +148,7 @@ use them too.
   fails the module's start, like a zero `chip_intervals` entry. A setting that
   matches no discovered sensor is printed to stderr at startup and otherwise
   ignored, since chips can be absent on a given boot.
+- `sensors` is set in `config.toml` only; Settings has no form for it.
 
 ### Network counters
 
@@ -562,7 +568,7 @@ is stored still expires.
   queue, file or message holds what the rules recognise. It is best effort: a secret
   that looks like any other word stays. With `command_lines = false` the arguments
   are not read at all.
-- Records go in batches, every 5 s or 5,000, over a queue of 4 that never makes the
+- Records go in batches, at most 6 s or 5,000 apiece, over a queue of 8 that never makes the
   capture wait. The SQLite thread takes a batch only when no sample waits. A batch
   with no room is dropped and its records counted (`lost.records`), as are the events
   the kernel could not deliver (`lost.events`). No sample is ever lost to it.
@@ -1067,7 +1073,7 @@ Shared by the app's Logs screen and the daemon's event recorder.
   and that is said too. The collector keeps where the profiles and `/run/current-system` point, looks every 60 s, and
   records what differs when one moves, so a rollback or `nixos-rebuild test` is recorded too.
 - **Log files** (`files`), read in place, never copied, indexed on disk or
-  written to; no screen uses them yet.
+  written to, for the Logs screen, Boot Time's comparison and `sysmanctl logs`.
   - `sources` finds them: a table of known programs (`known.rs`, one row
     each), files the user's processes hold open for writing, logrotate and
     systemd configuration, and what the user added. Rotated parts belong to
@@ -1490,7 +1496,7 @@ What `entity` is, which must match exactly:
 ### In the app
 
 - Settings → Alerts: the main switch, one per rule with its condition in
-  words, the mute list, custom rules, and **Send a test**. The test is a new
+  words, the mute list, custom rules, and **Send a test**. The test is a
   socket request, `{"cmd":"test_alert"}`, so it proves the daemon can notify,
   and it shows the error when it can't. It works with alerts off and in the
   first 60 s, has no button, and replaces the test before it; one is in flight
@@ -1498,19 +1504,6 @@ What `entity` is, which must match exactly:
 - Dashboard: active alerts lead Recent events. Explorer: the bell ("Alert me…")
   on a line in the inspector starts a custom rule for its series. Lines worked
   out from several series, and processes, have none.
-
-### Order of work
-
-1. Config and evaluation, custom rules included, tested on synthetic records.
-2. Recording, delivery, Show and `test_alert`, tested against a fake server on
-   a private bus.
-3. `sysman --open`, Settings → Alerts and the Dashboard.
-4. "Alert me…" in Explorer.
-
-Done when each rule has tests for firing, clearing, not flapping and not firing
-across a gap; a replay of the development machine's raw history raises no false
-alarm; delivery is checked on GNOME, KDE and a standalone server; and CPU and
-RSS are measured before and after.
 
 ## Finding a cause
 
@@ -1811,6 +1804,7 @@ collector's output is tested to round-trip through them.
 ```toml
 [general]
 interval = 2          # whole seconds
+battery_interval = 5  # on battery while nobody looks; no more than `interval` switches this off
 fsync = true
 fsync_every_sample = false
 
@@ -1828,25 +1822,22 @@ enabled = true
 days = 7
 max_mb = 100
 
+[activity]            # programs that start
+enabled = true
+command_lines = true
+raw_hours = 24
+days = 7
+max_mb = 200
+
+[alerts]              # see Custom rules
+
 [modules.<name>]      # every module: enabled, interval; plus its own options
 ```
 
 Unknown sections, modules or keys, including a module's own options, stop the
 daemon at startup with a message naming them.
 
-## Status and next steps
-
-1. ~~Collector: core, modules, SQLite, socket, per-process history.~~ Done.
-2. ~~The app (`docs/APP-DESIGN.md`): every screen, Logs and event markers.~~
-   Done, released as 0.2.0.
-3. Alerts in `sysmand`: built, see "Alerts"; not released.
-4. Sensor labels and scaling in Settings. `[modules.hwmon] sensors` is only
-   editable in `config.toml` today; the form leaves it out because it renders
-   every table option as prefix → seconds. Settings should list each chip's
-   sensors with their live reading, and take a label, `multiply` and `offset`
-   per sensor, showing the scaled value before it is saved.
-
-## Not in scope yet
+## Not in scope
 
 Docker container names in the collector, ARM CPUs, systemd service and
 mdraid collectors.
